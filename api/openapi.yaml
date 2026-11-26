@@ -1,11 +1,17 @@
 openapi: 3.1.0
 info:
   title: Portico API
-  version: 0.1.0
+  version: 0.2.0
   description: >
     Civic intake and program platform. Three audiences: public (unauthenticated),
     business (authenticated record owner), staff (authenticated, MFA).
-    No endpoint ever accepts tenant_id from the caller; it comes from the session.
+    No endpoint ever accepts tenant_id or an account/staff id from the caller; they come from the session.
+
+    Status codes. Every error is `{ error: { code, message, fields? } }` with a code from the closed
+    enum in `components.schemas.Error`. 400 malformed or invalid request; 401 no valid session or
+    failed credentials; 403 authenticated but not allowed; 404 not found (or not yours); 410 a
+    one-time token that is gone; 429 rate limited (Retry-After seconds). Each operation lists the
+    statuses it can return, and the authorisation matrix (tests/authz/matrix.ts) pins them.
 
 servers:
   - url: https://{tenant}.portico.app
@@ -15,6 +21,8 @@ tags:
   - name: public
   - name: business
   - name: staff
+
+security: []
 
 paths:
   /api/public/forms/{key}:
@@ -59,41 +67,103 @@ paths:
   /api/auth/business/claim/verify:
     post:
       tags: [business]
+      operationId: claimVerify
       summary: Validate a claim token and return the business name for confirmation
+      description: >
+        Anonymous. An unknown, expired and already-consumed token are indistinguishable (all 410),
+        so the endpoint cannot be used to probe which tokens exist. Rate limited per IP.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ClaimVerifyRequest" } } }
       responses:
-        "200": { description: Token valid }
-        "410": { description: Token expired or already consumed }
+        "200":
+          description: Token valid
+          content: { application/json: { schema: { $ref: "#/components/schemas/ClaimVerifyResponse" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/auth/business/claim/complete:
     post:
       tags: [business]
-      summary: Set password, create the account, bind it to the business
+      operationId: claimComplete
+      summary: Bind the business to an account, creating the account from the token when there is none
+      description: >
+        The claim token is checked FIRST, so a bad token is a 410 for every caller. Then: with a
+        business session, the business is bound to THAT session's account (the account is never
+        named in the request) and no password is needed; without one, `password` is required, an
+        account is created for the business contact email (the token proves control of that
+        mailbox, so it is created verified), a session cookie is set, and the business is bound
+        to it. If an account already exists for that email the caller must sign in first
+        (401 sign_in_required). Binding needs an active account with a verified email
+        (403 claim_account_not_eligible).
+      security: [{ businessSession: [] }, {}]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ClaimCompleteRequest" } } }
       responses:
-        "204": { description: Claimed }
-        "410": { description: Token expired or already consumed }
+        "204":
+          description: Claimed. A session cookie is set when the account was created here.
+          headers: { Set-Cookie: { schema: { type: string } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/auth/business/login:
     post:
       tags: [business]
+      operationId: businessLogin
       summary: Sign in
       description: >
-        Response is identical whether the account exists or not. Lockout is per
-        account after 10 failures in 15 minutes.
+        Response is identical whether the account exists or not. Lockout is per account after 10
+        failures in 15 minutes, serialised per account, so a parallel burst cannot out-guess it.
+        A caller that waits more than 3 s behind another attempt on the same account gets the same
+        401. Sets the `__Host-portico-session` cookie (server-side session; revocable).
+        403 email_not_verified is returned only after the correct password.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/LoginRequest" } } }
       responses:
-        "204": { description: Session cookie set }
-        "401": { description: Invalid credentials }
-        "429": { description: Rate limited }
+        "204":
+          description: Session cookie set
+          headers: { Set-Cookie: { schema: { type: string } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
+  /api/auth/business/logout:
+    post:
+      tags: [business]
+      operationId: businessLogout
+      summary: Revoke the current business session
+      description: Idempotent. The session is revoked server-side, so the cookie is dead even if replayed. 204 with or without a session.
+      security: [{ businessSession: [] }, {}]
+      responses:
+        "204": { description: Signed out }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/business/me:
     get:
       tags: [business]
+      operationId: businessMe
       summary: The account and the businesses it owns
-      responses: { "200": { description: OK }, "401": { description: Not signed in } }
+      security: [{ businessSession: [] }]
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/BusinessMe" } } }
+        "401": { $ref: "#/components/responses/Error" }
 
   /api/business/records/{id}:
     get:
       tags: [business]
       summary: One owned business record
+      security: [{ businessSession: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses: { "200": { description: OK }, "404": { description: Not found or not owned } }
     patch:
@@ -104,6 +174,7 @@ paths:
         website, dba, address_line1, address_line2, city, state, postal_code.
         Sending status, source, account_id or tenant_id is a 400, not a silent
         drop, so the failure is visible in testing.
+      security: [{ businessSession: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: Updated }
@@ -113,26 +184,79 @@ paths:
     get:
       tags: [business]
       summary: Own submission history with status
+      security: [{ businessSession: [] }]
       responses: { "200": { description: OK } }
 
   /api/auth/staff/login:
     post:
       tags: [staff]
+      operationId: staffLogin
       summary: Staff sign in, step one
+      description: >
+        Password step. Identical 401 for unknown account, wrong password, wrong tenant, suspended
+        and locked. A caller that waits more than 3 s behind another attempt on the same account
+        gets the same 401. Sets the short-lived `__Host-portico-mfa` cookie, which grants nothing
+        but the verify call. 403 mfa_enrollment_required only after the correct password.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/LoginRequest" } } }
       responses:
-        "200": { description: MFA required, pending session issued }
-        "401": { description: Invalid credentials }
+        "200":
+          description: MFA required, pending cookie issued
+          content: { application/json: { schema: { $ref: "#/components/schemas/MfaRequired" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/auth/staff/mfa/verify:
     post:
       tags: [staff]
+      operationId: staffMfaVerify
       summary: Staff sign in, step two. TOTP is mandatory, not a tenant setting.
-      responses: { "204": { description: Session established }, "401": { description: Invalid code } }
+      description: Requires the pending cookie. Sets the `__Host-portico-session` cookie (server-side session; revocable).
+      security: [{ staffMfaPending: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/MfaVerifyRequest" } } }
+      responses:
+        "204":
+          description: Session established
+          headers: { Set-Cookie: { schema: { type: string } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
+  /api/auth/staff/logout:
+    post:
+      tags: [staff]
+      operationId: staffLogout
+      summary: Revoke the current staff session
+      description: Idempotent. The session is revoked server-side, so the cookie is dead even if replayed. 204 with or without a session.
+      security: [{ staffSession: [] }, {}]
+      responses:
+        "204": { description: Signed out }
+        "429": { $ref: "#/components/responses/Error" }
+
+  /api/staff/me:
+    get:
+      tags: [staff]
+      operationId: staffMe
+      summary: The signed-in staff member
+      x-min-role: staff_viewer
+      security: [{ staffSession: [] }]
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/StaffMe" } } }
+        "401": { $ref: "#/components/responses/Error" }
 
   /api/staff/submissions:
     get:
       tags: [staff]
       summary: Review queue
+      x-min-role: staff_viewer
+      security: [{ staffSession: [] }]
       description: >
         Min role staff_viewer. Cursor paginated, limit capped at 100 server-side.
         Filters come from a fixed allowlist per endpoint; no pass-through query building.
@@ -147,6 +271,8 @@ paths:
     patch:
       tags: [staff]
       summary: Change status, assign, record the decision
+      x-min-role: staff_reviewer
+      security: [{ staffSession: [] }]
       description: Min role staff_reviewer. Writes an audit row with before and after.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses: { "200": { description: Updated }, "403": { description: Insufficient role } }
@@ -155,6 +281,8 @@ paths:
     get:
       tags: [staff]
       summary: Business records in this tenant, newest first
+      x-min-role: staff_viewer
+      security: [{ staffSession: [] }]
       description: >
         Min role staff_viewer. Keyset cursor on (created_at desc, id desc). limit
         defaults to 50 and is capped at 100 server-side (a larger value returns 100,
@@ -174,6 +302,8 @@ paths:
     get:
       tags: [staff]
       summary: One business record
+      x-min-role: staff_viewer
+      security: [{ staffSession: [] }]
       description: >
         Min role staff_viewer. A staff READ of a business record writes a
         business.read audit row. This is deliberate: the City committed to
@@ -185,6 +315,8 @@ paths:
     post:
       tags: [staff]
       summary: Request an export
+      x-min-role: staff_admin
+      security: [{ staffSession: [] }]
       description: >
         Min role staff_admin. Scope businesses | submissions | documents | full.
         Format csv | json | zip. No row cap, no fee. CSV is UTF-8 with a BOM so
@@ -196,14 +328,139 @@ paths:
     post:
       tags: [staff]
       summary: Send a claim invitation to a migrated, unclaimed record
+      x-min-role: staff_admin
+      security: [{ staffSession: [] }]
       description: Min role staff_admin. Single-use token, 24h expiry, stored hashed.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses: { "202": { description: Invitation sent } }
 
 components:
+  securitySchemes:
+    staffSession:
+      type: apiKey
+      in: cookie
+      name: __Host-portico-session
+      description: >
+        Opaque server-side session token; only its hash is stored (app_session). Secure, HttpOnly,
+        SameSite=Strict, Path=/, no Domain. Absolute lifetime 8 h, idle timeout 30 min, revocable.
+        Valid only on the tenant host that issued it and only as actor_type staff.
+    businessSession:
+      type: apiKey
+      in: cookie
+      name: __Host-portico-session
+      description: >
+        The same cookie, for an actor_type business session (absolute 8 h, idle 30 min, revocable).
+        A staff session is a different audience and is not accepted on business operations.
+    staffMfaPending:
+      type: apiKey
+      in: cookie
+      name: __Host-portico-mfa
+      description: Data-protected, 5 minute, purpose-bound pending credential. Grants nothing but POST /api/auth/staff/mfa/verify.
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Closed set. A client may switch on it; an unlisted code is a contract violation.
+              enum:
+                - unauthenticated
+                - forbidden
+                - invalid_credentials
+                - invalid_code
+                - mfa_enrollment_required
+                - email_not_verified
+                - sign_in_required
+                - claim_account_not_eligible
+                - claim_token_invalid
+                - business_already_claimed
+                - validation_failed
+                - invalid_limit
+                - invalid_cursor
+                - rate_limited
+                - tenant_not_found
+                - not_found
+                - internal_error
+            message: { type: string, description: Prose for people; never switch on it }
+            fields:
+              type: object
+              additionalProperties: { type: string }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email: { type: string, maxLength: 320 }
+        password: { type: string, minLength: 1, maxLength: 1024 }
+    MfaRequired:
+      type: object
+      required: [mfa_required]
+      properties: { mfa_required: { type: boolean, const: true } }
+    MfaVerifyRequest:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties: { code: { type: string, pattern: "^[0-9]{6}$" } }
+    ClaimVerifyRequest:
+      type: object
+      required: [token]
+      additionalProperties: false
+      properties: { token: { type: string, minLength: 1, maxLength: 256 } }
+    ClaimVerifyResponse:
+      type: object
+      required: [legal_name, account_exists]
+      properties:
+        legal_name: { type: string }
+        account_exists:
+          type: boolean
+          description: True when an account already exists for the invited email, so the owner signs in instead of choosing a password.
+    ClaimCompleteRequest:
+      type: object
+      required: [token]
+      additionalProperties: false
+      properties:
+        token: { type: string, minLength: 1, maxLength: 256 }
+        password:
+          type: string
+          minLength: 12
+          maxLength: 1024
+          description: Required unless the caller already has a business session.
+    BusinessMe:
+      type: object
+      required: [account, businesses]
+      properties:
+        account:
+          type: object
+          required: [id, email, status]
+          properties:
+            id: { type: string, format: uuid }
+            email: { type: string }
+            status: { type: string, enum: [pending, active, suspended] }
+        businesses:
+          type: array
+          items:
+            type: object
+            required: [id, legal_name]
+            properties: { id: { type: string, format: uuid }, legal_name: { type: string } }
+    StaffMe:
+      type: object
+      required: [id, display_name, role, tenant]
+      properties:
+        id: { type: string, format: uuid }
+        display_name: { type: string }
+        role: { type: string, enum: [staff_viewer, staff_reviewer, staff_admin] }
+        tenant: { type: string, description: Tenant slug }
+
   responses:
     Error:
       description: >
-        Stable shape across every endpoint - { error: { code, message, fields? } }.
-        Codes are machine-readable strings, never prose. Stack traces and
-        database errors never reach a response body.
+        Stable shape across every endpoint - { error: { code, message, fields? } }, schema `Error`.
+        Codes are machine-readable strings from a closed enum, never prose. Stack traces and
+        database errors never reach a response body. 429 carries a Retry-After header (seconds).
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
