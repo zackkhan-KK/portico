@@ -1,0 +1,61 @@
+# Pilot readiness: 26 Nov
+
+**Verdict: not ready for a client pilot.** The foundation is sound and proven, but there is no product a
+client could use yet. The 8 Dec demo is at risk: it is achievable only if the work below runs in parallel
+from today and the four owner decisions at the end are made this week.
+
+Every figure below was measured on `main` and is backed by `artifacts/`.
+
+## What exists and is proven
+
+| Area | State |
+| --- | --- |
+| Database | 7 migrations, re-runnable. RLS on every tenant table. Audit is append-only. 70/70 across 5 suites. |
+| Control coverage | Mutation gate: 50 mutants on main, 17 killed. W7 brings it to 29 killed; 008 removes the 11 inert. |
+| Staff auth API | Login and MFA with lockout, serialised per account (proven red without the lock). Audit on every attempt. 52/52 .NET tests. |
+| Test harness | Six flow specs, an axe gate proven to block, a role x endpoint matrix, and an 8,000-record seed. |
+
+## What a pilot needs that does not exist
+
+| # | Gap | Pilot impact | Owner | Status |
+| --- | --- | --- | --- | --- |
+| 1 | **No user interface at all.** There are 0 Razor pages, so nothing a resident, business or staff member can use. | Blocking | W2, W4, W3 | W2 and W4 dispatched 26 Nov |
+| 2 | **3 of 18 contracted API operations implemented** (staff login, MFA verify, business list). | Blocking | W1-W5 | In sequence |
+| 3 | **No business login or sessions.** `app_session` exists, but no endpoint creates one. Flow 2 (claim) is impossible. | Blocking | W1.1b | Next, after 008 |
+| 4 | **Public intake:** no form rendering from `form_definition`, no upload storage, no submission UI (flow 1). | Blocking | W2 | Dispatched |
+| 5 | **Staff queue:** no submission list, detail or decision endpoints, and no UI (flow 3). | Blocking | W4 | Dispatched |
+| 6 | **Export** (flow 5): an endpoint stub only, with no job runner and no download. | Blocking | W5 | After W3 |
+| 7 | **Screen-reader flow** (flow 6) does not exist as a test. | Blocking | W6 | Queued |
+| 8 | **The API contract is not frozen:** no request or response schemas, no error-code enum, no per-operation statuses. | High | W1 (auth), then per slice | Per slice |
+| 9 | **No deployment.** No hosting, no container image, no environment config, no backups, no monitoring. | Blocking for a pilot, not the demo | Owner decision | **Escalation** |
+| 10 | **No git remote, so CI has never run.** Every green result so far is local. | High | Owner decision | **Escalation** |
+| 11 | **File storage and malware scanning** for attachments: `scan_status` exists, but there is no storage service and no scanner. | Blocking for a pilot | Owner decision | **Escalation** |
+| 12 | **The 8,000-record migration** has a generator for synthetic data only. The client's real data path and claim invitations (mail) are not built. | Blocking for a pilot | W3, W5 | Later |
+| 13 | **Rate limiting and lock-timeout auditing.** Login is DoS-able by one email address; this is known and deferred. | High before public exposure | W1.1b | Next |
+| 15 | **A business can approve its own registration** and rewrite or delete its documents, including setting `scan_status='clean'`, with no audit row. `submission_access` and `submission_document_access` (002) are `FOR ALL` with a business branch. Found by sme-security on 26 Nov, and verified unchanged since 002. | Blocking (authorization, non-negotiable) | W7 round 2 (migration 009) | Dispatched |
+| 14 | **Proposal and build contract absent from the repo.** Charter escalation 3 (proposal §5, §9, §14) cannot be checked. | Unknown | Owner | **Escalation** |
+
+Out of the demo, recorded as debt in NOTES §6: segments, export jobs as a feature, outreach.
+
+## Critical path to 8 Dec
+
+W1.1a (008) -> W1.1b (business sessions and claim) -> W3 (business portal) -> flow 2. Flow 2 is the longest chain.
+
+W2 (flow 1, flow 4) and W4 (flow 3) do not depend on W1.1b. They start now, in parallel.
+W5 (flow 5) follows W3. W6 builds the flow 6 screen-reader test, CI and the gate throughout.
+
+Throughput so far is about one reviewed slice per workstream per day, with two review rounds on the
+hardening slices. About 20 slices remain across three feature streams, so roughly 7 working days if
+nothing slips. That leaves 2-3 days of margin before 8 Dec.
+
+## Decisions only the owner can make (charter §1)
+
+1. **Hosting for the pilot** (escalation 4: money / vendor). A container host and a managed Postgres
+   16, with a real superuser available, because migration 008 requires one.
+2. **A git remote with CI** (GitHub is assumed from the existing workflow file). Until then "CI green" cannot be claimed.
+3. **Attachment storage and scanning** (escalation 4). Object storage plus a malware scanner, or an
+   explicit decision that the demo stores files on local disk with `scan_status = 'pending'`.
+4. **Put the proposal and `BUILD-CONTRACT.md` in `docs/`** so the build can be checked against what was sold (escalation 3).
+
+If any of these is not decided by 1 Dec, the demo can still run on a single local or hosted instance.
+A pilot with real client data cannot.
