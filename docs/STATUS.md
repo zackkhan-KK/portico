@@ -33,3 +33,28 @@ Confidence:     medium that W1.1a lands by 28 Nov — round 3 is judged by the g
 Dispatched:     W7 (control coverage, 12 mutants) last cycle; W1.1a round 3 with scope split from W7;
                 W6 coin-flip red proof measured over 40 runs per mode
 ```
+
+```
+Cycle:          26 Nov, cycle 2
+Gate:           W7.1 control coverage — PASS (filtered gate 12/12 killed; full gate reproduced; sme-qa APPROVE)
+                W1.1a — HELD (008-scope gate 47/48 killed, 0 survived, 0 inert, 1 INFRA caused by a gate bug:
+                the function mutant ignored the extra lock_timeout setting; W6 is fixing it)
+Merged:         198c675 W7 control coverage · 33947ad pilot-readiness assessment
+Open:           W1.1a round 3 (awaits gate fix, then reproduction and SMEs) · W1.1b round 1 (business
+                sessions, claim, migration 010, stacked on 008) · W2.1 round 1 (UI shell + public form) ·
+                W4.1 round 1 (staff queue API) · W7 round 2 (migration 009, business write split) ·
+                W6 (gate expected-state fix, coin-flip proof, flows reconciliation)
+At risk:        PILOT: not ready (docs/PILOT-READINESS.md). 0 UI pages; 3 of 18 API operations implemented.
+                NEW P0: a business can self-approve its submission and alter its evidence (002 FOR ALL
+                policies); W7 round 2 owns it.
+                ESCALATIONS (charter §1.3, §1.4): hosting, git remote/CI, attachment storage/scanning, and
+                the proposal plus BUILD-CONTRACT.md missing. All four are owner decisions.
+Build:          main green (dotnet 52/52, harness 88/1/0, DB 6 suites incl. control_coverage 165/165) — mutants
+                29/50 killed, 10 survived, 11 inert, 0 infra
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 · W4.2 (queue UI) on the W2.1 shell
+Confidence:     medium that W1.1a + W7.2 land by 27 Nov; LOW that all six flows pass by 8 Dec without
+                the owner decisions — the demo can run on one instance, a pilot cannot
+Dispatched:     W7 round 2 (009) · W1.1b (010, auth contract, sessions, claim) · W2.1 (shell + form,
+                flow 1 and flow 4) · W4.1 (queue API, flow 3)
+```
