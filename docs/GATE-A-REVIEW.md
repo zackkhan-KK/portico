@@ -1,5 +1,45 @@
 # Gate A review — 26 Nov
 
+## Run 4 (W6 and suites merged; W0 + 007 trial-merged): tests green, review REJECT
+
+On the merged tree:
+
+| Check | Result |
+| --- | --- |
+| 001-007 apply twice | clean |
+| `setup.sh` | 10/10, 20/20, 12/12, 7/7 |
+| staff_login_007 | 14/14 |
+| `dotnet test` | 39/39 |
+| harness + db | 88 pass, 1 skip |
+
+All four reviewers rejected the W0 fix anyway, so the merge was aborted and Gate A stays open.
+
+| Item | Status |
+| --- | --- |
+| `6c57ff0` W6 schema reader | merged |
+| `ad9bdec` suites in setup/CI/status | merged |
+| W0 fix (cf36dea, cbfce73) | REJECT by sme-security, sme-database, sme-api, sme-qa. Merge aborted |
+
+Blocking items, sent to W0 in one pass:
+
+- **R1 (HIGH, all four reviewers).** Removing `for update` made the lockout check-then-act, so a parallel burst gets N guesses.
+  Ruling: a definer `begin_staff_login` taking `pg_advisory_xact_lock` per tenant+email before resolve, plus `for update` inside 007. Needs a concurrency test, shown red first.
+- **R2.** 007 test L5 is vacuous. Set `failed_logins=9`, then mutate each count filter.
+- **R3.** Test isolation: dedicated fixture users, and clear `login_attempt`.
+- **R4.** Assert the failure audit rows: `auth.login_failed`, `auth.locked`, hashed email only.
+- **R5.** `auth.locked` only on the transition into lock. Locked and verify rejections audit as `login_failed` with a reason.
+- **R6.** `WriteAuthEventAsync` takes a closed C# action type.
+- **R7.** Tenant-scoped success UPDATE, a named promote method, dead constants removed, and a 007 header covering rollback and the definer-owner dependency.
+
+Ruled to W1 (first item of migration 008):
+
+- a `portico_definer` owner role, because every definer function in 004-007 needs an owner that bypasses FORCE RLS;
+- `search_path` backport;
+- rate limiting, TOTP replay, unlock, `login_attempt` retention, HMAC email hash;
+- declare the 403 in openapi.
+
+---
+
 ## Run 3 (after 006): FAIL — W1 not restarted
 
 The supervisor ran every check on a clean postgres:16, with all six
