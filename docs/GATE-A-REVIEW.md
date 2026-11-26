@@ -1,0 +1,162 @@
+# Gate A review — 26 Nov
+
+For: W0 (Integration Owner) and W6 (harness). One pass. Every item below is
+blocking unless marked otherwise. Fix all of them, then re-run the Gate A
+commands at the bottom and report the exact output.
+
+## Verdict
+
+| Item | Verdict |
+| --- | --- |
+| `w0-app-skeleton` merge to main | **REJECT** |
+| `003_fixes.sql` / `004_public_functions.sql` | **REJECT** (revise, keep numbering; no 005) |
+| Harness (untracked `tests/`, `.github/`) | **REJECT** (small fixes) |
+| API contract freeze | **NOT READY** (blocks W2/W4, not W1) |
+| Gate A | **FAIL** |
+
+## What was run (supervisor, clean postgres:16, all four migrations)
+
+| Check | Result |
+| --- | --- |
+| 001-004 apply from empty | pass |
+| Lake Forest seed on 001-004 | pass |
+| `db/tests/isolation_test.sql` | FAILED at assertion 3; **fixed** (rewrite): 10 of 10 on 001-004 |
+| `db/tests/security_003_test.sql` | 20 of 20 pass |
+| Re-apply 003 | **FAIL**: `policy "staff_only" for table "staff_user" already exists` |
+| `dotnet test` (fixture applies every migration) | **17 of 39 FAIL**: valid staff credentials get 401 |
+| Harness `--project=harness --project=db` | 83 pass, 1 skip, **1 FAIL** (matrix row) |
+
+The 39/39 and "20 assertions pass" claims were each true in isolation. Nobody
+ran them together.
+
+## W0 rework (owner: W0; you own migrations, nobody else writes one)
+
+### Migrations 003/004
+
+1. **Staff login is impossible on 003.** `StaffAuthEndpoints.cs:76,141` read
+   `staff_user` as actor `none`; `003:30-41` makes it staff-only. Lockout
+   (`:180-193`) counts `audit_event`, now staff-read-only, so it reads 0 and
+   never locks.
+   **Decision: security-definer functions, not an `auth` actor phase.** An
+   `auth` phase would let any `/api/auth/*` request read every credential row
+   in the tenant. Functions match the `resolve_tenant` precedent. Needed:
+   - credential lookup by email;
+   - record failure and record success, writing `login_attempt`;
+   - session create, validate and revoke.
+
+   Lockout counts `login_attempt`, never audit action strings.
+2. **`FOR ALL` policies let non-staff write.** This applies to `003:51, 61, 78`
+   and to the 002 `business_access`, `submission_access` and
+   `submission_document_access` policies. Split each into `for select` (the
+   current predicate) and `for insert, update, delete` (staff only). Business
+   writes go through definer functions.
+3. **The definer functions trust their callers' identifiers.** This covers
+   `004:15, 23, 35, 64, 179`.
+   - The first line of each function must be `if p_tenant is distinct from app_tenant() then raise exception ... using errcode = '42501'`.
+   - `claim_business` must require `app_actor_type() = 'business' and p_account_id = app_account()`. Today it writes the caller's uuid at `004:200`.
+4. **Definer owner and search path.**
+   - Create a NOLOGIN `portico_definer` role that owns every definer function, with scoped policies `to portico_definer`. The functions must not depend on a superuser owner bypassing FORCE RLS.
+   - Use `set search_path = pg_catalog, public, pg_temp` and `revoke temp on database ... from public`.
+   - Run the db suites as a non-superuser owner.
+5. **Tenant deletion and audit integrity.** `revoke insert, update, delete on tenant from portico_app`. Revoke delete on `business`, `submission`, `submission_document`, `submission_note`, `staff_user` and `business_account`. Add a `before update or delete or truncate` trigger on `audit_event` that raises.
+6. **Missing columns that W1 needs** (W1 may not write migrations):
+   - `staff_user.mfa_last_used_step bigint`
+   - `staff_user.password_changed_at`
+   - `business_account.password_changed_at`
+   - `auth_token check (num_nonnulls(staff_id, account_id) <= 1)`
+7. **`public_submit` idempotency** (`004:84-92`):
+   - Use `insert ... on conflict ... do nothing`, then re-select. Today a concurrent duplicate raises 23505.
+   - Return only the reference, never `business_id` (that is an existence oracle).
+   - Require a key of at least 128 bits.
+   - Cap `cardinality(p_storage_keys)` and the size of `p_data`.
+8. **003 must be re-runnable.** Use `drop policy if exists` before every `create policy`.
+
+### Tests
+
+9. **DONE.** `db/tests/isolation_test.sql` was rewritten to capture its ids as
+   the privileged role before `set role portico_app`. The ten assertions are
+   unchanged. Verified: 10 of 10 pass on 001-002 and on 001-004 with real psql.
+10. `security_003_test.sql` must also cover:
+    - write denials for anonymous and business actors on every split table;
+    - a foreign `p_tenant` on each function;
+    - a foreign `p_account_id` on `claim_business`;
+    - anonymous reads of `upload_intent`, `app_session`, `auth_token` and `login_attempt`;
+    - `delete from tenant` denied.
+11. Wire both suites into `setup.sh`, with exact pass counts.
+12. `.NET`: add these tests (each one is currently unproven; deleting the code it covers leaves all 39 green):
+    - login with a correct password on a suspended account returns the same 401 as an unknown account;
+    - a user suspended mid-session gets 401 on the next request;
+    - a user demoted from reviewer to viewer mid-session gets 403;
+    - wrong TOTP codes count towards lockout;
+    - an `/api/staff/*` probe with no `RequireStaff` returns 401 for anonymous and for pending-MFA callers (default-deny);
+    - a seeded `staff_admin` covers every role in the role-gate Theory.
+
+### API
+
+13. **Unknown fields are stripped, and the rules say reject.** This is a
+    non-negotiable.
+    - Set `JsonUnmappedMemberHandling.Disallow` (`Program.cs:62-66`).
+    - Map `BadHttpRequestException` and `JsonException` to 400 in the error envelope.
+    - Add tests for an unknown field, malformed JSON and an empty body.
+14. `SessionContextMiddleware.cs:130`: the comment names a tenant. Use
+    `tenant.portico.app -> tenant`.
+15. Audit event names: adopt the directive's five
+    (`auth.login_succeeded`, `auth.login_failed`, `auth.password_reset`,
+    `auth.mfa_enrolled`, `claim.consumed`). With lockout on `login_attempt`
+    (item 1), renaming no longer disables lockout.
+16. Move `tests/Portico.Api.Tests/` to `src/Portico.Api.Tests/`, per the directive.
+
+Not in this rework (W1 owns these; they must land before any public exposure):
+a per-IP and per-account rate limiter, connection-pool exhaustion via
+`FOR UPDATE` held across Argon2 (`StaffAuthEndpoints.cs:76-86`), escalating
+lockout and admin unlock, `ForwardedHeaders`/HSTS/`AllowedHosts`, and a
+logout endpoint.
+
+## W6 rework
+
+1. Add the matrix row: `'GET /api/staff/businesses': { expect: staff(200, 200, 200) }`.
+2. **Now failing.** `tests/db/isolation.spec.ts` strips psql meta-commands, so
+   the rewritten isolation test's `\gset` and `:'var'` never reach the
+   database (`syntax error at or near "set"`). Delete it, because the
+   postgres16 CI job runs the same file with real psql and an exact count.
+   `seed-load.spec.ts` loads only 001 and 002: make it load every migration.
+3. In CI, run `security_003_test.sql` with an exact pass count, and add `set -o pipefail`.
+4. `portico-tests.yml:132`: drop the `vars.PORTICO_WEB_SERVER_CMD != ''`
+   clause. On main, an unset variable must fail the job, not skip it.
+5. A 404 with `error.code = "tenant_not_found"` is a misconfigured base URL. It must fail, not skip.
+6. Make `lakeforest.localtest.me` the default host in the harness and the accounts file.
+7. Cut `scripts/waiting-report.ts`. Cut the tautological tests too: the
+   `surfaces.spec.ts` status table, "there are six flows", and the
+   `BLOCKING_IMPACTS` assertion.
+
+## API contract freeze (before W2/W4 start; W1 needs only items 1-3 for auth operations)
+
+1. Request and response schemas for every operation.
+2. An `Error` schema with a closed code enum, referenced from every non-2xx response.
+3. A status table per operation (400 vs 422, 401 vs 403, 404, 410, 429 with `Retry-After`).
+4. One global rule for unknown fields.
+5. Idempotency semantics on submissions, claim-invite and exports.
+6. One `Page<T>` envelope and one rule for `limit`.
+7. The missing endpoints the six flows need:
+   - staff `me`;
+   - logout;
+   - submission detail;
+   - upload completion;
+   - document download;
+   - audit read;
+   - export status and download.
+
+   Mark anything else "not in v1".
+8. `securitySchemes` and `x-min-role` per operation.
+9. A tenant-from-host rule with a base domain.
+
+## Gate A commands (report exact output)
+
+```
+# clean postgres:16
+for f in db/migrations/*.sql; do psql -v ON_ERROR_STOP=1 -f $f; done   # twice: must be re-runnable
+psql -f db/tests/isolation_test.sql      # fixture-only DB: 10 pass
+psql -f db/tests/security_003_test.sql   # own DB: all pass, count stated
+dotnet test Portico.slnx                 # all pass, with 003/004 applied
+cd tests && npx playwright test --project=harness --project=db   # 0 fail
+```
