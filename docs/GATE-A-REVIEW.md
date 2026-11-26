@@ -21,6 +21,14 @@ Non-blocking follow-ups from the final sme-qa review, assigned to the W1 test wo
 - ±1 skew exclusion in `Mfa_verify_waits_for_the_account_lock`;
 - verify-step tests for the `suspended`, `mfa_not_enrolled` and `identity_mismatch` rejections.
 
+Merged after the gate: `d3b9fab` wires the five suites into setup.sh, CI and status.sh (sme-qa APPROVE).
+Evidence: `artifacts/main/d3b9fab-suites-007/`. Open follow-ups from that review:
+
+- the `PORTICO_TESTS_DIR_FOR_SELFTEST` warning goes to stderr only, so the success line should also say SELFTEST;
+- nothing checks that every `db/tests/*_test.sql` is registered, and the three lists are kept in sync by hand. This is the
+  same class of bug that left 007 unwired. Add a guard in setup.sh and CI that fails on an unregistered suite file;
+- the 005/006 header comments still say the suites run "on a seeded" database, but they need a fresh database now.
+
 ---
 
 ## Run 5 (W0 rework 47410b6, trial merge): tests green, one narrow REJECT
