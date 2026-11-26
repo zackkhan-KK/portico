@@ -1,0 +1,150 @@
+// Integration fixture: a real PostgreSQL 16 container, the real migrations applied
+// over a PRIVILEGED connection, and the API booted against a SEPARATE connection
+// as portico_app. Nothing here touches RLS or rewrites a migration; the only
+// role change is enabling login for portico_app, which is environment
+// provisioning (see setup.sh), not schema.
+//
+// Adapted from KynexOne: backend-dotnet/Zayra.Api.Tests uses Testcontainers
+// Postgres + WebApplicationFactory as its integration harness. Pattern only;
+// no code or package reference shared.
+using System.Net;
+using Dapper;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Portico.Api.Infrastructure;
+using Portico.Api.Infrastructure.Auth;
+using Testcontainers.PostgreSql;
+
+namespace Portico.Api.Tests.Infrastructure;
+
+public sealed class PorticoFixture : IAsyncLifetime
+{
+    public const string AppPassword = "portico_app_test_pw";
+    public const string StaffPassword = "correct horse battery staple 1";
+
+    private readonly PostgreSqlContainer _pg = new PostgreSqlBuilder("postgres:16-alpine")
+        .WithDatabase("portico_it")
+        .Build();
+
+    public string PrivilegedConnectionString => _pg.GetConnectionString();
+
+    public string AppConnectionString => new NpgsqlConnectionStringBuilder(PrivilegedConnectionString)
+    {
+        Username = "portico_app",
+        Password = AppPassword,
+    }.ConnectionString;
+
+    public PorticoApiFactory Factory { get; private set; } = null!;
+
+    public Guid LakeForestId { get; private set; }
+    public Guid OtherCityId { get; private set; }
+    public Guid BulkCityId { get; private set; }
+
+    public StaffSeed LakeViewer { get; private set; } = null!;
+    public StaffSeed LakeReviewer { get; private set; } = null!;
+    public StaffSeed LakeLockout { get; private set; } = null!;
+    public StaffSeed OtherViewer { get; private set; } = null!;
+    public StaffSeed BulkViewer { get; private set; } = null!;
+
+    public async Task InitializeAsync()
+    {
+        await _pg.StartAsync();
+        var root = RepoRoot();
+
+        await using (var db = await OpenPrivilegedAsync())
+        {
+            foreach (var file in Directory.GetFiles(Path.Combine(root, "db", "migrations"), "*.sql").Order())
+                await db.ExecuteAsync(await File.ReadAllTextAsync(file));
+
+            await db.ExecuteAsync($"alter role portico_app login password '{AppPassword}'");
+            await db.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(root, "db", "seed", "000_test_fixture.sql")));
+
+            // A third tenant with enough rows to exercise the server-side limit cap and cursor walk.
+            BulkCityId = await db.ExecuteScalarAsync<Guid>(
+                "insert into tenant (slug, name) values ('bulkcity', 'City of Bulk') returning id");
+            await db.ExecuteAsync("""
+                insert into business (tenant_id, legal_name, source, created_at)
+                select @t, 'Bulk Business ' || lpad(g::text, 3, '0'), 'staff',
+                       now() - (g || ' minutes')::interval
+                from generate_series(1, 130) g
+                """, new { t = BulkCityId });
+
+            LakeForestId = await db.ExecuteScalarAsync<Guid>("select id from tenant where slug = 'lakeforest'");
+            OtherCityId = await db.ExecuteScalarAsync<Guid>("select id from tenant where slug = 'othercity'");
+        }
+
+        Factory = new PorticoApiFactory(AppConnectionString);
+
+        var hasher = Factory.Services.GetRequiredService<IPasswordHasher>();
+        var totp = Factory.Services.GetRequiredService<TotpService>();
+
+        LakeViewer = await SeedStaffAsync(hasher, totp, LakeForestId, "viewer@lakeforest.test", "staff_viewer");
+        LakeReviewer = await SeedStaffAsync(hasher, totp, LakeForestId, "reviewer@lakeforest.test", "staff_reviewer");
+        LakeLockout = await SeedStaffAsync(hasher, totp, LakeForestId, "lockout@lakeforest.test", "staff_viewer");
+        OtherViewer = await SeedStaffAsync(hasher, totp, OtherCityId, "viewer@othercity.test", "staff_viewer");
+        BulkViewer = await SeedStaffAsync(hasher, totp, BulkCityId, "viewer@bulkcity.test", "staff_viewer");
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (Factory is not null) await Factory.DisposeAsync();
+        await _pg.DisposeAsync();
+    }
+
+    public async Task<NpgsqlConnection> OpenPrivilegedAsync()
+    {
+        var conn = new NpgsqlConnection(PrivilegedConnectionString);
+        await conn.OpenAsync();
+        return conn;
+    }
+
+    /// <summary>A client for one tenant host. Cookies are handled explicitly so a test
+    /// can replay a session against another tenant's host.</summary>
+    public HttpClient ClientFor(string slug) => Factory.CreateClient(new WebApplicationFactoryClientOptions
+    {
+        BaseAddress = new Uri($"https://{slug}.portico.test"),
+        HandleCookies = false,
+        AllowAutoRedirect = false,
+    });
+
+    private async Task<StaffSeed> SeedStaffAsync(IPasswordHasher hasher, TotpService totp, Guid tenantId, string email, string role)
+    {
+        var secret = totp.GenerateSecret();
+        await using var db = await OpenPrivilegedAsync();
+        var id = await db.ExecuteScalarAsync<Guid>("""
+            insert into staff_user (tenant_id, email, password_hash, display_name, role, mfa_secret, mfa_enrolled_at)
+            values (@tenantId, @email, @hash, @email, @role, @mfa, now())
+            returning id
+            """, new { tenantId, email, hash = hasher.Hash(StaffPassword), role, mfa = totp.ProtectSecret(secret) });
+        return new StaffSeed(id, tenantId, email, secret);
+    }
+
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Portico.slnx"))) dir = dir.Parent;
+        return dir?.FullName ?? throw new InvalidOperationException("Portico.slnx not found above test output");
+    }
+}
+
+public sealed record StaffSeed(Guid Id, Guid TenantId, string Email, string TotpSecret);
+
+public sealed class PorticoApiFactory(string appConnectionString) : WebApplicationFactory<Program>
+{
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Testing");
+        builder.UseSetting("ConnectionStrings:App", appConnectionString);
+        builder.ConfigureTestServices(services =>
+            services.AddSingleton<IEndpointModule, ProbeEndpoints>());
+    }
+}
+
+[CollectionDefinition(Name)]
+public sealed class PorticoCollection : ICollectionFixture<PorticoFixture>
+{
+    public const string Name = "portico";
+}

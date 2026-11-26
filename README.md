@@ -25,7 +25,31 @@ Needs PostgreSQL 16 and `psql` on PATH.
 ```
 
 That creates the database, applies both migrations, seeds Lake Forest, and runs
-the ten isolation tests. All ten should print `pass`.
+the ten isolation tests in a separate `portico_test` database. The script exits
+non-zero unless all ten print `pass`. Connection comes from the standard `PG*`
+variables; that connection is the privileged one used for migrations.
+
+Set `PORTICO_APP_PASSWORD` to also let `portico_app` log in (it is created
+`NOLOGIN`), which the API needs.
+
+## The application (W0 skeleton)
+
+.NET 10 (LTS). `src/Portico.Api`, `tests/Portico.Api.Tests`.
+
+```bash
+ConnectionStrings__App="Host=...;Database=portico;Username=portico_app;Password=..." \
+  dotnet run --project src/Portico.Api
+dotnet test        # needs Docker: spins up postgres:16 via Testcontainers
+```
+
+- The API connects **only** as `portico_app` and refuses to boot if that role is
+  SUPERUSER or BYPASSRLS, directly or by membership.
+- The tenant is the first label of the host (`lakeforest.portico.app`). Locally,
+  `https://lakeforest.localhost:<port>`. Session cookies are `__Host-`, so HTTPS only.
+- Outside Development, `DataProtection:KeysPath` must point at a persistent,
+  shared directory (it encrypts session cookies and TOTP secrets).
+- Pipeline and rules: `src/Portico.Api/Program.cs` header, then
+  `Infrastructure/Session/SessionContextMiddleware.cs`.
 
 ## Layout
 
@@ -36,7 +60,7 @@ db/seed/001_lakeforest.sql     the Lake Forest tenant and its two forms
 db/seed/000_test_fixture.sql   fixture for the isolation tests only
 db/tests/isolation_test.sql    ten assertions, each fails loudly
 api/openapi.yaml               the API contract the app implements
-docs/BUILD-CONTRACT.md         the full build contract
+docs/BUILD-CONTRACT.md         the full build contract (NOT PRESENT in this folder)
 docs/NOTES.md                  what was found while building this
 ```
 

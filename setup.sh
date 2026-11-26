@@ -33,6 +33,12 @@ echo "==> seed"
 $PSQL -d "$DB" -f db/seed/001_lakeforest.sql
 echo "    Lake Forest tenant and both form definitions loaded"
 
+if [[ -n "${PORTICO_APP_PASSWORD:-}" ]]; then
+  # Environment provisioning, not schema: 002_rls.sql creates portico_app as NOLOGIN.
+  echo "alter role portico_app login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -v pw="$PORTICO_APP_PASSWORD" -d "$DB"
+  echo "    portico_app may now log in (password from PORTICO_APP_PASSWORD)"
+fi
+
 echo "==> isolation tests (database $TEST_DB)"
 recreate "$TEST_DB"
 migrate "$TEST_DB" > /dev/null
