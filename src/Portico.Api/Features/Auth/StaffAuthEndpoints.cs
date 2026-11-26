@@ -28,6 +28,7 @@
 using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
+using Npgsql;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Audit;
 using Portico.Api.Infrastructure.Auth;
@@ -70,6 +71,28 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     private static Task BeginAttemptAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct) =>
         db.ExecuteAsync("select begin_staff_login(@tenantId, @email::citext)", new { tenantId, email }, ct);
 
+    /// <summary>
+    /// begin_staff_login waits at most 3 s for the account's lock (migration 008) and then raises 55P03.
+    /// That means "another attempt on this account is still in flight", not a server fault: the caller
+    /// answers with the same 401 as any failed attempt. The transaction is already aborted at that point,
+    /// so it is rolled back here, explicitly, and nothing is continued on it or committed.
+    /// Returns false when the wait timed out.
+    /// </summary>
+    private static async Task<bool> TryBeginAttemptAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct)
+    {
+        try
+        {
+            await BeginAttemptAsync(db, tenantId, email, ct);
+            return true;
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.LockNotAvailable    // 55P03: lock_timeout (008)
+                                                       or PostgresErrorCodes.QueryCanceled)       // 57014: statement_timeout, if one is ever set
+        {
+            await db.RollbackAsync(ct);
+            return false;
+        }
+    }
+
     // Sign-in runs before any actor exists, so staff_user is read only through the
     // resolve_staff_login definer function (migration 005); a direct SELECT sees nothing.
     private static Task<StaffAuthRow?> ResolveAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct) =>
@@ -90,7 +113,11 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             return InvalidCredentials();
         }
 
-        await BeginAttemptAsync(db, session.TenantId, email, ct);
+        if (!await TryBeginAttemptAsync(db, session.TenantId, email, ct))
+        {
+            hasher.Verify(password, dummy.Value);   // same cost as every other rejection
+            return InvalidCredentials();
+        }
 
         // The definer function is scoped to the host's tenant; credentials from another tenant are simply not found.
         var user = await ResolveAsync(db, session.TenantId, email, ct);
@@ -155,7 +182,9 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             return ApiErrors.Unauthenticated();
         }
 
-        await BeginAttemptAsync(db, session.TenantId, email, ct);
+        // A timeout is not a rejection of the credential, so the pending cookie is left alone.
+        if (!await TryBeginAttemptAsync(db, session.TenantId, email, ct))
+            return InvalidCode();
 
         var user = await ResolveAsync(db, session.TenantId, email, ct);
 
