@@ -4,7 +4,7 @@
 create extension if not exists "pgcrypto";
 create extension if not exists "citext";
 
-create table tenant (
+create table if not exists tenant (
   id         uuid primary key default gen_random_uuid(),
   slug       text not null unique,
   name       text not null,
@@ -13,7 +13,7 @@ create table tenant (
   created_at timestamptz not null default now()
 );
 
-create table staff_user (
+create table if not exists staff_user (
   id              uuid primary key default gen_random_uuid(),
   tenant_id       uuid not null references tenant(id) on delete cascade,
   email           citext not null,
@@ -30,7 +30,7 @@ create table staff_user (
   unique (tenant_id, email)
 );
 
-create table business_account (
+create table if not exists business_account (
   id                uuid primary key default gen_random_uuid(),
   tenant_id         uuid not null references tenant(id) on delete cascade,
   email             citext not null,
@@ -44,7 +44,7 @@ create table business_account (
   unique (tenant_id, email)
 );
 
-create table business (
+create table if not exists business (
   id            uuid primary key default gen_random_uuid(),
   tenant_id     uuid not null references tenant(id) on delete cascade,
   account_id    uuid references business_account(id) on delete set null,
@@ -66,11 +66,11 @@ create table business (
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now()
 );
-create index business_tenant_name_idx    on business (tenant_id, legal_name);
-create index business_tenant_account_idx on business (tenant_id, account_id);
-create index business_tenant_created_idx on business (tenant_id, created_at desc);
+create index if not exists business_tenant_name_idx    on business (tenant_id, legal_name);
+create index if not exists business_tenant_account_idx on business (tenant_id, account_id);
+create index if not exists business_tenant_created_idx on business (tenant_id, created_at desc);
 
-create table claim_token (
+create table if not exists claim_token (
   id          uuid primary key default gen_random_uuid(),
   tenant_id   uuid not null references tenant(id) on delete cascade,
   business_id uuid not null references business(id) on delete cascade,
@@ -79,9 +79,9 @@ create table claim_token (
   consumed_at timestamptz,
   created_at  timestamptz not null default now()
 );
-create index claim_token_business_idx on claim_token (tenant_id, business_id);
+create index if not exists claim_token_business_idx on claim_token (tenant_id, business_id);
 
-create table form_definition (
+create table if not exists form_definition (
   id         uuid primary key default gen_random_uuid(),
   tenant_id  uuid not null references tenant(id) on delete cascade,
   key        text not null,
@@ -92,10 +92,10 @@ create table form_definition (
   created_at timestamptz not null default now(),
   unique (tenant_id, key, version)
 );
-create unique index form_definition_one_active_idx
+create unique index if not exists form_definition_one_active_idx
   on form_definition (tenant_id, key) where is_active;
 
-create table submission (
+create table if not exists submission (
   id                 uuid primary key default gen_random_uuid(),
   tenant_id          uuid not null references tenant(id) on delete cascade,
   business_id        uuid references business(id) on delete set null,
@@ -111,12 +111,12 @@ create table submission (
   reviewed_at        timestamptz,
   reviewed_by        uuid references staff_user(id) on delete set null
 );
-create index submission_queue_idx    on submission (tenant_id, status, submitted_at desc);
-create index submission_business_idx on submission (tenant_id, business_id);
-create unique index submission_idem_idx on submission (tenant_id, idempotency_key)
+create index if not exists submission_queue_idx    on submission (tenant_id, status, submitted_at desc);
+create index if not exists submission_business_idx on submission (tenant_id, business_id);
+create unique index if not exists submission_idem_idx on submission (tenant_id, idempotency_key)
   where idempotency_key is not null;
 
-create table submission_note (
+create table if not exists submission_note (
   id            uuid primary key default gen_random_uuid(),
   tenant_id     uuid not null references tenant(id) on delete cascade,
   submission_id uuid not null references submission(id) on delete cascade,
@@ -125,9 +125,9 @@ create table submission_note (
   visibility    text not null default 'internal' check (visibility in ('internal','business_visible')),
   created_at    timestamptz not null default now()
 );
-create index submission_note_sub_idx on submission_note (tenant_id, submission_id);
+create index if not exists submission_note_sub_idx on submission_note (tenant_id, submission_id);
 
-create table submission_document (
+create table if not exists submission_document (
   id            uuid primary key default gen_random_uuid(),
   tenant_id     uuid not null references tenant(id) on delete cascade,
   submission_id uuid not null references submission(id) on delete cascade,
@@ -139,9 +139,9 @@ create table submission_document (
   scan_status   text not null default 'pending' check (scan_status in ('pending','clean','infected','skipped')),
   uploaded_at   timestamptz not null default now()
 );
-create index submission_document_sub_idx on submission_document (tenant_id, submission_id);
+create index if not exists submission_document_sub_idx on submission_document (tenant_id, submission_id);
 
-create table audit_event (
+create table if not exists audit_event (
   id          bigserial primary key,
   tenant_id   uuid not null references tenant(id) on delete cascade,
   actor_type  text not null check (actor_type in ('staff','business','system','platform')),
@@ -155,10 +155,10 @@ create table audit_event (
   user_agent  text,
   created_at  timestamptz not null default now()
 );
-create index audit_tenant_time_idx on audit_event (tenant_id, created_at desc);
-create index audit_entity_idx      on audit_event (tenant_id, entity_type, entity_id);
+create index if not exists audit_tenant_time_idx on audit_event (tenant_id, created_at desc);
+create index if not exists audit_entity_idx      on audit_event (tenant_id, entity_type, entity_id);
 
-create table contact_segment (
+create table if not exists contact_segment (
   id         uuid primary key default gen_random_uuid(),
   tenant_id  uuid not null references tenant(id) on delete cascade,
   name       text not null,
@@ -167,7 +167,7 @@ create table contact_segment (
   created_at timestamptz not null default now()
 );
 
-create table outreach_message (
+create table if not exists outreach_message (
   id         uuid primary key default gen_random_uuid(),
   tenant_id  uuid not null references tenant(id) on delete cascade,
   segment_id uuid references contact_segment(id) on delete set null,
@@ -179,7 +179,7 @@ create table outreach_message (
   sent_at    timestamptz
 );
 
-create table outreach_recipient (
+create table if not exists outreach_recipient (
   id          uuid primary key default gen_random_uuid(),
   tenant_id   uuid not null references tenant(id) on delete cascade,
   message_id  uuid not null references outreach_message(id) on delete cascade,
@@ -188,9 +188,9 @@ create table outreach_recipient (
   status      text not null default 'queued' check (status in ('queued','sent','bounced','failed')),
   sent_at     timestamptz
 );
-create index outreach_recipient_msg_idx on outreach_recipient (tenant_id, message_id);
+create index if not exists outreach_recipient_msg_idx on outreach_recipient (tenant_id, message_id);
 
-create table export_job (
+create table if not exists export_job (
   id           uuid primary key default gen_random_uuid(),
   tenant_id    uuid not null references tenant(id) on delete cascade,
   requested_by uuid not null references staff_user(id),
@@ -212,5 +212,6 @@ begin
   return new;
 end $$;
 
+drop trigger if exists business_touch on business;
 create trigger business_touch before update on business
   for each row execute function touch_updated_at();

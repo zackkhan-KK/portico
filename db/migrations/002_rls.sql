@@ -50,8 +50,10 @@ begin
     execute format('alter table %I force row level security', t);
     execute format('grant select, insert, update, delete on %I to portico_app', t);
     if t = 'tenant' then
+      execute format('drop policy if exists tenant_isolation on %I', t);
       execute format($f$create policy tenant_isolation on %I using (id = app_tenant())$f$, t);
     else
+      execute format('drop policy if exists tenant_isolation on %I', t);
       execute format($f$create policy tenant_isolation on %I using (tenant_id = app_tenant())$f$, t);
     end if;
   end loop;
@@ -64,6 +66,7 @@ alter table business enable row level security;
 alter table business force row level security;
 grant select, insert, update, delete on business to portico_app;
 
+drop policy if exists business_access on business;
 create policy business_access on business
   using (
     tenant_id = app_tenant()
@@ -78,6 +81,7 @@ alter table submission enable row level security;
 alter table submission force row level security;
 grant select, insert, update, delete on submission to portico_app;
 
+drop policy if exists submission_access on submission;
 create policy submission_access on submission
   using (
     tenant_id = app_tenant()
@@ -95,6 +99,7 @@ alter table submission_document enable row level security;
 alter table submission_document force row level security;
 grant select, insert, update, delete on submission_document to portico_app;
 
+drop policy if exists submission_document_access on submission_document;
 create policy submission_document_access on submission_document
   using (
     tenant_id = app_tenant()
