@@ -46,6 +46,11 @@ public sealed class PorticoFixture : IAsyncLifetime
     public StaffSeed LakeViewer { get; private set; } = null!;
     public StaffSeed LakeReviewer { get; private set; } = null!;
     public StaffSeed LakeLockout { get; private set; } = null!;
+    // Dedicated users, so no test can lock, count against, or reset another test's account.
+    public StaffSeed LakeWrongPassword { get; private set; } = null!;
+    public StaffSeed LakeNine { get; private set; } = null!;
+    public StaffSeed LakeBurstLogin { get; private set; } = null!;
+    public StaffSeed LakeBurstVerify { get; private set; } = null!;
     public StaffSeed OtherViewer { get; private set; } = null!;
     public StaffSeed BulkViewer { get; private set; } = null!;
 
@@ -84,6 +89,10 @@ public sealed class PorticoFixture : IAsyncLifetime
         LakeViewer = await SeedStaffAsync(hasher, totp, LakeForestId, "viewer@lakeforest.test", "staff_viewer");
         LakeReviewer = await SeedStaffAsync(hasher, totp, LakeForestId, "reviewer@lakeforest.test", "staff_reviewer");
         LakeLockout = await SeedStaffAsync(hasher, totp, LakeForestId, "lockout@lakeforest.test", "staff_viewer");
+        LakeWrongPassword = await SeedStaffAsync(hasher, totp, LakeForestId, "wrongpw@lakeforest.test", "staff_viewer");
+        LakeNine = await SeedStaffAsync(hasher, totp, LakeForestId, "nine@lakeforest.test", "staff_viewer");
+        LakeBurstLogin = await SeedStaffAsync(hasher, totp, LakeForestId, "burstlogin@lakeforest.test", "staff_viewer");
+        LakeBurstVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "burstverify@lakeforest.test", "staff_viewer");
         OtherViewer = await SeedStaffAsync(hasher, totp, OtherCityId, "viewer@othercity.test", "staff_viewer");
         BulkViewer = await SeedStaffAsync(hasher, totp, BulkCityId, "viewer@bulkcity.test", "staff_viewer");
     }

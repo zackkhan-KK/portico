@@ -48,6 +48,20 @@ public sealed class RequestDb : IAsyncDisposable
     public Task<int> ExecuteAsync(string sql, object? args = null, CancellationToken ct = default) =>
         Tx.Connection!.ExecuteAsync(new CommandDefinition(sql, args, Tx, cancellationToken: ct));
 
+    /// <summary>
+    /// Makes this request transaction the staff actor (app.actor_type = 'staff'), exactly as the
+    /// session-context middleware does from a verified staff cookie.
+    ///
+    /// CALL ONLY AFTER the staff member has been verified in this request (password AND TOTP).
+    /// Calling it earlier is the bootstrap deadlock reopened: it would let an unauthenticated
+    /// request read and write staff-only rows. Transaction-local; it ends with the transaction.
+    /// </summary>
+    internal Task PromoteToVerifiedStaffAsync(Guid verifiedStaffId, CancellationToken ct = default)
+    {
+        if (verifiedStaffId == Guid.Empty) throw new ArgumentException("A verified staff id is required.", nameof(verifiedStaffId));
+        return ExecuteAsync("select set_config('app.actor_type', 'staff', true)", null, ct);
+    }
+
     public async Task CommitAsync(CancellationToken ct = default)
     {
         if (!IsOpen) return;
