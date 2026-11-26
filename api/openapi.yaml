@@ -1,0 +1,190 @@
+openapi: 3.1.0
+info:
+  title: Portico API
+  version: 0.1.0
+  description: >
+    Civic intake and program platform. Three audiences: public (unauthenticated),
+    business (authenticated record owner), staff (authenticated, MFA).
+    No endpoint ever accepts tenant_id from the caller; it comes from the session.
+
+servers:
+  - url: https://{tenant}.portico.app
+    variables: { tenant: { default: lakeforest } }
+
+tags:
+  - name: public
+  - name: business
+  - name: staff
+
+paths:
+  /api/public/forms/{key}:
+    get:
+      tags: [public]
+      summary: Active form schema for rendering
+      parameters: [{ name: key, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: Form definition, with version }
+        "404": { description: No active form with that key }
+
+  /api/public/uploads:
+    post:
+      tags: [public]
+      summary: Request a presigned upload target
+      description: >
+        Rate limited to 20/hour/IP. Content type allowlist and magic-byte check
+        are enforced on completion, not on this call. Orphaned uploads older
+        than 24h are deleted by a scheduled job.
+      responses:
+        "200": { description: Upload URL and storage key }
+        "415": { description: Content type not allowed }
+        "429": { description: Rate limited }
+
+  /api/public/submissions:
+    post:
+      tags: [public]
+      summary: Submit a form
+      description: >
+        The only write path open to the internet. Validated server-side against
+        the stored schema for the claimed form version. Unknown fields are
+        rejected with 400, never silently stripped. Accepts an Idempotency-Key
+        header so a double submit does not create two registrations.
+        Rate limited to 5/hour and 20/day per IP.
+      parameters:
+        - { name: Idempotency-Key, in: header, required: false, schema: { type: string } }
+      responses:
+        "201": { description: Created, with reference number }
+        "400": { description: Validation failed, with per-field errors }
+        "429": { description: Rate limited }
+
+  /api/auth/business/claim/verify:
+    post:
+      tags: [business]
+      summary: Validate a claim token and return the business name for confirmation
+      responses:
+        "200": { description: Token valid }
+        "410": { description: Token expired or already consumed }
+
+  /api/auth/business/claim/complete:
+    post:
+      tags: [business]
+      summary: Set password, create the account, bind it to the business
+      responses:
+        "204": { description: Claimed }
+        "410": { description: Token expired or already consumed }
+
+  /api/auth/business/login:
+    post:
+      tags: [business]
+      summary: Sign in
+      description: >
+        Response is identical whether the account exists or not. Lockout is per
+        account after 10 failures in 15 minutes.
+      responses:
+        "204": { description: Session cookie set }
+        "401": { description: Invalid credentials }
+        "429": { description: Rate limited }
+
+  /api/business/me:
+    get:
+      tags: [business]
+      summary: The account and the businesses it owns
+      responses: { "200": { description: OK }, "401": { description: Not signed in } }
+
+  /api/business/records/{id}:
+    get:
+      tags: [business]
+      summary: One owned business record
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "200": { description: OK }, "404": { description: Not found or not owned } }
+    patch:
+      tags: [business]
+      summary: Update own record
+      description: >
+        Allowlisted fields only: contact_name, contact_email, contact_phone,
+        website, dba, address_line1, address_line2, city, state, postal_code.
+        Sending status, source, account_id or tenant_id is a 400, not a silent
+        drop, so the failure is visible in testing.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: Updated }
+        "400": { description: Field not permitted }
+
+  /api/business/submissions:
+    get:
+      tags: [business]
+      summary: Own submission history with status
+      responses: { "200": { description: OK } }
+
+  /api/auth/staff/login:
+    post:
+      tags: [staff]
+      summary: Staff sign in, step one
+      responses:
+        "200": { description: MFA required, pending session issued }
+        "401": { description: Invalid credentials }
+
+  /api/auth/staff/mfa/verify:
+    post:
+      tags: [staff]
+      summary: Staff sign in, step two. TOTP is mandatory, not a tenant setting.
+      responses: { "204": { description: Session established }, "401": { description: Invalid code } }
+
+  /api/staff/submissions:
+    get:
+      tags: [staff]
+      summary: Review queue
+      description: >
+        Min role staff_viewer. Cursor paginated, limit capped at 100 server-side.
+        Filters come from a fixed allowlist per endpoint; no pass-through query building.
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit,  in: query, schema: { type: integer, maximum: 100, default: 50 } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: form,   in: query, schema: { type: string } }
+      responses: { "200": { description: OK }, "403": { description: Insufficient role } }
+
+  /api/staff/submissions/{id}:
+    patch:
+      tags: [staff]
+      summary: Change status, assign, record the decision
+      description: Min role staff_reviewer. Writes an audit row with before and after.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "200": { description: Updated }, "403": { description: Insufficient role } }
+
+  /api/staff/businesses/{id}:
+    get:
+      tags: [staff]
+      summary: One business record
+      description: >
+        Min role staff_viewer. A staff READ of a business record writes a
+        business.read audit row. This is deliberate: the City committed to
+        limiting access to authorised personnel, so reads are accountable too.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "200": { description: OK } }
+
+  /api/staff/exports:
+    post:
+      tags: [staff]
+      summary: Request an export
+      description: >
+        Min role staff_admin. Scope businesses | submissions | documents | full.
+        Format csv | json | zip. No row cap, no fee. CSV is UTF-8 with a BOM so
+        Excel renders accented characters correctly. Backs the Data Portability
+        Commitment, which is a contractual term, so this must stay self-service.
+      responses: { "202": { description: Export queued } }
+
+  /api/staff/businesses/{id}/claim-invite:
+    post:
+      tags: [staff]
+      summary: Send a claim invitation to a migrated, unclaimed record
+      description: Min role staff_admin. Single-use token, 24h expiry, stored hashed.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "202": { description: Invitation sent } }
+
+components:
+  responses:
+    Error:
+      description: >
+        Stable shape across every endpoint - { error: { code, message, fields? } }.
+        Codes are machine-readable strings, never prose. Stack traces and
+        database errors never reach a response body.

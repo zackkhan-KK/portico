@@ -1,0 +1,77 @@
+# Portico — W0 foundation
+
+The database layer of the Lake Forest build, verified against PostgreSQL 16.
+Everything here applies clean from an empty database and the isolation tests pass.
+
+## What this is, and what it is not
+
+**Is:** the schema, row-level security, the tenant resolver, Lake Forest's two
+form definitions as data, and a test suite that proves tenant and account
+isolation at the database layer.
+
+**Is not:** the application. No ASP.NET Core project, no API, no UI. That is
+what Claude Code builds next, on top of a foundation that is already proven
+rather than one it has to invent while also writing endpoints.
+
+This was deliberate. The schema and the isolation rules are the part that is
+expensive to get wrong and cheap to verify now.
+
+## Run it
+
+Needs PostgreSQL 16 and `psql` on PATH.
+
+```bash
+./setup.sh
+```
+
+That creates the database, applies both migrations, seeds Lake Forest, and runs
+the ten isolation tests. All ten should print `pass`.
+
+## Layout
+
+```
+db/migrations/001_schema.sql   tables, indexes, constraints, updated_at trigger
+db/migrations/002_rls.sql      row-level security, app role, tenant resolver
+db/seed/001_lakeforest.sql     the Lake Forest tenant and its two forms
+db/seed/000_test_fixture.sql   fixture for the isolation tests only
+db/tests/isolation_test.sql    ten assertions, each fails loudly
+api/openapi.yaml               the API contract the app implements
+docs/BUILD-CONTRACT.md         the full build contract
+docs/NOTES.md                  what was found while building this
+```
+
+## The two rules that matter
+
+**1. Every request sets its session context before touching data.**
+
+```sql
+select set_config('app.tenant_id',  $1, true);   -- from the verified session
+select set_config('app.actor_type', $2, true);   -- 'staff' or 'business'
+select set_config('app.account_id', $3, true);   -- business actors only
+```
+
+From the session. Never from a header, a query parameter or a request body.
+The application connects as `portico_app`, which has no `BYPASSRLS`.
+Migrations run as a separate privileged role.
+
+Resolving which tenant a request belongs to happens before that context exists,
+so use `resolve_tenant(slug)`. It is `security definer` and exposes only id,
+slug, name and branding.
+
+**2. Nothing city-specific goes in application code.**
+
+Lake Forest lives in three places and nowhere else: the `tenant` row, the
+`form_definition` rows, and `db/seed/001_lakeforest.sql`. No conditionals on a
+tenant slug, no Lake Forest strings in components, no hardcoded field lists.
+Both forms render and validate from `form_definition.schema`, which is why
+adding the City's announced SBDC programme later is configuration rather than
+a development project.
+
+That discipline is the whole difference between a product and a one-off.
+
+## Next
+
+Open this folder in VS Code, start Claude Code, and give it the W0 prompt in
+`docs/BUILD-CONTRACT.md`. The schema is settled, so it builds the ASP.NET Core
+application against a fixed contract instead of designing and implementing at
+the same time.
