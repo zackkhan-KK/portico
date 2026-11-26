@@ -51,6 +51,11 @@ public sealed class PorticoFixture : IAsyncLifetime
     public StaffSeed LakeNine { get; private set; } = null!;
     public StaffSeed LakeBurstLogin { get; private set; } = null!;
     public StaffSeed LakeBurstVerify { get; private set; } = null!;
+    public StaffSeed LakeProbeLogin { get; private set; } = null!;
+    public StaffSeed LakeProbeVerify { get; private set; } = null!;
+    public StaffSeed LakeSuspended { get; private set; } = null!;
+    public StaffSeed LakeNoMfa { get; private set; } = null!;
+    public StaffSeed LakeLockedVerify { get; private set; } = null!;
     public StaffSeed OtherViewer { get; private set; } = null!;
     public StaffSeed BulkViewer { get; private set; } = null!;
 
@@ -93,6 +98,17 @@ public sealed class PorticoFixture : IAsyncLifetime
         LakeNine = await SeedStaffAsync(hasher, totp, LakeForestId, "nine@lakeforest.test", "staff_viewer");
         LakeBurstLogin = await SeedStaffAsync(hasher, totp, LakeForestId, "burstlogin@lakeforest.test", "staff_viewer");
         LakeBurstVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "burstverify@lakeforest.test", "staff_viewer");
+        LakeProbeLogin = await SeedStaffAsync(hasher, totp, LakeForestId, "probelogin@lakeforest.test", "staff_viewer");
+        LakeProbeVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "probeverify@lakeforest.test", "staff_viewer");
+        LakeSuspended = await SeedStaffAsync(hasher, totp, LakeForestId, "suspended@lakeforest.test", "staff_viewer");
+        LakeNoMfa = await SeedStaffAsync(hasher, totp, LakeForestId, "nomfa@lakeforest.test", "staff_viewer");
+        LakeLockedVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "lockedverify@lakeforest.test", "staff_viewer");
+        await using (var db = await OpenPrivilegedAsync())
+        {
+            await db.ExecuteAsync("update staff_user set status = 'suspended' where id = @id", new { id = LakeSuspended.Id });
+            await db.ExecuteAsync(
+                "update staff_user set mfa_secret = null, mfa_enrolled_at = null where id = @id", new { id = LakeNoMfa.Id });
+        }
         OtherViewer = await SeedStaffAsync(hasher, totp, OtherCityId, "viewer@othercity.test", "staff_viewer");
         BulkViewer = await SeedStaffAsync(hasher, totp, BulkCityId, "viewer@bulkcity.test", "staff_viewer");
     }

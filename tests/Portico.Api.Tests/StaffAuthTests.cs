@@ -68,6 +68,16 @@ public sealed class StaffAuthTests(PorticoFixture fx)
     [Fact]
     public async Task Account_locks_after_10_failures_in_15_minutes_and_says_nothing_different()
     {
+        // Start from a clean slate at the sources the lockout and the audit counts read.
+        await using (var reset = await fx.OpenPrivilegedAsync())
+        {
+            await reset.ExecuteAsync("""
+                update staff_user set failed_logins = 0, locked_until = null where id = @id;
+                delete from login_attempt where tenant_id = @t and email = @email;
+                delete from audit_event where tenant_id = @t and after->>'email_hash' = @hash;
+                """, new { id = fx.LakeLockout.Id, t = fx.LakeForestId, email = fx.LakeLockout.Email, hash = EmailHash(fx.LakeLockout.Email) });
+        }
+
         var client = fx.ClientFor("lakeforest");
         var (reference, _) = await StaffLogin.PasswordStepAsync(client, "nobody@lakeforest.test", "x");
         var referenceBody = await reference.Content.ReadAsStringAsync();
@@ -135,9 +145,17 @@ public sealed class StaffAuthTests(PorticoFixture fx)
         for (var i = 0; i < 9; i++)
             await StaffLogin.PasswordStepAsync(client, fx.LakeNine.Email, $"wrong {i}");
 
+        var beforeSignIn = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeNine.Id);
+        Assert.Equal(9, beforeSignIn.FailedLogins);
+        Assert.Null(beforeSignIn.LockedUntil);
+
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeNine);
 
         Assert.NotNull(cookie);
+        // A verified sign-in clears the count.
+        var afterSignIn = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeNine.Id);
+        Assert.Equal(0, afterSignIn.FailedLogins);
+        Assert.Null(afterSignIn.LockedUntil);
     }
 
     [Fact]
