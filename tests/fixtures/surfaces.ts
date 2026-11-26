@@ -1,0 +1,108 @@
+import type { APIRequestContext, Browser } from '@playwright/test';
+import { ROUTES } from '../e2e/routes.ts';
+import { loadAccounts } from './accounts.ts';
+
+/**
+ * A surface is a piece of the product a spec depends on. Specs declare their
+ * surfaces; each is probed once per worker. Missing => the spec is skipped
+ * with the owning workstream named, or FAILS when PORTICO_STRICT_SURFACES=1.
+ * A 5xx counts as present: a broken surface must fail, never skip.
+ */
+export type ProbeResult = { present: boolean; detail: string };
+type Ctx = { request: APIRequestContext; browser: () => Promise<Browser>; baseURL: string };
+export type Surface = { workstream: string; what: string; probe: (ctx: Ctx) => Promise<ProbeResult> };
+
+export function classifyApiProbe(r: { status?: number; error?: string }): ProbeResult {
+  if (r.error !== undefined) return { present: false, detail: `app not reachable (${r.error})` };
+  const s = r.status!;
+  if (s === 404 || s === 405 || s === 501) return { present: false, detail: `route answers ${s}` };
+  return { present: true, detail: `route answers ${s}` };
+}
+
+const ZERO = '00000000-0000-4000-8000-000000000000';
+
+const api = (method: string, path: string): Surface['probe'] => async ({ request }) => {
+  try {
+    const res = await request.fetch(path, { method, data: method === 'GET' ? undefined : {}, failOnStatusCode: false, maxRedirects: 0 });
+    return classifyApiProbe({ status: res.status() });
+  } catch (e) {
+    return classifyApiProbe({ error: (e as Error).message.split('\n')[0]! });
+  }
+};
+
+/** A page exists if it does not 404 and does not render a "not found" heading (SPA fallback). */
+const page = (path: string): Surface['probe'] => async ({ browser, baseURL }) => {
+  const ctx = await (await browser()).newContext({ baseURL });
+  const p = await ctx.newPage();
+  try {
+    const res = await p.goto(path, { waitUntil: 'domcontentloaded' });
+    if (!res || res.status() === 404) return { present: false, detail: `page ${path} answers ${res?.status() ?? 'nothing'}` };
+    await p.locator('h1').first().waitFor({ timeout: 5_000 }).catch(() => undefined);
+    const h1 = (await p.locator('h1').first().textContent().catch(() => null)) ?? '';
+    if (!h1 || /not found|404/i.test(h1)) return { present: false, detail: `page ${path} has no content (h1: "${h1}")` };
+    return { present: true, detail: `page ${path} renders "${h1.trim()}"` };
+  } catch (e) {
+    return { present: false, detail: `app not reachable (${(e as Error).message.split('\n')[0]})` };
+  } finally {
+    await ctx.close();
+  }
+};
+
+const env = (check: () => Promise<string | null>): Surface['probe'] => async () => {
+  const problem = await check();
+  return problem ? { present: false, detail: problem } : { present: true, detail: 'configured' };
+};
+
+const API = 'API';
+const WEB = 'Web';
+const PLATFORM = 'Platform/DevOps';
+
+export const SURFACES = {
+  'api:public-forms': { workstream: API, what: 'GET /api/public/forms/{key}', probe: api('GET', '/api/public/forms/commercial_registration') },
+  'api:public-uploads': { workstream: API, what: 'POST /api/public/uploads', probe: api('POST', '/api/public/uploads') },
+  'api:public-submissions': { workstream: API, what: 'POST /api/public/submissions', probe: api('POST', '/api/public/submissions') },
+  'api:business-auth': { workstream: API, what: 'POST /api/auth/business/login', probe: api('POST', '/api/auth/business/login') },
+  'api:business-claim': { workstream: API, what: 'POST /api/auth/business/claim/*', probe: api('POST', '/api/auth/business/claim/verify') },
+  'api:business-records': { workstream: API, what: '/api/business/me, records, submissions', probe: api('GET', '/api/business/me') },
+  'api:staff-auth': { workstream: API, what: 'POST /api/auth/staff/login + mfa/verify', probe: api('POST', '/api/auth/staff/login') },
+  'api:staff-review': { workstream: API, what: '/api/staff/submissions (queue + decision)', probe: api('GET', '/api/staff/submissions') },
+  'api:staff-businesses': { workstream: API, what: 'GET /api/staff/businesses/{id}', probe: api('GET', `/api/staff/businesses/${ZERO}`) },
+  'api:staff-exports': { workstream: API, what: 'POST /api/staff/exports', probe: api('POST', '/api/staff/exports') },
+  'api:staff-claim-invite': { workstream: API, what: 'POST /api/staff/businesses/{id}/claim-invite', probe: api('POST', `/api/staff/businesses/${ZERO}/claim-invite`) },
+  'ui:public-form': { workstream: WEB, what: `public form page ${ROUTES.publicForm('{key}')}`, probe: page(ROUTES.publicForm('commercial_registration')) },
+  'ui:business-portal': { workstream: WEB, what: `business sign-in + portal ${ROUTES.businessSignIn}`, probe: page(ROUTES.businessSignIn) },
+  'ui:business-claim': { workstream: WEB, what: `claim page ${ROUTES.businessClaimBase}`, probe: page(ROUTES.businessClaimBase) },
+  'ui:staff-console': { workstream: WEB, what: `staff sign-in + review console ${ROUTES.staffSignIn}`, probe: page(ROUTES.staffSignIn) },
+  'ui:staff-exports': { workstream: WEB, what: `staff exports page ${ROUTES.staffExports}`, probe: page(ROUTES.staffExports) },
+  'env:accounts': {
+    workstream: PLATFORM,
+    what: 'provisioned test accounts ($PORTICO_TEST_ACCOUNTS)',
+    probe: env(async () => (loadAccounts() ? null : 'PORTICO_TEST_ACCOUNTS not set')),
+  },
+  'env:mail-sink': {
+    workstream: PLATFORM,
+    what: 'outbound mail captured by Mailpit ($PORTICO_MAILPIT_URL)',
+    probe: env(async () => {
+      const url = process.env.PORTICO_MAILPIT_URL;
+      if (!url) return 'PORTICO_MAILPIT_URL not set';
+      try {
+        return (await fetch(new URL('/api/v1/info', url))).ok ? null : 'Mailpit not answering';
+      } catch {
+        return `Mailpit not reachable at ${url}`;
+      }
+    }),
+  },
+  'env:database': {
+    workstream: PLATFORM,
+    what: 'read access to the app database for audit assertions ($DATABASE_URL)',
+    probe: env(async () => (process.env.DATABASE_URL ? null : 'DATABASE_URL not set')),
+  },
+} satisfies Record<string, Surface>;
+
+export type SurfaceId = keyof typeof SURFACES;
+
+const cache = new Map<string, Promise<ProbeResult>>();
+export function probeSurface(id: SurfaceId, ctx: Ctx): Promise<ProbeResult> {
+  if (!cache.has(id)) cache.set(id, SURFACES[id].probe(ctx));
+  return cache.get(id)!;
+}

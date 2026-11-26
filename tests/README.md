@@ -1,0 +1,55 @@
+# Portico test harness
+
+Self-contained npm package. Owns `tests/` and `.github/workflows/portico-tests.yml`, nothing else.
+
+```bash
+cd tests
+npm ci && npx playwright install chromium
+npm run typecheck
+npm test                          # everything; app specs skip until the app exists
+npm run test:harness              # runs today: contrast, axe gate, matrix completeness, seed generator
+npm run test:db                   # runs today: migrations + 8,000-record seed + isolation suite (in-process Postgres)
+npm run waiting                   # which specs wait on which workstream
+npm run seed:lakeforest           # writes tests/.generated/lakeforest-synthetic.sql
+```
+
+## Projects
+
+| Project | What | Needs |
+|---|---|---|
+| `harness` | WCAG contrast over Portico colours; axe gate self-test; authz matrix vs `api/openapi.yaml`; seed generator; TOTP | nothing |
+| `db` | Real migrations + Lake Forest seed + synthetic dataset in PGlite; RLS checks; `db/tests/isolation_test.sql` with a real exit status | nothing |
+| `authz` | Every role against every operation (17 × 8), exact statuses, error envelope, no leaked internals | the API |
+| `e2e` | The six demo flows + a public-page a11y sweep (keyboard, reflow) | the app |
+
+## Accessibility gate (blocking)
+
+`fixtures/test.ts` runs axe (WCAG 2.0/2.1/2.2 A+AA) on the final page of **every** browser test; specs also call `a11y('label')` at intermediate states. Any `serious` or `critical` violation fails the test. Minor/moderate are recorded as `a11y-advisory` annotations. `fixtures/a11y.ts` is the only place axe is configured; a harness test fails the build if any spec disables rules, excludes regions, or uses `AxeBuilder` directly.
+
+## Skipped until the surface exists
+
+Each spec declares the surfaces it needs (`e2e/flows.ts`). A surface is probed live (API route answers something other than 404/405/501; page renders a non-"not found" `h1`; env configured). Missing → skipped with the owning workstream named. A 5xx counts as present, so a broken surface fails rather than skips.
+
+`PORTICO_STRICT_SURFACES=1` turns every skip into a failure. CI sets it on `main` and tags once the app is wired in.
+
+## Environment
+
+| Variable | Used for |
+|---|---|
+| `PORTICO_BASE_URL` | lakeforest tenant origin (default `http://localhost:8080`) |
+| `PORTICO_WEB_SERVER_CMD` | if set, Playwright starts the app |
+| `PORTICO_TEST_ACCOUNTS` | path to test-accounts JSON; shape in `fixtures/accounts.ts` |
+| `PORTICO_MAILPIT_URL` | captured mail (claim invitations) |
+| `DATABASE_URL` | audit-row and export-count assertions (privileged, read only) |
+| `PORTICO_STRICT_SURFACES` | `1` = release gate |
+
+## Synthetic data
+
+`lib/seed/lakeforest.ts` generates 8,000 businesses over two years (every month populated), all business and submission statuses, ~85% migrated/unclaimed, exactly 300 businesses with attachments. Names are built from invented stems, emails/websites use `.example` (RFC 2606), phones use 555-0100–0199. Nothing is scraped and the City's registration list is not used. Deterministic per `--seed`; the SQL is idempotent (`on conflict (id) do nothing`). Status values and form fields are read from the migration and the seeded form definitions, so the generator tracks schema changes.
+
+## Changing things
+
+- New API operation → add a row to `authz/matrix.ts` (the harness fails until you do).
+- New flow → add it to `e2e/flows.ts` and one spec under `e2e/flows/` that calls `surfaces.require(FLOWS.Fx.surfaces)`.
+- UI routes → `e2e/routes.ts` only.
+- Open questions for other workstreams → `OPEN-ISSUES.md`.

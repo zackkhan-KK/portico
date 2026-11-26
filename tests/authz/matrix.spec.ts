@@ -1,0 +1,84 @@
+import type { APIRequestContext } from '@playwright/test';
+import { test, expect } from '../fixtures/test.ts';
+import { loadOperations } from '../lib/openapi.ts';
+import { classifyApiProbe } from '../fixtures/surfaces.ts';
+import { loadAccounts } from '../fixtures/accounts.ts';
+import { strictSurfaces } from '../lib/paths.ts';
+import { MATRIX, ROLES, type MatrixRow, type Role } from './matrix.ts';
+
+/**
+ * Live role x endpoint matrix. Every operation in api/openapi.yaml, every role.
+ * An operation's row runs the moment its route exists (anything but 404/405/501
+ * for an anonymous call); until then it is skipped with the reason.
+ *
+ * Not serial-mode on purpose: one failing cell must not hide the others.
+ * Ordering within the file is still sequential (workers: 1 in the config).
+ */
+
+function resolvePath(path: string, row: MatrixRow): string {
+  const records = loadAccounts()?.records;
+  return path.replace(/\{(\w+)\}/g, (_, name: string) => {
+    const ref = row.params?.[name];
+    if (!ref) throw new Error(`matrix row has no value for {${name}} in ${path}`);
+    if (typeof ref === 'object') return encodeURIComponent(ref.literal);
+    if (!records) throw new Error(`{${name}} needs fixture record "${ref}" from PORTICO_TEST_ACCOUNTS`);
+    return records[ref];
+  });
+}
+
+const send = (ctx: APIRequestContext, method: string, url: string, row: MatrixRow) =>
+  ctx.fetch(url, { method, data: row.body, failOnStatusCode: false, maxRedirects: 0 });
+
+for (const op of loadOperations()) {
+  test.describe(op.key, () => {
+    const row = MATRIX[op.key];
+    test.skip(!row, `no matrix row for ${op.key} (harness/authz-matrix.spec.ts will fail)`);
+
+    let probe: { present: boolean; detail: string } | undefined;
+    test.beforeAll(async ({ playwright, baseURL }) => {
+      const anon = await playwright.request.newContext({ baseURL });
+      try {
+        const literalOnly = Object.values(row!.params ?? {}).every((p) => typeof p === 'object');
+        const url = literalOnly ? resolvePath(op.path, row!) : op.path.replace(/\{\w+\}/g, '00000000-0000-4000-8000-000000000000');
+        probe = classifyApiProbe({ status: (await send(anon, op.method, url, row!)).status() });
+      } catch (e) {
+        probe = classifyApiProbe({ error: (e as Error).message.split('\n')[0]! });
+      } finally {
+        await anon.dispose();
+      }
+    });
+
+    for (const role of ROLES) {
+      const expected = row?.expect[role as Role];
+      test(`${role} -> ${expected === 'allow' ? 'allowed' : expected}`, async ({ as }) => {
+        test.info().annotations.push({ type: 'waits-on', description: `API: ${op.key}` });
+        const gate = (msg: string) => {
+          if (strictSurfaces()) throw new Error(`[strict] ${msg}`);
+          test.skip(true, msg);
+        };
+        if (!probe!.present) gate(`waiting on API: ${op.key} - ${probe!.detail}`);
+        if (role !== 'anonymous' && !loadAccounts()) gate('waiting on Platform/DevOps: env:accounts - PORTICO_TEST_ACCOUNTS not set');
+
+        const ctx = await as(role);
+        const res = await send(ctx, op.method, resolvePath(op.path, row!), row!);
+        const status = res.status();
+        const body = await res.text();
+
+        if (expected === 'allow') {
+          expect([401, 403, 404], `${role} should pass authorisation on ${op.key}`).not.toContain(status);
+          expect(status, `${role} on ${op.key} must not error`).toBeLessThan(500);
+        } else {
+          expect(status, `${role} on ${op.key}${row!.why ? ` (${row!.why})` : ''}`).toBe(expected);
+        }
+
+        // Contract: stable error envelope, machine-readable code, no internals leaked.
+        if (status >= 400 && status !== 429) {
+          const json = JSON.parse(body) as { error?: { code?: unknown; message?: unknown } };
+          expect(typeof json.error?.code, `error envelope on ${status}`).toBe('string');
+          expect(json.error!.code as string).toMatch(/^[a-z0-9_.]+$/);
+        }
+        expect(body).not.toMatch(/\bat [\w.<>]+\(|Exception:|Npgsql|SQLSTATE|stack/i);
+      });
+    }
+  });
+}

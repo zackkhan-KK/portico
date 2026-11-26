@@ -1,0 +1,95 @@
+# Open issues raised by the test harness
+
+The harness owns `tests/` and CI only. These need changes elsewhere. They are
+drafted here because `portico-build/` has no issue tracker yet; file each one
+and delete it from this list when it is resolved.
+
+## P0
+
+**1. `docs/BUILD-CONTRACT.md` is missing** (owner: Lead)
+The README links to it, but it is not in the repo. The six demo flows (`e2e/flows.ts`)
+and the colour-token location are therefore *inferred* from `api/openapi.yaml`,
+the schema and the form definitions. Please add the contract; the harness will
+reconcile F1–F6 against it.
+
+**2. RESOLVED in 443899e** (verified). `setup.sh` now runs the isolation suite in its own database and exits 1 on failure.
+Kept here for the record: `setup.sh` used to hide isolation-test failures, and its seeding order made them fail (owner: DB/W0)
+Verified: `setup.sh` loads `db/seed/001_lakeforest.sql` and then `000_test_fixture.sql`.
+The fixture's `insert into tenant ... ('lakeforest'), ('othercity')` hits `tenant_slug_key`,
+so `othercity` is never created and assertion 2 fails
+(`staff in tenant B sees only its own 1 business: expected 1, got 0`). `| grep ... || true`
+then swallows the exit code, and the README says "All ten should print pass".
+On a fixture-only database all ten pass (`tests/db/isolation.spec.ts`, CI job `postgres16`).
+Fix: run the isolation suite in its own database, and drop `|| true`.
+
+**3. Rate limits will 429 the matrix and e2e** (owner: API, Platform)
+The contract sets 5 submissions/hour and 20 uploads/hour per IP. The matrix alone
+sends 8 submissions from one CI IP. A test-environment override is needed
+(config, not a code path that ships enabled).
+
+**4. Test accounts and fixture reset** (owner: API, Platform)
+Provide a command that provisions the accounts in `PORTICO_TEST_ACCOUNTS`
+(shape: `tests/fixtures/accounts.ts`). Staff need one account per role, each with
+its own TOTP secret, plus a staff_admin on a second tenant. The harness can't create
+these, because password hashing and TOTP enrolment belong to the app. Also reset the
+fixtures before each run: F4 claims `unclaimedBusinessId`, F3 changes `submissionId`'s
+status, and F5 edits the owner's phone number.
+
+## P1
+
+**5. The contract has no request or response schemas** (owner: API)
+The harness *assumes* these shapes: login `{email, password}`, MFA `{code}`,
+submission `{form, version, data}`, upload `{filename, content_type, byte_size}`,
+`/api/business/me` → `{businesses: [{id, legal_name}]}`, staff business → `{legal_name, contact_email}`.
+Until schemas exist, `POST /api/public/uploads` can only be asserted as "allowed", not as an exact status.
+
+**6. Contract doesn't declare 401 and 403 per operation** (owner: API)
+The matrix asserts these, so please confirm or correct:
+- no session → 401
+- wrong audience (staff cookie on `/api/business/*` and vice versa) → 401
+- insufficient staff role → 403
+- another tenant's session replayed on this host → 401
+- an unknown claim token → 410, the same as an expired one, so there's no token oracle
+
+**7. Tenant resolution in dev/CI** (owner: API, Platform)
+Node doesn't resolve `*.localhost` on macOS (Chromium does). The cross-tenant
+matrix needs two tenants reachable at two origins. How does a local or CI app map host to tenant?
+
+**8. Mail sink** (owner: Platform)
+F4 reads the claim invitation from Mailpit (`PORTICO_MAILPIT_URL`). Non-production must never send real mail.
+
+**9. Nowhere to read audit rows** (owner: API)
+F3 (decision audit, `business.read`) and F6 (export count reconciliation) query the
+database through `DATABASE_URL`, because the contract has no audit read endpoint.
+Either provide a read-only DB role for tests, or add a staff audit endpoint.
+
+**10. Export has no status or download endpoint** (owner: API)
+The contract only has `POST /api/staff/exports` → 202, so F6 goes through the UI.
+
+**11. Registration letter has no endpoint** (owner: API, Web)
+`home_occupancy.on_accepted.generate_document` exists as data only. F2 expects a
+"registration letter" PDF link on the accepted submission.
+
+## P2
+
+**12. UI routes are assumed** (owner: Web)
+They live in `tests/e2e/routes.ts`, and that file is the only thing to change.
+Labels and buttons are matched by accessible name.
+
+**13. Portico design tokens** (owner: Design, Web)
+Please publish `design/portico-tokens.json` as `{ "color": {name: "#hex"}, "contrastPairs": [{fg, bg, use: "text"|"large-text"|"non-text"}] }`.
+Every token has to appear in at least one pair. The contrast test runs as soon as the file exists.
+Tenant branding is runtime data and only seeded tenants are tested, so the app should also
+check brand colours against `BRAND_CONTRAST_POLICY` (`tests/lib/colour-tokens.ts`) when they're saved.
+
+**14. RESOLVED.** `portico-build/` is now its own repository, so the workflow will run.
+
+**15. Contract drift: `GET /api/staff/businesses` (list) is implemented but not in `api/openapi.yaml`** (owner: API) — P1
+It's in `src/Portico.Api/Features/Staff/StaffBusinessesEndpoints.cs`, but the role matrix is driven by the contract,
+so this endpoint has no authorisation coverage. Please add it to `openapi.yaml`. The harness will then fail until
+it has a matrix row, which is intended; I'll add the row (expected: viewer, reviewer and admin get 200, everyone else 401).
+
+**16. Ownership: `tests/Portico.Api.Tests/` lives in the harness's directory** (owner: Lead)
+I was given ownership of `tests/` and the API workstream's xUnit project is there. I've left it untouched and
+added a `dotnet test` job to CI for it. Please confirm the split: the API workstream owns `tests/Portico.Api.Tests/`,
+and the harness owns everything else in `tests/` plus CI.
