@@ -67,6 +67,7 @@ services.ConfigureHttpJsonOptions(o =>
 
 services.AddSingleton<IEndpointModule, StaffAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();
+services.AddSingleton<IEndpointModule, StaffSubmissionsEndpoints>();
 
 var app = builder.Build();
 
