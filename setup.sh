@@ -4,16 +4,21 @@
 #         DB=mydb ./setup.sh
 # Connection comes from the standard PG* env vars (PGHOST, PGPORT, PGUSER, PGPASSWORD).
 #
-# All four db/tests suites run, each in its OWN database "${DB}_t_<suite>" built
+# All db/tests suites (see SUITES below) run, each in its OWN database "${DB}_t_<suite>" built
 # from the migrations alone (isolation also gets db/seed/000_test_fixture.sql,
 # which defines its own 'lakeforest' tenant and so must never share a database
 # with db/seed/001_lakeforest.sql; see docs/NOTES.md, item 4). The other suites
 # seed their own fixture tenants. Each suite must exit 0 under psql AND print
 # exactly its expected number of 'pass' notices; anything else fails the script.
-# TESTS_DIR overrides the suite directory (used to prove the failure path).
+# PORTICO_TESTS_DIR_FOR_SELFTEST overrides the suite directory. It exists only to prove
+# the failure path against a doctored copy; setting it prints a warning.
 set -euo pipefail
 DB="${DB:-portico}"
-TESTS_DIR="${TESTS_DIR:-db/tests}"
+TESTS_DIR="db/tests"
+if [[ -n "${PORTICO_TESTS_DIR_FOR_SELFTEST:-}" ]]; then
+  TESTS_DIR="$PORTICO_TESTS_DIR_FOR_SELFTEST"
+  echo "!!! WARNING: PORTICO_TESTS_DIR_FOR_SELFTEST is set; running suites from '$TESTS_DIR', NOT db/tests. Results do not validate the repository. !!!" >&2
+fi
 PSQL="psql -v ON_ERROR_STOP=1 -q"
 
 # Migrations and database housekeeping run at WARNING so "does not exist, skipping"
@@ -50,6 +55,7 @@ SUITES=(
   "security_003|security_003_test.sql|20|"
   "hardening_005|hardening_005_test.sql|12|"
   "auth_audit_006|auth_audit_006_test.sql|7|"
+  "staff_login_007|staff_login_007_test.sql|21|"
 )
 
 echo "==> test suites (one database per suite, from migrations)"
@@ -87,5 +93,11 @@ if [[ $failed -ne 0 ]]; then
   echo "TESTS FAILED: at least one suite did not pass with its exact expected count." >&2
   exit 1
 fi
-echo "All 4 suites passed (10/10, 20/20, 12/12, 7/7)."
+counts=()
+for entry in "${SUITES[@]}"; do
+  IFS='|' read -r _ _ expected _ <<< "$entry"
+  counts+=("$expected/$expected")
+done
+list="$(IFS=,; echo "${counts[*]}" | sed 's/,/, /g')"
+echo "All ${#SUITES[@]} suites passed ($list)."
 echo "Done. Connect with: psql -d $DB"

@@ -78,11 +78,22 @@ sec "TESTS"
 # psql exits 0 and the count matches exactly; anything else is labelled, never a clean count.
 if psql -c 'select 1' >/dev/null 2>&1; then
   run_suite(){ # name file expected [extra seed]
-    local name="$1" file="$2" expected="$3" extra="${4:-}" tdb="portico_status_t$$_${5:-x}" out rc passes f
+    local name="$1" file="$2" expected="$3" extra="${4:-}" tdb="portico_status_t$$_${5:-x}" out rc passes f bad=""
     if [ ! -f "$file" ]; then printf "%-22s %s\n" "$name" "missing ($file)"; return; fi
-    psql -q -c "create database $tdb" >/dev/null 2>&1
-    for f in db/migrations/*.sql; do psql -q -d "$tdb" -f "$f" >/dev/null 2>&1; done
-    if [ -n "$extra" ]; then psql -q -d "$tdb" -f "$extra" >/dev/null 2>&1; fi
+    # Setup must succeed end to end; a failed step prints SETUP FAILED and no count.
+    if ! psql -q -v ON_ERROR_STOP=1 -c "create database $tdb" >/dev/null 2>&1; then
+      printf "%-22s %s\n" "$name" "SETUP FAILED (create database $tdb)"; return
+    fi
+    for f in db/migrations/*.sql; do
+      if ! psql -q -v ON_ERROR_STOP=1 -d "$tdb" -f "$f" >/dev/null 2>&1; then bad="$f"; break; fi
+    done
+    if [ -z "$bad" ] && [ -n "$extra" ]; then
+      psql -q -v ON_ERROR_STOP=1 -d "$tdb" -f "$extra" >/dev/null 2>&1 || bad="$extra"
+    fi
+    if [ -n "$bad" ]; then
+      psql -q -c "drop database if exists $tdb" >/dev/null 2>&1
+      printf "%-22s %s\n" "$name" "SETUP FAILED ($bad)"; return
+    fi
     out="$(psql -v ON_ERROR_STOP=1 -d "$tdb" -f "$file" 2>&1)"; rc=$?
     passes="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
     psql -q -c "drop database if exists $tdb" >/dev/null 2>&1
@@ -98,6 +109,7 @@ if psql -c 'select 1' >/dev/null 2>&1; then
   run_suite "security 003"   db/tests/security_003_test.sql   20 "" s003
   run_suite "hardening 005"  db/tests/hardening_005_test.sql  12 "" h005
   run_suite "auth audit 006" db/tests/auth_audit_006_test.sql 7  "" a006
+  run_suite "staff login 007" db/tests/staff_login_007_test.sql 21 "" s007
 else
   echo "db suites         NOT RUN (database unreachable)"
 fi
