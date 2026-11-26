@@ -47,6 +47,17 @@ public sealed class AuditWriter(RequestDb db, SessionContext session, IHttpConte
             }, ct);
     }
 
+    /// <summary>
+    /// Pre-authentication audit event (no actor exists yet), written through the
+    /// record_auth_event definer function. It accepts a closed list of actions, writes a
+    /// 'system' row in the session's tenant, and stores only a hash of the email.
+    /// </summary>
+    internal Task WriteAuthEventAsync(AuthAuditAction action, string? email, object? detail = null, CancellationToken ct = default) =>
+        db.ExecuteAsync("""
+            select record_auth_event(@tenantId, @action, @email::citext, @ip::inet, @detail::jsonb)
+            """,
+            new { tenantId = RequireTenant(), action = action.ToDbName(), email, ip = Ip(), detail = Json(detail) }, ct);
+
     /// <summary>One row per entity in a single statement, e.g. business.read for a page of results.</summary>
     public Task WriteManyAsync(string action, string entityType, IReadOnlyCollection<Guid> entityIds, CancellationToken ct = default)
     {
@@ -91,4 +102,39 @@ public sealed class AuditWriter(RequestDb db, SessionContext session, IHttpConte
         if (string.IsNullOrEmpty(ua)) return null;
         return ua.Length <= MaxUserAgent ? ua : ua[..MaxUserAgent];
     }
+}
+
+/// <summary>
+/// The actions record_auth_event (migration 006) accepts, as a closed type, so application code
+/// cannot name an action the database would refuse. The database stays the authority: it checks
+/// its own list, and a test proves that an out-of-list string is rejected there.
+/// </summary>
+internal enum AuthAuditAction
+{
+    LoginSucceeded, LoginFailed, Logout, Locked, Unlocked,
+    PasswordResetRequested, PasswordReset, EmailVerificationSent, EmailVerified,
+    MfaEnrolled, MfaFailed, SessionRevoked, StaffInvited, ClaimInvited, ClaimFailed,
+}
+
+internal static class AuthAuditActionNames
+{
+    public static string ToDbName(this AuthAuditAction action) => action switch
+    {
+        AuthAuditAction.LoginSucceeded => "auth.login_succeeded",
+        AuthAuditAction.LoginFailed => "auth.login_failed",
+        AuthAuditAction.Logout => "auth.logout",
+        AuthAuditAction.Locked => "auth.locked",
+        AuthAuditAction.Unlocked => "auth.unlocked",
+        AuthAuditAction.PasswordResetRequested => "auth.password_reset_requested",
+        AuthAuditAction.PasswordReset => "auth.password_reset",
+        AuthAuditAction.EmailVerificationSent => "auth.email_verification_sent",
+        AuthAuditAction.EmailVerified => "auth.email_verified",
+        AuthAuditAction.MfaEnrolled => "auth.mfa_enrolled",
+        AuthAuditAction.MfaFailed => "auth.mfa_failed",
+        AuthAuditAction.SessionRevoked => "auth.session_revoked",
+        AuthAuditAction.StaffInvited => "auth.staff_invited",
+        AuthAuditAction.ClaimInvited => "claim.invited",
+        AuthAuditAction.ClaimFailed => "claim.failed",
+        _ => throw new ArgumentOutOfRangeException(nameof(action), action, "Not an action record_auth_event accepts."),
+    };
 }
