@@ -50,7 +50,7 @@ done
 # -------------------------------------------------------------------- database
 sec "DATABASE"
 if command -v psql >/dev/null && psql -c 'select 1' >/dev/null 2>&1; then
-  echo "connection        ok  ($PGHOST:${PGPORT:-5432})"
+  echo "connection        ok  (${PGHOST:-local socket}:${PGPORT:-5432})"
   echo "migrations        $(ls db/migrations/*.sql 2>/dev/null | wc -l | tr -d ' ') files"
   TDB=portico_status_$$
   psql -q -c "create database $TDB" >/dev/null 2>&1
@@ -71,16 +71,35 @@ fi
 
 # ----------------------------------------------------------------------- tests
 sec "TESTS"
-count_pass(){ [ -f "$2" ] && psql -q -d "$1" -f "$2" 2>&1 | grep -c 'pass ' || echo 0; }
+# Each db suite runs on its OWN scratch database built from the migrations alone.
+# Isolation also gets 000_test_fixture.sql; that fixture defines its own 'lakeforest'
+# tenant and collides with 001_lakeforest.sql, so the two never share a database.
+# The other suites seed their own fixture tenants. A suite shows N/expected only when
+# psql exits 0 and the count matches exactly; anything else is labelled, never a clean count.
 if psql -c 'select 1' >/dev/null 2>&1; then
-  T=portico_status_t$$
-  psql -q -c "create database $T" >/dev/null 2>&1
-  for f in db/migrations/*.sql; do psql -q -d "$T" -f "$f" >/dev/null 2>&1; done
-  psql -q -d "$T" -f db/seed/001_lakeforest.sql >/dev/null 2>&1
-  psql -q -d "$T" -f db/seed/000_test_fixture.sql >/dev/null 2>&1
-  printf "%-22s %s\n" "isolation"  "$(count_pass $T db/tests/isolation_test.sql)/10"
-  printf "%-22s %s\n" "hardening"  "$(count_pass $T db/tests/hardening_005_test.sql)/12"
-  psql -q -c "drop database $T" >/dev/null 2>&1
+  run_suite(){ # name file expected [extra seed]
+    local name="$1" file="$2" expected="$3" extra="${4:-}" tdb="portico_status_t$$_${5:-x}" out rc passes f
+    if [ ! -f "$file" ]; then printf "%-22s %s\n" "$name" "missing ($file)"; return; fi
+    psql -q -c "create database $tdb" >/dev/null 2>&1
+    for f in db/migrations/*.sql; do psql -q -d "$tdb" -f "$f" >/dev/null 2>&1; done
+    if [ -n "$extra" ]; then psql -q -d "$tdb" -f "$extra" >/dev/null 2>&1; fi
+    out="$(psql -v ON_ERROR_STOP=1 -d "$tdb" -f "$file" 2>&1)"; rc=$?
+    passes="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
+    psql -q -c "drop database if exists $tdb" >/dev/null 2>&1
+    if [ "$rc" -eq 0 ] && [ "$passes" -eq "$expected" ]; then
+      printf "%-22s %s/%s\n" "$name" "$passes" "$expected"
+    elif [ "$rc" -ne 0 ]; then
+      printf "%-22s %s/%s  FAILED (psql exit %s)\n" "$name" "$passes" "$expected" "$rc"
+    else
+      printf "%-22s %s/%s  COUNT MISMATCH\n" "$name" "$passes" "$expected"
+    fi
+  }
+  run_suite "isolation"      db/tests/isolation_test.sql      10 db/seed/000_test_fixture.sql iso
+  run_suite "security 003"   db/tests/security_003_test.sql   20 "" s003
+  run_suite "hardening 005"  db/tests/hardening_005_test.sql  12 "" h005
+  run_suite "auth audit 006" db/tests/auth_audit_006_test.sql 7  "" a006
+else
+  echo "db suites         NOT RUN (database unreachable)"
 fi
 if [ -d tests ] && [ -f tests/package.json ]; then
   SPECS=$(find tests -name '*.spec.ts' 2>/dev/null | wc -l | tr -d ' ')
@@ -92,16 +111,22 @@ DOTNET=$(find . -name '*.Tests.csproj' 2>/dev/null | head -1)
 
 # ------------------------------------------------------------------ demo flows
 sec "DEMO FLOWS (the only thing that counts on Dec 8)"
-flow(){ printf "  %-42s %s\n" "$1" "$2"; }
+flow(){ printf "  %-34s %s\n" "$1" "$2"; }
 EP(){ grep -q "$1" api/openapi.yaml 2>/dev/null && echo yes || echo no; }
-flow "F1 public registration"      "$(EP 'public/submissions')"
-flow "F2 home occupancy to letter" "$(EP 'staff/submissions')"
-flow "F3 staff review + MFA"       "$(EP 'staff/mfa')"
-flow "F4 claim migrated record"    "$(EP 'claim')"
-flow "F5 business self-service"    "$(EP 'business/records')"
-flow "F6 full export"              "$(EP 'staff/exports')"
+F1=$(EP 'public/submissions'); F2=$(EP 'staff/submissions'); F3=$(EP 'staff/mfa')
+F4=$(EP 'claim');              F5=$(EP 'business/records');  F6=$(EP 'staff/exports')
+flow "" "endpoint present in contract"
+flow "F1 public registration"      "$F1"
+flow "F2 home occupancy to letter" "$F2"
+flow "F3 staff review + MFA"       "$F3"
+flow "F4 claim migrated record"    "$F4"
+flow "F5 business self-service"    "$F5"
+flow "F6 full export"              "$F6"
 echo
-echo "  (endpoint present in the contract, NOT implemented or passing)"
+INCONTRACT=$(printf '%s\n' "$F1" "$F2" "$F3" "$F4" "$F5" "$F6" | grep -c '^yes$')
+echo "  endpoint present in contract: $INCONTRACT of 6  (a spec entry, not an implementation)"
+# This panel is read-only and never runs the e2e suite, so it cannot claim any flow passes.
+echo "  passing end to end: 0 of 6 (no e2e run)"
 
 # ------------------------------------------------------------------- contract
 sec "CONTRACT DRIFT"
