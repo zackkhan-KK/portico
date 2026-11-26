@@ -91,3 +91,26 @@ Verified against a live database with a rolled-back probe, not inferred:
   the schema has only `failed_logins` and `locked_until`. The window is counted
   from the account's `auth.staff.*_failed` audit rows, which only holds if audit
   rows are immutable (previous point).
+
+## 6. Untested controls, accepted as debt (26 Nov, mutation gate baseline)
+
+`db/tests/mutation_gate.sh` neuters each RLS policy, each security-definer function, and RLS on each table,
+then runs every registered suite. On main (gate sha256 3ea0ac39, run `artifacts/mutation/20261126T225242Z-f64f7e8/`),
+these mutants SURVIVE. You can turn the control off and every suite stays green:
+
+| Control | Mutants surviving |
+| --- | --- |
+| `contact_segment.staff_only` and RLS on `contact_segment` | 2 |
+| `export_job.staff_only` and RLS on `export_job` | 2 |
+| `outreach_message.staff_only` and RLS on `outreach_message` | 2 |
+| `outreach_recipient.staff_only` and RLS on `outreach_recipient` | 2 |
+
+8 mutants in total, all on post-v1 surfaces: segments, export jobs and outreach. All are cut from the Dec 8 scope.
+
+A green suite says nothing about these four tables. Their tenant isolation is asserted by policy text only, and
+no test would notice its loss. Do not build on these tables until a suite kills all 8 mutants. Re-run the gate to
+confirm the count before relying on this note.
+
+The other survivors on the baseline are assigned, not deferred:
+- W7 owns `app_session`, `auth_token`, `login_attempt`, `claim_token`, `submission_document` and `upload_intent`;
+- W1's migration 008 owns the security-definer functions.
