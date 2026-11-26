@@ -1,0 +1,798 @@
+mutant 017  kind=P  target=submission_note.submission_note_access  cmd/name=ALL
+mutation: alter policy submission_note_access on public.submission_note using (true) with check (true)
+state before: ALL|{public}|PERMISSIVE|((tenant_id = app_tenant()) AND ((app_actor_type() = 'staff'::text) OR ((app_actor_type() = 'business'::text) AND (visibility = 'business_visible'::text) AND (submission_id IN ( SELECT s.id
+   FROM (submission s
+     JOIN business b ON ((b.id = s.business_id)))
+  WHERE (b.account_id = app_account()))))))|((tenant_id = app_tenant()) AND (app_actor_type() = 'staff'::text))
+state after:  ALL|{public}|PERMISSIVE|true|true
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+df620dd9-f905-47e4-a58d-976365a49b1e
+staff
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+86a5cbc0-1f95-4b3d-b705-11b3a3f46443
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+df620dd9-f905-47e4-a58d-976365a49b1e
+business
+050c189b-5bcd-465e-bca3-90b0e438e945
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+14aa7999-8b82-439a-901c-263f502aff09
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: fail, passes 5/20, psql exit 3  [psql:security_003_test.sql:47: ERROR:  FAIL [D1] business cannot read other internal notes : expected 0, got 1]
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ e725bc2b-080a-40f5-9c27-acfef4a71001
+
+ business
+
+ 6c7f32ca-047c-4b26-8b69-e805997d4d62
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:47: ERROR:  FAIL [D1] business cannot read other internal notes : expected 0, got 1
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 07d093f9-fd3f-4395-80c5-951af39400df
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 33064ebf-e619-4820-9d5b-c7a294b25042
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 40e3fd34-654b-415a-872a-53da2519a376
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 33199bef-30eb-42bd-9810-3d5b02ecb879 | 4cb86687-df77-4c5d-95e0-ea536507fc55 | ac85c637-6aa2-4ae9-b885-57b9c2a857d1 | 227b70f6-6900-4ed6-8cb4-25beb52571ed
+(1 row)
+
+              set_config              
+--------------------------------------
+ 33199bef-30eb-42bd-9810-3d5b02ecb879
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-26 23:29:47.301223+00
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite control_coverage: ok, passes 165/165, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 49ec9ac0-aeec-49d6-86d6-d73de3361033 | 8f42c08a-3645-44e9-af50-55309733127f | fe52f2cf-bca3-447b-8a30-b1418e6d3df7 | efd13e94-ca8f-4a55-b567-4eb762574462 | 36f954bb-4df9-405d-b8d9-bc681f29a40e | cdb18a2c-6900-44eb-8d4e-955d975d43d4 | 61e9443a-f013-4cef-9a30-3a4e68d4940c | 24c6c3ee-47f0-4d8c-a7b4-f3190c888687
+(1 row)
+
+                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              | set_config | set_config | set_config |                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |              set_config              |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+------------+------------+------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+--------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------
+ 09184cf8-9656-4914-8c39-e9f979a90085,ff5b9059-6800-4cc5-a2ca-7bf01b5fb581 | 09184cf8-9656-4914-8c39-e9f979a90085,ff5b9059-6800-4cc5-a2ca-7bf01b5fb581 | bc9c2145-d274-46c0-a6f7-10ab82e1191d | 322545c2-c886-408c-8b1d-5f63f2e35ec9,583e35e0-ad2a-4fc0-93ce-e0243944f50b | 322545c2-c886-408c-8b1d-5f63f2e35ec9,583e35e0-ad2a-4fc0-93ce-e0243944f50b | 40e94d9d-a0c1-4eb3-98a8-8be326738727 | 1,2        | 1,2        | 3          | 08f89b95-23ef-47ee-a97d-446ba5593210,45a43342-49b8-4c69-b623-717033b4dc61 | 08f89b95-23ef-47ee-a97d-446ba5593210,45a43342-49b8-4c69-b623-717033b4dc61 | 9bf6a513-81e6-420a-a98b-39742be1615d | 483ba18e-510c-4ad5-943e-429f534e1db5,c4639fb8-aba2-466a-83de-8bba2498ef13 | c4639fb8-aba2-466a-83de-8bba2498ef13 | 42e2ba1d-5ffd-4266-bde4-19bf6264434a | a347863b-9437-4eec-bd78-354dc356a973,17543595-d392-4e71-8d3c-65b4a94e4ad0 | a347863b-9437-4eec-bd78-354dc356a973,17543595-d392-4e71-8d3c-65b4a94e4ad0 | 20d86efc-5817-4e12-8423-5bca301274a8
+(1 row)
+
+DO
+SET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 app_session] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 app_session] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 app_session] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 app_session] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 app_session] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 app_session] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 app_session] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 app_session] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 app_session] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 app_session] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 app_session] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 auth_token] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 auth_token] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 auth_token] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 auth_token] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 auth_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 auth_token] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 auth_token] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 auth_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 auth_token] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 auth_token] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 auth_token] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 auth_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 login_attempt] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 login_attempt] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 login_attempt] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 login_attempt] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 login_attempt] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 login_attempt] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 login_attempt] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 login_attempt] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 login_attempt] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 login_attempt] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 login_attempt] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 login_attempt] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 claim_token] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 claim_token] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 claim_token] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 claim_token] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 claim_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 claim_token] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 claim_token] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 claim_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 claim_token] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 claim_token] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 claim_token] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 claim_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 submission_document] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 submission_document] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 submission_document] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 submission_document] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 submission_document] business (account 1) sees exactly 1 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 submission_document] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 submission_document] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 submission_document] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 submission_document] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 submission_document] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 submission_document] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 submission_document] business (account 2) sees exactly 1 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R13 submission_document] business (account 2) sees its own document
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 upload_intent] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 upload_intent] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 upload_intent] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 upload_intent] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 upload_intent] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 upload_intent] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 upload_intent] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 upload_intent] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 upload_intent] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 upload_intent] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 upload_intent] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 upload_intent] business (account 2) sees exactly 0 of tenant A's rows
+DO
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W1 app_session] staff of tenant A can insert a row in its tenant
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W2 app_session] staff of tenant A cannot insert a row for tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W3 app_session] staff of tenant B cannot insert a row for tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W4 app_session] a business actor cannot insert a row it does not own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W5 app_session] an anonymous actor cannot insert
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W6 app_session] staff of tenant A can update both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W7 app_session] staff of tenant A cannot re-home a row to tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W8 app_session] staff of tenant B updates none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W9 app_session] a business actor updates none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W10 app_session] an anonymous actor updates nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W11 app_session] staff of tenant B deletes none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W12 app_session] a business actor deletes none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W13 app_session] an anonymous actor deletes nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W1 auth_token] staff of tenant A can insert a row in its tenant
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W2 auth_token] staff of tenant A cannot insert a row for tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W3 auth_token] staff of tenant B cannot insert a row for tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W4 auth_token] a business actor cannot insert a row it does not own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W5 auth_token] an anonymous actor cannot insert
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W6 auth_token] staff of tenant A can update both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W7 auth_token] staff of tenant A cannot re-home a row to tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W8 auth_token] staff of tenant B updates none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W9 auth_token] a business actor updates none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W10 auth_token] an anonymous actor updates nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W11 auth_token] staff of tenant B deletes none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W12 auth_token] a business actor deletes none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W13 auth_token] an anonymous actor deletes nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W1 login_attempt] staff of tenant A can insert a row in its tenant
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W2 login_attempt] staff of tenant A cannot insert a row for tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W3 login_attempt] staff of tenant B cannot insert a row for tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W4 login_attempt] a business actor cannot insert a row it does not own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W5 login_attempt] an anonymous actor cannot insert
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W6 login_attempt] staff of tenant A can update both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W7 login_attempt] staff of tenant A cannot re-home a row to tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W8 login_attempt] staff of tenant B updates none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W9 login_attempt] a business actor updates none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W10 login_attempt] an anonymous actor updates nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W11 login_attempt] staff of tenant B deletes none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W12 login_attempt] a business actor deletes none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W13 login_attempt] an anonymous actor deletes nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W1 claim_token] staff of tenant A can insert a row in its tenant
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W2 claim_token] staff of tenant A cannot insert a row for tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W3 claim_token] staff of tenant B cannot insert a row for tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W4 claim_token] a business actor cannot insert a row it does not own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W5 claim_token] an anonymous actor cannot insert
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W6 claim_token] staff of tenant A can update both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W7 claim_token] staff of tenant A cannot re-home a row to tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W8 claim_token] staff of tenant B updates none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W9 claim_token] a business actor updates none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W10 claim_token] an anonymous actor updates nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W11 claim_token] staff of tenant B deletes none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W12 claim_token] a business actor deletes none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W13 claim_token] an anonymous actor deletes nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W14 claim_token] staff of tenant A can delete the row it inserted
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W1 submission_document] staff of tenant A can insert a row in its tenant
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W2 submission_document] staff of tenant A cannot insert a row for tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W3 submission_document] staff of tenant B cannot insert a row for tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W4 submission_document] a business actor cannot insert a row it does not own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W5 submission_document] an anonymous actor cannot insert
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W6 submission_document] staff of tenant A can update both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W7 submission_document] staff of tenant A cannot re-home a row to tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W8 submission_document] staff of tenant B updates none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W9 submission_document] a business actor updates none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W10 submission_document] an anonymous actor updates nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W11 submission_document] staff of tenant B deletes none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W12 submission_document] a business actor deletes none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W13 submission_document] an anonymous actor deletes nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W14 submission_document] staff of tenant A can delete the row it inserted
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W1 upload_intent] staff of tenant A can insert a row in its tenant
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W2 upload_intent] staff of tenant A cannot insert a row for tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W3 upload_intent] staff of tenant B cannot insert a row for tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W4 upload_intent] a business actor cannot insert a row it does not own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W5 upload_intent] an anonymous actor cannot insert
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W6 upload_intent] staff of tenant A can update both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W7 upload_intent] staff of tenant A cannot re-home a row to tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W8 upload_intent] staff of tenant B updates none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W9 upload_intent] a business actor updates none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W10 upload_intent] an anonymous actor updates nothing
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W11 upload_intent] staff of tenant B deletes none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W12 upload_intent] a business actor deletes none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:368: NOTICE:  pass  [W13 upload_intent] an anonymous actor deletes nothing
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I1 app_session] both tenant A rows are still there, still in tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I2 app_session] the tenant B row is still there, still in tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I1 auth_token] both tenant A rows are still there, still in tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I2 auth_token] the tenant B row is still there, still in tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I1 login_attempt] both tenant A rows are still there, still in tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I2 login_attempt] the tenant B row is still there, still in tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I1 claim_token] both tenant A rows are still there, still in tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I2 claim_token] the tenant B row is still there, still in tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I1 submission_document] both tenant A rows are still there, still in tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I2 submission_document] the tenant B row is still there, still in tenant B
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I1 upload_intent] both tenant A rows are still there, still in tenant A
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/control_coverage_test.sql:384: NOTICE:  pass  [I2 upload_intent] the tenant B row is still there, still in tenant B
+DO
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+---- confirming kill: re-running suite security_003 on a fresh clone of the mutant
+---- suite security_003: fail, passes 5/20, psql exit 3  [psql:security_003_test.sql:47: ERROR:  FAIL [D1] business cannot read other internal notes : expected 0, got 1]
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ 676361ec-0e6b-4a97-8a33-358d9d10dc60
+
+ business
+
+ f7e984e8-dccd-4ad0-b47f-c34cc2c24dcb
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a59b40819afb82d5a/db/tests/security_003_test.sql:47: ERROR:  FAIL [D1] business cannot read other internal notes : expected 0, got 1
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+RESULT: KILLED by suite security_003 (reproduced): psql:security_003_test.sql:47: ERROR:  FAIL [D1] business cannot read other internal notes : expected 0, got 1
