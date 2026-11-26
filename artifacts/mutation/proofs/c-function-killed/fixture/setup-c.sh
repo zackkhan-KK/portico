@@ -56,7 +56,7 @@ SUITES=(
   "hardening_005|hardening_005_test.sql|12|"
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
-  "definer_owner_proof|/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a60c8026580586f79/artifacts/mutation/proofs/c-function-killed/fixture/definer_owner_proof_test.sql|1|"
+  "definer_owner_proof|definer_owner_proof_test.sql|1|"
 )
 
 echo "==> test suites (one database per suite, from migrations)"
