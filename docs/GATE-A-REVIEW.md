@@ -1,5 +1,37 @@
 # Gate A review — 26 Nov
 
+## Run 3 (after 006): FAIL — W1 not restarted
+
+The supervisor ran every check on a clean postgres:16, with all six
+migrations applied twice.
+
+| Check | Result |
+| --- | --- |
+| 001-006 apply, then re-apply | pass |
+| isolation (fixture DB) | 10 of 10 |
+| security_003 (own DB) | 20 of 20 |
+| hardening_005 (seeded DB) | 12 of 12 |
+| auth_audit_006 (seeded DB) | 7 of 7. **The database layer is 49 of 49** |
+| `dotnet test` | **20 of 39**, unchanged from run 2 |
+| harness + db | **79 pass, 4 fail**, unchanged from run 2 |
+
+The database side is complete. The two remaining blockers are code only,
+and nothing in `src/` or `tests/lib/` has changed since run 2.
+
+- **W0.** `StaffAuthEndpoints.cs` must call the existing functions instead of
+  querying tables:
+  - login (`:78`) and MFA verify (`:143`) call `resolve_staff_login` and `resolve_session`;
+  - lockout (`:181`) counts through `record_login_attempt`;
+  - pre-auth audit (`:85`, and every `Actor.System` write) calls `record_auth_event`.
+
+  Done means `dotnet test` reports 39 of 39.
+- **W6.** Make the following changes, then confirm 0 failures:
+  - fix the `tests/lib/schema-constraints.ts:3` regex to accept `if not exists`;
+  - add the `GET /api/staff/businesses` matrix row;
+  - wire the security, hardening and auth-audit suites into `setup.sh` and CI with exact counts.
+
+---
+
 ## Run 2 (after 005): FAIL — W1 not restarted
 
 The supervisor ran every check on a clean postgres:16, with all five
