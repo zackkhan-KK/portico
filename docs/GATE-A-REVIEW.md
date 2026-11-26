@@ -1,5 +1,59 @@
 # Gate A review — 26 Nov
 
+## Run 5 (W0 rework 47410b6, trial merge): tests green, one narrow REJECT
+
+Artifacts are in `artifacts/gate-a/run-5/` (trx, Playwright JSON, psql logs, MANIFEST.md):
+
+| Check | Result |
+| --- | --- |
+| dotnet | 45/45 |
+| harness | 88 expected, 1 skip, 0 unexpected |
+| setup.sh | 10/20/12/7 |
+| staff_login_007 | 21 |
+| 001-007 applied twice | clean |
+
+Re-review:
+
+| Reviewer | Verdict |
+| --- | --- |
+| sme-security | APPROVE |
+| sme-database | APPROVE |
+| sme-api | APPROVE |
+| sme-qa | REJECT |
+
+The user also independently verified 007 (70/70 on database suites) and approved it.
+
+The merge was aborted on one point. The concurrency tests do not prove `begin_staff_login`:
+`record_staff_login_failure`'s `for update` alone still yields a lock, so asserting `failed_logins >= 10`
+and `locked_until` set would pass with the advisory lock deleted. That weak assertion came from the
+supervisor's own R1 brief. Rework R8-R10 was sent with exact assertions.
+
+### Standing requirements added 26 Nov
+
+- **Artifacts.** Every gate claim commits its evidence under `artifacts/<gate>/<run>/`:
+  - the dotnet `.trx`;
+  - the Playwright JSON report;
+  - the psql suite logs;
+  - a MANIFEST naming the exact tree.
+
+  Without them, the dotnet and harness numbers cannot be verified.
+- **Migration 008** (W1, first deliverable):
+  - the `portico_definer` owner role, with scoped policies, owning every security-definer function;
+  - `set search_path = pg_catalog, public, pg_temp` retrofitted onto EVERY definer function in 003-006, not only 005/006;
+  - then the W1 session and token functions.
+
+### Deferred to W1 (from the run 5 reviews)
+
+- the advisory-lock wait has no timeout, so a queue for one email can exhaust the pool. Use `pg_try_advisory_xact_lock` failing closed with the identical 401, or `lock_timeout`;
+- attempts while locked keep the window full, so the account re-locks at expiry. Decide this together with unlock;
+- a `PromoteToVerifiedStaffAsync` call-site guard: an architecture test allowing no raw `set_config('app.actor_type'` outside `RequestDb`;
+- reset `failed_logins` through a definer function, or prove the staff-actor reset;
+- un-audited verify rejections before the DB is reached (an invalid pending cookie);
+- `login_attempt` retention;
+- the count-side threshold case: 9 window failures with `failed_logins` at 10.
+
+---
+
 ## Run 4 (W6 and suites merged; W0 + 007 trial-merged): tests green, review REJECT
 
 On the merged tree:
