@@ -16,6 +16,21 @@ Every number below has committed evidence under `artifacts/`.
 | W1 | Started. Slice W1.1a, migration 008: `portico_definer` owner role, `search_path` retrofit on 002-007 |
 | W2 to W5 | Not started. Wait on W1 |
 
+## Definition of done (from 26 Nov, user directive)
+
+No slice goes to SME review until all three of these hold:
+
+1. `db/tests/mutation_gate.sh` exits 0 for every policy and security-definer function the slice
+   touches (`--only-policy` / `--only-function`), with its artifacts committed under
+   `artifacts/mutation/<run>/`. A survivor is an untested control, and zero survivors is the only
+   acceptable count.
+2. Every new check has been shown red first, with the red log committed.
+3. The slice's own suite is wired into `setup.sh`, CI and `bin/status.sh`. The registration guard
+   enforces this.
+
+The SMEs then review what the gate cannot see: semantics, the API contract, error taxonomy and
+accessibility. They do not spend a round asking whether a wall is load-bearing. The gate decides that.
+
 ## Read these, in order
 
 1. `docs/SUPERVISOR-DIRECTIVE.md` - decisions, sequence, fan-out, standing orders
