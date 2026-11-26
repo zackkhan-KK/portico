@@ -6,6 +6,7 @@ import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { PGlite } from '@electric-sql/pglite';
 import {
+  assertFullyMigrated,
   checkValues,
   createMigratedDb,
   migrationFiles,
@@ -42,8 +43,13 @@ test.describe('schema and form readers', () => {
   });
 
   test('reads the schema as migrated: every migration file is applied, and a later one wins', async () => {
-    expect(migrationFiles().length).toBeGreaterThanOrEqual(6);
-    expect(await tableNames(db)).toEqual(expect.arrayContaining(['tenant', 'business', 'submission', 'submission_document']));
+    assertFullyMigrated(db); // executed files == files on disk, and at least 6
+    expect(await tableNames(db)).toEqual(
+      expect.arrayContaining(['tenant', 'business', 'submission', 'submission_document', 'app_session', 'upload_intent', 'auth_token', 'login_attempt']),
+    );
+    // created by the LAST migration (006): proves the loop ran to the end
+    const fn = await db.query<{ n: number }>(`select count(*)::int n from pg_proc where proname = 'record_auth_event'`);
+    expect(fn.rows[0]!.n).toBe(1);
 
     const dir = mkdtempSync(join(tmpdir(), 'portico-mig-'));
     try {
@@ -59,6 +65,40 @@ test.describe('schema and form readers', () => {
         expect(await checkValues(probe, 'submission', 'status')).toEqual([
           'submitted', 'in_review', 'needs_info', 'accepted', 'declined', 'withdrawn',
         ]);
+      } finally {
+        await probe.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a misnamed .sql file in the migrations directory is an error, not a skip', async () => {
+    for (const bad of ['7_late.sql', '007-late.sql', '007_late.SQL', 'rls.sql']) {
+      const dir = mkdtempSync(join(tmpdir(), 'portico-mig-'));
+      try {
+        writeFileSync(join(dir, '001_ok.sql'), 'select 1;');
+        writeFileSync(join(dir, bad), 'select 1;');
+        await expect(createMigratedDb(dir), bad).rejects.toThrow(/misnamed migration file.*expected NNN_name\.sql/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('two value-list checks on one column is ambiguous: throws, naming both', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'portico-mig-'));
+    try {
+      cpSync(MIGRATIONS_DIR, dir, { recursive: true });
+      writeFileSync(
+        join(dir, '999_probe.sql'),
+        `alter table submission add constraint submission_status_extra check (status in ('submitted','accepted'));`,
+      );
+      const probe = await createMigratedDb(dir);
+      try {
+        await expect(checkValues(probe, 'submission', 'status')).rejects.toThrow(
+          /ambiguous.*submission_status_check.*submission_status_extra|ambiguous.*submission_status_extra.*submission_status_check/,
+        );
       } finally {
         await probe.close();
       }

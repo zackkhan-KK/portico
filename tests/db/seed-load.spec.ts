@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
-import { createMigratedDb } from '../lib/schema-constraints.ts';
+import { assertFullyMigrated, createMigratedDb } from '../lib/schema-constraints.ts';
 import { REPO_ROOT } from '../lib/paths.ts';
 import { readFormDefinitions } from '../lib/forms.ts';
 import { generateLakeForest, toSql, type Dataset } from '../lib/seed/lakeforest.ts';
@@ -23,6 +23,17 @@ let sql: string;
 
 test.beforeAll(async () => {
   db = await createMigratedDb(); // every file in db/migrations/, in order
+  // Prove the database really holds the full migration history, not just 001/002.
+  assertFullyMigrated(db);
+  const tables = (
+    await db.query<{ n: number }>(
+      `select count(*)::int n from information_schema.tables
+        where table_schema = 'public' and table_name in ('app_session','upload_intent','auth_token','login_attempt')`,
+    )
+  ).rows[0]!.n;
+  expect(tables, 'tables from migration 003').toBe(4);
+  const fn = (await db.query<{ n: number }>(`select count(*)::int n from pg_proc where proname = 'record_auth_event'`)).rows[0]!.n;
+  expect(fn, 'function from the last migration (006)').toBe(1);
   await db.exec(read('db/seed/001_lakeforest.sql'));
   ds = generateLakeForest({ forms: readFormDefinitions(read('db/seed/001_lakeforest.sql')) });
   sql = toSql(ds);

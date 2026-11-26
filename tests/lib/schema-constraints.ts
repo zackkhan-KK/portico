@@ -13,19 +13,39 @@ import { REPO_ROOT } from './paths.ts';
  */
 export const MIGRATIONS_DIR = join(REPO_ROOT, 'db/migrations');
 
+const MIGRATION_NAME = /^\d{3}_.+\.sql$/;
+
+/**
+ * Migration files in apply order. Every `.sql` file (any letter case) must be named
+ * NNN_name.sql, so a misnamed file fails loudly instead of being skipped.
+ */
 export function migrationFiles(dir = MIGRATIONS_DIR): string[] {
-  return readdirSync(dir)
-    .filter((f) => f.endsWith('.sql'))
-    .sort();
+  const sqlFiles = readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.sql'));
+  const bad = sqlFiles.filter((f) => !MIGRATION_NAME.test(f));
+  if (bad.length > 0) throw new Error(`misnamed migration file(s) in ${dir}, expected NNN_name.sql: ${bad.join(', ')}`);
+  return sqlFiles.sort();
+}
+
+const applied = new WeakMap<PGlite, string[]>();
+
+/** Files createMigratedDb actually executed against this database, in order. */
+export function appliedMigrations(db: PGlite): string[] {
+  const files = applied.get(db);
+  if (!files) throw new Error('database was not created by createMigratedDb');
+  return [...files];
 }
 
 /** Fresh PGlite with every migration applied in order. A failure names the file. */
 export async function createMigratedDb(dir = MIGRATIONS_DIR): Promise<PGlite> {
+  const files = migrationFiles(dir);
   const db = await PGlite.create({ extensions: { citext, pgcrypto } });
+  const done: string[] = [];
+  applied.set(db, done);
   try {
-    for (const f of migrationFiles(dir)) {
+    for (const f of files) {
       try {
         await db.exec(readFileSync(join(dir, f), 'utf8'));
+        done.push(f);
       } catch (e) {
         throw new Error(`migration ${f} failed in PGlite: ${(e as Error).message}`, { cause: e });
       }
@@ -54,8 +74,8 @@ export async function tableNames(db: PGlite): Promise<string[]> {
  */
 export async function checkValues(db: PGlite, table: string, column: string): Promise<string[]> {
   if (!(await tableNames(db)).includes(table)) throw new Error(`table "${table}" not found in migrated schema`);
-  const r = await db.query<{ def: string }>(
-    `select pg_get_constraintdef(c.oid) as def
+  const r = await db.query<{ conname: string; def: string }>(
+    `select c.conname, pg_get_constraintdef(c.oid) as def
        from pg_constraint c
        join pg_class t on t.oid = c.conrelid
        join pg_namespace n on n.oid = t.relnamespace
@@ -66,10 +86,31 @@ export async function checkValues(db: PGlite, table: string, column: string): Pr
     [table, column],
   );
   // `col IN ('a','b')` is stored as `col = ANY (ARRAY['a'::text, 'b'::text])`
-  for (const { def } of r.rows) {
-    if (!/= ANY \(\(?ARRAY\[/i.test(def)) continue;
-    const values = [...def.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1]!.replaceAll("''", "'"));
-    if (values.length > 0) return values;
+  const lists = r.rows
+    .filter(({ def }) => /= ANY \(\(?ARRAY\[/i.test(def))
+    .map(({ conname, def }) => ({
+      conname,
+      values: [...def.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1]!.replaceAll("''", "'")),
+    }))
+    .filter((l) => l.values.length > 0);
+  if (lists.length > 1) {
+    throw new Error(
+      `ambiguous: ${lists.length} value-list check constraints on ${table}.${column}: ` +
+        lists.map((l) => `${l.conname} (${l.values.join(', ')})`).join('; '),
+    );
   }
-  throw new Error(`no check constraint on ${table}.${column}`);
+  if (lists.length === 0) throw new Error(`no check constraint on ${table}.${column}`);
+  return lists[0]!.values;
+}
+
+/**
+ * Throws unless the database holds every migration file in the directory. Compares
+ * what the loader executed with what is on disk, so a loader that stops early (or a
+ * new 007 that is never reached) cannot pass.
+ */
+export function assertFullyMigrated(db: PGlite, dir = MIGRATIONS_DIR): void {
+  const want = migrationFiles(dir);
+  const got = appliedMigrations(db);
+  if (want.length < 6) throw new Error(`expected at least 6 migrations, found ${want.length}`);
+  if (got.join() !== want.join()) throw new Error(`migrated ${got.length}/${want.length}: applied [${got}], expected [${want}]`);
 }
