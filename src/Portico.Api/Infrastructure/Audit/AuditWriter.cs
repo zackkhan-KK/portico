@@ -47,6 +47,17 @@ public sealed class AuditWriter(RequestDb db, SessionContext session, IHttpConte
             }, ct);
     }
 
+    /// <summary>
+    /// Pre-authentication audit event (no actor exists yet), written through the
+    /// record_auth_event definer function. It accepts a closed list of actions, writes a
+    /// 'system' row in the session's tenant, and stores only a hash of the email.
+    /// </summary>
+    public Task WriteAuthEventAsync(string action, string? email, object? detail = null, CancellationToken ct = default) =>
+        db.ExecuteAsync("""
+            select record_auth_event(@tenantId, @action, @email::citext, @ip::inet, @detail::jsonb)
+            """,
+            new { tenantId = RequireTenant(), action, email, ip = Ip(), detail = Json(detail) }, ct);
+
     /// <summary>One row per entity in a single statement, e.g. business.read for a page of results.</summary>
     public Task WriteManyAsync(string action, string entityType, IReadOnlyCollection<Guid> entityIds, CancellationToken ct = default)
     {

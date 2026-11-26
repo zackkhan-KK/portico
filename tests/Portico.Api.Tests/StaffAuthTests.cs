@@ -92,7 +92,7 @@ public sealed class StaffAuthTests(PorticoFixture fx)
         {
             await db.ExecuteAsync("""
                 update staff_user set locked_until = null, failed_logins = 0 where id = @id;
-                delete from audit_event where entity_id = @id and action like 'auth.staff.%';
+                delete from audit_event where entity_id = @id and action like 'auth.%';
                 """, new { id = fx.LakeReviewer.Id });
         }
         var client = fx.ClientFor("lakeforest");
@@ -113,7 +113,7 @@ public sealed class StaffAuthTests(PorticoFixture fx)
         await using var db = await fx.OpenPrivilegedAsync();
         var count = await db.ExecuteScalarAsync<long>("""
             select count(*) from audit_event
-            where action = 'auth.staff.signed_in' and actor_id = @id and tenant_id = @t
+            where action = 'auth.login_succeeded' and actor_id = @id and tenant_id = @t
             """, new { id = fx.LakeViewer.Id, t = fx.LakeForestId });
         Assert.True(count >= 1);
     }

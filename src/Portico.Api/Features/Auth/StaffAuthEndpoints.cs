@@ -10,8 +10,7 @@
 // Lockout: 10 failures (password or TOTP) inside 15 minutes locks the account for
 // 15 minutes. The schema has failed_logins and locked_until but no per-failure
 // timestamps, so the sliding window is counted from this account's own
-// auth.staff.*_failed audit rows since its last successful sign-in. The staff_user
-// row is locked FOR UPDATE first so concurrent attempts are counted serially.
+// login_attempt rows, written through record_login_attempt (migration 005).
 //
 // Adapted from KynexOne: backend-dotnet/Zayra.Api/Infrastructure/Auth/AuthService.cs
 // (LoginAsync: lockout check before password verification, failure counter,
@@ -60,8 +59,16 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     private static IResult InvalidCode() =>
         ApiErrors.Of(StatusCodes.Status401Unauthorized, "invalid_code", "That code is not valid. Try the current code.");
 
+    // Sign-in runs before any actor exists, so staff_user is read only through the
+    // resolve_staff_login definer function (migration 005); a direct SELECT sees nothing.
+    private static Task<StaffAuthRow?> ResolveAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct) =>
+        db.QuerySingleOrDefaultAsync<StaffAuthRow>("""
+            select id, password_hash, status, locked_until, mfa_secret, mfa_enrolled_at
+            from resolve_staff_login(@tenantId, @email::citext)
+            """, new { tenantId, email }, ct);
+
     private static async Task<IResult> LoginAsync(
-        LoginRequest body, HttpContext ctx, RequestDb db, AuditWriter audit,
+        LoginRequest body, HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session,
         IPasswordHasher hasher, DummyPasswordHash dummy, CancellationToken ct)
     {
         var email = body.Email?.Trim() ?? "";
@@ -72,18 +79,13 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             return InvalidCredentials();
         }
 
-        // RLS scopes this to the host's tenant; credentials from another tenant are simply not found.
-        var user = await db.QuerySingleOrDefaultAsync<StaffAuthRow>("""
-            select id, password_hash, status, locked_until, mfa_secret, mfa_enrolled_at
-            from staff_user where email = @email::citext
-            for update
-            """, new { email }, ct);
+        // The definer function is scoped to the host's tenant; credentials from another tenant are simply not found.
+        var user = await ResolveAsync(db, session.TenantId, email, ct);
 
         if (user is null)
         {
             hasher.Verify(password, dummy.Value);
-            await audit.WriteAsync("auth.staff.login_failed", "staff_user", null,
-                after: new { reason = "unknown_account" }, actor: AuditWriter.Actor.System, ct: ct);
+            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, "auth.login_failed", "unknown_account", ct);
             return InvalidCredentials();
         }
 
@@ -91,35 +93,35 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
         if (user.LockedUntil > DateTime.UtcNow)
         {
-            await audit.WriteAsync("auth.staff.login_blocked", "staff_user", user.Id,
-                after: new { reason = "locked" }, actor: AuditWriter.Actor.Staff(user.Id), ct: ct);
+            await audit.WriteAuthEventAsync("auth.locked", email, new { reason = "locked" }, ct);
             return InvalidCredentials();
         }
 
         if (!passwordOk)
         {
-            await RecordFailureAsync(db, audit, user.Id, "auth.staff.login_failed", ct);
+            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, "auth.login_failed", "wrong_password", ct);
             return InvalidCredentials();
         }
 
         if (user.Status != "active")
         {
-            await audit.WriteAsync("auth.staff.login_blocked", "staff_user", user.Id,
-                after: new { reason = "suspended" }, actor: AuditWriter.Actor.Staff(user.Id), ct: ct);
+            await audit.WriteAuthEventAsync("auth.login_failed", email, new { reason = "suspended" }, ct);
             return InvalidCredentials();
         }
 
         // Only reachable with the correct password, so this does not reveal whether an email exists.
         if (user.MfaSecret is null || user.MfaEnrolledAt is null)
         {
-            await audit.WriteAsync("auth.staff.login_blocked", "staff_user", user.Id,
-                after: new { reason = "mfa_not_enrolled" }, actor: AuditWriter.Actor.Staff(user.Id), ct: ct);
+            await audit.WriteAuthEventAsync("auth.login_failed", email, new { reason = "mfa_not_enrolled" }, ct);
             return ApiErrors.Of(StatusCodes.Status403Forbidden, "mfa_enrollment_required",
                 "Two-step verification must be set up by an administrator before you can sign in.");
         }
 
-        var session = ctx.RequestServices.GetRequiredService<SessionContext>();
-        await ctx.SignInAsync(AuthSchemes.StaffMfaPending, Principal(AuthSchemes.StaffMfaPending, user.Id, session.TenantId),
+        // The email rides in the pending credential because resolve_staff_login looks up by email,
+        // and the verify step has no other pre-actor way to find this account.
+        var principal = Principal(AuthSchemes.StaffMfaPending, user.Id, session.TenantId);
+        ((ClaimsIdentity)principal.Identity!).AddClaim(new Claim(ClaimTypes.Email, email));
+        await ctx.SignInAsync(AuthSchemes.StaffMfaPending, principal,
             new AuthenticationProperties { IsPersistent = false, ExpiresUtc = DateTimeOffset.UtcNow + PendingMfaLifetime });
 
         return Results.Ok(new { mfa_required = true });
@@ -130,21 +132,20 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         TotpService totp, CancellationToken ct)
     {
         var pending = await ctx.AuthenticateAsync(AuthSchemes.StaffMfaPending);
+        var email = pending.Principal?.FindFirstValue(ClaimTypes.Email);
         if (!pending.Succeeded
-            || !Guid.TryParse(pending.Principal.FindFirstValue(AuthSchemes.StaffIdClaim), out var staffId)
+            || string.IsNullOrEmpty(email)
+            || !Guid.TryParse(pending.Principal!.FindFirstValue(AuthSchemes.StaffIdClaim), out var staffId)
             || !Guid.TryParse(pending.Principal.FindFirstValue(AuthSchemes.TenantIdClaim), out var tenantId)
             || tenantId != session.TenantId)
         {
             return ApiErrors.Unauthenticated();
         }
 
-        var user = await db.QuerySingleOrDefaultAsync<StaffAuthRow>("""
-            select id, password_hash, status, locked_until, mfa_secret, mfa_enrolled_at
-            from staff_user where id = @staffId
-            for update
-            """, new { staffId }, ct);
+        var user = await ResolveAsync(db, session.TenantId, email, ct);
 
-        if (user is null || user.Status != "active" || user.LockedUntil > DateTime.UtcNow || user.MfaSecret is null)
+        if (user is null || user.Id != staffId || user.Status != "active"
+            || user.LockedUntil > DateTime.UtcNow || user.MfaSecret is null)
         {
             await ctx.SignOutAsync(AuthSchemes.StaffMfaPending);
             return ApiErrors.Unauthenticated();
@@ -152,16 +153,15 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
         if (!TotpService.Verify(totp.UnprotectSecret(user.MfaSecret), body.Code?.Trim() ?? "", DateTimeOffset.UtcNow))
         {
-            await RecordFailureAsync(db, audit, user.Id, "auth.staff.mfa_failed", ct);
+            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, "auth.mfa_failed", "wrong_code", ct);
             return InvalidCode();
         }
 
-        await db.ExecuteAsync("""
-            update staff_user set failed_logins = 0, locked_until = null, last_login_at = now()
-            where id = @id
-            """, new { id = user.Id }, ct);
-        await audit.WriteAsync("auth.staff.signed_in", "staff_user", user.Id,
-            actor: AuditWriter.Actor.Staff(user.Id), ct: ct);
+        // STOPPED: the W0 code also reset staff_user.failed_logins / locked_until and stamped
+        // last_login_at here. Before an actor exists, staff_user cannot be updated (RLS) and no
+        // 005/006 function does it.
+        await RecordAttemptAsync(ctx, db, session.TenantId, email, succeeded: true, ct);
+        await audit.WriteAuthEventAsync("auth.login_succeeded", email, ct: ct);
 
         await ctx.SignOutAsync(AuthSchemes.StaffMfaPending);
         var principal = Principal(AuthSchemes.Staff, user.Id, session.TenantId);
@@ -172,31 +172,24 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         return Results.NoContent();
     }
 
-    /// <summary>Audits the failure, then locks the account if the window now holds MaxFailures.</summary>
-    private static async Task RecordFailureAsync(RequestDb db, AuditWriter audit, Guid staffId, string action, CancellationToken ct)
+    /// <summary>Counts through login_attempt via record_login_attempt (005): returns the failures in the last 15 minutes.</summary>
+    private static async Task<long> RecordAttemptAsync(HttpContext ctx, RequestDb db, Guid tenantId, string email, bool succeeded, CancellationToken ct) =>
+        await db.ExecuteScalarAsync<long>("""
+            select record_login_attempt(@tenantId, 'staff', @email::citext, @succeeded, @ip::inet)
+            """, new { tenantId, email, succeeded, ip = ctx.Connection.RemoteIpAddress?.ToString() }, ct);
+
+    /// <summary>Records the failed attempt and audits it, plus auth.locked once the window holds MaxFailures.</summary>
+    private static async Task RecordFailureAsync(HttpContext ctx,
+        RequestDb db, AuditWriter audit, Guid tenantId, string email, string action, string reason, CancellationToken ct)
     {
-        await audit.WriteAsync(action, "staff_user", staffId, actor: AuditWriter.Actor.Staff(staffId), ct: ct);
+        var failures = await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
+        await audit.WriteAuthEventAsync(action, email, new { reason }, ct);
 
-        var failures = await db.ExecuteScalarAsync<int>("""
-            select count(*)::int from audit_event a
-            join staff_user u on u.id = a.entity_id
-            where a.entity_type = 'staff_user' and a.entity_id = @staffId
-              and a.action in ('auth.staff.login_failed', 'auth.staff.mfa_failed')
-              and a.created_at > greatest(now() - @window, coalesce(u.last_login_at, '-infinity'))
-            """, new { staffId, window = FailureWindow }, ct);
-
-        await db.ExecuteAsync("""
-            update staff_user
-            set failed_logins = @failures,
-                locked_until  = case when @failures >= @max then now() + @lockout else locked_until end
-            where id = @staffId
-            """, new { staffId, failures, max = MaxFailures, lockout = LockoutDuration }, ct);
-
+        // STOPPED: persisting the lock (staff_user.locked_until) needs a definer function that
+        // does not exist yet, so the lock is audited but not yet enforced on later attempts.
         if (failures >= MaxFailures)
-        {
-            await audit.WriteAsync("auth.staff.locked", "staff_user", staffId,
-                after: new { failures, minutes = LockoutDuration.TotalMinutes }, actor: AuditWriter.Actor.System, ct: ct);
-        }
+            await audit.WriteAuthEventAsync("auth.locked", email,
+                new { failures, minutes = LockoutDuration.TotalMinutes }, ct);
     }
 
     private static ClaimsPrincipal Principal(string scheme, Guid staffId, Guid tenantId) =>
