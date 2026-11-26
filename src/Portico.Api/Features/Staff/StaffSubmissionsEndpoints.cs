@@ -89,6 +89,8 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail, Guid? AssignedTo,
         DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version, string Data);
 
+    private sealed record UpdatedRow(DateTime ReviewedAt, string Version);
+
     private sealed record LockedRow(string Status, Guid? ReviewedBy, DateTime? ReviewedAt, string Version);
 
     // ---- GET /api/staff/submissions ------------------------------------------------------------
@@ -227,11 +229,12 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
             return ApiErrors.Of(StatusCodes.Status409Conflict, "invalid_transition",
                 $"A submission that is {current.Status} cannot become {newStatus}.");
 
-        var updated = await db.QuerySingleOrDefaultAsync<(DateTime ReviewedAt, string Version)>("""
+        var updated = await db.QuerySingleOrDefaultAsync<UpdatedRow>("""
             update submission set status = @status, reviewed_by = @actor, reviewed_at = now()
             where id = @id
             returning reviewed_at, xmin::text as version
-            """, new { id = submissionId, status = newStatus, actor }, ct);
+            """, new { id = submissionId, status = newStatus, actor }, ct)
+            ?? throw new InvalidOperationException("The locked submission vanished before its decision was written.");
 
         Guid? noteId = null;
         if (note is not null)
