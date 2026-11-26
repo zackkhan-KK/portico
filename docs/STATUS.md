@@ -79,3 +79,24 @@ Blocked:        W3 on W1.1b · W5 on W3 · W4.2 (queue UI) on the W2.1 shell
 Confidence:     medium that W1.1a + the guard fix merge by 27 Nov
 Dispatched:     resumed W1.1b, W2.1, W4.1, W7 round 2, W6 (guard + proof debt), and the 3 W1.1a SME reviews
 ```
+
+```
+Cycle:          26 Nov, cycle 4
+Gate:           W1.1a round 3 — sme-security APPROVE (2 mediums folded into W1.1b); sme-database and sme-qa pending
+                W4.1 round 1 — NOT VERIFIED (code, contract, matrix and 67 tests written; red shown 64/67;
+                never run green, because Docker is down)
+Merged:         nothing since 3de8fbf
+Open:           W1.1a r3 (review) · W1.1b · W2.1 · W4.1 (awaiting Docker) · W7 r2 (009) · W6 (guard, proof debt)
+At risk:        ESCALATION §1.6: the Docker daemon is DOWN since the session restart. Every reproduction, the
+                mutation gate, setup.sh and the .NET integration tests need it, so nothing can merge. Local
+                Postgres has client tools only. The sandbox cannot launch Docker.app; the user must run
+                `open -a Docker`.
+Build:          main green as of the last measured run (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants
+                29/50 killed, 10 survived, 11 inert, 0 infra (not re-measured: Docker is down)
+Demo flows:     0 of 6 passing end to end
+Blocked:        all merges on Docker (owner) · W3 on W1.1b · W5 on W3 · W4.2 on the W2.1 shell
+Confidence:     medium that W1.1a + W4.1 merge within one cycle of Docker returning
+Dispatched:     all agents told to keep building and committing, and to mark DB-dependent evidence "pending
+                Docker" · W4.1 rulings (transition table, xmin ETag, matrix loosening accepted; $ref Error
+                envelope required) · W1.1b gets sme-security's DbRoleGuard and session-provenance findings
+```
