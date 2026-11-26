@@ -12,7 +12,7 @@ end $$;
 
 -- Fixture: own tenant, unique slug, so this runs on a migrations-only DB and on a seeded one.
 -- Created and captured as the privileged role, BEFORE dropping to portico_app.
-insert into tenant (slug, name) values ('h005-fixture','Hardening 005 fixture') on conflict (slug) do nothing;
+insert into tenant (slug, name) values ('h005-fixture','Hardening 005 fixture');
 
 insert into staff_user (tenant_id,email,password_hash,display_name,role)
 select id,'adrian@lf.test','REAL_HASH','Adrian','staff_admin' from tenant where slug='h005-fixture';
@@ -20,7 +20,8 @@ insert into business_account (tenant_id,email,status,password_hash)
 select id,'biz@lf.test','active','BIZ_HASH' from tenant where slug='h005-fixture';
 
 select (select id::text from resolve_tenant('h005-fixture')) as tid,
-       (select id::text from business_account where email='biz@lf.test') as acc
+       (select id::text from business_account where email='biz@lf.test'
+               and tenant_id = (select id from tenant where slug='h005-fixture')) as acc
 \gset
 
 select set_config('app.tenant_id', :'tid', false);

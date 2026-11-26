@@ -1,5 +1,43 @@
 # Gate A review — 26 Nov
 
+## W1.1a, migration 008 (definer hardening): run 1 REJECT, rework sent
+
+Evidence for run 1 is in `artifacts/w1/w1.1a-run-1/`:
+
+| Check | Result |
+| --- | --- |
+| dotnet | 52/52 |
+| harness | 88/1 |
+| setup.sh | 10/20/12/7/21 |
+| definer_008 | 48 |
+| supervisor red on 001-007 | S1: 13 functions owned by postgres |
+
+| Reviewer | Verdict |
+| --- | --- |
+| sme-qa | REJECT |
+| sme-database | conditional APPROVE |
+| sme-security | APPROVE with two mediums |
+
+The 008 file is amended in place, because it has not been applied anywhere.
+
+- **A1 (HIGH).** The tenant walls of the definer policies are unproven. Only the `staff_user` select policy is exercised.
+  Needs: tenant-B fixtures, cross-tenant read, insert and update denials as `portico_definer`, and a mutation red.
+- **A2.** The legacy role-less `audit_append` is OR-ed in, so the definer can write a `staff` audit row.
+  Needs: a restrictive insert policy and a test.
+- **A3.** `claim_business` binds a caller-supplied `p_account_id`. This is Gate A requirement 3, which never landed.
+  Needs: require the business actor and `p_account_id = app_account()` with the account in the tenant, plus a restrictive with-check.
+- **A4.** The 3 s `lock_timeout` raises 55P03, which the app returns as 500.
+  Needs: map it to the identical 401 with a rolled-back unit of work, and a two-connection test.
+- **A5.** Fix rollback (no `reset search_path`). S1 becomes set equality with F-checked functions. A header rule for later definer functions.
+  Wire definer_008 into setup.sh, CI and status.sh, and add a registration guard that fails on an unregistered `db/tests/*_test.sql`.
+- **A6.** Column-scoped tenant grant, explicit helper EXECUTE grants, an early superuser check, a `pg_has_role` membership guard
+  in 008 and `DbRoleGuard`, test pre-clean and tenant-scoped lookups, the F1 vacuous fix, an exact privilege matrix, and SQLERRM checks.
+
+Deferred to later W1 slices: rate limiting, try-lock, auditing lock timeouts, and narrowing `record_auth_event`'s list.
+Deferred to W2: `public_submit` idempotency-key entropy.
+
+---
+
 ## GATE A: PASS (run 6, merge 21bd06c, 26 Nov)
 
 Evidence: `artifacts/gate-a/run-6/MANIFEST.md`.
@@ -20,6 +58,14 @@ Non-blocking follow-ups from the final sme-qa review, assigned to the W1 test wo
 - poll `pg_locks` for a waiting advisory lock before the 1.5 s check (removes the timing-only inference);
 - ±1 skew exclusion in `Mfa_verify_waits_for_the_account_lock`;
 - verify-step tests for the `suspended`, `mfa_not_enrolled` and `identity_mismatch` rejections.
+
+Merged after the gate: `d3b9fab` wires the five suites into setup.sh, CI and status.sh (sme-qa APPROVE).
+Evidence: `artifacts/main/d3b9fab-suites-007/`. Open follow-ups from that review:
+
+- the `PORTICO_TESTS_DIR_FOR_SELFTEST` warning goes to stderr only, so the success line should also say SELFTEST;
+- nothing checks that every `db/tests/*_test.sql` is registered, and the three lists are kept in sync by hand. This is the
+  same class of bug that left 007 unwired. Add a guard in setup.sh and CI that fails on an unregistered suite file;
+- the 005/006 header comments still say the suites run "on a seeded" database, but they need a fresh database now.
 
 ---
 

@@ -3,15 +3,18 @@
 Single entry point. Everything needed to take Portico from here to the
 December 8 demo without further input from outside this repo.
 
-## Where things stand, 26 Nov 16:00 ET
+## Where things stand, 26 Nov (after Gate A)
+
+Every number below has committed evidence under `artifacts/`.
 
 | | |
 | --- | --- |
-| Database layer | Green. 49/49 across four suites. Six migrations, all idempotent |
-| W0 app skeleton | Branch `w0-app-skeleton`. 20/39, two known causes, both fixable |
-| W6 harness | 79 pass, 4 red. Three from a regex coupling, one missing matrix row |
-| W1 to W5 | Not started. Blocked on Gate A |
-| Gate A | FAIL |
+| Gate A | **PASS**, run 6 (`artifacts/gate-a/run-6/MANIFEST.md`) |
+| Database layer | 70/70 across five suites (10/20/12/7/21). Seven migrations, idempotent on a second run |
+| W0 app skeleton | Merged to `main`. `dotnet test` 52/52 |
+| W6 harness | 88 pass, 1 skip (colour tokens, waiting on the design file) |
+| W1 | Started. Slice W1.1a, migration 008: `portico_definer` owner role, `search_path` retrofit on 002-007 |
+| W2 to W5 | Not started. Wait on W1 |
 
 ## Read these, in order
 
