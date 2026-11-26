@@ -1,0 +1,788 @@
+mutant 019  kind=P  target=upload_intent.upload_intent_staff  cmd/name=ALL
+mutation: alter policy upload_intent_staff on public.upload_intent using (true) with check (true)
+state before: ALL|{public}|PERMISSIVE|((tenant_id = app_tenant()) AND (app_actor_type() = 'staff'::text))|
+state after:  ALL|{public}|PERMISSIVE|true|true
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+8d46c807-3e0f-4203-87a2-889506b753ad
+staff
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+5aa1b548-6d67-4054-97a2-492143bb2b01
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+8d46c807-3e0f-4203-87a2-889506b753ad
+business
+4b207f59-d5cf-4282-a223-cd4fe27b26e8
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+6b35221a-ea59-48f6-a0d4-d2e42e7667bb
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ a6ab03a7-8057-49bf-98c4-b60ed66f601d
+
+ business
+
+ 51053c03-db3b-44fd-881a-2fd73899e26c
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 367048b1-331e-488b-a05b-fbee69739f71
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 45810af1-3a61-409f-91b8-57cf38de0b04
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 571976fe-6176-4487-ba9e-66b04847d504
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ ce227a5d-eacf-4ac8-a49f-14b7736bb349 | 5373ee10-9b49-4521-9b15-4756dd958597 | b21dfb45-e50e-42c0-94ae-ec35a6af972f | 3a89b664-23ab-47b5-8104-961ec7d66978
+(1 row)
+
+              set_config              
+--------------------------------------
+ ce227a5d-eacf-4ac8-a49f-14b7736bb349
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-26 23:35:49.610142+00
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite control_coverage: fail, passes 62/165, psql exit 3  [psql:control_coverage_test.sql:310: ERROR:  FAIL [R2 upload_intent] staff of tenant A sees none of tenant B's rows : expected 0, got 1]
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ c6aa5989-eb79-4b1d-9bd6-7724a0c3d74a | 07089c15-9f50-4953-a093-4c400d896ae6 | d595ebb3-7885-454f-b01e-6e2de543a1b1 | 6dab7395-4a0f-46d5-a311-78ced816c517 | 8d65c843-e14e-4626-a885-d25f5c1f1ee1 | 14811892-06bd-44e1-9753-690c50120f49 | c3b51532-2abf-4676-8626-f343e9d6f66a | 1c8cd38d-02cc-492a-a31c-2d4942ad229f
+(1 row)
+
+                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              | set_config | set_config | set_config |                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |              set_config              |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+------------+------------+------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+--------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------
+ 8877e49a-3d05-454d-99f4-8c9c6fb8e0c4,5b6a92f3-4bc8-41d8-ad93-c354ab25cf4b | 8877e49a-3d05-454d-99f4-8c9c6fb8e0c4,5b6a92f3-4bc8-41d8-ad93-c354ab25cf4b | 07db93e6-3cec-4003-a61e-d48814dc296b | 8c59e067-bf10-4273-8206-2457063ae816,1f2f6214-243a-43d9-8e8b-8e6898fcadef | 8c59e067-bf10-4273-8206-2457063ae816,1f2f6214-243a-43d9-8e8b-8e6898fcadef | 43755f68-14a9-475a-b9d8-a942ecb238a8 | 1,2        | 1,2        | 3          | 5366494d-7542-4774-b185-60e1dfe0d7ac,8532ab18-0066-4f72-8670-7a0dc1913510 | 5366494d-7542-4774-b185-60e1dfe0d7ac,8532ab18-0066-4f72-8670-7a0dc1913510 | fcc56bc8-2508-4ed3-b151-a3a0dc636498 | 147a59c7-7508-4015-bc4e-6dcf56633209,469de185-fe30-4775-b205-6d74227f2e24 | 469de185-fe30-4775-b205-6d74227f2e24 | 70603b8e-b677-4b2d-851e-6229d83b5474 | 864da69b-eb1e-47a5-9d20-50b73b04ae74,907f8b35-d4c0-40a0-9835-16772e11e7c9 | 864da69b-eb1e-47a5-9d20-50b73b04ae74,907f8b35-d4c0-40a0-9835-16772e11e7c9 | bc2856ec-5f83-42bc-90a3-a2835fed300b
+(1 row)
+
+DO
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 app_session] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 app_session] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 app_session] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 app_session] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 app_session] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 app_session] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 app_session] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 app_session] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 app_session] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 app_session] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 app_session] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 auth_token] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 auth_token] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 auth_token] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 auth_token] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 auth_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 auth_token] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 auth_token] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 auth_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 auth_token] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 auth_token] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 auth_token] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 auth_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 login_attempt] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 login_attempt] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 login_attempt] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 login_attempt] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 login_attempt] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 login_attempt] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 login_attempt] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 login_attempt] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 login_attempt] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 login_attempt] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 login_attempt] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 login_attempt] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 claim_token] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 claim_token] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 claim_token] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 claim_token] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 claim_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 claim_token] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 claim_token] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 claim_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 claim_token] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 claim_token] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 claim_token] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 claim_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 submission_document] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 submission_document] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 submission_document] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 submission_document] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 submission_document] business (account 1) sees exactly 1 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 submission_document] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 submission_document] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 submission_document] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 submission_document] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 submission_document] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 submission_document] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 submission_document] business (account 2) sees exactly 1 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R13 submission_document] business (account 2) sees its own document
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 upload_intent] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: ERROR:  FAIL [R2 upload_intent] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+CONTEXT:  PL/pgSQL function cc_assert_eq(bigint,bigint,text) line 4 at RAISE
+SQL statement "SELECT cc_assert_eq(cc_seen(tbl, 'b'), 0, format('[R2 %s] staff of tenant A sees none of tenant B''s rows', tbl))"
+PL/pgSQL function inline_code_block line 13 at PERFORM
+---- confirming kill: re-running suite control_coverage on a fresh clone of the mutant
+---- suite control_coverage: fail, passes 62/165, psql exit 3  [psql:control_coverage_test.sql:310: ERROR:  FAIL [R2 upload_intent] staff of tenant A sees none of tenant B's rows : expected 0, got 1]
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ eca5eeda-a259-4d0c-9954-4f0c40e036e5 | a1723311-4b0b-4776-88a9-9eb32f3a6f5a | f7a52230-62df-4fd3-8d8f-3e94db91279f | 96467598-154c-43d4-aeab-bea5a924b43f | 39bc0d08-6099-4c19-8b4b-8ab7c3496222 | 3a157292-43ce-440e-9689-0d88567fc468 | 5eb24e58-5dfc-46a6-8d41-b42d73bcf004 | 0457c610-6580-4f18-8d13-ae9aba83faea
+(1 row)
+
+                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              | set_config | set_config | set_config |                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |              set_config              |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+------------+------------+------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+--------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------
+ d6d09d31-8397-437b-8b8a-aa8135582873,1fac3a2b-7b7c-47eb-8530-ec140bb66327 | d6d09d31-8397-437b-8b8a-aa8135582873,1fac3a2b-7b7c-47eb-8530-ec140bb66327 | 2f7d1e5f-1905-4c55-8f30-c06c68badf09 | 223f38f0-4f29-48a0-823e-4a2473aa43f8,7740ba4b-c16b-415c-99a3-4da1c87a2712 | 223f38f0-4f29-48a0-823e-4a2473aa43f8,7740ba4b-c16b-415c-99a3-4da1c87a2712 | c6812278-1831-4012-8392-a4fccb92083b | 1,2        | 1,2        | 3          | cc0496f1-19d3-41c0-8be2-f325b37933af,e79e5e77-742f-4477-a915-2b03733d41db | cc0496f1-19d3-41c0-8be2-f325b37933af,e79e5e77-742f-4477-a915-2b03733d41db | 144831b0-69e9-45f6-b852-cadb4e5fda10 | 1b1f6044-b9de-4b07-8690-49b8ad99b0f3,0bfeee11-a897-439e-8bfd-7e4ab57a60bd | 0bfeee11-a897-439e-8bfd-7e4ab57a60bd | 81b69636-f4af-4b5f-8012-f25e37e3922d | 313e26f4-0983-4076-9dbd-0c65f4285018,fb95eeda-02a8-492b-803e-3bee23c03cdc | 313e26f4-0983-4076-9dbd-0c65f4285018,fb95eeda-02a8-492b-803e-3bee23c03cdc | 73b4722c-aa6c-4660-9c70-fdc61cdfa718
+(1 row)
+
+DO
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 app_session] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 app_session] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 app_session] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 app_session] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 app_session] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 app_session] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 app_session] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 app_session] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 app_session] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 app_session] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 app_session] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 auth_token] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 auth_token] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 auth_token] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 auth_token] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 auth_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 auth_token] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 auth_token] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 auth_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 auth_token] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 auth_token] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 auth_token] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 auth_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 login_attempt] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 login_attempt] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 login_attempt] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 login_attempt] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 login_attempt] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 login_attempt] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 login_attempt] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 login_attempt] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 login_attempt] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 login_attempt] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 login_attempt] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 login_attempt] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 claim_token] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 claim_token] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 claim_token] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 claim_token] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 claim_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 claim_token] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 claim_token] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 claim_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 claim_token] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 claim_token] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 claim_token] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 claim_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 submission_document] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 submission_document] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 submission_document] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 submission_document] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 submission_document] business (account 1) sees exactly 1 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 submission_document] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 submission_document] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 submission_document] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 submission_document] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 submission_document] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 submission_document] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 submission_document] business (account 2) sees exactly 1 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R13 submission_document] business (account 2) sees its own document
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 upload_intent] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: ERROR:  FAIL [R2 upload_intent] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+CONTEXT:  PL/pgSQL function cc_assert_eq(bigint,bigint,text) line 4 at RAISE
+SQL statement "SELECT cc_assert_eq(cc_seen(tbl, 'b'), 0, format('[R2 %s] staff of tenant A sees none of tenant B''s rows', tbl))"
+PL/pgSQL function inline_code_block line 13 at PERFORM
+RESULT: KILLED by suite control_coverage (reproduced): psql:control_coverage_test.sql:310: ERROR:  FAIL [R2 upload_intent] staff of tenant A sees none of tenant B's rows : expected 0, got 1

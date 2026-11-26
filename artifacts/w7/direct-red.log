@@ -1,0 +1,55 @@
+### R2: auth_token.staff_only using(true) (the gate's mutation)
+### neuter: alter policy staff_only on auth_token using (true)
+psql_exit=3 passes_before_stop=13
+psql:control_coverage_test.sql:310: ERROR:  FAIL [R2 auth_token] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+
+### R5: upload_intent policy loses the staff check (any actor of the tenant)
+### neuter: alter policy upload_intent_staff on upload_intent using (tenant_id = app_tenant())
+psql_exit=3 passes_before_stop=65
+psql:control_coverage_test.sql:310: ERROR:  FAIL [R5 upload_intent] business (account 1) sees exactly 0 of tenant A's rows : expected 0, got 2
+
+### R3: login_attempt policy loses the tenant check
+### neuter: alter policy staff_only on login_attempt using (app_actor_type() = 'staff')
+psql_exit=3 passes_before_stop=25
+psql:control_coverage_test.sql:310: ERROR:  FAIL [R2 login_attempt] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+
+### R5: submission_document business sees every document of the tenant, not just its own
+### neuter: alter policy submission_document_access on submission_document using (tenant_id = app_tenant())
+psql_exit=3 passes_before_stop=52
+psql:control_coverage_test.sql:310: ERROR:  FAIL [R5 submission_document] business (account 1) sees exactly 1 of tenant A's rows : expected 1, got 2
+
+### R6/R5: submission_document ownership check loosened to any business actor
+### neuter: alter policy submission_document_access on submission_document using (tenant_id = app_tenant() and app_actor_type() in ('staff','business'))
+psql_exit=3 passes_before_stop=52
+psql:control_coverage_test.sql:310: ERROR:  FAIL [R5 submission_document] business (account 1) sees exactly 1 of tenant A's rows : expected 1, got 2
+
+### R10: claim_token anonymous actor admitted
+### neuter: alter policy staff_only on claim_token using (tenant_id = app_tenant() and app_actor_type() in ('staff','none'))
+psql_exit=3 passes_before_stop=45
+psql:control_coverage_test.sql:310: ERROR:  FAIL [R10 claim_token] an anonymous (none) actor sees nothing : expected 0, got 2
+
+### W2: app_session WITH CHECK widened (reads correct, cross-tenant insert allowed)
+### neuter: alter policy staff_only on app_session with check (true)
+psql_exit=3 passes_before_stop=74
+psql:control_coverage_test.sql:368: ERROR:  FAIL [W2 app_session] staff of tenant A cannot insert a row for tenant B : the write was accepted
+
+### W7: auth_token WITH CHECK widened (re-homing a row to another tenant)
+### neuter: alter policy staff_only on auth_token with check (app_actor_type() = 'staff')
+psql_exit=3 passes_before_stop=87
+psql:control_coverage_test.sql:368: ERROR:  FAIL [W2 auth_token] staff of tenant A cannot insert a row for tenant B : the write was accepted
+
+### W4: submission_document WITH CHECK widened (business inserts onto another account's submission)
+### neuter: alter policy submission_document_access on submission_document with check (tenant_id = app_tenant())
+psql_exit=3 passes_before_stop=129
+psql:control_coverage_test.sql:368: ERROR:  FAIL [W4 submission_document] a business actor cannot insert a row it does not own : the write was accepted
+
+### W5: claim_token WITH CHECK widened (anonymous insert)
+### neuter: alter policy staff_only on claim_token with check (tenant_id = app_tenant())
+psql_exit=3 passes_before_stop=115
+psql:control_coverage_test.sql:368: ERROR:  FAIL [W4 claim_token] a business actor cannot insert a row it does not own : the write was accepted
+
+### table RLS off: login_attempt
+### neuter: alter table login_attempt no force row level security; alter table login_attempt disable row level security
+psql_exit=3 passes_before_stop=25
+psql:control_coverage_test.sql:310: ERROR:  FAIL [R2 login_attempt] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+

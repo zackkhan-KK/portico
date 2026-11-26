@@ -118,6 +118,7 @@ if psql -c 'select 1' >/dev/null 2>&1; then
     grep -E '^[[:space:]]*run_suite[[:space:]]+"' "$0" | grep -qF " $path " \
       || printf "%-22s %s\n" "UNREGISTERED SUITE" "$path"
   done
+  run_suite "control coverage" db/tests/control_coverage_test.sql 165 "" cc
 else
   echo "db suites         NOT RUN (database unreachable)"
 fi

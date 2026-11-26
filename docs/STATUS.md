@@ -1,0 +1,81 @@
+# Portico build status
+
+Appended every cycle by the supervisor, under `docs/SUPERVISOR-CHARTER.md`. Newest entries at the bottom.
+Every number below comes from machine output (`.trx`, Playwright `--reporter=json`, psql pass counts, or the
+mutation gate) committed under `artifacts/`.
+
+Flow numbering follows the charter's verbatim list in §2:
+1. registration with an attachment
+2. claim and update
+3. staff review with MFA and audit
+4. the second form type
+5. full export
+6. the public form under a screen reader
+
+`tests/e2e/flows.ts` still uses the older numbering, and W6 reconciles it.
+
+---
+
+```
+Cycle:          26 Nov, charter adopted (cycle 1)
+Gate:           W1.1a — not yet submitted (round 3 under the mutation gate, A1-A7)
+Merged:         1268144 mutation gate, da75c60 gate reproduction, 1c27323 debt note (NOTES §6) to main since last cycle
+Open:           W1.1a round 3 (008 definer hardening, A1-A7) · W7 control coverage round 1 (12 mutants) ·
+                W6 gate follow-up round 1 (coin-flip proof j, proofs g/i, interrupt proof, --require-full)
+At risk:        (1) the proposal is not in the repo, so escalation 3 (proposal §5/§9/§14) cannot be checked.
+                (2) tests/e2e/flows.ts F1-F6 differ from the charter's six flows. The content is the same,
+                    so this is not a scope change; W6 reconciles it next.
+Build:          main green (dotnet 52/52, harness 88 expected / 1 skipped / 0 unexpected, DB 70/70) — mutants
+                17/50 killed, 22 survived, 11 inert, 0 infra
+Demo flows:     0 of 6 passing end to end (no UI surface exists yet)
+Blocked:        W2 and W4 on W1.1a merge (charter §3); W1.1b on W1.1a
+Confidence:     medium that W1.1a lands by 28 Nov — round 3 is judged by the gate first, size of rework unknown
+Dispatched:     W7 (control coverage, 12 mutants) last cycle; W1.1a round 3 with scope split from W7;
+                W6 coin-flip red proof measured over 40 runs per mode
+```
+
+```
+Cycle:          26 Nov, cycle 2
+Gate:           W7.1 control coverage — PASS (filtered gate 12/12 killed; full gate reproduced; sme-qa APPROVE)
+                W1.1a — HELD (008-scope gate 47/48 killed, 0 survived, 0 inert, 1 INFRA caused by a gate bug:
+                the function mutant ignored the extra lock_timeout setting; W6 is fixing it)
+Merged:         198c675 W7 control coverage · 33947ad pilot-readiness assessment
+Open:           W1.1a round 3 (awaits gate fix, then reproduction and SMEs) · W1.1b round 1 (business
+                sessions, claim, migration 010, stacked on 008) · W2.1 round 1 (UI shell + public form) ·
+                W4.1 round 1 (staff queue API) · W7 round 2 (migration 009, business write split) ·
+                W6 (gate expected-state fix, coin-flip proof, flows reconciliation)
+At risk:        PILOT: not ready (docs/PILOT-READINESS.md). 0 UI pages; 3 of 18 API operations implemented.
+                NEW P0: a business can self-approve its submission and alter its evidence (002 FOR ALL
+                policies); W7 round 2 owns it.
+                ESCALATIONS (charter §1.3, §1.4): hosting, git remote/CI, attachment storage/scanning, and
+                the proposal plus BUILD-CONTRACT.md missing. All four are owner decisions.
+Build:          main green (dotnet 52/52, harness 88/1/0, DB 6 suites incl. control_coverage 165/165) — mutants
+                29/50 killed, 10 survived, 11 inert, 0 infra
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 · W4.2 (queue UI) on the W2.1 shell
+Confidence:     medium that W1.1a + W7.2 land by 27 Nov; LOW that all six flows pass by 8 Dec without
+                the owner decisions — the demo can run on one instance, a pilot cannot
+Dispatched:     W7 round 2 (009) · W1.1b (010, auth contract, sessions, claim) · W2.1 (shell + form,
+                flow 1 and flow 4) · W4.1 (queue API, flow 3)
+```
+
+```
+Cycle:          26 Nov, cycle 3 (session restart; every agent resumed from its transcript)
+Gate:           mutation gate v2 — PASS (sme-qa APPROVE; proof debt tracked)
+                W1.1a round 3 — reproduced on a combined trial (main + W7 + W1.1a): 008-scope 48/48 killed,
+                full 73 mutants, 65 killed / 8 survived / 0 inert, dotnet 59/59, harness 88/1/0.
+                setup.sh FAILS on W1's registration guard, which walks gitignored .claude/worktrees/ (W6 fixing).
+                3 SME reviews are pending, re-dispatched after the restart.
+Merged:         63d3069 mutation gate v2 (gate sha256 9bd9093a) to main since last cycle
+Open:           W1.1a round 3 (in SME review) · W1.1b round 1 · W2.1 round 1 · W4.1 round 1 · W7 round 2 (009) ·
+                W6 (registration guard, gate proof debt)
+At risk:        Session restart lost no commits, but W2, W4 and W7 round 2 had only uncommitted work.
+                All agents are now told to commit at each green milestone.
+                Pilot NOT ready (docs/PILOT-READINESS.md). The four owner escalations are unchanged.
+Build:          main green (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed, 10 survived,
+                11 inert, 0 infra. After W1.1a merges, expected 65/73, 8 survived (backlog), 0 inert.
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 · W4.2 (queue UI) on the W2.1 shell
+Confidence:     medium that W1.1a + the guard fix merge by 27 Nov
+Dispatched:     resumed W1.1b, W2.1, W4.1, W7 round 2, W6 (guard + proof debt), and the 3 W1.1a SME reviews
+```
