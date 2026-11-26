@@ -33,6 +33,34 @@ migrate() {
   for f in db/migrations/*.sql; do echo "    $f"; PGOPTIONS='-c client_min_messages=warning' $PSQL -d "$1" -f "$f"; done
 }
 
+# name | file | expected passes | extra seed loaded into the suite's database
+SUITES=(
+  "isolation|isolation_test.sql|10|db/seed/000_test_fixture.sql"
+  "security_003|security_003_test.sql|20|"
+  "hardening_005|hardening_005_test.sql|12|"
+  "auth_audit_006|auth_audit_006_test.sql|7|"
+  "staff_login_007|staff_login_007_test.sql|21|"
+  "definer_008|definer_008_test.sql|77|"
+)
+
+# Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new
+# suite cannot sit in db/tests unrun while this script reports green. Checked before
+# anything is created.
+unregistered=()
+for path in "$TESTS_DIR"/*_test.sql; do
+  base="$(basename "$path")"
+  found=0
+  for entry in "${SUITES[@]}"; do
+    IFS='|' read -r _ file _ _ <<< "$entry"
+    if [[ "$file" == "$base" ]]; then found=1; break; fi
+  done
+  if [[ $found -eq 0 ]]; then unregistered+=("$base"); fi
+done
+if [[ ${#unregistered[@]} -gt 0 ]]; then
+  echo "SUITE REGISTRATION FAILED: not listed in SUITES in setup.sh: ${unregistered[*]}" >&2
+  exit 1
+fi
+
 echo "==> creating database $DB"
 recreate "$DB"
 
@@ -48,15 +76,6 @@ if [[ -n "${PORTICO_APP_PASSWORD:-}" ]]; then
   echo "alter role portico_app login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -v pw="$PORTICO_APP_PASSWORD" -d "$DB"
   echo "    portico_app may now log in (password from PORTICO_APP_PASSWORD)"
 fi
-
-# name | file | expected passes | extra seed loaded into the suite's database
-SUITES=(
-  "isolation|isolation_test.sql|10|db/seed/000_test_fixture.sql"
-  "security_003|security_003_test.sql|20|"
-  "hardening_005|hardening_005_test.sql|12|"
-  "auth_audit_006|auth_audit_006_test.sql|7|"
-  "staff_login_007|staff_login_007_test.sql|21|"
-)
 
 echo "==> test suites (one database per suite, from migrations)"
 failed=0

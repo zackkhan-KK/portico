@@ -110,6 +110,11 @@ if psql -c 'select 1' >/dev/null 2>&1; then
   run_suite "hardening 005"  db/tests/hardening_005_test.sql  12 "" h005
   run_suite "auth audit 006" db/tests/auth_audit_006_test.sql 7  "" a006
   run_suite "staff login 007" db/tests/staff_login_007_test.sql 21 "" s007
+  run_suite "definer 008"    db/tests/definer_008_test.sql    77 "" d008
+  # A suite file nobody registered here is reported, never silently skipped.
+  for path in db/tests/*_test.sql; do
+    grep -q "$path" "$0" || printf "%-22s %s\n" "UNREGISTERED SUITE" "$path"
+  done
 else
   echo "db suites         NOT RUN (database unreachable)"
 fi

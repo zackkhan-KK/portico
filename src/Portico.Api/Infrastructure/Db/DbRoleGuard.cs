@@ -35,6 +35,21 @@ public sealed class DbRoleGuard(NpgsqlDataSource dataSource, ILogger<DbRoleGuard
                 "Connect as portico_app. Migrations run separately over a privileged connection (setup.sh, PG* env).");
         }
 
+        // Membership of portico_definer would let this connection SET ROLE into the owner of every
+        // security-definer function (migration 008). Checked only when the role exists, so a
+        // database not yet at 008 still boots.
+        var definerMember = await conn.ExecuteScalarAsync<bool>("""
+            select case when exists (select 1 from pg_roles where rolname = 'portico_definer')
+                        then pg_has_role(current_user, 'portico_definer', 'MEMBER')
+                        else false end
+            """);
+        if (definerMember)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to start: the ConnectionStrings:App role '{role}' is a member of portico_definer, " +
+                "the NOLOGIN owner of the security-definer functions. Connect as portico_app, which is not.");
+        }
+
         log.LogInformation("Database role check passed: connected as {Role}", role);
     }
 

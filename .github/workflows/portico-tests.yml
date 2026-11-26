@@ -118,6 +118,16 @@ jobs:
           run_suite hardening_005  hardening_005_test.sql  12
           run_suite auth_audit_006 auth_audit_006_test.sql 7
           run_suite staff_login_007 staff_login_007_test.sql 21
+          run_suite definer_008    definer_008_test.sql    77
+          # Registration guard: a *_test.sql not run above would otherwise sit unrun while
+          # this job reports green. Every file in db/tests must appear in a run_suite line.
+          for path in ../db/tests/*_test.sql; do
+            base="$(basename "$path")"
+            if ! grep -qE "^[[:space:]]+run_suite [a-z0-9_]+[[:space:]]+${base}[[:space:]]" "$GITHUB_WORKSPACE/.github/workflows/portico-tests.yml"; then
+              echo "::error::SUITE REGISTRATION: $base is in db/tests but has no run_suite line in this workflow"
+              failed=1
+            fi
+          done
           exit "$failed"
       - name: Migrations and Lake Forest seed
         run: |

@@ -69,6 +69,20 @@ public sealed class RequestDb : IAsyncDisposable
         _completed = true;
     }
 
+    /// <summary>
+    /// Ends the request transaction by rolling it back, and marks it complete so the unit-of-work
+    /// filter's CommitAsync becomes a no-op. For a handler that has decided to discard everything
+    /// it wrote and still return a normal response (an aborted transaction cannot be continued,
+    /// and must never be committed). Nothing can be queried afterwards.
+    /// </summary>
+    public async Task RollbackAsync(CancellationToken ct = default)
+    {
+        if (!IsOpen) return;
+        try { await _transaction!.RollbackAsync(ct); }
+        catch (NpgsqlException) { /* connection already broken; dispose below discards it */ }
+        _completed = true;
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_transaction is not null)
