@@ -1,5 +1,43 @@
 # Gate A review — 26 Nov
 
+## W1.1a, migration 008 (definer hardening): run 1 REJECT, rework sent
+
+Evidence for run 1 is in `artifacts/w1/w1.1a-run-1/`:
+
+| Check | Result |
+| --- | --- |
+| dotnet | 52/52 |
+| harness | 88/1 |
+| setup.sh | 10/20/12/7/21 |
+| definer_008 | 48 |
+| supervisor red on 001-007 | S1: 13 functions owned by postgres |
+
+| Reviewer | Verdict |
+| --- | --- |
+| sme-qa | REJECT |
+| sme-database | conditional APPROVE |
+| sme-security | APPROVE with two mediums |
+
+The 008 file is amended in place, because it has not been applied anywhere.
+
+- **A1 (HIGH).** The tenant walls of the definer policies are unproven. Only the `staff_user` select policy is exercised.
+  Needs: tenant-B fixtures, cross-tenant read, insert and update denials as `portico_definer`, and a mutation red.
+- **A2.** The legacy role-less `audit_append` is OR-ed in, so the definer can write a `staff` audit row.
+  Needs: a restrictive insert policy and a test.
+- **A3.** `claim_business` binds a caller-supplied `p_account_id`. This is Gate A requirement 3, which never landed.
+  Needs: require the business actor and `p_account_id = app_account()` with the account in the tenant, plus a restrictive with-check.
+- **A4.** The 3 s `lock_timeout` raises 55P03, which the app returns as 500.
+  Needs: map it to the identical 401 with a rolled-back unit of work, and a two-connection test.
+- **A5.** Fix rollback (no `reset search_path`). S1 becomes set equality with F-checked functions. A header rule for later definer functions.
+  Wire definer_008 into setup.sh, CI and status.sh, and add a registration guard that fails on an unregistered `db/tests/*_test.sql`.
+- **A6.** Column-scoped tenant grant, explicit helper EXECUTE grants, an early superuser check, a `pg_has_role` membership guard
+  in 008 and `DbRoleGuard`, test pre-clean and tenant-scoped lookups, the F1 vacuous fix, an exact privilege matrix, and SQLERRM checks.
+
+Deferred to later W1 slices: rate limiting, try-lock, auditing lock timeouts, and narrowing `record_auth_event`'s list.
+Deferred to W2: `public_submit` idempotency-key entropy.
+
+---
+
 ## GATE A: PASS (run 6, merge 21bd06c, 26 Nov)
 
 Evidence: `artifacts/gate-a/run-6/MANIFEST.md`.
