@@ -2,20 +2,79 @@ import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT } from '../lib/paths.ts';
-import { checkValues } from '../lib/schema-constraints.ts';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import type { PGlite } from '@electric-sql/pglite';
+import {
+  checkValues,
+  createMigratedDb,
+  migrationFiles,
+  MIGRATIONS_DIR,
+  tableNames,
+} from '../lib/schema-constraints.ts';
 import { readFormDefinitions, formFields } from '../lib/forms.ts';
 import { generateLakeForest, toSql, type Dataset } from '../lib/seed/lakeforest.ts';
 
-const schemaSql = readFileSync(join(REPO_ROOT, 'db/migrations/001_schema.sql'), 'utf8');
 const formsSql = readFileSync(join(REPO_ROOT, 'db/seed/001_lakeforest.sql'), 'utf8');
 
+// One migrated database (every file in db/migrations/, in order) shared by the specs below.
+let db: PGlite;
+test.beforeAll(async () => {
+  db = await createMigratedDb();
+});
+test.afterAll(async () => db?.close());
+
 test.describe('schema and form readers', () => {
-  test('reads check-constraint value lists from the migration', () => {
-    expect(checkValues(schemaSql, 'business', 'status')).toEqual(['active', 'inactive', 'closed']);
-    expect(checkValues(schemaSql, 'submission', 'status')).toEqual([
+  test('reads check-constraint value lists from the migrated database', async () => {
+    // Known value lists. If the reader matched nothing it would throw, never return [].
+    expect(await checkValues(db, 'business', 'status')).toEqual(['active', 'inactive', 'closed']);
+    expect(await checkValues(db, 'submission', 'status')).toEqual([
       'submitted', 'in_review', 'needs_info', 'accepted', 'declined',
     ]);
-    expect(() => checkValues(schemaSql, 'business', 'nonexistent')).toThrow(/no check constraint/);
+    expect(await checkValues(db, 'submission_document', 'scan_status')).toEqual(['pending', 'clean', 'infected', 'skipped']);
+    expect(await checkValues(db, 'business', 'source')).toEqual(expect.arrayContaining(['migration', 'portal', 'staff']));
+  });
+
+  test('fails loudly rather than returning nothing', async () => {
+    await expect(checkValues(db, 'business', 'nonexistent')).rejects.toThrow(/no check constraint/);
+    await expect(checkValues(db, 'business', 'legal_name')).rejects.toThrow(/no check constraint/);
+    await expect(checkValues(db, 'no_such_table', 'status')).rejects.toThrow(/table "no_such_table" not found/);
+  });
+
+  test('reads the schema as migrated: every migration file is applied, and a later one wins', async () => {
+    expect(migrationFiles().length).toBeGreaterThanOrEqual(6);
+    expect(await tableNames(db)).toEqual(expect.arrayContaining(['tenant', 'business', 'submission', 'submission_document']));
+
+    const dir = mkdtempSync(join(tmpdir(), 'portico-mig-'));
+    try {
+      cpSync(MIGRATIONS_DIR, dir, { recursive: true });
+      writeFileSync(
+        join(dir, '999_probe.sql'),
+        `alter table submission drop constraint submission_status_check;
+         alter table submission add constraint submission_status_check
+           check (status in ('submitted','in_review','needs_info','accepted','declined','withdrawn'));`,
+      );
+      const probe = await createMigratedDb(dir);
+      try {
+        expect(await checkValues(probe, 'submission', 'status')).toEqual([
+          'submitted', 'in_review', 'needs_info', 'accepted', 'declined', 'withdrawn',
+        ]);
+      } finally {
+        await probe.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a migration PGlite cannot run is reported by file name', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'portico-mig-'));
+    try {
+      writeFileSync(join(dir, '001_bad.sql'), 'create table x (;');
+      await expect(createMigratedDb(dir)).rejects.toThrow(/migration 001_bad\.sql failed/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('reads both Lake Forest form definitions from the seed', () => {
@@ -49,10 +108,12 @@ test.describe('synthetic Lake Forest dataset', () => {
     expect(new Set(ds.businesses.map((b) => b.created_at.slice(0, 7))).size).toBeGreaterThanOrEqual(24);
   });
 
-  test('mixed statuses: every allowed value appears, and nothing outside the schema', () => {
-    const bizAllowed = checkValues(schemaSql, 'business', 'status');
-    const subAllowed = checkValues(schemaSql, 'submission', 'status');
-    const srcAllowed = checkValues(schemaSql, 'business', 'source');
+  test('mixed statuses: every allowed value appears, and nothing outside the schema', async () => {
+    const bizAllowed = await checkValues(db, 'business', 'status');
+    const subAllowed = await checkValues(db, 'submission', 'status');
+    const srcAllowed = await checkValues(db, 'business', 'source');
+    expect(bizAllowed.length).toBeGreaterThan(0);
+    expect(subAllowed.length).toBeGreaterThan(0);
     expect(new Set(ds.businesses.map((b) => b.status))).toEqual(new Set(bizAllowed));
     expect(new Set(ds.submissions.map((s) => s.status))).toEqual(new Set(subAllowed));
     expect(ds.businesses.filter((b) => !srcAllowed.includes(b.source))).toEqual([]);
@@ -78,9 +139,9 @@ test.describe('synthetic Lake Forest dataset', () => {
     expect(ds.documents.filter((d) => !fileForms.has(subById.get(d.submission_id)!.form_key))).toEqual([]);
   });
 
-  test('documents satisfy the schema and the form accept list', () => {
+  test('documents satisfy the schema and the form accept list', async () => {
     const fileField = formFields(forms.find((f) => f.key === 'commercial_registration')!).find((f) => f.type === 'file_multi')!;
-    const scanAllowed = checkValues(schemaSql, 'submission_document', 'scan_status');
+    const scanAllowed = await checkValues(db, 'submission_document', 'scan_status');
     const bad = ds.documents.filter(
       (d) =>
         d.byte_size <= 0 ||

@@ -45,7 +45,7 @@ Each spec declares the surfaces it needs (`e2e/flows.ts`). A surface is probed l
 
 ## Synthetic data
 
-`lib/seed/lakeforest.ts` generates 8,000 businesses over two years (every month populated), all business and submission statuses, ~85% migrated/unclaimed, exactly 300 businesses with attachments. Names are built from invented stems, emails/websites use `.example` (RFC 2606), phones use 555-0100–0199. Nothing is scraped and the City's registration list is not used. Deterministic per `--seed`; the SQL is idempotent (`on conflict (id) do nothing`). Status values and form fields are read from the migration and the seeded form definitions, so the generator tracks schema changes.
+`lib/seed/lakeforest.ts` generates 8,000 businesses over two years (every month populated), all business and submission statuses, ~85% migrated/unclaimed, exactly 300 businesses with attachments. Names are built from invented stems, emails/websites use `.example` (RFC 2606), phones use 555-0100–0199. Nothing is scraped and the City's registration list is not used. Deterministic per `--seed`; the SQL is idempotent (`on conflict (id) do nothing`). Status values are read from the fully migrated database (all of `db/migrations/` applied in PGlite, then `pg_constraint`); form fields from the seeded form definitions, so the generator tracks schema changes.
 
 ## Changing things
 

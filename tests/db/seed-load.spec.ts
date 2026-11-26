@@ -1,9 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PGlite } from '@electric-sql/pglite';
-import { citext } from '@electric-sql/pglite/contrib/citext';
-import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
+import type { PGlite } from '@electric-sql/pglite';
+import { createMigratedDb } from '../lib/schema-constraints.ts';
 import { REPO_ROOT } from '../lib/paths.ts';
 import { readFormDefinitions } from '../lib/forms.ts';
 import { generateLakeForest, toSql, type Dataset } from '../lib/seed/lakeforest.ts';
@@ -23,9 +22,7 @@ let ds: Dataset;
 let sql: string;
 
 test.beforeAll(async () => {
-  db = await PGlite.create({ extensions: { citext, pgcrypto } });
-  await db.exec(read('db/migrations/001_schema.sql'));
-  await db.exec(read('db/migrations/002_rls.sql'));
+  db = await createMigratedDb(); // every file in db/migrations/, in order
   await db.exec(read('db/seed/001_lakeforest.sql'));
   ds = generateLakeForest({ forms: readFormDefinitions(read('db/seed/001_lakeforest.sql')) });
   sql = toSql(ds);
