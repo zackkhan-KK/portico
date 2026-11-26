@@ -50,3 +50,16 @@ No ASP.NET Core project, because .NET was not available in the environment
 this was built in and shipping C# that has never been compiled would be worse
 than shipping none. The schema, RLS and form definitions are stack-independent
 and all of it is verified.
+
+## 4. The isolation tests did not pass as shipped (fixed in `setup.sh`)
+
+`setup.sh` loaded the Lake Forest seed and then the test fixture into the same
+database. The fixture inserts `('lakeforest'),('othercity')` in one statement,
+so the duplicate `lakeforest` aborted the statement and `othercity` was never
+created. The fixture ran without `ON_ERROR_STOP` and the test step ended in
+`| grep ... || true`, so the script exited 0 with test 2 failing.
+
+Fix, with no change to migrations, RLS or fixtures: the isolation tests run in
+their own database (`${DB}_test`, migrations plus fixture only), every step
+runs with `ON_ERROR_STOP`, and `setup.sh` exits non-zero unless exactly ten
+assertions pass.
