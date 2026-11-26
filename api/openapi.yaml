@@ -149,9 +149,9 @@ paths:
         - { name: form,   in: query, schema: { type: string, maxLength: 100 } }
       responses:
         "200": { description: "OK. Body is { items: SubmissionSummary[], next_cursor }" }
-        "400": { description: "invalid_limit, invalid_cursor, invalid_status or invalid_form (Error envelope)" }
-        "401": { description: No staff session }
-        "403": { description: Insufficient role }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
 
   /api/staff/submissions/{id}:
     get:
@@ -166,9 +166,9 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: "OK. Body is SubmissionDetail; ETag header carries the version" }
-        "401": { description: No staff session }
-        "403": { description: Insufficient role }
-        "404": { description: "not_found: no such submission in this organisation (Error envelope)" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
     patch:
       tags: [staff]
       summary: Record a decision on a submission
@@ -197,13 +197,13 @@ paths:
             schema: { $ref: "#/components/schemas/SubmissionDecision" }
       responses:
         "200": { description: "Decided. Body is SubmissionDecisionResult; ETag header carries the new version" }
-        "400": { description: "invalid_body, unknown_field, validation_failed or invalid_if_match (Error envelope)" }
-        "401": { description: No staff session }
-        "403": { description: Insufficient role }
-        "404": { description: "not_found (Error envelope)" }
-        "409": { description: "invalid_transition (Error envelope)" }
-        "412": { description: "precondition_failed: the submission changed since If-Match (Error envelope)" }
-        "428": { description: "precondition_required: If-Match missing (Error envelope)" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "412": { $ref: "#/components/responses/Error" }
+        "428": { $ref: "#/components/responses/Error" }
 
   /api/staff/businesses:
     get:
@@ -261,8 +261,25 @@ components:
         Stable shape across every endpoint - { error: { code, message, fields? } }.
         Codes are machine-readable strings, never prose. Stack traces and
         database errors never reach a response body.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
 
   schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, pattern: "^[a-z0-9_.]+$", description: "Stable machine-readable code, e.g. not_found, invalid_transition, precondition_failed" }
+            message: { type: string }
+            fields:
+              type: object
+              description: Per-field problems, keyed by field name. Omitted when empty.
+              additionalProperties: { type: string }
     SubmissionStatus:
       type: string
       enum: [submitted, in_review, needs_info, accepted, declined]
