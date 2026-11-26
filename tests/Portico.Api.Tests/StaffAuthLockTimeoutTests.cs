@@ -1,12 +1,16 @@
 // begin_staff_login waits at most 3 s for the per-account advisory lock (migration 008) and
-// then raises SQLSTATE 55P03. The application must turn that into the SAME 401 as any other
-// failed attempt, not a 500, and the request's transaction must be rolled back, not committed.
+// then raises SQLSTATE 55P03 (lock_timeout). If a statement_timeout were ever set it would
+// raise 57014 instead. Both mean "another attempt on this account is still in flight", never
+// a server fault, so the application must answer with the SAME status and body as an ordinary
+// failed attempt, roll the request transaction back, and write nothing.
 //
-// The lock is held from a separate connection for longer than the timeout, so the request
-// really does queue behind it and really does time out.
+// The comparison is against a real WRONG-PASSWORD response (and, for verify, a real wrong-code
+// response), not only the unknown-account body. The lock is held from a separate connection for
+// longer than the timeout, so the request really does queue behind it and really does time out.
 using System.Diagnostics;
 using System.Net;
 using Dapper;
+using Npgsql;
 using Portico.Api.Tests.Infrastructure;
 
 namespace Portico.Api.Tests;
@@ -14,12 +18,12 @@ namespace Portico.Api.Tests;
 [Collection(PorticoCollection.Name)]
 public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
 {
-    // The function waits 3 s, then one Argon2id verification, then the response. 8 s leaves room
-    // for a loaded CI host without letting a hang (the old behaviour waits forever) pass.
+    // lock_timeout (3 s) + one Argon2id verification + the response. 8 s leaves room for a loaded
+    // CI host without letting a hang (the old behaviour waits for ever) pass.
     private static readonly TimeSpan Ceiling = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan HeldFor = TimeSpan.FromSeconds(5);
 
-    /// <summary>Holds the advisory lock begin_staff_login takes for this account until the returned task completes.</summary>
+    /// <summary>Holds the advisory lock begin_staff_login takes for this account while <paramref name="send"/> runs.</summary>
     private async Task<(HttpResponseMessage Response, TimeSpan Elapsed)> SendWhileLockHeldAsync(
         StaffSeed account, Func<Task<HttpResponseMessage>> send)
     {
@@ -40,12 +44,6 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
         }
     }
 
-    private async Task<string> UnknownAccountBodyAsync(HttpClient client)
-    {
-        var (reference, _) = await StaffLogin.PasswordStepAsync(client, "nobody-timeout-probe@lakeforest.test", "x");
-        return await reference.Content.ReadAsStringAsync();
-    }
-
     private async Task<long> AttemptRowsAsync(StaffSeed account)
     {
         await using var db = await fx.OpenPrivilegedAsync();
@@ -55,10 +53,14 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task Login_that_times_out_waiting_for_the_account_lock_gets_the_reference_401_and_writes_nothing()
+    public async Task Login_that_times_out_waiting_for_the_account_lock_looks_exactly_like_a_wrong_password_and_writes_nothing()
     {
         var client = fx.ClientFor("lakeforest");
-        var referenceBody = await UnknownAccountBodyAsync(client);
+        // The reference: a real wrong password for this very account.
+        var (reference, _) = await StaffLogin.PasswordStepAsync(client, fx.LakeTimeoutLogin.Email, "not the password");
+        Assert.Equal(HttpStatusCode.Unauthorized, reference.StatusCode);
+        var referenceBody = await reference.Content.ReadAsStringAsync();
+
         var attemptsBefore = await AttemptRowsAsync(fx.LakeTimeoutLogin);
         var stateBefore = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeTimeoutLogin.Id);
 
@@ -66,10 +68,10 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
             async () => (await StaffLogin.PasswordStepAsync(client, fx.LakeTimeoutLogin.Email, PorticoFixture.StaffPassword)).Response);
 
         Assert.NotEqual(HttpStatusCode.InternalServerError, response.StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(reference.StatusCode, response.StatusCode);
         Assert.Equal(referenceBody, await response.Content.ReadAsStringAsync());
         Assert.Null(StaffLogin.CookieHeader(response));
-        Assert.InRange(elapsed, TimeSpan.FromSeconds(2.5), Ceiling);   // it did wait for the lock, and not forever
+        Assert.InRange(elapsed, TimeSpan.FromSeconds(2.5), Ceiling);   // it did wait for the lock, and not for ever
 
         // Rolled back, not committed: no attempt row, no counter movement.
         Assert.Equal(attemptsBefore, await AttemptRowsAsync(fx.LakeTimeoutLogin));
@@ -77,20 +79,56 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task Verify_that_times_out_waiting_for_the_account_lock_gets_invalid_code_and_keeps_the_pending_cookie()
+    public async Task Login_cancelled_by_a_statement_timeout_looks_exactly_like_a_wrong_password_and_writes_nothing()
+    {
+        // 57014 (query_canceled) is what statement_timeout raises while the call waits for the lock.
+        // Set it for this app instance only, ahead of the function's own 3 s lock_timeout.
+        var cs = new NpgsqlConnectionStringBuilder(fx.AppConnectionString) { Options = "-c statement_timeout=1500" }.ConnectionString;
+        using var factory = new PorticoApiFactory(cs);
+        using var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://lakeforest.portico.test"),
+            HandleCookies = false,
+            AllowAutoRedirect = false,
+        });
+        var (reference, _) = await StaffLogin.PasswordStepAsync(client, fx.LakeTimeoutStatement.Email, "not the password");
+        Assert.Equal(HttpStatusCode.Unauthorized, reference.StatusCode);
+        var referenceBody = await reference.Content.ReadAsStringAsync();
+        var attemptsBefore = await AttemptRowsAsync(fx.LakeTimeoutStatement);
+
+        var (response, elapsed) = await SendWhileLockHeldAsync(fx.LakeTimeoutStatement,
+            async () => (await StaffLogin.PasswordStepAsync(client, fx.LakeTimeoutStatement.Email, PorticoFixture.StaffPassword)).Response);
+
+        Assert.NotEqual(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal(reference.StatusCode, response.StatusCode);
+        Assert.Equal(referenceBody, await response.Content.ReadAsStringAsync());
+        Assert.Null(StaffLogin.CookieHeader(response));
+        Assert.InRange(elapsed, TimeSpan.FromSeconds(1.0), TimeSpan.FromSeconds(2.9));   // cancelled at 1.5 s, before lock_timeout
+        Assert.Equal(attemptsBefore, await AttemptRowsAsync(fx.LakeTimeoutStatement));
+    }
+
+    [Fact]
+    public async Task Verify_that_times_out_waiting_for_the_account_lock_looks_exactly_like_a_wrong_code_and_keeps_the_pending_cookie()
     {
         var client = fx.ClientFor("lakeforest");
         var (step1, pending) = await StaffLogin.PasswordStepAsync(client, fx.LakeTimeoutVerify.Email, PorticoFixture.StaffPassword);
         Assert.Equal(HttpStatusCode.OK, step1.StatusCode);
         Assert.NotNull(pending);
+
+        // The reference: a real wrong code on this pending cookie.
+        var wrong = StaffLogin.CurrentCode(fx.LakeTimeoutVerify) == "000000" ? "111111" : "000000";
+        var reference = await StaffLogin.VerifyStepAsync(client, pending!, wrong);
+        Assert.Equal(HttpStatusCode.Unauthorized, reference.StatusCode);
+        var referenceBody = await reference.Content.ReadAsStringAsync();
+        Assert.Equal("invalid_code", await StaffBusinessesTests.ErrorCode(reference));
         var attemptsBefore = await AttemptRowsAsync(fx.LakeTimeoutVerify);
 
         var (response, elapsed) = await SendWhileLockHeldAsync(fx.LakeTimeoutVerify,
             () => StaffLogin.VerifyStepAsync(client, pending!, StaffLogin.CurrentCode(fx.LakeTimeoutVerify)));
 
         Assert.NotEqual(HttpStatusCode.InternalServerError, response.StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-        Assert.Equal("invalid_code", await StaffBusinessesTests.ErrorCode(response));
+        Assert.Equal(reference.StatusCode, response.StatusCode);
+        Assert.Equal(referenceBody, await response.Content.ReadAsStringAsync());
         Assert.Null(StaffLogin.CookieHeader(response));                 // no session granted, pending cookie not cleared
         Assert.InRange(elapsed, TimeSpan.FromSeconds(2.5), Ceiling);
         Assert.Equal(attemptsBefore, await AttemptRowsAsync(fx.LakeTimeoutVerify));

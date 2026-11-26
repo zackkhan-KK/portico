@@ -55,6 +55,7 @@ public sealed class PorticoFixture : IAsyncLifetime
     public StaffSeed LakeProbeVerify { get; private set; } = null!;
     public StaffSeed LakeTimeoutLogin { get; private set; } = null!;
     public StaffSeed LakeTimeoutVerify { get; private set; } = null!;
+    public StaffSeed LakeTimeoutStatement { get; private set; } = null!;
     public StaffSeed LakeSuspended { get; private set; } = null!;
     public StaffSeed LakeNoMfa { get; private set; } = null!;
     public StaffSeed LakeLockedVerify { get; private set; } = null!;
@@ -104,6 +105,7 @@ public sealed class PorticoFixture : IAsyncLifetime
         LakeProbeVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "probeverify@lakeforest.test", "staff_viewer");
         LakeTimeoutLogin = await SeedStaffAsync(hasher, totp, LakeForestId, "timeoutlogin@lakeforest.test", "staff_viewer");
         LakeTimeoutVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "timeoutverify@lakeforest.test", "staff_viewer");
+        LakeTimeoutStatement = await SeedStaffAsync(hasher, totp, LakeForestId, "timeoutstatement@lakeforest.test", "staff_viewer");
         LakeSuspended = await SeedStaffAsync(hasher, totp, LakeForestId, "suspended@lakeforest.test", "staff_viewer");
         LakeNoMfa = await SeedStaffAsync(hasher, totp, LakeForestId, "nomfa@lakeforest.test", "staff_viewer");
         LakeLockedVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "lockedverify@lakeforest.test", "staff_viewer");

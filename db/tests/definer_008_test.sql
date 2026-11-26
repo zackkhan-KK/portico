@@ -56,7 +56,7 @@ with expected(fn) as (
     'list_active_forms(uuid)',
     'issue_upload_intent(uuid,text,bigint,text)',
     'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)',
-    'claim_business(uuid,text,uuid)',
+    'claim_business(uuid,text)',
     'resolve_staff_login(uuid,citext)',
     'resolve_business_login(uuid,citext)',
     'resolve_session(uuid,text)',
@@ -76,7 +76,14 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1] the security definer functions are exactly the thirteen expected; differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the thirteen expected; differences: ' || :'s1_diff');
+
+-- [S1c] The three-argument claim_business, which let the caller choose whose account is
+-- bound (004), no longer exists in any form.
+select pg_temp.s008_assert_true(
+  to_regprocedure('claim_business(uuid,text,uuid)') is null
+  and to_regprocedure('claim_business(uuid,text)') is not null,
+  '[S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains');
 
 -- [S1b] Every one of them is owned by portico_definer.
 select pg_temp.s008_assert_true(
@@ -228,10 +235,12 @@ values (:'ta'::uuid, 'login@s008.test', 'HASH-login@s008.test', 'S', 'staff_admi
        (:'ta'::uuid, 'nine@s008.test',  'HASH', 'S', 'staff_admin'),
        (:'tb'::uuid, 'victim@s008.test', 'HASH', 'S', 'staff_admin');
 
-insert into business_account (tenant_id, email, password_hash, status)
-values (:'ta'::uuid, 'acct@s008.test',  'ACCTHASH', 'active'),
-       (:'ta'::uuid, 'acct2@s008.test', 'ACCTHASH', 'active'),
-       (:'tb'::uuid, 'acctb@s008.test', 'ACCTHASH', 'active');
+insert into business_account (tenant_id, email, password_hash, status, email_verified_at)
+values (:'ta'::uuid, 'acct@s008.test',    'ACCTHASH', 'active',    now()),
+       (:'ta'::uuid, 'acct2@s008.test',   'ACCTHASH', 'active',    now()),
+       (:'ta'::uuid, 'acctunv@s008.test', 'ACCTHASH', 'active',    null),
+       (:'ta'::uuid, 'acctsus@s008.test', 'ACCTHASH', 'suspended', now()),
+       (:'tb'::uuid, 'acctb@s008.test',   'ACCTHASH', 'active',    now());
 
 insert into form_definition (tenant_id, key, version, title, schema, is_active)
 values (:'ta'::uuid, 'reg008',  1, 'S008 Registration A', '{"fields":[]}'::jsonb, true),
@@ -247,6 +256,8 @@ select (select id::text from staff_user      where tenant_id = :'ta'::uuid and e
        (select id::text from staff_user      where tenant_id = :'tb'::uuid and email = 'victim@s008.test')  as victim_id,
        (select id::text from business_account where tenant_id = :'ta'::uuid and email = 'acct@s008.test')   as acct_id,
        (select id::text from business_account where tenant_id = :'ta'::uuid and email = 'acct2@s008.test')  as acct2_id,
+       (select id::text from business_account where tenant_id = :'ta'::uuid and email = 'acctunv@s008.test') as acctunv_id,
+       (select id::text from business_account where tenant_id = :'ta'::uuid and email = 'acctsus@s008.test') as acctsus_id,
        (select id::text from business_account where tenant_id = :'tb'::uuid and email = 'acctb@s008.test') as acctb_id,
        (select id::text from business         where tenant_id = :'ta'::uuid and legal_name = 'Claimable 008')  as claim_biz_id,
        (select id::text from business         where tenant_id = :'tb'::uuid and legal_name = 'Victim Biz 008') as bizb_id,
@@ -269,8 +280,13 @@ values (:'tb'::uuid, 'staff', 'victim@s008.test', false);
 insert into submission (tenant_id, business_id, form_definition_id, form_version, data)
 values (:'tb'::uuid, :'bizb_id'::uuid, :'fdb_id'::uuid, 1, '{}'::jsonb);
 select (select id::text from submission where tenant_id = :'tb'::uuid) as subb_id \gset
+-- A tenant B business that is BOUND to tenant B's account: an update of it by the definer
+-- role (sessioned in tenant A) is observable, because its account_id would change.
+insert into business (tenant_id, account_id, legal_name, source)
+values (:'tb'::uuid, :'acctb_id'::uuid, 'Bound Biz 008', 'portal');
 
 -- Hand the ids to DO blocks, which cannot see psql variables.
+select set_config('t008.acctunv_id', :'acctunv_id', false), set_config('t008.acctsus_id', :'acctsus_id', false);
 select set_config('t008.slug', :'slug', false), set_config('t008.ta', :'ta', false),
        set_config('t008.tb', :'tb', false), set_config('t008.login_id', :'login_id', false),
        set_config('t008.acct_id', :'acct_id', false), set_config('t008.acct2_id', :'acct2_id', false),
@@ -373,6 +389,31 @@ select pg_temp.s008_assert_true(:'rb_n' = '1' and :'rb_rid' = :'acct_id',
   '[F3] resolve_business_login returns the account');
 select pg_temp.s008_assert_true(:'rn_n' = '1' and :'rn_sid' = :'login_id' and :'rn_srole' = 'staff_admin',
   '[F3] resolve_session returns the session joined to its staff user');
+
+-- [F3x] Cross-tenant negatives, as portico_app in tenant A, each for a row that EXISTS in
+-- tenant B. The definer functions must return nothing (or raise), not another tenant's data.
+set role portico_app;
+select count(*) as n from resolve_session(:'ta'::uuid, 'sess-b-' || :'slug') \gset x1_
+select count(*) as n from resolve_business_login(:'ta'::uuid, 'acctb@s008.test') \gset x2_
+select count(*) as n from get_active_form(:'ta'::uuid, 'regb008') \gset x3_
+select count(*) as n from list_active_forms(:'ta'::uuid) where key = 'regb008' \gset x4_
+do $t$ declare msg text; begin
+  begin
+    perform public_submit(current_setting('t008.ta')::uuid, 'regb008', '{"q":1}'::jsonb,
+                          '{"legal_name":"Cross Tenant Co 008"}'::jsonb, null, 'x5-' || current_setting('t008.slug'));
+  exception when sqlstate '22023' then msg := sqlerrm; end;
+  if msg is distinct from 'form_not_found' then
+    raise exception 'FAIL [F3x] public_submit of tenant B''s form key in tenant A: expected form_not_found, got %', coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [F3x] public_submit refuses tenant B''s form key with form_not_found';
+end $t$;
+reset role;
+select pg_temp.s008_assert_eq(:'x1_n'::bigint, 0, '[F3x] resolve_session does not return tenant B''s session');
+select pg_temp.s008_assert_eq(:'x2_n'::bigint, 0, '[F3x] resolve_business_login does not return tenant B''s account');
+select pg_temp.s008_assert_eq(:'x3_n'::bigint, 0, '[F3x] get_active_form does not return tenant B''s form');
+select pg_temp.s008_assert_eq(:'x4_n'::bigint, 0, '[F3x] list_active_forms does not list tenant B''s form');
+select pg_temp.s008_assert_eq((select count(*) from business where tenant_id = :'ta'::uuid and legal_name = 'Cross Tenant Co 008'), 0,
+  '[F3x] the refused cross-tenant submission created nothing');
 
 -- [F4] record_login_attempt writes the row (incl. its sequence) and counts failures.
 set role portico_app;
@@ -526,36 +567,78 @@ select pg_temp.s008_assert_eq(
 select set_config('t008.ps1_sid', :'ps1_sid', false), set_config('t008.ps1_bid', :'ps1_bid', false);
 
 -- ===========================================================================
--- claim_business. The CALLER no longer chooses whose account is bound: the session
--- must be a business actor, p_account_id must be that actor's own account, and the
--- account must exist in the tenant. Every refusal is asserted by its exact message
--- and leaves the token unconsumed and the business unclaimed.
+-- claim_business(p_tenant, p_token_hash). The CALLER no longer names an account at all:
+-- it is read from the verified session (app_account()), which must be a business actor's
+-- own, active, verified account in the tenant.
 -- ===========================================================================
+
+-- [X1] The live exploit, both halves. Signed in as account A (acct), pass account B (acct2)
+-- with a valid claim token. Against 004 this bound the business to B AND wrote an audit
+-- row with actor_id = B. Now the three-argument form must not be callable at all, the
+-- business must not be bound to B, and no audit row may carry B as its actor.
+select set_config('app.actor_type', 'business', false);
+select set_config('app.account_id', :'acct_id', false);
+set role portico_app;
+do $t$
+declare r text := 'accepted';
+begin
+  begin
+    execute format('select claim_business(%L::uuid, %L, %L::uuid)',
+                   current_setting('t008.ta'), 'tok-a-' || current_setting('t008.slug'), current_setting('t008.acct2_id'));
+  exception when undefined_function then r := 'undefined_function';
+            when others then r := 'refused: ' || sqlerrm;
+  end;
+  perform set_config('t008.x1', r, false);
+end $t$;
+reset role;
+select current_setting('t008.x1') as x1_result \gset
+select pg_temp.s008_assert_true(:'x1_result' = 'undefined_function',
+  '[X1] a caller-supplied account can no longer be passed to claim_business (3-arg call: ' || :'x1_result' || ')');
+select pg_temp.s008_assert_true(
+  (select account_id is distinct from :'acct2_id'::uuid from business where id = :'claim_biz_id'::uuid),
+  '[X1] the business was NOT bound to the account the caller passed');
+select pg_temp.s008_assert_eq(
+  (select count(*) from audit_event where tenant_id = :'ta'::uuid and action = 'claim.consumed' and actor_id = :'acct2_id'::uuid), 0,
+  '[X1] no audit row names the passed account as its actor');
+
+-- [F11] Every refusal, by exact message; none consumes the token, claims the business or audits.
 set role portico_app;
 do $t$
 declare c record; msg text;
 begin
   for c in select * from (values
-    ('a session with no actor is refused',           'none',     '',                                      current_setting('t008.acct_id'),  'claim_requires_business_actor'),
-    ('a staff actor is refused',                      'staff',    '',                                      current_setting('t008.acct_id'),  'claim_requires_business_actor'),
-    ('another account of the same tenant is refused', 'business', current_setting('t008.acct2_id'),        current_setting('t008.acct_id'),  'claim_account_mismatch'),
-    ('a business actor with no account is refused',   'business', '',                                      current_setting('t008.acct_id'),  'claim_account_mismatch'),
-    ('another tenant''s account is refused',          'business', current_setting('t008.acctb_id'),        current_setting('t008.acctb_id'), 'claim_account_not_found'),
-    ('a nonexistent account is refused',              'business', '00000000-0000-0000-0000-0000000000aa',  '00000000-0000-0000-0000-0000000000aa', 'claim_account_not_found')
-  ) as v(label, actor, app_acct, p_acct, expected)
+    ('a session with no actor',                          'none',     '',                                     'not_authenticated'),
+    ('a staff actor',                                    'staff',    '',                                     'not_authenticated'),
+    ('a business actor with no account in the session',  'business', '',                                     'not_authenticated'),
+    ('a session account of another tenant',              'business', current_setting('t008.acctb_id'),       'claim_account_not_eligible'),
+    ('a session account that does not exist',            'business', '00000000-0000-0000-0000-0000000000aa', 'claim_account_not_eligible'),
+    ('an account whose email is not verified',           'business', current_setting('t008.acctunv_id'),     'claim_account_not_eligible'),
+    ('a suspended account',                              'business', current_setting('t008.acctsus_id'),     'claim_account_not_eligible')
+  ) as v(label, actor, app_acct, expected)
   loop
     perform set_config('app.actor_type', c.actor, false);
     perform set_config('app.account_id', c.app_acct, false);
     msg := null;
     begin
-      perform claim_business(current_setting('t008.ta')::uuid, 'tok-a-' || current_setting('t008.slug'), c.p_acct::uuid);
+      perform claim_business(current_setting('t008.ta')::uuid, 'tok-a-' || current_setting('t008.slug'));
     exception when others then msg := sqlerrm;
     end;
     if msg is distinct from c.expected then
       raise exception 'FAIL [F11] %: expected %, got %', c.label, c.expected, coalesce(msg, '(accepted)');
     end if;
-    raise notice 'pass  [F11] claim_business: %', c.label;
+    raise notice 'pass  [F11] claim_business refuses %', c.label;
   end loop;
+
+  -- A tenant that is not the session's.
+  perform set_config('app.actor_type', 'business', false);
+  perform set_config('app.account_id', current_setting('t008.acct_id'), false);
+  msg := null;
+  begin perform claim_business(gen_random_uuid(), 'tok-a-' || current_setting('t008.slug'));
+  exception when others then msg := sqlerrm; end;
+  if msg is distinct from 'tenant_mismatch' then
+    raise exception 'FAIL [F11] a foreign tenant: expected tenant_mismatch, got %', coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [F11] claim_business refuses a foreign tenant argument';
   perform set_config('app.actor_type', 'none', false);
   perform set_config('app.account_id', '', false);
 end $t$;
@@ -590,48 +673,53 @@ end $t$;
 reset role;
 update business set account_id = null where id = :'claim_biz_id'::uuid;
 
--- Happy path: a business actor claims for its own account.
+-- Happy path: a business actor claims, and the account bound and audited is the session's.
 select set_config('app.actor_type', 'business', false);
 select set_config('app.account_id', :'acct_id', false);
 set role portico_app;
 select count(*) as n, coalesce(max(business_id::text), '') as bid
-from claim_business(:'ta'::uuid, 'tok-a-' || :'slug', :'acct_id'::uuid) \gset cb_
+from claim_business(:'ta'::uuid, 'tok-a-' || :'slug') \gset cb_
 reset role;
 select pg_temp.s008_assert_true(
   :'cb_n' = '1' and :'cb_bid' = :'claim_biz_id'
   and (select account_id = :'acct_id'::uuid from business where id = :'claim_biz_id'::uuid)
   and (select consumed_at is not null from claim_token where token_hash = 'tok-a-' || :'slug'),
-  '[F11] claim_business bound the caller''s own account and consumed the token');
+  '[F11] claim_business bound the session''s own account and consumed the token');
 select pg_temp.s008_assert_true(
   (select count(*) = 1 and bool_and(actor_type = 'business') and bool_and(actor_id = :'acct_id'::uuid)
    from audit_event where tenant_id = :'ta'::uuid and action = 'claim.consumed'),
-  '[F11] claim_business wrote the audit row as the claiming business');
+  '[F11] claim_business wrote the audit row with the session''s account as the actor');
+
+-- A second token for the now-claimed business, a consumed token, another tenant's token.
+insert into claim_token (tenant_id, business_id, token_hash, expires_at)
+values (:'ta'::uuid, :'claim_biz_id'::uuid, 'tok-a2-' || :'slug', now() + interval '1 day');
+select set_config('app.account_id', :'acct2_id', false);
 set role portico_app;
 do $t$
 declare c record; msg text;
 begin
   for c in select * from (values
-    ('a consumed claim token is refused',       'tok-a-' || current_setting('t008.slug')),
-    ('another tenant''s claim token is refused', 'tok-b-' || current_setting('t008.slug'))
-  ) as v(label, token)
+    ('a business that is already claimed',        'tok-a2-' || current_setting('t008.slug'), 'business_already_claimed'),
+    ('a consumed claim token',                    'tok-a-'  || current_setting('t008.slug'), 'claim_token_invalid'),
+    ('another tenant''s claim token',             'tok-b-'  || current_setting('t008.slug'), 'claim_token_invalid')
+  ) as v(label, token, expected)
   loop
     msg := null;
-    begin
-      perform claim_business(current_setting('t008.ta')::uuid, c.token, current_setting('t008.acct_id')::uuid);
-    exception when others then msg := sqlerrm;
-    end;
-    if msg is distinct from 'claim_token_invalid' then
-      raise exception 'FAIL [F11] %: expected claim_token_invalid, got %', c.label, coalesce(msg, '(accepted)');
+    begin perform claim_business(current_setting('t008.ta')::uuid, c.token);
+    exception when others then msg := sqlerrm; end;
+    if msg is distinct from c.expected then
+      raise exception 'FAIL [F11] %: expected %, got %', c.label, c.expected, coalesce(msg, '(accepted)');
     end if;
-    raise notice 'pass  [F11] claim_business: %', c.label;
+    raise notice 'pass  [F11] claim_business refuses %', c.label;
   end loop;
 end $t$;
 reset role;
 select set_config('app.actor_type', 'none', false);
 select set_config('app.account_id', '', false);
 select pg_temp.s008_assert_true(
-  (select account_id is null from business where id = :'bizb_id'::uuid),
-  '[F11] the other tenant''s business is still unclaimed');
+  (select account_id = :'acct_id'::uuid from business where id = :'claim_biz_id'::uuid)
+  and (select account_id is null from business where id = :'bizb_id'::uuid),
+  '[F11] the first claimant keeps the business, and the other tenant''s business is still unclaimed');
 
 -- ===========================================================================
 -- The definer role itself is narrow. Acting as it with tenant A in the session
@@ -696,7 +784,43 @@ begin
   end loop;
 end $t$;
 
+-- [A1] tenant is the one table whose definer read policy is not simply tenant-bound,
+-- because resolve_tenant runs before any tenant is known. With NO tenant in the session it
+-- sees every tenant (that is the function's whole purpose); with one, only that one.
+do $t$
+declare n_own bigint; n_other bigint; n_none bigint; sl text := current_setting('t008.slug');
+begin
+  select count(*) into n_own   from tenant where tenant.slug = sl || '-a';
+  select count(*) into n_other from tenant where tenant.slug = sl || '-b';
+  if n_own <> 1 then raise exception 'FAIL [A1] the definer cannot read the session tenant (% rows)', n_own; end if;
+  if n_other <> 0 then raise exception 'FAIL [A1] the definer read another tenant''s row from tenant'; end if;
+  perform set_config('app.tenant_id', '', false);
+  select count(*) into n_none from tenant where tenant.slug in (sl || '-a', sl || '-b');
+  perform set_config('app.tenant_id', current_setting('t008.ta'), false);
+  if n_none <> 2 then raise exception 'FAIL [A1] with no session tenant the definer should see both fixture tenants, saw %', n_none; end if;
+  raise notice 'pass  [A1] the definer reads only the session tenant from tenant, and all of them when none is set';
+end $t$;
+
+-- [A1] A business row may only carry an account of the session tenant, on INSERT as on
+-- UPDATE. Tenant A's own account and no account are accepted; tenant B's account is refused.
+do $t$
+declare msg text;
+  ta uuid := current_setting('t008.ta')::uuid;
+begin
+  begin
+    insert into business (tenant_id, account_id, legal_name, source)
+    values (ta, current_setting('t008.acctb_id')::uuid, 'a1 foreign account', 'staff');
+  exception when sqlstate '42501' then msg := sqlerrm; end;
+  if msg is null or msg not like '%row-level security%' then
+    raise exception 'FAIL [A1] the definer inserted a tenant A business bound to a tenant B account: %', coalesce(msg, '(accepted)');
+  end if;
+  insert into business (tenant_id, account_id, legal_name, source)
+  values (ta, current_setting('t008.acct2_id')::uuid, 'a1 own account', 'staff');
+  raise notice 'pass  [A1] the definer cannot insert a business bound to another tenant''s account, and can bind its own';
+end $t$;
+
 -- [A1] Updates of tenant B rows affect nothing; the same update on tenant A affects rows.
+-- The first form (with a WHERE) also needs the table's SELECT policy.
 do $t$
 declare c record; n bigint;
   ta uuid := current_setting('t008.ta')::uuid; tb uuid := current_setting('t008.tb')::uuid;
@@ -716,28 +840,72 @@ begin
   end loop;
 end $t$;
 
--- [A2] The audit trail never gets a 'staff' row from the definer role, even when the
--- session actor IS staff (which makes 005's role-less audit_append permit it): the
--- restrictive policy is the wall. A 'system' row is still accepted.
+-- [A1] The same, with NO where clause and no column read, so the table's SELECT policy
+-- is not consulted and the UPDATE policy's own tenant wall is all that stands between this
+-- statement and every tenant's rows. The effect is checked as the privileged role.
+update staff_user    set failed_logins = 7;
+update business      set account_id    = null;
+update claim_token   set consumed_at   = now();
+update upload_intent set consumed_at   = now();
 reset role;
-select set_config('app.actor_type', 'staff', false);
+select pg_temp.s008_assert_true(
+  (select count(*) > 0 and bool_and(failed_logins = 7) from staff_user where tenant_id = :'ta'::uuid)
+  and (select failed_logins = 0 from staff_user where id = :'victim_id'::uuid),
+  '[A1] an unfiltered UPDATE of staff_user changed tenant A rows and left tenant B''s alone');
+select pg_temp.s008_assert_true(
+  (select count(*) > 0 and bool_and(account_id is null) from business where tenant_id = :'ta'::uuid)
+  and (select count(*) = 1 and bool_and(account_id = :'acctb_id'::uuid) from business where tenant_id = :'tb'::uuid and legal_name = 'Bound Biz 008'),
+  '[A1] an unfiltered UPDATE of business changed tenant A rows and left tenant B''s alone');
+select pg_temp.s008_assert_true(
+  (select count(*) > 0 and bool_and(consumed_at is not null) from claim_token where tenant_id = :'ta'::uuid)
+  and (select count(*) > 0 and bool_and(consumed_at is null) from claim_token where tenant_id = :'tb'::uuid),
+  '[A1] an unfiltered UPDATE of claim_token changed tenant A rows and left tenant B''s alone');
+select pg_temp.s008_assert_true(
+  (select count(*) > 0 and bool_and(consumed_at is not null) from upload_intent where tenant_id = :'ta'::uuid)
+  and (select count(*) > 0 and bool_and(consumed_at is null) from upload_intent where tenant_id = :'tb'::uuid),
+  '[A1] an unfiltered UPDATE of upload_intent changed tenant A rows and left tenant B''s alone');
+
+-- [A2] The audit trail: the definer role writes 'system' rows, and 'business' rows only as
+-- the business actor the session actually is. Never 'staff', whatever 005's role-less
+-- audit_append would permit under a staff session, and never a business row naming someone else.
+-- The restrictive policy is the wall; every refusal has a control that is accepted.
 set role portico_definer;
 do $t$
-declare msg text;
+declare c record; msg text;
   ta uuid := current_setting('t008.ta')::uuid;
+  acct text := current_setting('t008.acct_id'); acct2 text := current_setting('t008.acct2_id');
 begin
-  begin
-    insert into audit_event (tenant_id, actor_type, action, entity_type) values (ta, 'staff', 'a2.forged', 'a2');
-  exception when sqlstate '42501' then msg := sqlerrm; end;
-  if msg is null or msg not like '%row-level security%' then
-    raise exception 'FAIL [A2] the definer wrote a staff audit row under a staff session: %', coalesce(msg, '(accepted)');
-  end if;
-  raise notice 'pass  [A2] the definer role cannot write a staff audit row, even under a staff session';
-  insert into audit_event (tenant_id, actor_type, action, entity_type) values (ta, 'system', 'a2.control', 'a2');
-  raise notice 'pass  [A2] control: it can still write a system audit row under the same session';
+  for c in select * from (values
+    ('staff',    '',   'staff',    '',    false, 'a staff row under a staff session'),
+    ('staff',    '',   'system',   '',    true,  'a system row under a staff session'),
+    ('none',     '',   'business', acct,  false, 'a business row under no actor'),
+    ('none',     '',   'system',   '',    true,  'a system row under no actor'),
+    ('business', acct, 'business', acct2, false, 'a business row naming another account'),
+    ('business', acct, 'staff',    '',    false, 'a staff row under a business session'),
+    ('business', acct, 'business', acct,  true,  'a business row naming the session account')
+  ) as v(sess, sess_acct, atype, aid, ok, label)
+  loop
+    perform set_config('app.actor_type', c.sess, false);
+    perform set_config('app.account_id', c.sess_acct, false);
+    msg := null;
+    begin
+      insert into audit_event (tenant_id, actor_type, actor_id, action, entity_type)
+      values (ta, c.atype, nullif(c.aid, '')::uuid, 'a2.probe', 'a2');
+    exception when sqlstate '42501' then msg := sqlerrm; end;
+    if c.ok and msg is not null then
+      raise exception 'FAIL [A2] %: refused (%)', c.label, msg;
+    elsif not c.ok and (msg is null or msg not like '%row-level security%') then
+      raise exception 'FAIL [A2] %: accepted', c.label;
+    end if;
+    raise notice 'pass  [A2] the definer role, %: %', c.label, case when c.ok then 'accepted' else 'refused' end;
+  end loop;
+  perform set_config('app.actor_type', 'none', false);
+  perform set_config('app.account_id', '', false);
 end $t$;
 reset role;
 select set_config('app.actor_type', 'none', false);
+select set_config('app.account_id', '', false);
+
 
 -- [D1] And what no function needs, it cannot do.
 select count(*) as n from staff_user where tenant_id = :'ta'::uuid \gset a_staff_

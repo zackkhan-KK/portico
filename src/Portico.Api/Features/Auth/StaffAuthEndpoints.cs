@@ -85,7 +85,8 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             await BeginAttemptAsync(db, tenantId, email, ct);
             return true;
         }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.LockNotAvailable    // 55P03: lock_timeout (008)
+                                                       or PostgresErrorCodes.QueryCanceled)       // 57014: statement_timeout, if one is ever set
         {
             await db.RollbackAsync(ct);
             return false;
