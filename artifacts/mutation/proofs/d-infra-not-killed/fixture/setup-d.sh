@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Portico — create the database, apply migrations, seed Lake Forest, run the db test suites.
+# Usage:  ./setup.sh            (uses local postgres, database "portico")
+#         DB=mydb ./setup.sh
+# Connection comes from the standard PG* env vars (PGHOST, PGPORT, PGUSER, PGPASSWORD).
+#
+# All db/tests suites (see SUITES below) run, each in its OWN database "${DB}_t_<suite>" built
+# from the migrations alone (isolation also gets db/seed/000_test_fixture.sql,
+# which defines its own 'lakeforest' tenant and so must never share a database
+# with db/seed/001_lakeforest.sql; see docs/NOTES.md, item 4). The other suites
+# seed their own fixture tenants. Each suite must exit 0 under psql AND print
+# exactly its expected number of 'pass' notices; anything else fails the script.
+# PORTICO_TESTS_DIR_FOR_SELFTEST overrides the suite directory. It exists only to prove
+# the failure path against a doctored copy; setting it prints a warning.
+set -euo pipefail
+DB="${DB:-portico}"
+TESTS_DIR="db/tests"
+if [[ -n "${PORTICO_TESTS_DIR_FOR_SELFTEST:-}" ]]; then
+  TESTS_DIR="$PORTICO_TESTS_DIR_FOR_SELFTEST"
+  echo "!!! WARNING: PORTICO_TESTS_DIR_FOR_SELFTEST is set; running suites from '$TESTS_DIR', NOT db/tests. Results do not validate the repository. !!!" >&2
+fi
+PSQL="psql -v ON_ERROR_STOP=1 -q"
+
+# Migrations and database housekeeping run at WARNING so "does not exist, skipping"
+# notices do not bury real output. The test runs below keep NOTICE: the suites report
+# their passes through it.
+recreate() {
+  PGOPTIONS='-c client_min_messages=warning' psql -q -c "drop database if exists $1;" postgres
+  PGOPTIONS='-c client_min_messages=warning' psql -q -c "create database $1;" postgres
+}
+
+migrate() {
+  for f in db/migrations/*.sql; do echo "    $f"; PGOPTIONS='-c client_min_messages=warning' $PSQL -d "$1" -f "$f"; done
+}
+
+echo "==> creating database $DB"
+recreate "$DB"
+
+echo "==> migrations"
+migrate "$DB"
+
+echo "==> seed"
+$PSQL -d "$DB" -f db/seed/001_lakeforest.sql
+echo "    Lake Forest tenant and both form definitions loaded"
+
+if [[ -n "${PORTICO_APP_PASSWORD:-}" ]]; then
+  # Environment provisioning, not schema: 002_rls.sql creates portico_app as NOLOGIN.
+  echo "alter role portico_app login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -v pw="$PORTICO_APP_PASSWORD" -d "$DB"
+  echo "    portico_app may now log in (password from PORTICO_APP_PASSWORD)"
+fi
+
+# name | file | expected passes | extra seed loaded into the suite's database
+SUITES=(
+  "isolation|isolation_test.sql|10|db/seed/000_test_fixture.sql"
+  "security_003|security_003_test.sql|20|"
+  "hardening_005|hardening_005_test.sql|12|/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a60c8026580586f79/artifacts/mutation/proofs/d-infra-not-killed/fixture/infra_seed.sql"
+  "auth_audit_006|auth_audit_006_test.sql|7|"
+  "staff_login_007|staff_login_007_test.sql|21|"
+)
+
+echo "==> test suites (one database per suite, from migrations)"
+failed=0
+summary=()
+for entry in "${SUITES[@]}"; do
+  IFS='|' read -r name file expected extra <<< "$entry"
+  tdb="${DB}_t_${name}"
+  recreate "$tdb"
+  migrate "$tdb" > /dev/null
+  if [[ -n "$extra" ]]; then $PSQL -d "$tdb" -f "$extra"; fi
+
+  # No pipe into grep: capture, then judge the exit status and the count separately.
+  set +e
+  output="$(psql -v ON_ERROR_STOP=1 -d "$tdb" -f "$TESTS_DIR/$file" 2>&1)"
+  status=$?
+  set -e
+  passes="$(grep -c 'NOTICE:  pass  ' <<< "$output" || true)"
+
+  if [[ $status -eq 0 && "$passes" -eq "$expected" ]]; then
+    summary+=("$(printf '  %-16s %s/%s  ok' "$name" "$passes" "$expected")")
+    psql -q -c "drop database if exists $tdb;" postgres
+  else
+    failed=1
+    summary+=("$(printf '  %-16s %s/%s  FAILED (psql exit %s)' "$name" "$passes" "$expected" "$status")")
+    echo "---- $name: output (database $tdb kept for inspection) ----" >&2
+    grep -E "FAIL|ERROR|pass  " <<< "$output" >&2 || true
+  fi
+done
+
+echo
+printf '%s\n' "${summary[@]}"
+echo
+if [[ $failed -ne 0 ]]; then
+  echo "TESTS FAILED: at least one suite did not pass with its exact expected count." >&2
+  exit 1
+fi
+counts=()
+for entry in "${SUITES[@]}"; do
+  IFS='|' read -r _ _ expected _ <<< "$entry"
+  counts+=("$expected/$expected")
+done
+list="$(IFS=,; echo "${counts[*]}" | sed 's/,/, /g')"
+echo "All ${#SUITES[@]} suites passed ($list)."
+echo "Done. Connect with: psql -d $DB"
