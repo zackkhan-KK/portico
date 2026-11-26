@@ -10,7 +10,8 @@
 // Lockout: 10 failures (password or TOTP) inside 15 minutes locks the account for
 // 15 minutes. The schema has failed_logins and locked_until but no per-failure
 // timestamps, so the sliding window is counted from this account's own
-// login_attempt rows, written through record_login_attempt (migration 005).
+// login_attempt rows (record_login_attempt, 005); the lock itself is persisted by
+// record_staff_login_failure (007), which does its own counting.
 //
 // Adapted from KynexOne: backend-dotnet/Zayra.Api/Infrastructure/Auth/AuthService.cs
 // (LoginAsync: lockout check before password verification, failure counter,
@@ -85,7 +86,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         if (user is null)
         {
             hasher.Verify(password, dummy.Value);
-            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, "auth.login_failed", "unknown_account", ct);
+            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, null, "auth.login_failed", "unknown_account", ct);
             return InvalidCredentials();
         }
 
@@ -99,7 +100,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
         if (!passwordOk)
         {
-            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, "auth.login_failed", "wrong_password", ct);
+            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, "auth.login_failed", "wrong_password", ct);
             return InvalidCredentials();
         }
 
@@ -153,15 +154,22 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
         if (!TotpService.Verify(totp.UnprotectSecret(user.MfaSecret), body.Code?.Trim() ?? "", DateTimeOffset.UtcNow))
         {
-            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, "auth.mfa_failed", "wrong_code", ct);
+            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, "auth.mfa_failed", "wrong_code", ct);
             return InvalidCode();
         }
 
-        // STOPPED: the W0 code also reset staff_user.failed_logins / locked_until and stamped
-        // last_login_at here. Before an actor exists, staff_user cannot be updated (RLS) and no
-        // 005/006 function does it.
+        // Password and TOTP are both verified. Only now does this request become the staff actor,
+        // exactly as the middleware does from a staff cookie, so the sign-in is audited under the
+        // staff policy with a real actor_id and the counters are reset by a plain UPDATE.
+        // Never move this above the verification: it would be the bootstrap deadlock reopened.
         await RecordAttemptAsync(ctx, db, session.TenantId, email, succeeded: true, ct);
-        await audit.WriteAuthEventAsync("auth.login_succeeded", email, ct: ct);
+        await db.ExecuteAsync("select set_config('app.actor_type', 'staff', true)", null, ct);
+        await db.ExecuteAsync("""
+            update staff_user set failed_logins = 0, locked_until = null, last_login_at = now()
+            where id = @id
+            """, new { id = user.Id }, ct);
+        await audit.WriteAsync("auth.login_succeeded", "staff_user", user.Id,
+            actor: AuditWriter.Actor.Staff(user.Id), ct: ct);
 
         await ctx.SignOutAsync(AuthSchemes.StaffMfaPending);
         var principal = Principal(AuthSchemes.Staff, user.Id, session.TenantId);
@@ -178,18 +186,22 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             select record_login_attempt(@tenantId, 'staff', @email::citext, @succeeded, @ip::inet)
             """, new { tenantId, email, succeeded, ip = ctx.Connection.RemoteIpAddress?.ToString() }, ct);
 
-    /// <summary>Records the failed attempt and audits it, plus auth.locked once the window holds MaxFailures.</summary>
+    /// <summary>
+    /// Records the failed attempt and audits it. For a known account, record_staff_login_failure (007)
+    /// counts the window itself and sets locked_until at MaxFailures; the count is never passed in.
+    /// </summary>
     private static async Task RecordFailureAsync(HttpContext ctx,
-        RequestDb db, AuditWriter audit, Guid tenantId, string email, string action, string reason, CancellationToken ct)
+        RequestDb db, AuditWriter audit, Guid tenantId, string email, Guid? staffId, string action, string reason, CancellationToken ct)
     {
-        var failures = await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
+        await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
         await audit.WriteAuthEventAsync(action, email, new { reason }, ct);
 
-        // STOPPED: persisting the lock (staff_user.locked_until) needs a definer function that
-        // does not exist yet, so the lock is audited but not yet enforced on later attempts.
-        if (failures >= MaxFailures)
+        if (staffId is null) return;
+        var lockedUntil = await db.ExecuteScalarAsync<DateTime?>(
+            "select record_staff_login_failure(@tenantId, @staffId)", new { tenantId, staffId }, ct);
+        if (lockedUntil > DateTime.UtcNow)
             await audit.WriteAuthEventAsync("auth.locked", email,
-                new { failures, minutes = LockoutDuration.TotalMinutes }, ct);
+                new { minutes = LockoutDuration.TotalMinutes }, ct);
     }
 
     private static ClaimsPrincipal Principal(string scheme, Guid staffId, Guid tenantId) =>
