@@ -1,0 +1,121 @@
+// Test support for the public registration pages: a tenant that carries the REAL
+// Lake Forest seed (both forms, branding) under a different slug, and a tiny
+// client that does what a browser does with the antiforgery cookie and hidden fields.
+//
+// Why a different slug: PorticoFixture seeds its own 'lakeforest' tenant with a stub form
+// for the isolation tests, and the two cannot share a database. The seed file is read
+// from db/seed/001_lakeforest.sql, not copied, so a change to either form is tested.
+using System.Net;
+using System.Text.RegularExpressions;
+using Dapper;
+using Npgsql;
+
+namespace Portico.Api.Tests.Infrastructure;
+
+public static class PublicForms
+{
+    public const string Slug = "sampletown";
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+    private static readonly Dictionary<string, Guid> Seeded = [];
+
+    /// <summary>Loads db/seed/001_lakeforest.sql into this database under <see cref="Slug"/>, once.</summary>
+    public static async Task<Guid> EnsureSeededAsync(PorticoFixture fx)
+    {
+        await Gate.WaitAsync();
+        try
+        {
+            if (Seeded.TryGetValue(fx.PrivilegedConnectionString, out var existing)) return existing;
+            await using var db = await fx.OpenPrivilegedAsync();
+            var sql = await File.ReadAllTextAsync(Path.Combine(RepoRoot(), "db", "seed", "001_lakeforest.sql"));
+            await db.ExecuteAsync(sql.Replace("'lakeforest'", $"'{Slug}'"));
+            var id = await db.ExecuteScalarAsync<Guid>("select id from tenant where slug = @Slug", new { Slug });
+            Seeded[fx.PrivilegedConnectionString] = id;
+            return id;
+        }
+        finally { Gate.Release(); }
+    }
+
+    public static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Portico.slnx"))) dir = dir.Parent;
+        return dir?.FullName ?? throw new InvalidOperationException("Portico.slnx not found above test output");
+    }
+
+    public static async Task<string> SchemaJsonAsync(NpgsqlConnection db, Guid tenant, string key) =>
+        await db.ExecuteScalarAsync<string>(
+            "select schema::text from form_definition where tenant_id = @tenant and key = @key and is_active",
+            new { tenant, key }) ?? throw new InvalidOperationException($"no active form {key}");
+
+    // Values that satisfy each seeded form. Field keys belong to the TEST, which knows the seed.
+    public static Dictionary<string, string> ValidCommercial(string name) => new()
+    {
+        ["legal_name"] = name,
+        ["business_type"] = "Retail",
+        ["address_line1"] = "25550 Commercentre Dr",
+        ["city"] = "Lake Forest",
+        ["state"] = "CA",
+        ["postal_code"] = "92630",
+        ["contact_name"] = "Pat Example",
+        ["contact_email"] = $"pat+{Guid.NewGuid():N}@example.test",
+        ["employees"] = "4",
+        ["start_date"] = "2024-03-01",
+        ["website"] = "https://example.test",
+    };
+
+    public static Dictionary<string, string> ValidHomeOccupancy(string name) => new()
+    {
+        ["legal_name"] = name,
+        ["business_type"] = "Consulting",
+        ["address_line1"] = "1 Example Way",
+        ["city"] = "Lake Forest",
+        ["postal_code"] = "92630",
+        ["contact_name"] = "Sam Example",
+        ["contact_email"] = $"sam+{Guid.NewGuid():N}@example.test",
+        ["cert_no_employees"] = "on",
+        ["cert_no_signage"] = "on",
+        ["cert_no_customers"] = "on",
+        ["cert_ordinance"] = "on",
+    };
+}
+
+/// <summary>A form page as a browser holds it: HTML, the antiforgery cookie, and the hidden fields.</summary>
+public sealed record RenderedForm(HttpStatusCode Status, string Html, string Cookie, string? Token, string? IdempotencyKey, string? Version)
+{
+    public string Text => WebUtility.HtmlDecode(Html);
+
+    public static async Task<RenderedForm> GetAsync(HttpClient client, string path)
+    {
+        var response = await client.GetAsync(path);
+        var html = await response.Content.ReadAsStringAsync();
+        var cookie = response.Headers.TryGetValues("Set-Cookie", out var values)
+            ? string.Join("; ", values.Select(v => v.Split(';', 2)[0]))
+            : "";
+        return new RenderedForm(response.StatusCode, html, cookie,
+            Hidden(html, "__RequestVerificationToken"), Hidden(html, "idempotency_key"), Hidden(html, "form_version"));
+    }
+
+    /// <summary>Posts fields as `f.&lt;key&gt;`, the way the page names its controls.</summary>
+    public async Task<HttpResponseMessage> PostAsync(HttpClient client, string path, IDictionary<string, string> fields,
+        string? idempotencyKey = null, bool withToken = true, IDictionary<string, string>? raw = null)
+    {
+        var body = new List<KeyValuePair<string, string>>();
+        if (withToken && Token is not null) body.Add(new("__RequestVerificationToken", Token));
+        body.Add(new("idempotency_key", idempotencyKey ?? IdempotencyKey ?? ""));
+        body.Add(new("form_version", Version ?? ""));
+        foreach (var (k, v) in fields) body.Add(new($"f.{k}", v));
+        if (raw is not null) foreach (var (k, v) in raw) body.Add(new(k, v));
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new FormUrlEncodedContent(body) };
+        if (Cookie.Length > 0) request.Headers.Add("Cookie", Cookie);
+        return await client.SendAsync(request);
+    }
+
+    public static string? Hidden(string html, string name)
+    {
+        var tag = Regex.Match(html, $"""<input[^>]*name="{Regex.Escape(name)}"[^>]*>""");
+        if (!tag.Success) return null;
+        var value = Regex.Match(tag.Value, """value="([^"]*)\x22""");
+        return value.Success ? WebUtility.HtmlDecode(value.Groups[1].Value) : null;
+    }
+}
