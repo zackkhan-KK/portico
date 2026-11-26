@@ -53,7 +53,7 @@ fi
 SUITES=(
   "isolation|isolation_test.sql|10|db/seed/000_test_fixture.sql"
   "security_003|security_003_test.sql|20|"
-  "hardening_005|hardening_005_test.sql|12|/Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a60c8026580586f79/artifacts/mutation/proofs/d-infra-not-killed/fixture/infra_seed.sql"
+  "hardening_005|hardening_005_test.sql|12|infra_seed.sql"
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
 )
