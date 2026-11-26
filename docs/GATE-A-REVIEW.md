@@ -1,5 +1,28 @@
 # Gate A review — 26 Nov
 
+## GATE A: PASS (run 6, merge 21bd06c, 26 Nov)
+
+Evidence: `artifacts/gate-a/run-6/MANIFEST.md`.
+
+| Check | Result |
+| --- | --- |
+| dotnet | 52/52 |
+| harness | 88 expected, 1 skip, 0 unexpected |
+| setup.sh | 10/20/12/7 |
+| staff_login_007 | 21 |
+| 001-007 applied twice | clean |
+| red proof without `begin_staff_login` | 5 red, 30 guesses instead of 10 |
+
+All four SME reviewers approve, and the user approved 007. W1 starts alone.
+
+Non-blocking follow-ups from the final sme-qa review, assigned to the W1 test work:
+
+- poll `pg_locks` for a waiting advisory lock before the 1.5 s check (removes the timing-only inference);
+- ±1 skew exclusion in `Mfa_verify_waits_for_the_account_lock`;
+- verify-step tests for the `suspended`, `mfa_not_enrolled` and `identity_mismatch` rejections.
+
+---
+
 ## Run 5 (W0 rework 47410b6, trial merge): tests green, one narrow REJECT
 
 Artifacts are in `artifacts/gate-a/run-5/` (trx, Playwright JSON, psql logs, MANIFEST.md):
