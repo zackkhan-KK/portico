@@ -82,6 +82,7 @@ export const MATRIX: Record<string, MatrixRow> = {
   // ---- staff: min role per contract ----
   'GET /api/staff/submissions': { expect: staff(200, 200, 200) },
   'PATCH /api/staff/submissions/{id}': { params: { id: 'submissionId' }, body: { status: 'in_review' }, expect: staff(403, 200, 200) },
+  'GET /api/staff/businesses': { expect: staff(200, 200, 200) },
   'GET /api/staff/businesses/{id}': { params: { id: 'anyBusinessId' }, expect: staff(200, 200, 200) },
   'POST /api/staff/exports': { body: { scope: 'businesses', format: 'csv' }, expect: staff(403, 403, 202) },
   'POST /api/staff/businesses/{id}/claim-invite': { params: { id: 'unclaimedBusinessId' }, expect: staff(403, 403, 202) },
