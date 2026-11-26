@@ -1,26 +1,31 @@
 #!/usr/bin/env bash
-# Portico — create the database, apply migrations, seed Lake Forest, run the isolation tests.
+# Portico — create the database, apply migrations, seed Lake Forest, run the db test suites.
 # Usage:  ./setup.sh            (uses local postgres, database "portico")
 #         DB=mydb ./setup.sh
 # Connection comes from the standard PG* env vars (PGHOST, PGPORT, PGUSER, PGPASSWORD).
 #
-# The isolation tests run in their own database, "${DB}_test", built from the
-# migrations plus db/seed/000_test_fixture.sql only. The fixture defines its own
-# 'lakeforest' tenant, so loading it on top of the real seed collides on
-# tenant.slug and silently drops 'othercity' (see docs/NOTES.md, item 4).
+# All four db/tests suites run, each in its OWN database "${DB}_t_<suite>" built
+# from the migrations alone (isolation also gets db/seed/000_test_fixture.sql,
+# which defines its own 'lakeforest' tenant and so must never share a database
+# with db/seed/001_lakeforest.sql; see docs/NOTES.md, item 4). The other suites
+# seed their own fixture tenants. Each suite must exit 0 under psql AND print
+# exactly its expected number of 'pass' notices; anything else fails the script.
+# TESTS_DIR overrides the suite directory (used to prove the failure path).
 set -euo pipefail
 DB="${DB:-portico}"
-TEST_DB="${DB}_test"
-EXPECTED_PASSES=10
+TESTS_DIR="${TESTS_DIR:-db/tests}"
 PSQL="psql -v ON_ERROR_STOP=1 -q"
 
+# Migrations and database housekeeping run at WARNING so "does not exist, skipping"
+# notices do not bury real output. The test runs below keep NOTICE: the suites report
+# their passes through it.
 recreate() {
-  psql -q -c "drop database if exists $1;" postgres
-  psql -q -c "create database $1;" postgres
+  PGOPTIONS='-c client_min_messages=warning' psql -q -c "drop database if exists $1;" postgres
+  PGOPTIONS='-c client_min_messages=warning' psql -q -c "create database $1;" postgres
 }
 
 migrate() {
-  for f in db/migrations/*.sql; do echo "    $f"; $PSQL -d "$1" -f "$f"; done
+  for f in db/migrations/*.sql; do echo "    $f"; PGOPTIONS='-c client_min_messages=warning' $PSQL -d "$1" -f "$f"; done
 }
 
 echo "==> creating database $DB"
@@ -39,24 +44,48 @@ if [[ -n "${PORTICO_APP_PASSWORD:-}" ]]; then
   echo "    portico_app may now log in (password from PORTICO_APP_PASSWORD)"
 fi
 
-echo "==> isolation tests (database $TEST_DB)"
-recreate "$TEST_DB"
-migrate "$TEST_DB" > /dev/null
-$PSQL -d "$TEST_DB" -f db/seed/000_test_fixture.sql
+# name | file | expected passes | extra seed loaded into the suite's database
+SUITES=(
+  "isolation|isolation_test.sql|10|db/seed/000_test_fixture.sql"
+  "security_003|security_003_test.sql|20|"
+  "hardening_005|hardening_005_test.sql|12|"
+  "auth_audit_006|auth_audit_006_test.sql|7|"
+)
 
-set +e
-output="$(psql -v ON_ERROR_STOP=1 -d "$TEST_DB" -f db/tests/isolation_test.sql 2>&1)"
-status=$?
-set -e
-echo "$output" | grep -E "pass|FAIL|ERROR" || true
+echo "==> test suites (one database per suite, from migrations)"
+failed=0
+summary=()
+for entry in "${SUITES[@]}"; do
+  IFS='|' read -r name file expected extra <<< "$entry"
+  tdb="${DB}_t_${name}"
+  recreate "$tdb"
+  migrate "$tdb" > /dev/null
+  if [[ -n "$extra" ]]; then $PSQL -d "$tdb" -f "$extra"; fi
 
-passes="$(echo "$output" | grep -c "pass  " || true)"
-if [[ $status -ne 0 || "$passes" -ne $EXPECTED_PASSES ]]; then
-  echo
-  echo "Isolation tests FAILED: $passes/$EXPECTED_PASSES passed (psql exit $status)." >&2
-  exit 1
-fi
+  # No pipe into grep: capture, then judge the exit status and the count separately.
+  set +e
+  output="$(psql -v ON_ERROR_STOP=1 -d "$tdb" -f "$TESTS_DIR/$file" 2>&1)"
+  status=$?
+  set -e
+  passes="$(grep -c 'NOTICE:  pass  ' <<< "$output" || true)"
+
+  if [[ $status -eq 0 && "$passes" -eq "$expected" ]]; then
+    summary+=("$(printf '  %-16s %s/%s  ok' "$name" "$passes" "$expected")")
+    psql -q -c "drop database if exists $tdb;" postgres
+  else
+    failed=1
+    summary+=("$(printf '  %-16s %s/%s  FAILED (psql exit %s)' "$name" "$passes" "$expected" "$status")")
+    echo "---- $name: output (database $tdb kept for inspection) ----" >&2
+    grep -E "FAIL|ERROR|pass  " <<< "$output" >&2 || true
+  fi
+done
 
 echo
-echo "All $EXPECTED_PASSES isolation tests passed."
+printf '%s\n' "${summary[@]}"
+echo
+if [[ $failed -ne 0 ]]; then
+  echo "TESTS FAILED: at least one suite did not pass with its exact expected count." >&2
+  exit 1
+fi
+echo "All 4 suites passed (10/10, 20/20, 12/12, 7/7)."
 echo "Done. Connect with: psql -d $DB"

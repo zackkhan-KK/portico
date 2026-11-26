@@ -10,7 +10,10 @@ begin
   raise notice 'pass  %', label;
 end $fn$;
 
-select (select id::text from resolve_tenant('lakeforest')) as tid \gset
+-- Fixture: own tenant, unique slug, so this runs on a migrations-only DB and on a seeded one.
+-- Created and captured as the privileged role, BEFORE dropping to portico_app.
+insert into tenant (slug, name) values ('a006-fixture','Auth audit 006 fixture') on conflict (slug) do nothing;
+select (select id::text from resolve_tenant('a006-fixture')) as tid \gset
 select set_config('app.tenant_id', :'tid', false);
 set role portico_app;
 select set_config('app.actor_type','none',false);

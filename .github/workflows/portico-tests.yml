@@ -91,13 +91,33 @@ jobs:
           cache: npm
           cache-dependency-path: tests/package-lock.json
       - run: npm ci
-      - name: Isolation suite on a fixture-only database (fails the job on any FAIL)
+      - name: DB suites, each on its own database built from migrations (fails the job on any FAIL or count mismatch)
         run: |
-          psql -q -c "create database portico_iso" postgres
-          for f in ../db/migrations/*.sql; do $PSQL -d portico_iso -f "$f"; done
-          $PSQL -d portico_iso -f ../db/seed/000_test_fixture.sql
-          psql -v ON_ERROR_STOP=1 -d portico_iso -f ../db/tests/isolation_test.sql 2>&1 | tee iso.log
-          test "$(grep -c 'pass ' iso.log)" -eq 10
+          set -euo pipefail
+          # Each suite needs psql to exit 0 AND its exact number of 'pass' notices.
+          # pipefail makes the psql-into-tee pipeline carry psql's exit status; it is
+          # captured (not swallowed) and judged together with the count.
+          failed=0
+          run_suite() { # name file expected [extra seed]
+            local name="$1" file="$2" expected="$3" extra="${4:-}" db="portico_t_$1" rc=0 passes
+            psql -q -c "create database $db" postgres
+            for f in ../db/migrations/*.sql; do $PSQL -d "$db" -f "$f"; done
+            if [ -n "$extra" ]; then $PSQL -d "$db" -f "$extra"; fi
+            psql -v ON_ERROR_STOP=1 -d "$db" -f "../db/tests/$file" 2>&1 | tee "$RUNNER_TEMP/$name.log" || rc=$?
+            passes="$(grep -c 'NOTICE:  pass  ' "$RUNNER_TEMP/$name.log" || true)"
+            if [ "$rc" -eq 0 ] && [ "$passes" -eq "$expected" ]; then
+              echo "SUITE $name: $passes/$expected ok"
+            else
+              echo "::error::SUITE $name: $passes/$expected passes, psql exit $rc"
+              failed=1
+            fi
+          }
+          # isolation also gets the fixture, which owns a 'lakeforest' tenant of its own
+          run_suite isolation      isolation_test.sql      10 ../db/seed/000_test_fixture.sql
+          run_suite security_003   security_003_test.sql   20
+          run_suite hardening_005  hardening_005_test.sql  12
+          run_suite auth_audit_006 auth_audit_006_test.sql 7
+          exit "$failed"
       - name: Migrations and Lake Forest seed
         run: |
           psql -q -c "create database portico" postgres
