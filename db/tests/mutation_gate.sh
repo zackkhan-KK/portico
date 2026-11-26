@@ -9,7 +9,12 @@
 # Usage:
 #   db/tests/mutation_gate.sh [--only-policy <table>.<name>]... [--only-function <name>]...
 #                             [--only-table <table>]... [--jobs N] [--setup-file PATH]
-#                             [--migrations-dir DIR] [--out-root DIR]
+#                             [--migrations-dir DIR] [--out-root DIR] [--confirm-runs N]
+#                             [--require-full]
+#   --confirm-runs N  (default 3) a kill needs N reruns, each on a fresh clone of the mutant, that
+#                     all fail with the SAME assertion line as the first run; else INFRA.
+#   --require-full    exit 64 if any --only-* filter is given (use in CI).
+#   A filtered run says so: "(filtered scope: N of M mutants)" on stdout and in the final line.
 #
 # Connection comes from the standard PG* env vars (PGHOST, PGPORT, PGUSER, PGPASSWORD). The
 # connecting role must be a superuser (it builds databases and is "the migration superuser").
@@ -26,14 +31,18 @@
 #                  INSERT with check, UPDATE/ALL both). Name, cmd, roles, permissive/restrictive
 #                  untouched; verified after the alter.
 #        function: alter function owner to the migration superuser; set search_path = public.
+#                  Only those two change: other proconfig entries (lock_timeout, ...) are kept, and
+#                  the post-state is checked as owner + the sorted set of entries.
 #        table:    alter table ... no force row level security, disable row level security.
 #   4. If the mutation changes nothing (state before == after) the mutant is INERT: the control
 #      is absent or already in the mutated state, so no suite can ever kill it. Reported
 #      separately from survivors; it still fails the gate.
 #   5. Each suite runs on its OWN fresh clone of the (mutated) database.
 #        KILLED    a suite printed a "FAIL " assertion failure, or exited 0 with the wrong pass
-#                  count; and re-running that suite on a fresh clone of the same mutant
-#                  reproduced it.
+#                  count; and re-running that suite --confirm-runs times, each on a fresh clone
+#                  of the same mutant, reproduced the same assertion every time. Sampling cannot
+#                  tell a flake that fires only on the mutant from a real kill; it can only make
+#                  a false kill improbable (about p^(N+1) for a flake firing with probability p).
 #        SURVIVED  every suite green.
 #        INFRA     anything else: a non-zero exit or ERROR without a "FAIL " marker, a failed
 #                  extra seed, FATAL / too many clients / connection errors, a kill that does
@@ -43,7 +52,8 @@
 # Suites: read from the SUITES array in setup.sh (name|file|expected|extra-seed), the single
 # source of truth. --setup-file points at another copy. The number of parsed entries must equal
 # the number of non-blank, non-comment lines in the block, else exit 3. Suite files resolve to
-# db/tests/<file> and extra seeds from the repository root, unless given as absolute paths.
+# db/tests/<file> and extra seeds from the repository root, unless given as absolute paths; a path
+# that does not exist there is then looked up next to the --setup-file copy (portable fixtures).
 #
 # Database-level state is NOT copied by "create database ... template". After every clone this
 # script re-applies each database-level statement the migrations make: revoke/grant ... on
@@ -122,7 +132,13 @@ load_suites() {
   fi
 }
 
-suite_path() { [[ "$1" == /* ]] && echo "$1" || echo "$2/$1"; }   # <file> <base-dir>
+# <file> <base-dir>: absolute as is; else base-dir/file; else (fixtures) next to the --setup-file copy
+suite_path() {
+  if [[ "$1" == /* ]]; then echo "$1"
+  elif [[ -f "$2/$1" ]]; then echo "$2/$1"
+  elif [[ -n "${SETUP_DIR:-}" && -f "$SETUP_DIR/$1" ]]; then echo "$SETUP_DIR/$1"
+  else echo "$2/$1"; fi
+}
 
 first_failure() {      # stdin: psql output -> first assertion failure (else first ERROR) line
   local all; all="$(grep -v 'NOTICE:  pass  ')"
@@ -210,7 +226,12 @@ worker() {
   case "$kind" in
     P) t="${label%%.*}"; p="${label#*.}"
        stq="select format('%s|%s|%s|%s|%s', cmd, roles, permissive, coalesce(qual,''), coalesce(with_check,'')) from pg_policies where schemaname='public' and tablename=:'t' and policyname=:'p'" ;;
-    F) stq="select coalesce(pg_get_userbyid(proowner),'?') || '|' || coalesce(proconfig::text,'') from pg_proc where oid = to_regprocedure(:'sig')" ;;
+    F) # state = owner | every proconfig entry, sorted (a set; entry order is irrelevant)
+       stq="select coalesce(pg_get_userbyid(proowner),'?') || '|' || coalesce((select string_agg(c, ',' order by c) from unnest(proconfig) c), '') from pg_proc where oid = to_regprocedure(:'sig')"
+       # The mutation changes ONLY the owner and the search_path entry. Expected post-state = the
+       # pre-state's entries with search_path replaced by 'public' (added if absent); every other
+       # setting (lock_timeout, ...) is kept.
+       expected="$(q -d "$M" -v sig="$label" <<< "select current_user || '|' || (select string_agg(c, ',' order by c) from (select c from unnest(coalesce(proconfig, '{}'::text[])) c where c not like 'search_path=%' union all select 'search_path=public') s) from pg_proc where oid = to_regprocedure(:'sig')")" ;;
     T) stq="select relrowsecurity::int::text || '|' || relforcerowsecurity::int::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = :'t'"
        t="$label" ;;
   esac
@@ -230,24 +251,40 @@ worker() {
   echo "state before: $pre"$'\n'"state after:  $post" >>"$log"
 
   # every suite on its own fresh clone of the mutated database
-  local first_suite="" first_line="" first_entry="" infra=""
+  local infra="" nf=0 j fail_names=() fail_lines=() fail_entries=() unrep=""
   for suite_entry in "${SUITE_LIST[@]}"; do
     run_suite "$M" "m${idx}" "$suite_entry" "$log"
     case "$SR_STATE" in
-      fail)  [[ -z "$first_suite" ]] && { first_suite="$SR_NAME"; first_line="$SR_DETAIL"; first_entry="$suite_entry"; } ;;
+      fail)  fail_names+=("$SR_NAME"); fail_lines+=("$SR_DETAIL"); fail_entries+=("$suite_entry"); nf=$((nf + 1)) ;;
       infra) infra="$SR_NAME: $SR_DETAIL" ;;
     esac
   done
-  if [[ -n "$first_suite" ]]; then
-    # a kill counts only if it reproduces on a fresh clone of the same mutant
-    echo "---- confirming kill: re-running suite $first_suite on a fresh clone of the mutant" >>"$log"
-    run_suite "$M" "m${idx}r" "$first_entry" "$log"
-    if [[ "$SR_STATE" == fail ]]; then
-      echo "RESULT: KILLED by suite $first_suite (reproduced): $first_line" >>"$log"; finish KILLED "$first_suite" "$first_line"
-    else
-      echo "RESULT: INFRA kill by $first_suite did not reproduce (rerun: $SR_STATE $SR_DETAIL)" >>"$log"
-      finish INFRA "$first_suite" "kill by $first_suite did not reproduce (rerun: $SR_STATE $SR_DETAIL); first run: $first_line"
-    fi
+  if [[ $nf -gt 0 ]]; then
+    # a kill counts only if it reproduces on a fresh clone of the same mutant: the first failing
+    # suite that reproduces is the killer; none reproducing => INFRA
+    # Confirmation = CONFIRM_RUNS reruns, each on its own fresh clone of the mutant, and EVERY rerun
+    # must fail with the SAME assertion line as the first run. Otherwise that suite's kill is unconfirmed.
+    j=0
+    while [[ $j -lt $nf ]]; do
+      local r=1 ok=1
+      while [[ $r -le $CONFIRM_RUNS ]]; do
+        echo "---- confirming kill ($r of $CONFIRM_RUNS): re-running suite ${fail_names[$j]} on a fresh clone of the mutant" >>"$log"
+        run_suite "$M" "m${idx}r$r" "${fail_entries[$j]}" "$log"
+        if [[ "$SR_STATE" != fail || "$SR_DETAIL" != "${fail_lines[$j]}" ]]; then
+          ok=0
+          unrep="${unrep}${unrep:+; }${fail_names[$j]} (rerun $r of $CONFIRM_RUNS: $SR_STATE ${SR_DETAIL:-passed}); first run: ${fail_lines[$j]}"
+          break
+        fi
+        r=$((r + 1))
+      done
+      if [[ $ok -eq 1 ]]; then
+        echo "RESULT: KILLED by suite ${fail_names[$j]} (reproduced $CONFIRM_RUNS of $CONFIRM_RUNS reruns): ${fail_lines[$j]}" >>"$log"
+        finish KILLED "${fail_names[$j]}" "${fail_lines[$j]}"; return 0
+      fi
+      j=$((j + 1))
+    done
+    echo "RESULT: INFRA kill did not reproduce: $unrep" >>"$log"
+    finish INFRA "${fail_names[0]}" "kill did not reproduce: $unrep"
   elif [[ -n "$infra" ]]; then
     echo "RESULT: INFRA $infra" >>"$log"; finish INFRA "" "$infra"
   else
@@ -264,6 +301,8 @@ esac
 
 ONLY_POLICIES=(); ONLY_FUNCTIONS=(); ONLY_TABLES=()
 JOBS=8
+CONFIRM_RUNS=3
+REQUIRE_FULL=0
 SETUP_FILE="$ROOT/setup.sh"
 MIGRATIONS_DIR="$ROOT/db/migrations"
 OUT_ROOT="$ROOT/artifacts/mutation"
@@ -275,6 +314,8 @@ while [[ $# -gt 0 ]]; do
     --only-function)  need_value "$@"; ONLY_FUNCTIONS+=("$2"); shift 2 ;;
     --only-table)     need_value "$@"; ONLY_TABLES+=("$2"); shift 2 ;;
     --jobs)           need_value "$@"; JOBS="$2"; shift 2 ;;
+    --confirm-runs)   need_value "$@"; CONFIRM_RUNS="$2"; shift 2 ;;
+    --require-full)   REQUIRE_FULL=1; shift ;;
     --setup-file)     need_value "$@"; SETUP_FILE="$2"; shift 2 ;;
     --migrations-dir) need_value "$@"; MIGRATIONS_DIR="$2"; shift 2 ;;
     --out-root)       need_value "$@"; OUT_ROOT="$2"; shift 2 ;;
@@ -283,7 +324,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ "$JOBS" =~ ^[0-9]+$ && "$JOBS" -ge 1 ]] || { echo "--jobs must be a positive integer" >&2; exit 64; }
+[[ "$CONFIRM_RUNS" =~ ^[0-9]+$ && "$CONFIRM_RUNS" -ge 1 ]] || { echo "--confirm-runs must be a positive integer" >&2; exit 64; }
 [[ -f "$SETUP_FILE" ]] || { echo "setup file not found: $SETUP_FILE" >&2; exit 64; }
+SETUP_FILE="$(cd "$(dirname "$SETUP_FILE")" && pwd)/$(basename "$SETUP_FILE")"
+SETUP_DIR="$(dirname "$SETUP_FILE")"
 [[ -d "$MIGRATIONS_DIR" ]] || { echo "migrations dir not found: $MIGRATIONS_DIR" >&2; exit 64; }
 # filter syntax, validated before anything is built (existence is checked against the enumeration)
 ident='[A-Za-z_][A-Za-z0-9_$]*'
@@ -299,6 +343,10 @@ done
 TESTS_DIR="$ROOT/db/tests"
 FILTERED=0
 if [[ ${#ONLY_POLICIES[@]} -gt 0 || ${#ONLY_FUNCTIONS[@]} -gt 0 || ${#ONLY_TABLES[@]} -gt 0 ]]; then FILTERED=1; fi
+if [[ $REQUIRE_FULL -eq 1 && $FILTERED -eq 1 ]]; then
+  echo "--require-full given together with --only-* filter(s): a filtered run does not cover every control. Use a full run." >&2
+  exit 64
+fi
 
 START=$SECONDS
 SHA="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
@@ -313,7 +361,7 @@ PREFIX="mg_$(date -u +%s)_$$"
 TPL="${PREFIX}_tpl"
 DBGRANTS_FILE="$RUN_DIR/dbgrants.sql"
 XPID=""
-export US ROOT ADMIN_DB RUN_DIR PREFIX TPL SETUP_FILE TESTS_DIR DBGRANTS_FILE INFRA_RE
+export US ROOT ADMIN_DB RUN_DIR PREFIX TPL SETUP_FILE SETUP_DIR TESTS_DIR DBGRANTS_FILE INFRA_RE CONFIRM_RUNS
 
 sweep() {   # drop every database of THIS run, anchored on the exact prefix
   local d
@@ -323,7 +371,7 @@ sweep() {   # drop every database of THIS run, anchored on the exact prefix
 }
 cleanup() {
   local rc=$?
-  trap - EXIT INT TERM
+  trap - EXIT INT TERM HUP
   if [[ -n "$XPID" ]]; then
     kill -TERM -- "-$XPID" 2>/dev/null; sleep 1; kill -KILL -- "-$XPID" 2>/dev/null
   fi
@@ -332,6 +380,8 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+trap 'exit 129' HUP
+echo "    database prefix for this run: ${PREFIX}_"
 
 # run_parallel <mode> <nul-separated-args-file>: workers in their own process group
 run_parallel() {
@@ -440,7 +490,7 @@ q -d "$TPL" -F "$US" -c "
     select 'F', p.oid::regprocedure::text, p.proname,
       format('alter function %s owner to %I; alter function %s set search_path = public',
              p.oid::regprocedure, current_user, p.oid::regprocedure),
-      format('%s|{search_path=public}', current_user)
+      ''   -- expected post-state is computed per mutant from its pre-state (see worker)
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.prosecdef
     union all
@@ -538,7 +588,10 @@ while IFS="$US" read -r kind label cmd sql expected; do
 done < "$ALL"
 [[ $COUNT -gt 0 ]] || { echo "nothing to mutate" >&2; exit 64; }
 
-echo "==> mutating: $M_P policies, $M_F functions, $M_T RLS tables (of $N_POL_ALL / $N_FN_ALL / $N_TB_ALL enumerated), $JOBS in parallel"
+N_ALL=$((N_POL_ALL + N_FN_ALL + N_TB_ALL))
+SCOPE_NOTE=""
+[[ $FILTERED -eq 1 ]] && SCOPE_NOTE=" (filtered scope: $COUNT of $N_ALL mutants)"
+echo "==> mutating: $M_P policies, $M_F functions, $M_T RLS tables (of $N_POL_ALL / $N_FN_ALL / $N_TB_ALL enumerated), $JOBS in parallel$SCOPE_NOTE"
 run_parallel __worker "$RUN_DIR/work/worker-list"
 drop_db "$TPL"   # the template is no longer needed
 
@@ -581,7 +634,8 @@ ELAPSED=$((SECONDS - START))
   echo "| wall-clock | ${ELAPSED}s |"
   echo "| suites (from $(basename "$SETUP_FILE")) | ${#SUITE_LIST[@]} |"
   echo "| control | $JOBS parallel copies, all green |"
-  echo "| scope | $([[ $FILTERED -eq 1 ]] && echo "filtered: policies [${ONLY_POLICIES[*]-}] functions [${ONLY_FUNCTIONS[*]-}] tables [${ONLY_TABLES[*]-}]" || echo "full") |"
+  echo "| scope | $([[ $FILTERED -eq 1 ]] && echo "FILTERED$SCOPE_NOTE: policies [${ONLY_POLICIES[*]-}] functions [${ONLY_FUNCTIONS[*]-}] tables [${ONLY_TABLES[*]-}]" || echo "full") |"
+  echo "| kill confirmation | $CONFIRM_RUNS rerun(s) on fresh clones, same assertion line each time |"
   echo
   echo "| | policies | functions | RLS tables | total |"
   echo "|---|---|---|---|---|"
@@ -594,6 +648,9 @@ ELAPSED=$((SECONDS - START))
   echo
   echo "Database-level statements re-applied after each clone: $([[ -s "$DBGRANTS_FILE" ]] && echo "see dbgrants.sql" || echo "none found in migrations")."
   [[ -n "$DBG_WARN" ]] && echo "$DBG_WARN"
+  echo "Limit: database-level changes made inside DO blocks (for example revoke temporary on database built with format(... current_database())) are NOT seen by the migration scan, so they are not re-applied to clones."
+  echo
+  echo "Flakes: a suite that flakes independently of the mutation is caught by the parallel control. A flake that fires only on the mutant cannot be told apart from a real kill by sampling; $CONFIRM_RUNS confirmation rerun(s) only make a false kill improbable (about p^$((CONFIRM_RUNS + 1)) for a flake that fires with probability p). Zero is not claimed."
   echo
   echo "Out of scope (not mutated): table and column grants, function EXECUTE grants, default privileges, role attributes (e.g. NOBYPASSRLS), views, triggers, constraints."
   echo
@@ -605,12 +662,12 @@ ELAPSED=$((SECONDS - START))
 } > "$RUN_DIR/SUMMARY.md"
 
 echo
-echo "==> $COUNT mutants: $N_KILLED killed, $N_SURV survived, $N_INERT inert, $N_ERR infra, ${ELAPSED}s"
+echo "==> $COUNT mutants$SCOPE_NOTE: $N_KILLED killed, $N_SURV survived, $N_INERT inert, $N_ERR infra, ${ELAPSED}s"
 echo "    artifacts: $RUN_DIR"
 if [[ $N_ERR -gt 0 ]]; then echo "INFRA / GATE ERRORS (not counted as killed):" >&2; sed 's/^/  /' "$RUN_DIR/errors.txt" >&2; fi
 if [[ $N_SURV -gt 0 ]]; then echo "SURVIVORS ($N_SURV): no suite noticed these mutations:" >&2; sed 's/^/  /' "$RUN_DIR/survivors.txt" >&2; fi
 if [[ $N_INERT -gt 0 ]]; then echo "INERT ($N_INERT): the mutation changed nothing (control absent); not a pass:" >&2; sed 's/^/  /' "$RUN_DIR/inert.txt" >&2; fi
 [[ $N_ERR -gt 0 ]] && exit 3
 [[ $N_SURV -gt 0 || $N_INERT -gt 0 ]] && exit 1
-echo "All mutants killed."
+echo "All mutants killed$SCOPE_NOTE."
 exit 0
