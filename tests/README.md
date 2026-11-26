@@ -8,7 +8,7 @@ npm ci && npx playwright install chromium
 npm run typecheck
 npm test                          # everything; app specs skip until the app exists
 npm run test:harness              # runs today: contrast, axe gate, matrix completeness, seed generator
-npm run test:db                   # runs today: migrations + 8,000-record seed + isolation suite (in-process Postgres)
+npm run test:db                   # runs today: migrations + 8,000-record seed (in-process Postgres)
 npm run waiting                   # which specs wait on which workstream
 npm run seed:lakeforest           # writes tests/.generated/lakeforest-synthetic.sql
 ```
@@ -18,7 +18,7 @@ npm run seed:lakeforest           # writes tests/.generated/lakeforest-synthetic
 | Project | What | Needs |
 |---|---|---|
 | `harness` | WCAG contrast over Portico colours; axe gate self-test; authz matrix vs `api/openapi.yaml`; seed generator; TOTP | nothing |
-| `db` | Real migrations + Lake Forest seed + synthetic dataset in PGlite; RLS checks; `db/tests/isolation_test.sql` with a real exit status | nothing |
+| `db` | Real migrations + Lake Forest seed + synthetic dataset in PGlite; RLS checks. The psql suites in `db/tests/` run in CI job `postgres16`, not here (OPEN-ISSUES #17) | nothing |
 | `authz` | Every role against every operation (17 × 8), exact statuses, error envelope, no leaked internals | the API |
 | `e2e` | The six demo flows + a public-page a11y sweep (keyboard, reflow) | the app |
 

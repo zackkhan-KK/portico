@@ -93,3 +93,11 @@ it has a matrix row, which is intended; I'll add the row (expected: viewer, revi
 I was given ownership of `tests/` and the API workstream's xUnit project is there. I've left it untouched and
 added a `dotnet test` job to CI for it. Please confirm the split: the API workstream owns `tests/Portico.Api.Tests/`,
 and the harness owns everything else in `tests/` plus CI.
+
+**17. The psql isolation suite no longer runs in the harness** (owner: W6) — P2
+`db/tests/isolation_test.sql` now captures ids with psql `\gset` before `set role portico_app` and
+references them as `:'var'`. That bootstrap is required from migration 003 onward. The PGlite runner
+stripped psql meta-commands, so it failed with `syntax error at or near "set"`, and
+`tests/db/isolation.spec.ts` was deleted. The suite runs with real psql in `setup.sh` and the CI job `postgres16`.
+Later, port the three psql suites (`isolation_test.sql`, `security_003_test.sql`, `hardening_005_test.sql`) to a
+driver-agnostic form, with ids captured by the runner and passed as parameters, so the harness can run them too.

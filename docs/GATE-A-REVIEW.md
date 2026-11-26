@@ -1,5 +1,66 @@
 # Gate A review — 26 Nov
 
+## Run 2 (after 005): FAIL — W1 not restarted
+
+The supervisor ran every check on a clean postgres:16, with all five
+migrations applied twice.
+
+| Check | Result |
+| --- | --- |
+| 001-005 apply, then re-apply | pass |
+| Lake Forest seed | pass |
+| isolation (fixture DB) | 10 of 10 pass |
+| security_003 (own DB) | 20 of 20 pass |
+| hardening_005 | 12 of 12 pass, but only on the **seeded** DB (needs the `lakeforest` tenant; it fails with `syntax error at or near ":"` otherwise) |
+| `dotnet test` | **20 of 39, FAIL** |
+| harness + db | **79 pass, 1 skip, 4 FAIL** |
+
+### W0 rework, now the only blocker
+
+**R1. `src/` never calls the 005 resolvers.** Login still reads `staff_user`
+directly (`StaffAuthEndpoints.cs:78`), as does MFA verify (`:143`). Lockout
+still counts `audit_event` (`:181`). Switch them as follows:
+
+- Login and verify use `resolve_staff_login` / `resolve_session`.
+- Lockout counts `login_attempt` through `record_login_attempt`.
+
+**R2. Contract conflict: under 005, a pre-authentication event cannot be
+audited.** This returns 500 for unknown accounts and wrong passwords.
+
+- `005:105-110` requires `actor_type = app_actor_type()`.
+- Before sign-in that value is `none`.
+- `001:147` allows only `staff|business|system|platform`.
+- `record_login_attempt` writes `login_attempt` only.
+
+So `auth.login_failed`, one of the directive's five required auth events,
+cannot be written. **Decision:** add a narrow security-definer function that
+writes `actor_type = 'system'` for an allowlist of `auth.*` and `claim.*`
+actions only, and asserts the session tenant. Folding it into
+`record_login_attempt` is fine. Do not widen `audit_append`.
+
+The Integration Owner writes this in 005, since nothing is deployed, or in 006.
+
+**R3.** Re-run until `dotnet test` reports 39 of 39 with 001-005 applied.
+Then add the QA tests (item 12 below).
+
+### W6 rework
+
+**W6-1. `lib/schema-constraints.ts:3` matches the literal `create table <name> (`.**
+001 now says `create table if not exists`. Accept `(?:if not exists )?`. This
+is 3 of the 4 failures, and it also breaks `npm run seed:lakeforest` in the
+CI `postgres16` job.
+
+**W6-2. The matrix row for `GET /api/staff/businesses` is still missing.**
+
+**W6-3. `security_003` and `hardening_005` are wired into neither `setup.sh` nor CI.**
+Add them, with exact pass counts. Hardening runs on the seeded DB.
+
+The PGlite isolation spec is deleted; see OPEN-ISSUES #17.
+
+---
+
+## Run 1
+
 For: W0 (Integration Owner) and W6 (harness). One pass. Every item below is
 blocking unless marked otherwise. Fix all of them, then re-run the Gate A
 commands at the bottom and report the exact output.
