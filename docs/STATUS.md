@@ -58,3 +58,24 @@ Confidence:     medium that W1.1a + W7.2 land by 27 Nov; LOW that all six flows 
 Dispatched:     W7 round 2 (009) · W1.1b (010, auth contract, sessions, claim) · W2.1 (shell + form,
                 flow 1 and flow 4) · W4.1 (queue API, flow 3)
 ```
+
+```
+Cycle:          26 Nov, cycle 3 (session restart; every agent resumed from its transcript)
+Gate:           mutation gate v2 — PASS (sme-qa APPROVE; proof debt tracked)
+                W1.1a round 3 — reproduced on a combined trial (main + W7 + W1.1a): 008-scope 48/48 killed,
+                full 73 mutants, 65 killed / 8 survived / 0 inert, dotnet 59/59, harness 88/1/0.
+                setup.sh FAILS on W1's registration guard, which walks gitignored .claude/worktrees/ (W6 fixing).
+                3 SME reviews are pending, re-dispatched after the restart.
+Merged:         63d3069 mutation gate v2 (gate sha256 9bd9093a) to main since last cycle
+Open:           W1.1a round 3 (in SME review) · W1.1b round 1 · W2.1 round 1 · W4.1 round 1 · W7 round 2 (009) ·
+                W6 (registration guard, gate proof debt)
+At risk:        Session restart lost no commits, but W2, W4 and W7 round 2 had only uncommitted work.
+                All agents are now told to commit at each green milestone.
+                Pilot NOT ready (docs/PILOT-READINESS.md). The four owner escalations are unchanged.
+Build:          main green (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed, 10 survived,
+                11 inert, 0 infra. After W1.1a merges, expected 65/73, 8 survived (backlog), 0 inert.
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 · W4.2 (queue UI) on the W2.1 shell
+Confidence:     medium that W1.1a + the guard fix merge by 27 Nov
+Dispatched:     resumed W1.1b, W2.1, W4.1, W7 round 2, W6 (guard + proof debt), and the 3 W1.1a SME reviews
+```
