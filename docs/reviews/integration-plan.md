@@ -109,6 +109,8 @@ Earlier STATUS blocks called every branch below "approved". That was false. A br
    - SUITES export_job **122** (corrected from 115 by the W8 audit: 115 was 47d9510, and the branch at 895b78e says 122). The other counts in this step are re-derived by the database closure review that is running.
 
    - **One same-origin rule (W8 code F5).** `w5.1`'s `SameOrigin.cs` is deleted only AFTER main's `SameOriginWrites` refuses `Sec-Purpose: prefetch` on reads (W1 slice W1.2, on main). Its prefetch test (`StaffExportsTests.cs:586`) carries over. The refusal is 403 `cross_site_request`, and w5.1's openapi `forbidden` changes to it.
+   - **Prefetch is refused on READS only (supervisor decision, W1.2 review, 27 Nov).** Browsers never prefetch a POST, and a page script cannot set a `Sec-` header. At this step, drop the POST half of w5.1's `A_prefetch_is_refused_on_the_counted_routes_and_counts_nothing` (StaffExportsTests.cs:586-600) and keep the download half. W1.2's logout test (a write with the header is not refused) stands.
+   - Under main's group filter, a cross-site or prefetch export request is refused BEFORE `AuditRoleDenied`, so it writes no `export.*_refused` row. This is accepted as intended: no actor-attributable refusal happened.
    - An empty-body POST to `/api/staff/exports` gets 415 under main's JSON content-type rule. Document `{}` as the default body in openapi, and keep w5.1's matrix rows (scope `full` only).
 
    Then the W5 worker half: **W5.2**, dispatched 27 Nov on `w5.2` (w5.1 plus w2.4-scanner). Its `MERGE-RESOLUTIONS.md` is compared against this plan at integration.
