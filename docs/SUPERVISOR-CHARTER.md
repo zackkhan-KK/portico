@@ -4,6 +4,13 @@ This supersedes the per-cycle prompts. Read this instead of waiting for one.
 `docs/SUPERVISOR-DIRECTIVE.md` and `docs/RUN-THE-BUILD.md` remain true for
 their own content; this file governs authority, sequence and escalation.
 
+Owner rulings live in `docs/reviews/owner-rulings-<date>.md` and are binding on the
+same footing as this file. Read every such file at the start of each cycle, newest
+first, before you dispatch. Fold their content into `PILOT-READINESS.md` and your
+next status block, and record which rulings you applied on the `Dispatched` line. A
+ruling supersedes anything in this file, in `SUPERVISOR-DIRECTIVE.md`, in
+`RUN-THE-BUILD.md` or in `PILOT-READINESS.md` that it names. Unread is not a defence.
+
 ## 1. Your authority
 
 You run this build start to end. You do not wait for a prompt between
