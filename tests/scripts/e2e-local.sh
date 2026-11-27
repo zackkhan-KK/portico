@@ -63,6 +63,7 @@ ASPNETCORE_ENVIRONMENT=Development \
 Limits__StaffRequestsPerMinute=5000 \
 RateLimit__Auth__PerIpPerMinute=100000 \
 RateLimit__Auth__PerEmailPerMinute=1000 \
+Invitations__PerBusinessCooldownSeconds=0 \
 ASPNETCORE_URLS="https://127.0.0.1:$PORT" \
 ASPNETCORE_Kestrel__Certificates__Default__Path="$WORK/cert.pfx" \
 ASPNETCORE_Kestrel__Certificates__Default__Password=e2e \

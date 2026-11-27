@@ -70,7 +70,11 @@ for (const op of loadOperations()) {
 
     for (const role of ROLES) {
       const expected = row?.expect[role as Role];
-      test(`${role} -> ${expected === 'allow' ? 'allowed' : expected}`, async ({ as, playwright, baseURL }) => {
+      test(`${role} -> ${expected === 'allow' ? 'allowed' : expected}`, async ({ as, sessionCache, playwright, baseURL }) => {
+        // A logout row ends the cached session for that role (server-side sessions: a logout revokes it), so the row after it would
+        // borrow a dead one. The session is dropped and signed in again HERE, where a wait for the next TOTP window is paid for.
+        const logsOut = op.path.endsWith('/logout');
+        if (logsOut) test.setTimeout(90_000);
         test.info().annotations.push({ type: 'waits-on', description: `API: ${op.key}` });
         if (row!.unproven?.includes(role as Role)) test.info().annotations.push({ type: 'unproven', description: 'needs PORTICO_TEST_ACCOUNTS: nothing provisions the test accounts yet' });
         const gate = (msg: string) => {
@@ -88,6 +92,12 @@ for (const op of loadOperations()) {
         const res = await send(ctx, op.method, resolvePath(op.path, row!, role === 'anonymous'), row!);
         const status = res.status();
         const body = await res.text();
+        if (logsOut && role !== 'anonymous') {
+          const dead = sessionCache.get(role);
+          sessionCache.delete(role);
+          await (await dead)?.dispose().catch(() => undefined);
+          await as(role);
+        }
 
         // A 404 with no error envelope is "no such route", not an answer from the app (an authorised "not found" always carries
         // { error: { code } }). The anonymous probe above cannot see it for /api/staff and /api/business: the session middleware

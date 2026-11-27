@@ -56,6 +56,9 @@ export Limits__StaffRequestsPerMinute="${Limits__StaffRequestsPerMinute:-5000}"
 # from one address. Lifted here (Development allows it; it is refused in production); the limiter itself is proven by the .NET suite.
 export RateLimit__Auth__PerIpPerMinute="${RateLimit__Auth__PerIpPerMinute:-100000}"
 export RateLimit__Auth__PerEmailPerMinute="${RateLimit__Auth__PerEmailPerMinute:-1000}"
+# And the claim-invitation cooldown (one per business per 10 minutes, W1.1c): the authz matrix invites the same unclaimed business as a reviewer and
+# then as an admin, and flow 2 invites it again. The cooldown is proven by the .NET suite (InvitationThrottleTests).
+export Invitations__PerBusinessCooldownSeconds="${Invitations__PerBusinessCooldownSeconds:-0}"
 echo "database $APPDB, work dir $WORK, outbox $WORK/outbox"
 cd "$SRC"
 exec dotnet run --project src/Portico.Api --no-launch-profile -c Release
