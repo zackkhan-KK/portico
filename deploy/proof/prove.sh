@@ -248,6 +248,29 @@ case "$step" in
     } 2>&1 | sanitise > "$LOG"
     tail -6 "$LOG" ;;
 
+  pool-budget)
+    # PILOT-READINESS gap 22: App + Auth + Scanner pools must stay inside max_connections minus a reserve. Read from the RUNNING containers, not from the files.
+    ensure_env
+    RESERVE=20   # superuser_reserved_connections (3), the migration job, pg_dump, an operator's psql, monitoring, slack
+    {
+      header
+      echo "### pools as the running app container has them (ConnectionStrings__*: Maximum Pool Size)"
+      sum=0
+      for k in App Auth Scanner; do
+        n="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${PROJECT}-app-1" | sed -n "s/^ConnectionStrings__$k=.*Maximum Pool Size=\([0-9]*\).*/\1/p")"
+        echo "$k pool: ${n:-none}"; sum=$((sum + ${n:-0}))
+      done
+      max="$(psql_db -c 'show max_connections')"; sup="$(psql_db -c 'show superuser_reserved_connections')"; idle="$(psql_db -c 'show idle_in_transaction_session_timeout')"
+      echo; echo "### the database as it is running"
+      echo "max_connections=$max superuser_reserved_connections=$sup idle_in_transaction_session_timeout=$idle"
+      echo; echo "### the arithmetic"
+      echo "pools total $sum; reserve $RESERVE; limit max_connections - reserve = $((max - RESERVE))"
+      [[ $sum -gt 0 && $sum -le $((max - RESERVE)) ]] && echo "POOL BUDGET: PASS ($sum <= $((max - RESERVE)), headroom $((max - RESERVE - sum)) beyond the reserve)" || echo "POOL BUDGET: FAIL"
+      echo; echo "### live: connections held by each login right now (idle pool members open lazily, so this is a floor, not the cap)"
+      psql_db -c "select usename, count(*) from pg_stat_activity where usename like 'portico\_%' group by 1 order by 1" | sed 's/^/  /'
+    } 2>&1 | sanitise > "$LOG"
+    tail -14 "$LOG" ;;
+
   seed-once)
     # The seed guard is what lets the migration job run on every deploy: it must load the seed into an EMPTY database and never touch a populated one.
     ensure_env

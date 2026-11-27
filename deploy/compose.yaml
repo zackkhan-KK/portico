@@ -20,7 +20,10 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in deploy/.env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
-    command: ["postgres", "-c", "max_connections=100"]
+    # PILOT-READINESS gap 22. max_connections is stated, not left to the image's default: App + Auth + Scanner pools (30 + 10 + 4 = 44, set on the app below) plus a
+    # reserve of 20 (superuser_reserved_connections 3, the migration job, pg_dump, an operator's psql, monitoring) stay inside it, which `prove.sh pool-budget` checks.
+    # idle_in_transaction_session_timeout (6 min, above the 300 s body deadline) ends a transaction a dead client left open instead of letting it hold a pool slot and locks.
+    command: ["postgres", "-c", "max_connections=100", "-c", "idle_in_transaction_session_timeout=360000"]
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -95,9 +98,9 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       # One password per role (never the superuser), and the pool sizes of gap 9a/9b in the connection strings.
-      ConnectionStrings__App: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_app;Password=${PORTICO_APP_PASSWORD};Maximum Pool Size=${PORTICO_APP_POOL:-40}"
-      ConnectionStrings__Auth: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_auth;Password=${PORTICO_AUTH_PASSWORD};Maximum Pool Size=${PORTICO_AUTH_POOL:-20}"
-      ConnectionStrings__Scanner: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_scanner;Password=${PORTICO_SCANNER_PASSWORD};Maximum Pool Size=4"
+      ConnectionStrings__App: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_app;Password=${PORTICO_APP_PASSWORD};Maximum Pool Size=${PORTICO_APP_POOL:-30}"
+      ConnectionStrings__Auth: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_auth;Password=${PORTICO_AUTH_PASSWORD};Maximum Pool Size=${PORTICO_AUTH_POOL:-10}"
+      ConnectionStrings__Scanner: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_scanner;Password=${PORTICO_SCANNER_PASSWORD};Maximum Pool Size=${PORTICO_SCANNER_POOL:-4}"
       DataProtection__KeysPath: /data/keys
       Public__BaseUrlTemplate: "https://{tenant}.${PORTICO_BASE_DOMAIN:?set PORTICO_BASE_DOMAIN in deploy/.env}"
       Mail__OutboxPath: /data/outbox
