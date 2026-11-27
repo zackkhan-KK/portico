@@ -691,6 +691,8 @@ select s011_true((select bool_and(convalidated) from pg_constraint where conname
 :to_priv
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 :to_scanner
+select s011_text((select checksum from list_pending_documents(:'ta'::uuid) where storage_key = 'j-fld-' || :'slug'), repeat('b', 64),
+  '[P1] the scan queue carries the checksum stored at upload, so the worker can compare it with what it scans');
 select s011_text(s011_run(format('select 1 from list_unconsumed_upload_keys(%L::uuid, interval ''0'')', :'ta')), 'ok',
   '[O1] (control) the sweep list with an interval of zero is allowed');
 select s011_like(s011_run(format('select 1 from list_unconsumed_upload_keys(%L::uuid, interval ''-1 hour'')', :'ta')), 'err=22023: invalid_interval%',

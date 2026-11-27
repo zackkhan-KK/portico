@@ -523,9 +523,9 @@ begin
 end $fn$;
 
 -- The scan worker's queue: the documents of the session tenant still waiting for a verdict, oldest first, with what the worker needs to
--- find and read the file. Executable by portico_scanner only (990), and it checks that itself.
+-- find and read the file and to check it is the file that was uploaded (the SHA-256 stored at upload). Executable by portico_scanner only (990), and it checks that itself.
 create or replace function list_pending_documents(p_tenant uuid)
-returns table (id uuid, storage_key text, byte_size bigint)
+returns table (id uuid, storage_key text, byte_size bigint, checksum text)
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $fn$
 begin
   if not pg_has_role(session_user, 'portico_scanner', 'member') then
@@ -533,7 +533,7 @@ begin
   end if;
   perform assert_session_tenant(p_tenant);
   return query
-    select d.id, d.storage_key, d.byte_size
+    select d.id, d.storage_key, d.byte_size, d.checksum
     from submission_document d
     where d.tenant_id = p_tenant and d.scan_status = 'pending'
     order by d.uploaded_at, d.id
