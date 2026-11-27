@@ -345,3 +345,30 @@ Pushed:         yes, origin/main = this commit (CI did not run: billing)
 Demo flows:     0 of 6 passing end to end; flows 3 and 4 land with W4.2
 Confidence:     LOW for 8 Dec on flows 2 and 5 while the W1.1b merge is blocked; medium for 1, 3, 4, 6
 ```
+
+```
+Cycle:          27 Nov, cycle 16
+Gate:           W2.2 + 011 round 3 closure — QA REJECT narrow (mutant logs not stamped at head), security REJECT narrow
+                (zip64 bypass of the ZIP entry walk, PoC 7 MB -> 150k entries; tenant lock convoy with no lock_timeout; the
+                quota counts only unconsumed intents, so real traffic is never counted), database APPROVE (011 on 990 ready
+                right after W1.1b). Round-4 list out.
+                Merge-order ruling: flow 1 lands as ONE integrated merge after W1.1b: 011 on 990 -> scan worker -> W2.2 app
+                (the app calls scanner-only functions, so it cannot precede the worker).
+                W4.2 round 3: accessibility APPROVE; trial main+b024bac green (dotnet 567/567, gate 73/79, served 51/242/0)
+                except the ledger: 72 staff/F3/F4 tests skip in CI for want of provisioned accounts. Ruling: W4 replaces the
+                CI provision stub (unconditional); those tests become pinned passes, never ledgered skips.
+                Latent bug in W1.1b's 990 (line 87, roles || 'portico_scanner') found by W2; W1 fixing on w1.1b pre-merge.
+Merged:         none this cycle
+Open:           Implementation (4/4): W1 (990 fix -> rebases -> W1.1c r2 -> W5.1 r1 -> export API) · W2 (scan worker +
+                round 4 on one integration line) · W4 (W4.2 final evidence + CI provisioning) · W6 (followup-1 r1 -> deploy-1)
+                Process: W2 pkill'd Portico.Api by name machine-wide; all workstreams told to re-check in-flight runs.
+                Rule now: stop only your own PIDs.
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** — flow 1 (W2.2 + 011 + worker), flow 2
+                (W3), flow 5 (W5) and W1.1c all queue behind it.
+                Owner: code-owner review; gap 17 written acceptance (incl. exports); proposal into the repo; letter scope.
+Build:          main green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     0 of 6 passing end to end; flows 3 and 4 next (W4.2); flow 1 after W1.1b + one integrated merge
+Confidence:     LOW for 8 Dec on flows 1, 2 and 5 while the W1.1b merge is blocked; medium for 3, 4, 6
+```
