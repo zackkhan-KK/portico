@@ -149,7 +149,15 @@ end $r$;
 -- A role outlives databases, so portico_auth may already exist in this cluster with attributes it must not have (left by an
 -- earlier database, an experiment, or a hand-made role of the same name). Whatever it was, it ends up unprivileged. LOGIN is
 -- left as the environment set it (setup.sh grants it from PORTICO_AUTH_PASSWORD).
-alter role portico_auth nosuperuser nobypassrls nocreaterole nocreatedb noreplication;
+-- Only when something is actually wrong: ALTER ROLE writes the cluster-wide catalog, and two databases migrating at once would
+-- otherwise collide on it ("tuple concurrently updated") for no reason.
+do $r$
+begin
+  if exists (select 1 from pg_roles where rolname = 'portico_auth'
+             and (rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication)) then
+    alter role portico_auth nosuperuser nobypassrls nocreaterole nocreatedb noreplication;
+  end if;
+end $r$;
 grant usage on schema public to portico_auth;
 revoke all on all tables    in schema public from portico_auth;
 revoke all on all sequences in schema public from portico_auth;

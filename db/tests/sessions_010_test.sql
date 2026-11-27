@@ -1336,16 +1336,5 @@ select pg_temp.s010_true(:'inside_n' = '1'
   '[RB] a sign-in that is rolled back leaves no session and no auth.login_succeeded row (they commit or vanish together)');
 select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
 
--- [RL] A role outlives databases: a portico_auth that already exists with attributes it must not have (left by another
--- database, an experiment, or a hand-made role of the same name) is normalised by 010, and LOGIN is left as it was.
-select rolcanlogin as rl_login_before from pg_roles where rolname = 'portico_auth' \gset
-alter role portico_auth superuser bypassrls createrole createdb replication;
-\ir ../migrations/010_sessions_tokens.sql
-\ir ../migrations/990_role_grants.sql
-select pg_temp.s010_true(
-  exists (select 1 from pg_roles where rolname = 'portico_auth' and not rolsuper and not rolbypassrls and not rolcreaterole
-                                   and not rolcreatedb and not rolreplication and rolcanlogin = :'rl_login_before'::boolean),
-  '[RL1] re-applying 010 over a portico_auth with every dangerous attribute leaves it unprivileged and keeps its LOGIN setting');
-
 -- Cleanup (privileged): tenants cascade to every fixture row.
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');

@@ -101,4 +101,13 @@ done
 after="$(suite_passes 'after re-applying 010 and 990')"
 [[ "$before" == "$after" ]] || fail "pass count differs after re-applying ($before before, $after after)"
 
-echo "rollback_010: 990_down + 010_down are idempotent and restore the pre-010 state exactly (EXECUTE lists incl. resolve_session, write grants on 6 tables, audit policies, no pin), portico_auth holds nothing, the chain applies twice and re-applies green ($after passes)"
+# 6. a portico_auth that already exists with every dangerous attribute (a role outlives databases) is normalised by 010, and its
+# LOGIN setting is left alone. This lives HERE and not in the suite on purpose: ALTER ROLE changes a cluster-wide catalog row,
+# and the mutation gate runs suites in parallel against clones of one cluster, so a suite must never dirty a shared role.
+login_before="$(q "select rolcanlogin from pg_roles where rolname = 'portico_auth'")"
+psql -X -q -v ON_ERROR_STOP=1 -d "$DBN" -c "alter role portico_auth superuser bypassrls createrole createdb replication" || fail "could not dirty portico_auth"
+for f in db/migrations/010_sessions_tokens.sql db/migrations/990_role_grants.sql; do quiet -f "$f"; done
+[[ "$(q "select count(*) from pg_roles where rolname = 'portico_auth' and not rolsuper and not rolbypassrls and not rolcreaterole and not rolcreatedb and not rolreplication and rolcanlogin = '$login_before'")" == 1 ]] \
+  || fail "re-applying 010 did not normalise a portico_auth that had every dangerous attribute (or changed its LOGIN setting)"
+
+echo "rollback_010: a pre-existing privileged portico_auth is normalised; 990_down + 010_down are idempotent and restore the pre-010 state exactly (EXECUTE lists incl. resolve_session, write grants on 6 tables, audit policies, no pin), portico_auth holds nothing, the chain applies twice and re-applies green ($after passes)"
