@@ -84,7 +84,7 @@ declare
   i int; sig text; p record; r text;
   roles text[] := array['portico_app', 'portico_auth'];
 begin
-  if exists (select 1 from pg_roles where rolname = 'portico_scanner') then roles := roles || 'portico_scanner'; end if;
+  if exists (select 1 from pg_roles where rolname = 'portico_scanner') then roles := array_append(roles, 'portico_scanner'::text); end if;
 
   -- 1. Every listed signature must exist.
   for i in 1 .. array_length(pins, 1) loop

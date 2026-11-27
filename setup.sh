@@ -198,6 +198,23 @@ else
   echo "$rollback10_out" >&2
 fi
 
+# 990 with portico_scanner PRESENT (db/tests/grants_990_scanner_check.sh): the whole chain and 990 three times, on a cluster where a later
+# migration has already created the role. Own database; the role is cluster-wide, so this is a shell check run sequentially, not a suite.
+gdb="${DB}_t_grants_990"
+recreate "$gdb"
+set +e
+g990_out="$(db/tests/grants_990_scanner_check.sh "$gdb" 2>&1)"
+g990_status=$?
+set -e
+if [[ $g990_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' grants_990 'applies three times with portico_scanner present')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' grants_990 'FAILED')")
+  echo "---- grants_990: output (database $gdb kept for inspection) ----" >&2
+  echo "$g990_out" >&2
+fi
+
 echo
 printf '%s\n' "${summary[@]}"
 echo
