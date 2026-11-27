@@ -121,6 +121,8 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var statuses = await Task.WhenAll(Enumerable.Range(0, Burst).Select(async i =>
             (await StaffLogin.PasswordStepAsync(client, fx.LakeSlowHash.Email, $"wrong {i}")).Response.StatusCode));
+        if (statuses.Any(s => s == HttpStatusCode.InternalServerError))
+            Assert.Fail("a 500 under load; the host logged: " + string.Join(" || ", host.CapturedLogs().Where(l => l.Contains(" Error:")).Select(l => l[..Math.Min(l.Length, 600)]).Take(2)));
         Assert.All(statuses, s => Assert.Equal(HttpStatusCode.Unauthorized, s));
 
         var state = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeSlowHash.Id);

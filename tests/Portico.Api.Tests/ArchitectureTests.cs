@@ -62,10 +62,9 @@ public sealed partial class ArchitectureTests
 
     // The only places that may name AuthDb, AuthDataSource or the keyed service "auth": the portico_auth connection that can
     // mint sessions and claim links. The type and its data source, the route group that opens it, the sign-in endpoints, and
-    // the startup guard that checks the connection is what it claims to be. (The staff claim-invitation endpoint joins this
-    // list in the commit that adds the file, W1.1c, not before.)
+    // the startup guard that checks the connection is what it claims to be, and the staff claim-invitation endpoint (W1.1c).
     private static readonly string[] MayNameAuthDb =
-        ["AuthDb.cs", "ApiRouting.cs", "StaffAuthEndpoints.cs", "BusinessAuthEndpoints.cs", "DbRoleGuard.cs"];
+        ["AuthDb.cs", "ApiRouting.cs", "StaffAuthEndpoints.cs", "BusinessAuthEndpoints.cs", "ClaimInvitationEndpoints.cs", "DbRoleGuard.cs"];
 
     [GeneratedRegex(@"\b(AuthDb|AuthDataSource)\b|FromKeyedServices\s*\(\s*""auth""|GetRequiredKeyedService<[^>]*>\s*\(\s*""auth""")]
     private static partial Regex NamesTheAuthConnection();
@@ -93,6 +92,27 @@ public sealed partial class ArchitectureTests
         var names = Directory.GetFiles(Path.Combine(Root(), "db", "migrations"), "*.sql")
             .Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal).ToList();
         Assert.Equal("990_role_grants.sql", names[^1]);
+    }
+
+    [Fact]
+    public void Claim_mail_has_one_interface_and_exactly_one_implementation_and_nothing_else_may_deliver_it()
+    {
+        // The mailer is an owner decision (a real provider replaces ONE registration). Anything else that sends mail, or a second
+        // IClaimMailer, would be a delivery path this rule (and the token-in-outbox-only tests) knows nothing about.
+        var implementations = Sources()
+            .Select(f => (File: Path.GetFileName(f), Text: File.ReadAllText(f)))
+            .Where(f => Regex.IsMatch(f.Text, @":\s*IClaimMailer\b") || Regex.IsMatch(f.Text, @"class\s+\w+[^{]*\bIClaimMailer\b"))
+            .Select(f => f.File).ToList();
+        Assert.Equal(["IClaimMailer.cs"], implementations);   // the file that declares the interface and its one implementation
+
+        var senders = Sources()
+            .Where(f => Regex.IsMatch(File.ReadAllText(f), @"\bSmtpClient\b|System\.Net\.Mail|\bMailKit\b|HttpClient[^;]*(sendgrid|mailgun|postmark)", RegexOptions.IgnoreCase))
+            .Select(Path.GetFileName).ToList();
+        Assert.Empty(senders);
+
+        // Registered exactly once.
+        var registrations = File.ReadAllText(Path.Combine(Root(), "src", "Portico.Api", "Program.cs"));
+        Assert.Single(Regex.Matches(registrations, @"IClaimMailer\s*,"));
     }
 
     [Fact]

@@ -79,11 +79,14 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     /// <summary>
     /// begin_staff_login waits at most 3 s for the account's lock (migration 008) and then raises 55P03.
     /// That means "another attempt on this account is still in flight", not a server fault: the caller
-    /// answers with the same 401 as any failed attempt. The transaction is already aborted at that point,
-    /// so it is rolled back here, explicitly, and nothing is continued on it or committed.
+    /// answers with the same 401 as any failed attempt. The transaction is already aborted at that point, so it is
+    /// rolled back and a FRESH one is opened (the baseline context only), and the timeout is audited in it with
+    /// <paramref name="action"/> and the reason lock_timeout (no dedicated action: that would be a migration). The audit
+    /// write goes through record_auth_event, which takes no account lock, so it cannot time out on the lock that just did.
+    /// Nothing the failed attempt did is kept: no login_attempt row, no counter movement.
     /// Returns false when the wait timed out.
     /// </summary>
-    private static async Task<bool> TryBeginAttemptAsync(AuthDb db, Guid tenantId, string email, CancellationToken ct)
+    private static async Task<bool> TryBeginAttemptAsync(AuthDb db, Guid tenantId, string email, AuthAuditAction action, CancellationToken ct)
     {
         try
         {
@@ -93,7 +96,8 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.LockNotAvailable    // 55P03: lock_timeout (008)
                                                        or PostgresErrorCodes.QueryCanceled)       // 57014: statement_timeout, if one is ever set
         {
-            await db.RollbackAsync(ct);
+            await db.RollbackAndRestartAsync(ct);
+            await db.Audit.WriteAuthEventAsync(action, email, new { reason = "lock_timeout" }, ct);
             return false;
         }
     }
@@ -124,23 +128,39 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             return new RateLimitedResult(retryAfter);
         IResult Rejected() { limiter.RecordEmailFailure(session.TenantId, email); return InvalidCredentials(); }
 
-        if (!await TryBeginAttemptAsync(db, session.TenantId, email, ct))
+        // Two short transactions with the Argon2id hash BETWEEN them and no lock held (the same shape as the business sign-in):
+        //   1. lock, read the account, commit (the lock is released);
+        //   2. verify the password;
+        //   3. lock again, RE-READ the account, and only then decide, so a guess in flight when the account locked, or when
+        //      its password changed, cannot succeed, and no queued attempt waits for another's hash. The ten-guess bound holds.
+        if (!await TryBeginAttemptAsync(db, session.TenantId, email, AuthAuditAction.LoginFailed, ct))
         {
             hasher.Verify(password, dummy.Value);   // same cost as every other rejection
             return Rejected();
         }
 
         // The definer function is scoped to the host's tenant; credentials from another tenant are simply not found.
+        var first = await ResolveAsync(db, session.TenantId, email, ct);
+        await db.RestartAsync(ct);
+
+        // A miss costs the same as a hit.
+        var passwordOk = hasher.Verify(password, first?.PasswordHash ?? dummy.Value) && first is not null;
+
+        if (!await TryBeginAttemptAsync(db, session.TenantId, email, AuthAuditAction.LoginFailed, ct)) return Rejected();
         var user = await ResolveAsync(db, session.TenantId, email, ct);
 
-        if (user is null)
+        if (user is null || first is null)
         {
-            hasher.Verify(password, dummy.Value);
             await RecordFailureAsync(ctx, db, audit, session.TenantId, email, null, AuthAuditAction.LoginFailed, "unknown_account", ct);
             return Rejected();
         }
 
-        var passwordOk = hasher.Verify(password, user.PasswordHash);
+        if (user.Id != first.Id || user.PasswordHash != first.PasswordHash)
+        {
+            // The account changed while the hash ran (a password change, a deletion and re-creation): not a sign-in.
+            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.LoginFailed, "stale_credentials", ct);
+            return Rejected();
+        }
 
         if (user.LockedUntil > DateTime.UtcNow)
         {
@@ -194,8 +214,9 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             return ApiErrors.Unauthenticated();
         }
 
-        // A timeout is not a rejection of the credential, so the pending cookie is left alone.
-        if (!await TryBeginAttemptAsync(db, session.TenantId, email, ct))
+        // A timeout is not a rejection of the credential, so the pending cookie is left alone (it is audited as an mfa_failed
+        // with reason lock_timeout, not as a wrong code, and counts toward nothing).
+        if (!await TryBeginAttemptAsync(db, session.TenantId, email, AuthAuditAction.MfaFailed, ct))
             return InvalidCode();
 
         var user = await ResolveAsync(db, session.TenantId, email, ct);
