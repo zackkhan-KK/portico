@@ -51,19 +51,8 @@ shows up as INFRA, which is visible rather than silent; make such an assertion p
 files, checks each exit code and one key output line, and writes `proofs/last-run.txt` (repo SHA and gate
 sha256 at the time). A proof counts as run only if it is listed there.
 
-Last-run record as of this commit (gate files change the `gate sha256` printed in each run's SUMMARY.md):
-
-| proof | last run at |
-|---|---|
-| a, b | gate commit f795a23 (first version of the gate; not re-run since) |
-| c, d, e, f, g, h, k, l (SIGINT) | gate commit dde2f8f, gate sha256 9bd9093ac402dba2cd91954d38ccf0b0886525e1daef5db7b1017742031d3a83 (repo cc86d04) |
-| i | the gate just before dde2f8f (only the function-mutation expected-state differs); not re-run at dde2f8f |
-| j | N=1 run on the gate before dde2f8f, N=3 straddling dde2f8f (see RESULTS.txt) |
-| k2, k3, l-HUP, m, n | NOT RUN: fixtures and `run-all.sh` are written, but Docker was unavailable when this was authored |
-
-The gate changed again after dde2f8f (the same-assertion comparison normalises UUIDs: `norm_line`), so every
-proof above is stale against the current gate until `run-all.sh` is run once; its `last-run.txt` then replaces
-this table.
+Last-run record: `proofs/last-run.txt` (written by `run-all.sh`) is the record. Latest full run: repo a1cf89e, gate sha256 8fae38da460d6c258319482545e6c41d0940efeec1c19d19f78cf760e8be1ab9, Postgres 16 container, all of a, b, c, d, e, f, g, h, i, k, k2, k3, l (INT and HUP), m (random and uuid) and n PASS (17 checks), output in `run-all-output.txt` and each proof `output.txt`.
+Not covered by `run-all.sh`: j (statistics, see `j-coin-flip/RESULTS.txt`; run at the earlier gate dde2f8f and the version before it, not re-run).
 
 ## What a full run returns on main today
 

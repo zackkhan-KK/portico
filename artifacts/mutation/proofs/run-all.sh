@@ -57,7 +57,7 @@ if want m; then
 if want n; then export MG_N_MARKER="$T/n-marker"
   check n 0 'All mutants killed' -- $G --setup-file $P/n-fallthrough/fixture/setup-n.sh --only-policy contact_segment.staff_only --out-root $P/n-fallthrough
   d="$(ls -d $P/n-fallthrough/2*/ | tail -1)"
-  if grep -q 'suite=steady_second' "$d/killed.txt" 2>/dev/null; then echo "proof n: killed.txt names suite steady_second"; else results+=("n FAIL killed.txt does not name steady_second"); echo "proof n: killed.txt does NOT name steady_second"; fi
+  if grep -q 'suite=steady_second' "$d/killed.txt" 2>/dev/null; then echo "proof n: killed.txt names suite steady_second"; else results+=("n FAIL killed.txt-does-not-name-steady_second"); echo "proof n: killed.txt does NOT name steady_second"; fi
 fi
 if want l; then
   for s in INT HUP; do
@@ -72,5 +72,5 @@ fi
   printf '%s\n' "${results[@]}"
 } > "$P/last-run.txt"
 echo; cat "$P/last-run.txt"
-for r in "${results[@]}"; do [[ "$r" == *" FAIL "* ]] && exit 1; done
+for r in "${results[@]}"; do [[ "$(cut -d' ' -f2 <<< "$r")" == FAIL ]] && exit 1; done
 exit 0
