@@ -75,7 +75,7 @@ public static class AttachmentChecker
         if (files.Count > rules.MaxFiles)
         {
             errors.Add(new FieldError(field.Key,
-                $"You can attach up to {AttachmentRules.Plural(rules.MaxFiles, "file")}, but you chose {files.Count}. Remove some and try again."));
+                $"You chose {files.Count} files and you can attach up to {AttachmentRules.Plural(rules.MaxFiles, "file")}. Choose up to {AttachmentRules.Plural(rules.MaxFiles, "file")} again."));
             return new AttachmentCheck([], errors);
         }
 

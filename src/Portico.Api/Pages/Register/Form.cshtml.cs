@@ -45,6 +45,10 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
 
     public IReadOnlyDictionary<string, string> Values { get; private set; } = new Dictionary<string, string>();
 
+    /// <summary>Every error of one field, in the order found, for the field's own error element.</summary>
+    public IReadOnlyList<string> ErrorsFor(string fieldKey) => [.. FieldErrors.Where(e => e.FieldKey == fieldKey).Select(e => e.Message)];
+
+    /// <summary>The first error of one field (kept for callers that show one).</summary>
     public string? ErrorFor(string fieldKey) => FieldErrors.FirstOrDefault(e => e.FieldKey == fieldKey)?.Message;
 
     /// <summary>
@@ -157,6 +161,16 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
         if (all.Count > 0)
         {
             IdempotencyKey = key;
+            // A browser cannot put files back into a file input, so say so rather than let them think they were kept. It
+            // is an error OF the file field: it links there from the summary and shows beside the field.
+            var firstFileField = fileFields.FirstOrDefault();
+            if (sentFiles && firstFileField is not null)
+                all.Add(new FieldError(firstFileField.Key, "Choose your files again. Your browser cannot keep them after an error."));
+            // The summary follows the FORM, top to bottom, not the order the server happened to find things in (text before
+            // files, unknown names first). Stable: a field's own errors keep their order. Errors that belong to no field
+            // (an unknown name) come after the fields.
+            var position = form.Schema.Fields.Select((f, i) => (f.Key, i)).ToDictionary(x => x.Key, x => x.i, StringComparer.Ordinal);
+            all = [.. all.Select((e, i) => (e, i)).OrderBy(x => x.e.FieldKey is not null && position.TryGetValue(x.e.FieldKey, out var at) ? at : int.MaxValue).ThenBy(x => x.i).Select(x => x.e)];
             FieldErrors = all;
             Errors = all.Count <= FormValidator.MaxReportedErrors
                 ? all
@@ -164,8 +178,6 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
                 // even though the summary stops at 20 (the JSON endpoint says plain "and N more": it has no form).
                 : [.. all.Take(FormValidator.MaxReportedErrors), new FieldError(null, $"and {all.Count - FormValidator.MaxReportedErrors} more, marked on the form below")];
             Values = Echo(form.Schema, posted);
-            // A browser cannot put files back into a file input, so say so rather than let them think they were kept.
-            if (sentFiles) Errors = [.. Errors, new FieldError(null, "Choose your files again. Your browser cannot keep them after an error.")];
             return PageWithStatus(StatusCodes.Status400BadRequest);
         }
 
