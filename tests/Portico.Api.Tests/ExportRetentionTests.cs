@@ -25,10 +25,15 @@ public sealed class ExportRetentionTests(PorticoFixture fx)
         ["Exports:MaxRequestsPer24h"] = "1000000", ["Exports:MaxDownloadOpensPerJob"] = "1000000", ["Export:StoragePath"] = root,
     });
 
-    private IHost Scanner(string root) => ScannerHost.Build([], new Dictionary<string, string?>
+    private IHost Scanner(string root, int? batchSize = null)
     {
-        ["ConnectionStrings:Scanner"] = fx.ScannerConnectionString, ["Export:StoragePath"] = root,
-    }, "Testing");
+        var settings = new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Scanner"] = fx.ScannerConnectionString, ["Export:StoragePath"] = root,
+        };
+        if (batchSize is { } b) settings["Exports:Retention:BatchSize"] = b.ToString();
+        return ScannerHost.Build([], settings, "Testing");
+    }
 
     private static HttpClient Client(PorticoApiFactory host, string slug) => host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
     {
@@ -133,6 +138,8 @@ public sealed class ExportRetentionTests(PorticoFixture fx)
         var root = NewRoot();
         await ResetAsync(fx.LakeForestId);
         using var web = Web(root); using var scanner = Scanner(root);
+        var expired = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);   // the tenant has a candidate, so this pass lists its directory
+        await AgeAsync(expired, "2 hours");
         var client = Client(web, "lakeforest");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/staff/exports") { Content = JsonContent.Create(new { }) };
@@ -145,6 +152,7 @@ public sealed class ExportRetentionTests(PorticoFixture fx)
 
         var pass = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
 
+        Assert.Equal(1, pass.ZipsDeleted);
         Assert.Equal(1, pass.PartsDeleted);
         Assert.False(File.Exists(PartPath(root, fx.LakeForestId, id, 1)), "the stale attempt's temp file is removed");
         Assert.True(File.Exists(PartPath(root, fx.LakeForestId, id, 2)), "the running attempt's temp file, its lease live, is not touched");
@@ -214,6 +222,144 @@ public sealed class ExportRetentionTests(PorticoFixture fx)
         Assert.Equal(1, pass.Refused);
         Assert.True(File.Exists(secret), "the target of the link is untouched");
         Assert.Null(await ScalarAsync<DateTime?>("select purged_at from export_job where id = @id", new { id }));          // not marked: nothing was purged, the next pass sees it again
+    }
+
+    [Fact]
+    public async Task A_stalled_then_revived_worker_leaves_no_unpurged_unaudited_ZIP()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        var id = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        // the worker stalled: its attempts are used up and its lease ran out long ago, with its ZIP already renamed into place
+        await ExecAsync("update export_job set status = 'running', attempts = 3, lease_until = now() - interval '30 minutes', completed_at = null, created_at = now() - interval '3 hours' where id = @id", new { id });
+        var purger = scanner.Services.GetRequiredService<ExportPurger>();
+
+        var first = await purger.RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(new PurgePass(0, 0, 0, 0), first);
+        Assert.True(File.Exists(ZipPath(root, fx.LakeForestId, id)), "a running job's file is never deleted: the worker may still revive and complete");
+        Assert.Null(await ScalarAsync<DateTime?>("select purged_at from export_job where id = @id", new { id }));
+
+        await ExecAsync("update export_job set status = 'complete', lease_until = null, completed_at = now() - interval '2 hours' where id = @id", new { id });   // it revived and completed
+        var second = await purger.RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(1, second.ZipsDeleted);
+        Assert.False(File.Exists(ZipPath(root, fx.LakeForestId, id)));
+        Assert.Equal(1, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action = 'export.purged'", new { id }));
+    }
+
+    [Fact]
+    public async Task A_linked_tenant_directory_is_refused_not_empty_and_no_candidate_is_marked_purged()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        var id = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        await AgeAsync(id, "2 hours");
+        var directory = Path.Combine(root, "exports", fx.LakeForestId.ToString());
+        Directory.Move(directory, directory + "-moved");
+        Directory.CreateSymbolicLink(directory, directory + "-moved");                    // the tenant directory is now a link
+
+        var pass = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(0, pass.ZipsDeleted);
+        Assert.Equal(0, pass.Marked);
+        Assert.True(pass.Refused >= 1, "the refusal is counted");
+        Assert.True(File.Exists(Path.Combine(directory + "-moved", id + ".zip")), "the file behind the link is untouched");
+        Assert.Null(await ScalarAsync<DateTime?>("select purged_at from export_job where id = @id", new { id }));
+        Assert.Equal(0, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action like 'export.purge%'", new { id }));
+    }
+
+    [Fact]
+    public async Task A_linked_exports_directory_is_refused_too()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        var id = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        await AgeAsync(id, "2 hours");
+        var exports = Path.Combine(root, "exports");
+        Directory.Move(exports, exports + "-moved");
+        Directory.CreateSymbolicLink(exports, exports + "-moved");
+
+        var pass = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(0, pass.Marked);
+        Assert.True(pass.Refused >= 1);
+        Assert.True(File.Exists(Path.Combine(exports + "-moved", fx.LakeForestId.ToString(), id + ".zip")), "the file behind the link is untouched");
+        Assert.Null(await ScalarAsync<DateTime?>("select purged_at from export_job where id = @id", new { id }));
+    }
+
+    [Fact]
+    public async Task A_complete_export_whose_file_was_already_gone_is_marked_with_one_purge_file_absent_audit_row()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        var id = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        await AgeAsync(id, "2 hours");
+        File.Delete(ZipPath(root, fx.LakeForestId, id));
+
+        var pass = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(new PurgePass(0, 0, 1, 0), pass);
+        Assert.Equal(1, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action = 'export.purge_file_absent' and actor_type = 'system'", new { id }));
+        Assert.Equal(0, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action = 'export.purged'", new { id }));
+        var again = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
+        Assert.Equal(new PurgePass(0, 0, 0, 0), again);
+        Assert.Equal(1, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action like 'export.purge%'", new { id }));
+    }
+
+    [Fact]
+    public async Task A_refused_candidate_does_not_starve_the_ones_after_it()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root, batchSize: 1);
+        var a = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        var b = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        await AgeAsync(a, "2 hours"); await AgeAsync(b, "2 hours");
+        var first = await ScalarAsync<Guid>("select id from export_job where id in (@a, @b) order by id limit 1", new { a, b });   // the page order is the database's id order
+        var second = first == a ? b : a;
+        var outside = Path.Combine(Path.GetTempPath(), "portico-w53-outside-" + Guid.NewGuid().ToString("N") + ".zip");
+        await File.WriteAllTextAsync(outside, "outside");
+        File.Delete(ZipPath(root, fx.LakeForestId, first));
+        File.CreateSymbolicLink(ZipPath(root, fx.LakeForestId, first), outside);           // the FIRST candidate is stuck (a link)
+
+        var pass = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);   // a page of one
+
+        Assert.Equal(1, pass.ZipsDeleted);
+        Assert.Equal(1, pass.Refused);
+        Assert.False(File.Exists(ZipPath(root, fx.LakeForestId, second)), "the candidate after the stuck one was still reached");
+        Assert.True(File.Exists(outside));
+        Assert.Null(await ScalarAsync<DateTime?>("select purged_at from export_job where id = @id", new { id = first }));
+        Assert.NotNull(await ScalarAsync<DateTime?>("select purged_at from export_job where id = @id", new { id = second }));
+    }
+
+    [Fact]
+    public async Task A_tenant_with_no_candidate_is_not_listed_and_its_stale_part_waits_for_its_jobs_turn()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        var id = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);   // complete a minute ago: inside the download window, no candidate
+        var part = PartPath(root, fx.LakeForestId, id, 1);
+        await File.WriteAllTextAsync(part, "a stale attempt's file");
+
+        var pass = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(new PurgePass(0, 0, 0, 0), pass);
+        Assert.True(File.Exists(part), "no directory is listed for a tenant with nothing to purge");
+
+        await AgeAsync(id, "2 hours");                                                                   // its turn: the job is a candidate, the pass lists the directory, the part goes with the ZIP
+        var later = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
+        Assert.Equal(1, later.ZipsDeleted);
+        Assert.Equal(1, later.PartsDeleted);
+        Assert.False(File.Exists(part));
     }
 
     [Theory]

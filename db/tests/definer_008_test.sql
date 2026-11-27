@@ -58,7 +58,7 @@ select pg_temp.s008_assert_true(
                from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'), 'none'));
 
--- [S1] The security-definer functions in the public schema are EXACTLY these forty-five (thirteen from 008, eleven from 010, nine from 011, two from 012, ten from 013):
+-- [S1] The security-definer functions in the public schema are EXACTLY these forty-six (thirteen from 008, eleven from 010, nine from 011, two from 012, eleven from 013):
 -- a set equality, so a new definer function fails here until it is listed (and then
 -- exercised below), and a listed one that disappears fails too.
 with expected(fn) as (
@@ -110,9 +110,10 @@ with expected(fn) as (
     'export_complete(uuid,uuid,integer,text,bigint)',
     'export_fail(uuid,uuid,integer,text)',
     -- 013, export retention (exercised in db/tests/export_retention_013_test.sql)
-    'export_purge_candidates(uuid,integer)',
+    'export_purge_candidates(uuid,integer,uuid)',
     'export_purge_mark(uuid,uuid,boolean)',
-    'export_part_purgeable(uuid,text[])'])
+    'export_part_purgeable(uuid,text[])',
+    'export_purge_tenants()'])
 ), actual(fn) as (
   select p.oid::regprocedure::text
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -125,7 +126,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the forty-five expected (thirteen from 008, eleven from 010, nine from 011, two from 012, ten from 013); differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the forty-six expected (thirteen from 008, eleven from 010, nine from 011, two from 012, eleven from 013); differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.

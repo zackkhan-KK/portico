@@ -1,7 +1,9 @@
 -- Export RETENTION (W5.3, PILOT-READINESS gap 26): the three scanner-only functions the sweep in the scanner process asks, in migration 013.
---   export_purge_candidates(tenant, limit)   the jobs whose ZIP may go: complete more than 1 hour ago (the download window), failed and an hour old, or running with attempts
---                                            exhausted and a lease that ran out more than 15 minutes ago; purged_at is null
---   export_purge_mark(tenant, job, deleted)  records purged_at and, when a file was deleted, ONE export.purged audit row (system actor, never a key); idempotent
+--   (round 1 follow-ups: no running arm, a keyset cursor, export_purge_tenants, no export without an audit row, guarded casts, constants that agree across 012, 013 and export_claim)
+--   export_purge_candidates(tenant, limit, after)  the jobs whose ZIP may go, by id after the cursor: complete more than 1 hour ago (the download window), or failed and an hour old
+--                                            (export_claim turns an exhausted running job into one); purged_at is null. A RUNNING job is never a candidate.
+--   export_purge_tenants()                   the tenants that have a candidate
+--   export_purge_mark(tenant, job, deleted)  records purged_at and ONE audit row for a complete job: export.purged (a file was deleted) or export.purge_file_absent (none was); idempotent
 --   export_part_purgeable(tenant, names)     which <job>.<attempt>.zip.part names may be deleted: any whose attempt is not a running job's live one (lease within the 15 minute grace)
 -- Tags: [E*] who may execute, [G*] column rights, [C*] candidates, [I*] tenant isolation, [M*] mark, [P*] parts. Acting as the worker is SET SESSION AUTHORIZATION portico_scanner.
 -- The mutants that must each be killed by a NAMED assertion of this file are in db/tests/export_013_mutants.sh (killers written R:FAIL [x]).
@@ -61,6 +63,21 @@ begin
   return coalesce((select string_agg(c.job_id::text, ',' order by c.job_id) from export_purge_candidates(p_tenant::uuid) c), '');
 end $fn$;
 
+-- the candidates one at a time through the keyset cursor (limit 1, after the previous id): the ids in the order the cursor walks them (a cursor that does not advance repeats the first)
+create function er_page(p_tenant text)
+returns text language plpgsql as $fn$
+declare v_after uuid := null; v_job uuid; v_out text := ''; v_n integer := 0;
+begin
+  loop
+    v_job := null;
+    select c.job_id into v_job from export_purge_candidates(p_tenant::uuid, 1, v_after) c;
+    exit when v_job is null or v_n >= 10;
+    v_out := v_out || case when v_out = '' then '' else ',' end || v_job::text;
+    v_after := v_job; v_n := v_n + 1;
+  end loop;
+  return v_out;
+end $fn$;
+
 -- ---------------------------------------------------------------- fixture (superuser)
 delete from tenant where slug like 'er-%';
 select 'er-' || substr(md5(random()::text), 1, 8) as slug \gset
@@ -96,23 +113,23 @@ insert into export_job (id, tenant_id, requested_by, scope, format, status, atte
   select :'jg_run'::uuid, t.id, u.id, 'full', 'csv', 'running', 1, now() - interval '30 minutes' from tenant t join staff_user u on u.tenant_id = t.id where t.id = :'tg'::uuid;
 select er_eq((select count(*) from export_job where tenant_id in (:'ta'::uuid, :'tb'::uuid, :'tc'::uuid, :'td'::uuid, :'te'::uuid, :'tf'::uuid, :'tg'::uuid)), 12, '[F1] fixture: twelve jobs in seven tenants');
 
-select array['export_purge_candidates(uuid,integer)', 'export_purge_mark(uuid,uuid,boolean)', 'export_part_purgeable(uuid,text[])'] as sigs \gset
+select array['export_purge_candidates(uuid,integer,uuid)', 'export_purge_mark(uuid,uuid,boolean)', 'export_part_purgeable(uuid,text[])', 'export_purge_tenants()'] as sigs \gset
 
 -- ================================================================ [E] who may execute, [G] column rights
-select er_eq((select count(*) from unnest(:'sigs'::text[]) s where to_regprocedure(s) is not null and has_function_privilege('portico_scanner', to_regprocedure(s), 'execute')), 3,
-  '[E1] portico_scanner can execute all three retention functions');
+select er_eq((select count(*) from unnest(:'sigs'::text[]) s where to_regprocedure(s) is not null and has_function_privilege('portico_scanner', to_regprocedure(s), 'execute')), 4,
+  '[E1] portico_scanner can execute all four retention functions');
 select er_eq((select count(*) from unnest(:'sigs'::text[]) s where has_function_privilege('portico_app', to_regprocedure(s), 'execute') or has_function_privilege('portico_auth', to_regprocedure(s), 'execute')
                                                               or has_function_privilege('public', to_regprocedure(s), 'execute')), 0,
   '[E2] neither the request path, nor sign-in, nor PUBLIC can execute any of them: a request must not be able to delete export files');
 select er_eq((select count(*) from unnest(:'sigs'::text[]) s join pg_proc p on p.oid = to_regprocedure(s)
-              where p.prosecdef and pg_get_userbyid(p.proowner) = 'portico_definer' and p.proconfig @> array['search_path=pg_catalog, public, pg_temp']), 3,
-  '[E3] all three are security definer, owned by portico_definer, with the search_path pinned');
-select er_eq((select count(*) from role_execute_pin where role_name = 'portico_scanner' and signature = any (:'sigs'::text[])), 3, '[E4] role_execute_pin pins all three for portico_scanner');
+              where p.prosecdef and pg_get_userbyid(p.proowner) = 'portico_definer' and p.proconfig @> array['search_path=pg_catalog, public, pg_temp']), 4,
+  '[E3] all four are security definer, owned by portico_definer, with the search_path pinned');
+select er_eq((select count(*) from role_execute_pin where role_name = 'portico_scanner' and signature = any (:'sigs'::text[])), 4, '[E4] role_execute_pin pins all four for portico_scanner');
 select er_eq((select count(*) from role_execute_pin where role_name <> 'portico_scanner' and signature = any (:'sigs'::text[])), 0, '[E5] and for no other role');
 select 'er_probe_' || substr(md5(current_database()), 1, 10) as probe \gset
 select format('create role %I nologin', :'probe') where not exists (select 1 from pg_roles where rolname = :'probe') \gexec
 grant usage on schema public to :"probe";
-grant execute on function export_purge_candidates(uuid, integer), export_purge_mark(uuid, uuid, boolean), export_part_purgeable(uuid, text[]) to :"probe";
+grant execute on function export_purge_candidates(uuid, integer, uuid), export_purge_mark(uuid, uuid, boolean), export_part_purgeable(uuid, text[]), export_purge_tenants() to :"probe";
 select er_ctx(:'ta');
 set session authorization :"probe";
 select er_val(format('select count(*) from export_purge_candidates(%L::uuid)', :'ta')) as r \gset
@@ -121,8 +138,10 @@ select er_val(format('select export_purge_mark(%L::uuid, %L::uuid, true)', :'ta'
 select er_text(:'r', 'err=42501: scanner_only%', '[E7] and inside export_purge_mark');
 select er_val(format('select count(*) from export_part_purgeable(%L::uuid, array[]::text[])', :'ta')) as r \gset
 select er_text(:'r', 'err=42501: scanner_only%', '[E8] and inside export_part_purgeable');
+select er_val('select count(*) from export_purge_tenants()') as r \gset
+select er_text(:'r', 'err=42501: scanner_only%', '[E9] and inside export_purge_tenants');
 :to_priv
-revoke execute on function export_purge_candidates(uuid, integer), export_purge_mark(uuid, uuid, boolean), export_part_purgeable(uuid, text[]) from :"probe";
+revoke execute on function export_purge_candidates(uuid, integer, uuid), export_purge_mark(uuid, uuid, boolean), export_part_purgeable(uuid, text[]), export_purge_tenants() from :"probe";
 revoke usage on schema public from :"probe";
 drop role :"probe";
 select er_text((select string_agg(a.attname, ', ' order by a.attname) from pg_attribute a
@@ -131,6 +150,25 @@ select er_text((select string_agg(a.attname, ', ' order by a.attname) from pg_at
   '[G1] the definer may UPDATE purged_at and the eight columns it already had, nothing else');
 select er_true(has_column_privilege('portico_definer', 'export_job', 'purged_at', 'select') and not has_column_privilege('portico_app', 'export_job', 'purged_at', 'select'),
   '[G2] the definer reads purged_at; the request path does not (nothing about retention reaches the API)');
+
+-- ================================================================ [K] the constants agree, [X] the index
+-- The 1 hour window, the 15 minute grace and the attempt limit are each named in more than one function; these read them out of the function texts and compare.
+select er_true(
+  (select substring(pg_get_functiondef(to_regprocedure('export_download_open(uuid,uuid,integer)')) from 'completed_at < now\(\) - interval ''([^'']+)''') = '1 hour'
+      and substring(pg_get_functiondef(to_regprocedure('export_purge_candidates(uuid,integer,uuid)')) from 'c_window\s+constant interval := interval ''([^'']+)''') = '1 hour'
+      and substring(pg_get_functiondef(to_regprocedure('export_purge_mark(uuid,uuid,boolean)')) from 'c_window\s+constant interval := interval ''([^'']+)''') = '1 hour'),
+  '[K1] the download window (012''s export_expired) and the purge window of export_purge_candidates and export_purge_mark are the same hour: nothing still downloadable is a candidate');
+select er_true(
+  (select substring(pg_get_functiondef(to_regprocedure('export_request(uuid,text,text,integer)')) from 'c_abandon_after\s+constant interval := interval ''([^'']+)''') = '15 minutes'
+      and substring(pg_get_functiondef(to_regprocedure('export_part_purgeable(uuid,text[])')) from 'c_grace\s+constant interval := interval ''([^'']+)''') = '15 minutes'),
+  '[K2] the 15 minutes after which export_request abandons a lapsed lease and the grace of export_part_purgeable are the same');
+select er_true(
+  (select substring(pg_get_functiondef(to_regprocedure('export_claim(uuid,integer)')) from 'c_max_attempts\s+constant integer := ([0-9]+)') = '3'
+      and not exists (select 1 from pg_proc p where p.proname in ('export_purge_candidates', 'export_purge_mark', 'export_part_purgeable', 'export_purge_tenants')
+                        and (pg_get_functiondef(p.oid) like '%c_attempts%' or pg_get_functiondef(p.oid) like '%c_max_attempts%'))),
+  '[K3] the attempt limit (3) is named in export_claim alone: no retention function restates it (export_claim turns an exhausted job into a failed one, and the failed arm purges it)');
+select er_true(exists (select 1 from pg_indexes where schemaname = 'public' and tablename = 'export_job' and indexdef like '%(tenant_id, created_at)%' and indexdef like '%purged_at IS NULL%'),
+  '[X1] export_job has a partial (tenant_id, created_at) index on the rows not yet purged: the sweep reads the unpurged rows only, however many exports the tenant has made');
 
 -- ================================================================ [C] candidates, [I] isolation (tenant A)
 select er_ctx(:'ta');
@@ -144,6 +182,10 @@ select er_true(position(:'ja_fail_new' in :'cand') = 0, '[C3] a failed job a min
 select er_val(format('select count(*) from export_purge_candidates(%L::uuid, 2)', :'ta')) as lim \gset
 :to_priv
 select er_text(:'lim', '2', '[C9] the limit argument bounds the list (three candidates, a limit of 2: two)');
+:to_scanner
+select er_page(:'ta') as pg \gset
+:to_priv
+select er_text(:'pg', :'cand', '[C11] the keyset cursor (after = the last id seen) walks the three candidates one page at a time, in id order, each once: a stuck candidate cannot hold back the ones after it');
 select er_true(position(:'jb_old' in :'cand') = 0, '[I1] tenant B''s two-hour-old export is not tenant A''s candidate');
 :to_scanner
 select er_text(er_val(format('select count(*) from export_purge_candidates(%L::uuid)', :'tb')), 'err=42501: tenant_mismatch%', '[I2] a connection opened for tenant A cannot list tenant B''s candidates (tenant_mismatch)');
@@ -157,7 +199,20 @@ select er_ctx(:'tc');
 :to_scanner
 select er_candidates(:'tc') as candc \gset
 :to_priv
-select er_text(:'candc', :'jc_run', '[C4] a running job whose attempts are exhausted and whose lease ran out 30 minutes ago is a candidate (its file, if any, is orphaned)');
+select er_text(:'candc', '', '[C4] a RUNNING job is never a candidate, even with its attempts used up and its lease 30 minutes gone: a stalled worker may revive, complete and leave a file the purge would then never see');
+:to_scanner
+select er_val(format('select count(*) from export_claim(%L::uuid, 120)', :'tc')) as cl \gset
+:to_priv
+select er_text((select j.status || '/' || j.failure_code from export_job j where j.id = :'jc_run'::uuid), 'failed/attempts_exhausted', '[C10a] export_claim turns the exhausted running job into a failed one (attempts_exhausted)');
+:to_scanner
+select er_candidates(:'tc') as candc1 \gset
+:to_priv
+select er_text(:'candc1', '', '[C10b] and, failed a moment ago, it is not yet a candidate (a worker that was cut off may still publish its file)');
+update export_job set created_at = now() - interval '2 hours' where id = :'jc_run'::uuid;
+:to_scanner
+select er_candidates(:'tc') as candc2 \gset
+:to_priv
+select er_text(:'candc2', :'jc_run', '[C10] an hour later the failed job is a candidate: the failed arm covers what the running arm used to');
 select er_ctx(:'td');
 :to_scanner
 select er_candidates(:'td') as candd \gset
@@ -179,6 +234,15 @@ select er_candidates(:'tg') as candg \gset
 :to_priv
 select er_text(:'candg', '', '[C8] a running job whose lease ran out long ago but whose attempts are NOT used up is not a candidate (export_claim will take it again)');
 
+-- ================================================================ [Q] which tenants have a candidate
+select er_ctx('');
+:to_scanner
+select coalesce(string_agg(t.tenant_id::text, ',' order by t.tenant_id::text), '') as qt
+  from export_purge_tenants() t where t.tenant_id in (:'ta'::uuid, :'tb'::uuid, :'tc'::uuid, :'td'::uuid, :'te'::uuid, :'tf'::uuid, :'tg'::uuid) \gset
+:to_priv
+select er_text(:'qt', (select string_agg(x, ',' order by x) from unnest(array[:'ta', :'tb', :'tc']) x),
+  '[Q1] export_purge_tenants names the tenants that have a candidate (A, B and C) and not the ones with a queued, live, or recently lapsed job only (D, E, F, G)');
+
 -- ================================================================ [M] mark
 select er_ctx(:'ta');
 :to_scanner
@@ -193,7 +257,7 @@ select er_text(:'m1', 'purged', '[M1] a candidate whose file was deleted is mark
 select er_text(:'m2', 'already_purged', '[M2] marking it again is idempotent: already_purged');
 select er_true((select j.purged_at is not null from export_job j where j.id = :'ja_old'::uuid), '[M3] the row says purged_at');
 select er_eq((select count(*) from audit_event where entity_id = :'ja_old'::uuid and action = 'export.purged' and actor_type = 'system'), 1, '[M4] ONE export.purged audit row, written by the system, however many times it was marked');
-select er_eq((select count(*) from audit_event a where a.tenant_id in (:'ta'::uuid, :'tb'::uuid) and a.action = 'export.purged' and a.after::text like '%exports/%'), 0, '[M5] and the audit row carries no storage key');
+select er_eq((select count(*) from audit_event a where a.tenant_id in (:'ta'::uuid, :'tb'::uuid) and a.action in ('export.purged', 'export.purge_file_absent') and a.after::text like '%exports/%'), 0, '[M5] and no audit row of the purge carries a storage key');
 select er_text(:'m3', 'err=22023: export_not_purgeable%', '[M6] a job still inside the window cannot be marked purged (the database decides, not the sweep)');
 select er_text(:'m4', 'purged', '[M7] a failed job is marked purged with no file deleted');
 select er_eq((select count(*) from audit_event where entity_id = :'ja_fail_old'::uuid and action = 'export.purged'), 0, '[M8] and then no export.purged row is written: nothing was purged');
@@ -205,8 +269,40 @@ select er_ctx(:'ta');
 select er_candidates(:'ta') as cand2 \gset
 :to_priv
 select er_text(:'cand2', :'ja_65', '[M12] after the marks only the unmarked candidate is left');
+-- a complete job whose file was already gone (deleted = false): purged, and still exactly ONE audit row, of its own kind
+:to_scanner
+select er_val(format('select export_purge_mark(%L::uuid, %L::uuid, false)', :'ta', :'ja_65')) as m14 \gset
+select er_val(format('select export_purge_mark(%L::uuid, %L::uuid, false)', :'ta', :'ja_65')) as m15 \gset
+:to_priv
+select er_text(:'m14', 'purged', '[M14] a complete job with no file to delete is marked purged');
+select er_eq((select count(*) from audit_event where entity_id = :'ja_65'::uuid and action = 'export.purge_file_absent' and actor_type = 'system'), 1,
+  '[M15] and ONE export.purge_file_absent audit row is written, by the system (no purged complete job without an audit row)');
+select er_eq((select count(*) from audit_event where entity_id = :'ja_65'::uuid and action = 'export.purged'), 0, '[M16] and no export.purged row: no file was purged');
+select er_true(:'m15' = 'already_purged' and (select count(*) from audit_event where entity_id = :'ja_65'::uuid and action in ('export.purged', 'export.purge_file_absent')) = 1,
+  '[M17] marking it again is already_purged and writes nothing more');
+select er_eq((select count(*) from (select j.id from export_job j left join audit_event a on a.entity_id = j.id and a.action in ('export.purged', 'export.purge_file_absent')
+                                    where j.id in (:'ja_old'::uuid, :'ja_65'::uuid) group by j.id having count(a.id) <> 1) bad), 0,
+  '[M18] every purged complete job of tenant A has exactly one audit row of the purge');
+select er_ctx(:'tg');
+:to_scanner
+select er_val(format('select export_purge_mark(%L::uuid, %L::uuid, true)', :'tg', :'jg_run')) as m13 \gset
+:to_priv
+select er_text(:'m13', 'err=22023: export_not_purgeable%', '[M13] a RUNNING job cannot be marked purged, whatever its lease (the database re-decides, and it has no running arm)');
+select er_ctx('');
+:to_scanner
+select er_val(format('select count(*) from export_purge_tenants() t where t.tenant_id = %L::uuid', :'ta')) as qa \gset
+select er_val(format('select count(*) from export_purge_tenants() t where t.tenant_id = %L::uuid', :'tb')) as qb \gset
+:to_priv
+select er_true(:'qa' = '0' and :'qb' = '1', '[Q2] once tenant A''s last candidate is marked it leaves export_purge_tenants; tenant B, whose candidate is unmarked, stays');
 
 -- ================================================================ [P] parts
+-- [P0] the casts are guarded by the name test: a name that is not <uuid>.<attempt>.zip.part never reaches substr(...)::uuid or split_part(...)::integer, whatever order the planner picks
+select er_ctx(:'ta');
+:to_scanner
+select er_val(format('select count(*) from export_part_purgeable(%L::uuid, array[%L, %L, %L])', :'ta', 'zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz.1.zip.part',
+         :'ja_new' || '.99999999999.zip.part', '00000000-0000-0000-0000-000000000000.1.zip.part')) as r \gset
+:to_priv
+select er_text(:'r', '0', '[P0] a name with a letter outside hex, one with an attempt too big for an integer, and one for a job that does not exist: refused with no cast error');
 select er_ctx(:'tf');
 :to_scanner
 select coalesce(string_agg(n, ','  order by n), '') as pf from export_part_purgeable(:'tf'::uuid, array[:'jf_run' || '.2.zip.part', :'jf_run' || '.1.zip.part']) n \gset
