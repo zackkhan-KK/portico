@@ -22,6 +22,9 @@ public sealed class ScannerDataSource(NpgsqlDataSource? source) : IAsyncDisposab
     /// <summary>The pool size when the connection string does not choose one.</summary>
     public const int DefaultMaxPoolSize = 4;
 
+    /// <summary>Seconds between keepalive probes on the scanner's connections (a LISTEN connection that dies silently is otherwise noticed only by the next interval).</summary>
+    public const int DefaultKeepaliveSeconds = 30;
+
     public NpgsqlDataSource? Source { get; } = source;
     public bool IsConfigured => Source is not null;
 

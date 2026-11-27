@@ -54,6 +54,9 @@ public sealed class ScanWorker(
 
     public bool Enabled => IsEnabled(config, env);
 
+    /// <summary>How many scan passes have FINISHED (a state the tests and an operator can wait on). STUB until the red log is taken.</summary>
+    public long Passes => 0;
+
     /// <summary>Scanner:Worker:Enabled, defaulting to on everywhere except the Testing environment (shared with the listener, which has no reason to run when the loops do not).</summary>
     public static bool IsEnabled(IConfiguration config, IHostEnvironment env) => config.GetValue("Scanner:Worker:Enabled", !env.IsEnvironment("Testing"));
 

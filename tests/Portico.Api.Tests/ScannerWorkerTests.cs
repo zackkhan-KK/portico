@@ -527,8 +527,11 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
         await scanner.StartAsync();
         try
         {
-            // the scanner looks once at start and once when its listener connects (never closer than MinPassGap): let those go by, then ask through the web side
-            await Task.Delay(ScanWorker.MinPassGap + TimeSpan.FromSeconds(1));
+            // the scanner looks once at start and once when its listener connects: wait for those two passes to FINISH (its own state), then ask through the web side
+            var worker = scanner.Services.GetServices<IHostedService>().OfType<ScanWorker>().Single();
+            var passes = DateTime.UtcNow.AddSeconds(30);
+            while (worker.Passes < 2 && DateTime.UtcNow < passes) await Task.Delay(50);
+            Assert.True(worker.Passes >= 2, $"the scanner finished {worker.Passes} passes in 30 s");
             var id = await NewDocumentAsync();
             var response = await SendAsync(fx.LakeViewer, HttpMethod.Get, $"/api/staff/documents/{id}/download");     // 403 if the worker has not got there yet; it NOTIFIES either way
             Assert.Equal(System.Net.HttpStatusCode.Forbidden, response.StatusCode);

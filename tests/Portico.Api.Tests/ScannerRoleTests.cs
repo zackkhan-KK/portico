@@ -263,12 +263,17 @@ public sealed class ScannerRoleTests(PorticoFixture fx)
         using var scanner = new ScannerProcess(fx.ScannerConnectionString, clamd.Endpoint, Store.Root, intervalSeconds: 60);
         Assert.True(await scanner.WaitForAsync("Listening for scan wakes", TimeSpan.FromSeconds(60)), "the scanner process did not come up:\n" + scanner.Output);
 
-        // The scanner looks once when it starts and once more when its listener connects (passes are never closer than ScanWorker.MinPassGap): let those two go by, so that what
-        // scans the file below is the web process's NOTIFY and nothing else (the interval is a minute).
-        await Task.Delay(ScanWorker.MinPassGap + TimeSpan.FromSeconds(1));
+        // The scanner looks once when it starts and once more when its listener connects. Wait for THAT, on the scanner's own log ("Scan pass 2 finished"), not for a time: from
+        // here on nothing but the web process's NOTIFY can get a file scanned (the interval is a minute).
+        Assert.True(await scanner.WaitForAsync("Scan pass 2 finished", TimeSpan.FromSeconds(60)), "the scanner did not finish its startup and listener passes:\n" + scanner.Output);
+        var web = (PgNotifyScanWake)fx.Factory.Services.GetRequiredService<IScanWake>();
+        var notifiedBefore = web.Notified;
         var id = await NewPendingDocumentAsync();
         var first = await DownloadAsync(id);                                          // the web process: 403, and a wake-up on the channel
         Assert.Equal(HttpStatusCode.Forbidden, first.StatusCode);
+        var asked = DateTime.UtcNow.AddSeconds(10);
+        while (web.Notified <= notifiedBefore && DateTime.UtcNow < asked) await Task.Delay(50);
+        Assert.True(web.Notified > notifiedBefore, "the web process sent no NOTIFY");
 
         var until = DateTime.UtcNow.AddSeconds(30);
         string status;

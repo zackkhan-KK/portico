@@ -182,7 +182,7 @@ public sealed partial class ArchitectureTests
 
         Assert.True(offenders.Count == 0, "These files name the scanner connection but may not: " + string.Join(", ", offenders));
         // ... and the list itself is the worker, its work, and the guard that checks the connection: it cannot quietly grow.
-        Assert.Equal(["DbRoleGuard.cs", "ScanRunner.cs", "ScanWakeListener.cs", "ScanWorker.cs", "ScannerDb.cs", "UploadSweep.cs"], allowed.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(["ScanRunner.cs", "ScanWakeListener.cs", "ScanWorker.cs", "ScannerDb.cs", "ScannerRoleGuard.cs", "UploadSweep.cs"], allowed.Order(StringComparer.Ordinal).ToArray());
     }
 
     [Fact]
@@ -222,5 +222,20 @@ public sealed partial class ArchitectureTests
             .Select(Path.GetFileName).Order().ToList();
 
         Assert.True(offenders.Count == 0, "The web composition names scanner-process services in: " + string.Join(", ", offenders));
+    }
+
+    // The scanner's CREDENTIAL is read by exactly three files: where the scanner data source is built, where the scanner process refuses what does not belong to it, and where the web
+    // process refuses the credential. Anything else reading the scanner connection string is a second place the credential can reach.
+    [GeneratedRegex(@"GetConnectionString\(""Scanner""\)|""ConnectionStrings:Scanner""")]
+    private static partial Regex ScannerCredentialRead();
+
+    [Fact]
+    public void Only_the_scanner_db_the_scanner_host_and_the_role_file_read_the_scanner_connection_string()
+    {
+        var readers = Sources()
+            .Where(f => File.ReadAllLines(f).Any(l => !l.TrimStart().StartsWith("//") && ScannerCredentialRead().IsMatch(l)))
+            .Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(["PorticoRole.cs", "ScannerDb.cs", "ScannerHost.cs"], readers);
     }
 }
