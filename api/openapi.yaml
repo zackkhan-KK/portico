@@ -342,7 +342,7 @@ components:
       allOf:
         - { $ref: "#/components/schemas/SubmissionSummary" }
         - type: object
-          required: [data, documents, version]
+          required: [data, documents, version, allowed_decisions, audit]
           properties:
             assigned_to: { type: [string, "null"], format: uuid }
             reviewed_by: { type: [string, "null"], format: uuid }
@@ -351,6 +351,34 @@ components:
             documents:
               type: array
               items: { $ref: "#/components/schemas/SubmissionDocument" }
+            allowed_decisions:
+              type: array
+              description: >
+                The statuses this staff member may move this submission to now, in the order a reviewer
+                works in. Empty for a staff_viewer and for a decided submission. Clients draw their
+                decision controls from this and keep no copy of the transition table or the role rule.
+              items: { $ref: "#/components/schemas/SubmissionStatus" }
+            audit:
+              type: array
+              description: >
+                The submission's history, oldest first: its creation and each decision. submission.read
+                events are not listed. At most the 100 most recent events.
+              items: { $ref: "#/components/schemas/SubmissionAuditEntry" }
+    SubmissionAuditEntry:
+      type: object
+      required: [action, at, actor]
+      properties:
+        action: { type: string, enum: [submission.created, submission.decided] }
+        at: { type: string, format: date-time }
+        actor:
+          type: object
+          required: [type]
+          properties:
+            type: { type: string, enum: [staff, business, system, platform] }
+            name: { type: [string, "null"], description: "The staff member's display name. Null for the system." }
+        from_status: { type: [string, "null"] }
+        to_status: { type: [string, "null"] }
+        note: { type: [string, "null"], description: "The internal note recorded with the decision." }
     SubmissionDecision:
       type: object
       additionalProperties: false

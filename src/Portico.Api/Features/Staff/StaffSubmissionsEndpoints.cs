@@ -42,6 +42,7 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     public const int DefaultLimit = 50;
     public const int MaxLimit = 100;
     public const int MaxNoteLength = 2000;
+    public const int MaxAuditEntries = 100;
     private const int MaxBodyBytes = 16 * 1024;
     private const int MaxFormKeyLength = 100;
 
@@ -87,7 +88,16 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
         Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail, Guid? AssignedTo,
         DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version,
-        JsonElement Data, IReadOnlyList<DocumentMetadata> Documents);
+        JsonElement Data, IReadOnlyList<DocumentMetadata> Documents,
+        IReadOnlyList<string> AllowedDecisions, IReadOnlyList<AuditEntry> Audit);
+
+    public sealed record AuditActor(string Type, string? Name);
+
+    public sealed record AuditEntry(
+        string Action, DateTime At, AuditActor Actor, string? FromStatus, string? ToStatus, string? Note);
+
+    private sealed record AuditRow(
+        string Action, DateTime At, string ActorType, string? ActorName, string? FromStatus, string? ToStatus, string? Note);
 
     public sealed record DecisionResult(Guid Id, string Status, Guid? ReviewedBy, DateTime? ReviewedAt, string Version, Guid? NoteId);
 
@@ -172,7 +182,7 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     // ---- GET /api/staff/submissions/{id} -------------------------------------------------------
 
     private static async Task<IResult> GetAsync(
-        string id, HttpContext http, RequestDb db, AuditWriter audit, CancellationToken ct)
+        string id, HttpContext http, RequestDb db, AuditWriter audit, SessionContext session, CancellationToken ct)
     {
         if (!Guid.TryParse(id, out var submissionId)) return NotFound();
 
@@ -195,6 +205,27 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
             order by uploaded_at, id
             """, new { id = submissionId }, ct)).ToList();
 
+        // The history is the creation and each decision. submission.read rows are left out on purpose: each
+        // view would add itself to the list it is showing. staff_user is read under RLS, so a name is only
+        // ever one from this tenant.
+        var history = (await db.QueryAsync<AuditRow>("""
+            select action, at, actor_type, actor_name, from_status, to_status, note
+            from (
+                select a.id, a.action, a.created_at as at, a.actor_type, u.display_name as actor_name,
+                       a.before->>'status' as from_status, a.after->>'status' as to_status, n.body as note
+                from audit_event a
+                left join staff_user u on a.actor_type = 'staff' and u.id = a.actor_id
+                left join submission_note n on n.id = nullif(a.after->>'note_id', '')::uuid
+                where a.entity_type = 'submission' and a.entity_id = @id
+                  and a.action in ('submission.created', 'submission.decided')
+                order by a.created_at desc, a.id desc
+                limit @cap
+            ) recent
+            order by at, id
+            """, new { id = submissionId, cap = MaxAuditEntries }, ct))
+            .Select(r => new AuditEntry(r.Action, r.At, new AuditActor(r.ActorType, r.ActorName), r.FromStatus, r.ToStatus, r.Note))
+            .ToList();
+
         await audit.WriteAsync("submission.read", "submission", submissionId, ct: ct);
 
         http.Response.Headers.ETag = ETag(row.Version);
@@ -203,8 +234,19 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
             row.Id, row.Reference, row.Status, row.FormKey, row.FormVersion,
             row.BusinessId, row.BusinessName, row.SubmitterEmail, row.AssignedTo,
             row.SubmittedAt, row.ReviewedAt, row.ReviewedBy, row.Version,
-            data.RootElement.Clone(), documents));
+            data.RootElement.Clone(), documents, AllowedDecisionsFor(session, row.Status), history));
     }
+
+    /// <summary>
+    /// What this staff member may move a submission in this status to. The single place the role rule and the
+    /// transition table meet, so a client never needs a copy of either. Order is the order a reviewer works in.
+    /// </summary>
+    private static IReadOnlyList<string> AllowedDecisionsFor(SessionContext session, string status) =>
+        session.StaffRole is { } role && role >= StaffRole.Reviewer && Transitions.TryGetValue(status, out var next)
+            ? DecisionOrder.Where(next.Contains).ToList()
+            : [];
+
+    private static readonly string[] DecisionOrder = ["in_review", "needs_info", "accepted", "declined"];
 
     // ---- PATCH /api/staff/submissions/{id} -----------------------------------------------------
 
