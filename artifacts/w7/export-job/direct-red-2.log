@@ -1,0 +1,101 @@
+### policy using(true)
+    neuter:  alter policy staff_only on export_job using (true)
+    first:   ERROR:  FAIL [R2] staff of tenant A sees no tenant B job : expected 0, got 1
+    all red: [R10] [R11] [R12] [R13] [R2] [R3] [R4] [R5] [R6] [R7] [R8] [R9] [V1] [V2] [V3] [V4] [V5] [W10] [W12] [W2] [W3] [W4] [W5] [W6] [W7] [W8] [W9] 
+    TARGET R2: HIT
+### RLS off
+    neuter:  alter table export_job no force row level security; alter table export_job disable row level security
+    first:   ERROR:  FAIL [R2] staff of tenant A sees no tenant B job : expected 0, got 1
+    all red: [R10] [R11] [R12] [R13] [R2] [R3] [R4] [R5] [R6] [R7] [R8] [R9] [V1] [V2] [V3] [V4] [V5] [W10] [W12] [W2] [W3] [W4] [W5] [W6] [W7] [W8] [W9] 
+    TARGET R2: HIT
+### tenant check dropped
+    neuter:  alter policy staff_only on export_job using (app_actor_type() = 'staff')
+    first:   ERROR:  FAIL [R2] staff of tenant A sees no tenant B job : expected 0, got 1
+    all red: [R10] [R2] [R3] [R4] [R5] [V1] [V2] [V3] [V4] [V5] [W12] [W2] [W3] [W6] [W9] 
+    TARGET R2: HIT
+### staff check dropped (any actor)
+    neuter:  alter policy staff_only on export_job using (tenant_id = app_tenant())
+    first:   ERROR:  FAIL [R6] a business actor sees no export job : expected 0, got 2
+    all red: [R11] [R12] [R13] [R6] [R7] [R8] [R9] [V1] [V2] [V3] [V4] [V5] [W10] [W11] [W12] [W4] [W5] [W7] [W8] 
+    TARGET R6: HIT
+### business admitted
+    neuter:  alter policy staff_only on export_job using (tenant_id = app_tenant() and app_actor_type() in ('staff','business'))
+    first:   ERROR:  FAIL [R6] a business actor sees no export job : expected 0, got 2
+    all red: [R6] [R7] [R8] [V1] [V2] [V3] [V4] [V5] [W10] [W12] [W4] [W7] 
+    TARGET R6: HIT
+### anonymous admitted
+    neuter:  alter policy staff_only on export_job using (tenant_id = app_tenant() and app_actor_type() in ('staff','none'))
+    first:   ERROR:  FAIL [R9] an anonymous (none) actor sees no export job : expected 0, got 2
+    all red: [R11] [R9] [V1] [V3] [V5] [W11] [W5] [W8] 
+    TARGET R9: HIT
+### staff with no tenant admitted (R10)
+    neuter:  alter policy staff_only on export_job using ((tenant_id = app_tenant() or app_tenant() is null) and app_actor_type() = 'staff')
+    first:   ERROR:  FAIL [R10] staff with no tenant in the session sees no export job : expected 0, got 3
+    all red: [R10] 
+    TARGET R10: HIT
+### empty actor type admitted (R11)
+    neuter:  alter policy staff_only on export_job using (tenant_id = app_tenant() and current_setting('app.actor_type', true) in ('staff',''))
+    first:   ERROR:  FAIL [R11] an empty actor type sees no export job : expected 0, got 2
+    all red: [R11] 
+    TARGET R11: HIT
+### actor type compared case-insensitively
+    neuter:  alter policy staff_only on export_job using (tenant_id = app_tenant() and lower(app_actor_type()) = 'staff')
+    first:   ERROR:  FAIL [R12] the actor type 'STAFF' (wrong case) sees no export job : expected 0, got 2
+    all red: [R12] 
+    TARGET R12: HIT
+### unknown actor type admitted (R13)
+    neuter:  alter policy staff_only on export_job using (tenant_id = app_tenant() and app_actor_type() in ('staff','admin'))
+    first:   ERROR:  FAIL [R13] an unknown actor type ('admin') sees no export job : expected 0, got 2
+    all red: [R13] 
+    TARGET R13: HIT
+### insert check widened to true
+    neuter:  alter policy staff_only on export_job with check (true)
+    first:   ERROR:  FAIL [W2] staff of tenant A cannot queue an export for tenant B (42501, row-level security) : expected like [err=42501: %row-level security%], got [rows=1]
+    all red: [V1] [V2] [V3] [V4] [V5] [W12] [W2] [W3] [W4] [W5] [W6] [W9] 
+    TARGET W2: HIT
+### insert check only tenant_id not null (W3)
+    neuter:  alter policy staff_only on export_job with check (tenant_id is not null)
+    first:   ERROR:  FAIL [W2] staff of tenant A cannot queue an export for tenant B (42501, row-level security) : expected like [err=42501: %row-level security%], got [rows=1]
+    all red: [V1] [V2] [V3] [V4] [V5] [W12] [W2] [W3] [W4] [W5] [W6] [W9] 
+    TARGET W3: HIT
+### insert check without staff (W4)
+    neuter:  alter policy staff_only on export_job with check (tenant_id = app_tenant())
+    first:   ERROR:  FAIL [W4] a business actor cannot queue an export (42501, row-level security) : expected like [err=42501: %row-level security%], got [rows=1]
+    all red: [V3] [V5] [W4] [W5] 
+    TARGET W4: HIT
+### insert check admitting none (W5)
+    neuter:  alter policy staff_only on export_job with check (tenant_id = app_tenant() and app_actor_type() in ('staff','none'))
+    first:   ERROR:  FAIL [W5] an anonymous actor cannot queue an export (42501, row-level security) : expected like [err=42501: %row-level security%], got [rows=1]
+    all red: [V3] [V5] [W5] 
+    TARGET W5: HIT
+### extra UPDATE policy, business only (W7)
+    neuter:  create policy ej_neuter on export_job for update using (app_actor_type() = 'business' and tenant_id = app_tenant()) with check (true)
+    first:   ERROR:  FAIL [W7] a business actor's unconditioned UPDATE changes no job : expected like [rows=0], got [rows=5]
+    all red: [V1] [V2] [V3] [V4] [V5] [W12] [W7] [W9] 
+    TARGET W7: HIT
+### extra UPDATE policy, none only (W8)
+    neuter:  create policy ej_neuter on export_job for update using (app_actor_type() = 'none' and tenant_id = app_tenant()) with check (true)
+    first:   ERROR:  FAIL [W8] an anonymous actor's unconditioned UPDATE changes no job : expected like [rows=0], got [rows=5]
+    all red: [V1] [V2] [V3] [V4] [V5] [W12] [W8] [W9] 
+    TARGET W8: HIT
+### split policies, UPDATE with check (true) (W9)
+    neuter:  drop policy staff_only on export_job; create policy ej_s on export_job for select using (tenant_id = app_tenant() and app_actor_type() = 'staff'); create policy ej_i on export_job for insert with check (tenant_id = app_tenant() and app_actor_type() = 'staff'); create policy ej_u on export_job for update using (tenant_id = app_tenant() and app_actor_type() = 'staff') with check (true); create policy ej_d on export_job for delete using (tenant_id = app_tenant() and app_actor_type() = 'staff')
+    first:   ERROR:  FAIL [W9] staff of tenant A cannot re-home its jobs to tenant B (42501, row-level security) : expected like [err=42501: %row-level security%], got [rows=5]
+    all red: [V1] [V3] [V4] [V5] [W12] [W9] 
+    TARGET W9: HIT
+### extra DELETE policy, business only (W10)
+    neuter:  create policy ej_neuter on export_job for delete using (app_actor_type() = 'business' and tenant_id = app_tenant())
+    first:   ERROR:  FAIL [W10] a business actor's unconditioned DELETE removes no job : expected like [rows=0], got [rows=1]
+    all red: [V2] [V4] [W10] [W12] 
+    TARGET W10: HIT
+### extra DELETE policy, none only (W11)
+    neuter:  create policy ej_neuter on export_job for delete using (app_actor_type() = 'none' and tenant_id = app_tenant())
+    first:   ERROR:  FAIL [W11] an anonymous actor's unconditioned DELETE removes no job : expected like [rows=0], got [rows=5]
+    all red: [V1] [V3] [V5] [W11] 
+    TARGET W11: HIT
+### extra UPDATE policy for anyone (W6)
+    neuter:  create policy ej_neuter on export_job for update using (true) with check (true)
+    first:   ERROR:  FAIL [W6] staff of tenant B's unconditioned UPDATE lands on exactly its own job (positive control) : expected like [rows=1], got [rows=6]
+    all red: [V1] [V2] [V3] [V4] [V5] [W12] [W6] [W7] [W8] [W9] 
+    TARGET W6: HIT
+neuters not hit or left green: 0
