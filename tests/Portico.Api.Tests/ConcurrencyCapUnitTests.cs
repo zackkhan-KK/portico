@@ -186,6 +186,24 @@ public sealed class ConcurrencyCapUnitTests
         Assert.NotEqual(StatusCodes.Status429TooManyRequests, after.Response.StatusCode);  // the aborted request gave its slot back
     }
 
+    // ---- where it sits ----
+
+    [Fact]
+    public void The_cap_runs_after_the_exception_handler_and_forwarded_headers_and_before_anything_that_reads_a_body_or_opens_a_connection()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Portico.slnx"))) dir = dir.Parent;
+        var program = File.ReadAllText(Path.Combine(dir!.FullName, "src", "Portico.Api", "Program.cs"));
+        int At(string needle) { var i = program.IndexOf(needle, StringComparison.Ordinal); Assert.True(i >= 0, $"Program.cs does not contain {needle}"); return i; }
+
+        var order = new[]
+        {
+            At("app.UseExceptionHandler("), At("app.UsePorticoForwardedHeaders("), At("app.UseMiddleware<ConcurrencyCapMiddleware>()"),
+            At("app.UseMiddleware<RequestBodyGuardMiddleware>()"), At("app.UseMiddleware<AuthRateLimitMiddleware>()"), At("app.UseMiddleware<SessionContextMiddleware>()"),
+        };
+        Assert.Equal(order.OrderBy(i => i), order);   // a refused request must never reach the body guard, the auth limiter or a database connection
+    }
+
     // ---- scope ----
 
     [Fact]
