@@ -30,8 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -43,7 +43,7 @@ jobs:
       #          seed generator. db: migrations + synthetic seed + isolation suite.
       - run: npx playwright test --project=harness --project=db
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: harness-report
           path: tests/playwright-report
@@ -57,13 +57,13 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
       - run: dotnet test Portico.slnx --logger "trx;LogFileName=api-tests.trx" --results-directory TestResults
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: api-test-results
           path: TestResults
@@ -87,8 +87,8 @@ jobs:
       PGPASSWORD: postgres
       PSQL: psql -v ON_ERROR_STOP=1 -q
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -173,8 +173,8 @@ jobs:
       # Release gate: on main and tags a missing surface fails instead of skipping.
       PORTICO_STRICT_SURFACES: ${{ (inputs.strict || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && vars.PORTICO_WEB_SERVER_CMD != '' && '1' || '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -185,12 +185,14 @@ jobs:
       - name: Which specs are waiting on which workstream
         if: always()
         run: npm run -s waiting -- test-results/results.json >> "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        uses: actions/upload-artifact@v4
+      # Failure only, 3 days: a report for a run that tested nothing is storage spent for nothing, and the repository is private
+      # (artifact storage bills against the included allowance).
+      - if: failure()
+        uses: actions/upload-artifact@v7
         with:
           name: app-report
           path: tests/playwright-report
-          retention-days: 14
+          retention-days: 3
 
   # The single required check (owner ruling 4). Required status checks are per job and the workflow name cannot be
   # required, so this job aggregates. `if: always()` with an explicit result check is deliberate: without it a skipped
