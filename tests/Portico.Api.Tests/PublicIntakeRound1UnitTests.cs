@@ -39,10 +39,10 @@ public sealed class PublicIntakeRound1UnitTests
 
     // ---- 8: messages say what to do ----------------------------------------------------------------
 
-    [Fact] public void Item8_a_bad_email_says_what_to_enter() => Assert.Equal("Enter your email address, like name@example.com", ErrorFor("contact_email", "nope"));
-    [Fact] public void Item8_a_missing_email_says_what_to_enter() => Assert.Equal("Enter your email address, like name@example.com", ErrorFor("contact_email", null));
-    [Fact] public void Item8_a_bad_date_says_what_to_enter() => Assert.Equal("Enter a date, for example 2026-03-14", ErrorFor("start_date", "03/01/2024"));
-    [Fact] public void Item8_a_bad_choice_says_to_select_one_of_the_options() => Assert.Equal("Select one of the options", ErrorFor("business_type", "Pirate radio"));
+    [Fact] public void Item8_a_bad_email_says_what_to_enter() => Assert.Equal("Email: enter your email address, like name@example.com", ErrorFor("contact_email", "nope"));
+    [Fact] public void Item8_a_missing_email_says_what_to_enter() => Assert.Equal("Email: enter your email address, like name@example.com", ErrorFor("contact_email", null));
+    [Fact] public void Item8_a_bad_date_says_what_to_enter() => Assert.Equal("Date business started in Lake Forest: choose a date", ErrorFor("start_date", "03/01/2024"));
+    [Fact] public void Item8_a_bad_choice_says_to_select_one_of_the_options() => Assert.Equal("Type of business: select one of the options", ErrorFor("business_type", "Pirate radio"));
 
     [Fact]
     public void Item8_a_missing_required_text_or_choice_starts_with_enter_or_select()
@@ -166,14 +166,14 @@ public sealed class PublicIntakeRound1UnitTests
     [InlineData("a\u2028b")]  // line separator (Zl)
     [InlineData("a\u2029b")]  // paragraph separator (Zp)
     public void Item16_format_separator_and_surrogate_characters_are_refused_outside_a_textarea(string value) =>
-        Assert.Contains("not allowed", ErrorFor("legal_name", value));
+        Assert.Equal("Remove special characters from Legal business name", ErrorFor("legal_name", value));
 
     // xunit's theory serialiser replaces an unpaired surrogate with U+FFFD, so these are built at run time.
     [Theory]
     [InlineData(0xD800)]   // lone high surrogate (Cs)
     [InlineData(0xDC00)]   // lone low surrogate (Cs)
     public void Item16_an_unpaired_surrogate_is_refused_outside_a_textarea(int code) =>
-        Assert.Contains("not allowed", ErrorFor("legal_name", "a" + (char)code + "b"));
+        Assert.Equal("Remove special characters from Legal business name", ErrorFor("legal_name", "a" + (char)code + "b"));
 
     [Theory]
     [InlineData("Caf\u00e9 \u5317\u4eac")]

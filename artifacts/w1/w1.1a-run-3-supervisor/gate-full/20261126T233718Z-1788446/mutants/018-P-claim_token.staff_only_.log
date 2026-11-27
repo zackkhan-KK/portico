@@ -1,0 +1,2866 @@
+mutant 018  kind=P  target=claim_token.staff_only  cmd/name=ALL
+mutation: alter policy staff_only on public.claim_token using (true) with check (true)
+state before: ALL|{public}|PERMISSIVE|((tenant_id = app_tenant()) AND (app_actor_type() = 'staff'::text))|
+state after:  ALL|{public}|PERMISSIVE|true|true
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+f7781a48-dacd-417a-bcdc-e2d6e920da91
+staff
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+f999fee9-24e4-4430-83d0-52cfa3aed991
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+f7781a48-dacd-417a-bcdc-e2d6e920da91
+business
+d0004a96-3d52-441b-bc67-b4f39132386d
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+c1f7b508-304e-4e2c-9299-a6d65d8bfaf4
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ 2cd65113-820b-4773-9a9a-3ba0f2921b15
+
+ business
+
+ d9455552-0e86-4e36-a1d9-a5bf30e79a49
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 76d50157-19eb-49b1-a82d-74d251319047
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ a3b00d84-c8c3-4ab4-88bc-ecba1d31ef03
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ bf726208-2d2a-4ed0-8836-221547fde55f
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 791d36ce-c496-4774-9678-05c6d0fc19f4 | c23aa018-e918-4fc3-9be8-c99831bae6c6 | 4e6e3581-8695-458d-ac2a-81008b17daca | ea87ff52-11d9-4406-a5cf-6b99f9ed82e1
+(1 row)
+
+              set_config              
+--------------------------------------
+ 791d36ce-c496-4774-9678-05c6d0fc19f4
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-26 23:52:37.275995+00
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite definer_008: fail, passes 73/101, psql exit 3  [psql:definer_008_test.sql:746: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from claim_token]
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:79: NOTICE:  pass  [S1a] the security definer functions are exactly the thirteen expected; differences: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:86: NOTICE:  pass  [S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:95: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:101: NOTICE:  pass  [S2] portico_definer exists as NOLOGIN, not superuser, not bypassrls
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:112: NOTICE:  pass  [S3] every security definer function has search_path = pg_catalog, public, pg_temp; missing: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:121: NOTICE:  pass  [S4] portico_app is not a member of portico_definer
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:148: NOTICE:  pass  [S5] table-level SELECT and INSERT match the matrix exactly; mismatches: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:160: NOTICE:  pass  [S5] no table-level UPDATE, and no DELETE, TRUNCATE, REFERENCES or TRIGGER anywhere; found on: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:169: NOTICE:  pass  [S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at; got: business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:177: NOTICE:  pass  [S5] SELECT on tenant is exactly (id, slug, name, branding); got: branding, id, name, slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:186: NOTICE:  pass  [S5] no UPDATE on staff_user credentials, and no SELECT or UPDATE on audit_event
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:196: NOTICE:  pass  [S6] mfa_last_used_step and both password_changed_at columns exist
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:203: NOTICE:  pass  [S7] begin_staff_login has lock_timeout=3s
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:209: NOTICE:  pass  [S8] TEMP on the database is revoked from public
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:221: NOTICE:  pass  [S10] portico_definer has an explicit EXECUTE grant on all six helper functions
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+INSERT 0 2
+INSERT 0 4
+INSERT 0 5
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ 027ee467-5bd0-4cf5-a612-af39cc0ff5e9 | 139b4a44-275a-4fe2-b167-078ad0adb065
+(1 row)
+
+   set_config    |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+-----------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ s008-1e5a8aea5f | ea4c7f24-91ed-4c51-a9c6-8b8e8c5b542e | d9b1d273-cf47-490a-a820-b4beec7cdb60 | d66a850d-decb-4489-b4e3-af1fd6d3cfb6 | 76ce0694-f424-4c02-9151-1b5fd401a1f0 | 27aa1702-2da8-441b-a84b-46617dee904f | 6bc706a9-4038-4ffb-b18a-49a4ffe8694a | 0d245c0f-ce8b-4ef2-a1a5-40526dcdb5c4 | 3397b3bd-71a1-435a-a74e-35d6d79f6192 | 732e3f21-1644-4188-8e36-e59690cd8540 | 1760acba-5b3f-4fd6-b2a6-bff8fd6adfc3 | 5eda2f12-1c4d-4a10-bd03-726635006de1
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:303: NOTICE:  pass  [S9] auth_token carries the num_nonnulls(staff_id, account_id) <= 1 check
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:323: NOTICE:  pass  [S9] a token with both actors is refused
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:323: NOTICE:  pass  [S9] a token with one actor, or none, is accepted
+DO
+              set_config              
+--------------------------------------
+ ea4c7f24-91ed-4c51-a9c6-8b8e8c5b542e
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:341: NOTICE:  pass  [F1] resolve_tenant returns the tenant for its slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:342: NOTICE:  pass  [F1] resolve_tenant returns nothing for an unknown slug
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ ea4c7f24-91ed-4c51-a9c6-8b8e8c5b542e
+(1 row)
+
+SET
+ set_config 
+------------
+ staff
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:356: NOTICE:  pass  [F1] portico_app with no actor cannot read tenant directly
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:358: NOTICE:  pass  [F1] control: the same read as a staff actor does see the tenant row
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:374: NOTICE:  pass  [F2] resolve_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:377: NOTICE:  pass  [F2] resolve_staff_login returns the staff row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:378: NOTICE:  pass  [F2] resolve_staff_login does not return another tenant's staff
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:380: NOTICE:  pass  [F2] portico_app with no actor cannot read staff_user directly (a staff actor sees its 3)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:389: NOTICE:  pass  [F3] resolve_business_login returns the account
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:391: NOTICE:  pass  [F3] resolve_session returns the session joined to its staff user
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:409: NOTICE:  pass  [F3x] public_submit refuses tenant B's form key with form_not_found
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:411: NOTICE:  pass  [F3x] resolve_session does not return tenant B's session
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:412: NOTICE:  pass  [F3x] resolve_business_login does not return tenant B's account
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:413: NOTICE:  pass  [F3x] get_active_form does not return tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:414: NOTICE:  pass  [F3x] list_active_forms does not list tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:416: NOTICE:  pass  [F3x] the refused cross-tenant submission created nothing
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:424: NOTICE:  pass  [F4] record_login_attempt returns the running failure count
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:427: NOTICE:  pass  [F4] record_login_attempt persisted both rows
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_auth_event 
+-------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:440: NOTICE:  pass  [F5] record_auth_event refuses an unlisted action with auth_action_not_allowed
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:449: NOTICE:  pass  [F5] record_auth_event wrote one system audit row with a hashed, lowercased email and no raw address
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:461: NOTICE:  pass  [F6] record_staff_login_failure locks the account and returns the persisted time
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+(9 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:474: NOTICE:  pass  [F7] failed_logins 10 with only 9 window failures does not lock
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-26 23:52:37.938742+00
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:482: NOTICE:  pass  [F7] the tenth window failure, with failed_logins past 10, locks
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:491: NOTICE:  pass  [F7b] another tenant's staff row is untouched
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:503: NOTICE:  pass  [F8] begin_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+COMMIT
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:510: NOTICE:  pass  [F8] begin_staff_login holds an advisory lock for the transaction
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:511: NOTICE:  pass  [F8] the lock is released when the transaction ends
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:520: NOTICE:  pass  [F9] get_active_form returns the active form
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:521: NOTICE:  pass  [F9] list_active_forms lists it, and not tenant B's
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:526: NOTICE:  pass  [F9] issue_upload_intent persisted an unconsumed intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:553: NOTICE:  pass  [F10] public_submit created the business and the submission with a reference
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:556: NOTICE:  pass  [F10] a replayed idempotency key returns the same submission and creates no second one
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:558: NOTICE:  pass  [F10] a second submission matches the existing unclaimed business
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:562: NOTICE:  pass  [F10] public_submit attached the document and consumed the upload intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:566: NOTICE:  pass  [F10] public_submit wrote one audit row per created submission
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ 355149d0-4ba4-4f4a-8bfd-039eefb11128 | 9150ce6b-5744-47eb-83de-268ad5a37c16
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 76ce0694-f424-4c02-9151-1b5fd401a1f0
+(1 row)
+
+SET
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:596: NOTICE:  pass  [X1] a caller-supplied account can no longer be passed to claim_business (3-arg call: undefined_function)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:599: NOTICE:  pass  [X1] the business was NOT bound to the account the caller passed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:602: NOTICE:  pass  [X1] no audit row names the passed account as its actor
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session with no actor
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a staff actor
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a business actor with no account in the session
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session account of another tenant
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session account that does not exist
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses an account whose email is not verified
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a suspended account
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a foreign tenant argument
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:650: NOTICE:  pass  [F11] none of the refusals consumed the token, claimed the business, or wrote an audit row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:672: NOTICE:  pass  [F11] the definer role cannot set account_id to another tenant's account
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:672: NOTICE:  pass  [F11] control: the definer role can set account_id to the tenant's own account
+DO
+RESET
+UPDATE 1
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 76ce0694-f424-4c02-9151-1b5fd401a1f0
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:687: NOTICE:  pass  [F11] claim_business bound the session's own account and consumed the token
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:691: NOTICE:  pass  [F11] claim_business wrote the audit row with the session's account as the actor
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 27aa1702-2da8-441b-a84b-46617dee904f
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses a business that is already claimed
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses a consumed claim token
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses another tenant's claim token
+DO
+RESET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:722: NOTICE:  pass  [F11] the first claimant keeps the business, and the other tenant's business is still unclaimed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:746: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from claim_token
+CONTEXT:  PL/pgSQL function inline_code_block line 10 at RAISE
+---- suite control_coverage: fail, passes 37/165, psql exit 3  [psql:control_coverage_test.sql:310: ERROR:  FAIL [R2 claim_token] staff of tenant A sees none of tenant B's rows : expected 0, got 1]
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 8a5178ea-24c9-47cd-807e-da8699eae289 | 5b621484-4e6b-4d29-8015-fdf44cda50ea | 1d8dda9b-fec5-4361-830e-6ef1887fc9e9 | f0ac2847-1c09-428e-92f5-8e85f66059e4 | 7631672e-0174-4050-9be8-1f7037a75416 | 4e78ee8c-11e9-4802-b1a7-31673fc1d0ce | d331f1b5-b00c-41fe-a302-3cc7e143ccee | 94aa647a-1380-4bee-bde5-9ac5e0319044
+(1 row)
+
+                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              | set_config | set_config | set_config |                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |              set_config              |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+------------+------------+------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+--------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------
+ 0ab25151-35ca-41f5-98a9-bac73b9e2354,d15bf0a5-f32f-4dc1-a7be-f4d4de7b1a1d | 0ab25151-35ca-41f5-98a9-bac73b9e2354,d15bf0a5-f32f-4dc1-a7be-f4d4de7b1a1d | 89fdc080-d966-4f1b-985e-0c887fc4815d | fbb164de-c4c4-4e7e-aa27-1f74e8ce952c,1b76b711-264d-41de-b582-7e54f1f55899 | fbb164de-c4c4-4e7e-aa27-1f74e8ce952c,1b76b711-264d-41de-b582-7e54f1f55899 | c2bab936-9e5b-4753-9c4a-51e213a443e0 | 1,2        | 1,2        | 3          | 6a1fab14-060c-4ab6-b786-034b776451e4,c170fa5b-d877-4f48-afdd-e1d32a96f397 | 6a1fab14-060c-4ab6-b786-034b776451e4,c170fa5b-d877-4f48-afdd-e1d32a96f397 | 59e15d68-5fde-402a-820d-0171e959baa8 | 3a896141-ffe9-44f2-a8ef-17a975204cce,43089337-90c1-4ac1-ada7-5f64c9c40fc6 | 43089337-90c1-4ac1-ada7-5f64c9c40fc6 | ffb5b83c-083d-4adc-9b9d-96f1db1de40f | c71d00f3-5484-45ac-b004-2206796bd51f,7802e260-c362-4446-9e3e-01d5786bafea | c71d00f3-5484-45ac-b004-2206796bd51f,7802e260-c362-4446-9e3e-01d5786bafea | 3e1a956c-41c2-45fb-8c3d-1a1520534a13
+(1 row)
+
+DO
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 app_session] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 app_session] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 app_session] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 app_session] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 app_session] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 app_session] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 app_session] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 app_session] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 app_session] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 app_session] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 app_session] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 auth_token] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 auth_token] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 auth_token] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 auth_token] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 auth_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 auth_token] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 auth_token] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 auth_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 auth_token] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 auth_token] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 auth_token] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 auth_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 login_attempt] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R2 login_attempt] staff of tenant A sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R3 login_attempt] staff of tenant B sees none of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R4 login_attempt] staff of tenant B sees its own row
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R5 login_attempt] business (account 1) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R6 login_attempt] business (account 1) sees none of the rows that are not its own
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R7 login_attempt] business (account 1) sees none of tenant B's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R8 login_attempt] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R9 login_attempt] a business actor with no account sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R10 login_attempt] an anonymous (none) actor sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R11 login_attempt] staff with no tenant in the session sees nothing
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R12 login_attempt] business (account 2) sees exactly 0 of tenant A's rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: NOTICE:  pass  [R1 claim_token] staff of tenant A sees both tenant A rows
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/control_coverage_test.sql:310: ERROR:  FAIL [R2 claim_token] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+CONTEXT:  PL/pgSQL function cc_assert_eq(bigint,bigint,text) line 4 at RAISE
+SQL statement "SELECT cc_assert_eq(cc_seen(tbl, 'b'), 0, format('[R2 %s] staff of tenant A sees none of tenant B''s rows', tbl))"
+PL/pgSQL function inline_code_block line 13 at PERFORM
+---- confirming kill (1 of 3): re-running suite definer_008 on a fresh clone of the mutant
+---- suite definer_008: fail, passes 73/101, psql exit 3  [psql:definer_008_test.sql:746: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from claim_token]
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:79: NOTICE:  pass  [S1a] the security definer functions are exactly the thirteen expected; differences: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:86: NOTICE:  pass  [S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:95: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:101: NOTICE:  pass  [S2] portico_definer exists as NOLOGIN, not superuser, not bypassrls
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:112: NOTICE:  pass  [S3] every security definer function has search_path = pg_catalog, public, pg_temp; missing: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:121: NOTICE:  pass  [S4] portico_app is not a member of portico_definer
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:148: NOTICE:  pass  [S5] table-level SELECT and INSERT match the matrix exactly; mismatches: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:160: NOTICE:  pass  [S5] no table-level UPDATE, and no DELETE, TRUNCATE, REFERENCES or TRIGGER anywhere; found on: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:169: NOTICE:  pass  [S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at; got: business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:177: NOTICE:  pass  [S5] SELECT on tenant is exactly (id, slug, name, branding); got: branding, id, name, slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:186: NOTICE:  pass  [S5] no UPDATE on staff_user credentials, and no SELECT or UPDATE on audit_event
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:196: NOTICE:  pass  [S6] mfa_last_used_step and both password_changed_at columns exist
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:203: NOTICE:  pass  [S7] begin_staff_login has lock_timeout=3s
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:209: NOTICE:  pass  [S8] TEMP on the database is revoked from public
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:221: NOTICE:  pass  [S10] portico_definer has an explicit EXECUTE grant on all six helper functions
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+INSERT 0 2
+INSERT 0 4
+INSERT 0 5
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ f70d6c39-6224-4707-8619-140b0869b75e | bd143509-72d8-4913-be53-85237341f08e
+(1 row)
+
+   set_config    |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+-----------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ s008-00763fca65 | 4c59d754-59b2-4176-8acf-a70b09078751 | 501a446b-65b9-4d21-91a8-422e90f67fc9 | a60f98ca-19c1-4023-87fa-cf44075a60e8 | 7fe2d4cc-268c-40b2-880f-99e5adf8d288 | 4c5881da-7711-4801-a3ef-bd5d6fe8dd4a | 7e714a1f-bb9a-464b-bdca-0422c873fc3a | 73401c50-9927-4a21-b268-d8ecd5c74686 | 21ee59e0-31e5-4f23-bb9c-786ccb20c3c9 | 6a93abcd-bf7d-4fa0-b0eb-f3a91e773c40 | a75016dd-cfa9-4b01-ba19-bac1d6a50eb4 | deb1e129-8a8f-4ed7-8d06-6c7d63be744c
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:303: NOTICE:  pass  [S9] auth_token carries the num_nonnulls(staff_id, account_id) <= 1 check
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:323: NOTICE:  pass  [S9] a token with both actors is refused
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:323: NOTICE:  pass  [S9] a token with one actor, or none, is accepted
+DO
+              set_config              
+--------------------------------------
+ 4c59d754-59b2-4176-8acf-a70b09078751
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:341: NOTICE:  pass  [F1] resolve_tenant returns the tenant for its slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:342: NOTICE:  pass  [F1] resolve_tenant returns nothing for an unknown slug
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ 4c59d754-59b2-4176-8acf-a70b09078751
+(1 row)
+
+SET
+ set_config 
+------------
+ staff
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:356: NOTICE:  pass  [F1] portico_app with no actor cannot read tenant directly
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:358: NOTICE:  pass  [F1] control: the same read as a staff actor does see the tenant row
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:374: NOTICE:  pass  [F2] resolve_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:377: NOTICE:  pass  [F2] resolve_staff_login returns the staff row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:378: NOTICE:  pass  [F2] resolve_staff_login does not return another tenant's staff
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:380: NOTICE:  pass  [F2] portico_app with no actor cannot read staff_user directly (a staff actor sees its 3)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:389: NOTICE:  pass  [F3] resolve_business_login returns the account
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:391: NOTICE:  pass  [F3] resolve_session returns the session joined to its staff user
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:409: NOTICE:  pass  [F3x] public_submit refuses tenant B's form key with form_not_found
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:411: NOTICE:  pass  [F3x] resolve_session does not return tenant B's session
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:412: NOTICE:  pass  [F3x] resolve_business_login does not return tenant B's account
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:413: NOTICE:  pass  [F3x] get_active_form does not return tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:414: NOTICE:  pass  [F3x] list_active_forms does not list tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:416: NOTICE:  pass  [F3x] the refused cross-tenant submission created nothing
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:424: NOTICE:  pass  [F4] record_login_attempt returns the running failure count
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:427: NOTICE:  pass  [F4] record_login_attempt persisted both rows
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_auth_event 
+-------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:440: NOTICE:  pass  [F5] record_auth_event refuses an unlisted action with auth_action_not_allowed
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:449: NOTICE:  pass  [F5] record_auth_event wrote one system audit row with a hashed, lowercased email and no raw address
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:461: NOTICE:  pass  [F6] record_staff_login_failure locks the account and returns the persisted time
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+(9 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:474: NOTICE:  pass  [F7] failed_logins 10 with only 9 window failures does not lock
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-26 23:52:39.173819+00
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:482: NOTICE:  pass  [F7] the tenth window failure, with failed_logins past 10, locks
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:491: NOTICE:  pass  [F7b] another tenant's staff row is untouched
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:503: NOTICE:  pass  [F8] begin_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+COMMIT
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:510: NOTICE:  pass  [F8] begin_staff_login holds an advisory lock for the transaction
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:511: NOTICE:  pass  [F8] the lock is released when the transaction ends
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:520: NOTICE:  pass  [F9] get_active_form returns the active form
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:521: NOTICE:  pass  [F9] list_active_forms lists it, and not tenant B's
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:526: NOTICE:  pass  [F9] issue_upload_intent persisted an unconsumed intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:553: NOTICE:  pass  [F10] public_submit created the business and the submission with a reference
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:556: NOTICE:  pass  [F10] a replayed idempotency key returns the same submission and creates no second one
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:558: NOTICE:  pass  [F10] a second submission matches the existing unclaimed business
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:562: NOTICE:  pass  [F10] public_submit attached the document and consumed the upload intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:566: NOTICE:  pass  [F10] public_submit wrote one audit row per created submission
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ 76bbf0ed-164e-49e2-8ea1-d3a7bfb5ed60 | 0b768ed9-debc-4607-97af-641e545050b0
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 7fe2d4cc-268c-40b2-880f-99e5adf8d288
+(1 row)
+
+SET
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:596: NOTICE:  pass  [X1] a caller-supplied account can no longer be passed to claim_business (3-arg call: undefined_function)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:599: NOTICE:  pass  [X1] the business was NOT bound to the account the caller passed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:602: NOTICE:  pass  [X1] no audit row names the passed account as its actor
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session with no actor
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a staff actor
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a business actor with no account in the session
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session account of another tenant
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session account that does not exist
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses an account whose email is not verified
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a suspended account
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a foreign tenant argument
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:650: NOTICE:  pass  [F11] none of the refusals consumed the token, claimed the business, or wrote an audit row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:672: NOTICE:  pass  [F11] the definer role cannot set account_id to another tenant's account
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:672: NOTICE:  pass  [F11] control: the definer role can set account_id to the tenant's own account
+DO
+RESET
+UPDATE 1
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 7fe2d4cc-268c-40b2-880f-99e5adf8d288
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:687: NOTICE:  pass  [F11] claim_business bound the session's own account and consumed the token
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:691: NOTICE:  pass  [F11] claim_business wrote the audit row with the session's account as the actor
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 4c5881da-7711-4801-a3ef-bd5d6fe8dd4a
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses a business that is already claimed
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses a consumed claim token
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses another tenant's claim token
+DO
+RESET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:722: NOTICE:  pass  [F11] the first claimant keeps the business, and the other tenant's business is still unclaimed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:746: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from claim_token
+CONTEXT:  PL/pgSQL function inline_code_block line 10 at RAISE
+---- confirming kill (2 of 3): re-running suite definer_008 on a fresh clone of the mutant
+---- suite definer_008: fail, passes 73/101, psql exit 3  [psql:definer_008_test.sql:746: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from claim_token]
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:79: NOTICE:  pass  [S1a] the security definer functions are exactly the thirteen expected; differences: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:86: NOTICE:  pass  [S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:95: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:101: NOTICE:  pass  [S2] portico_definer exists as NOLOGIN, not superuser, not bypassrls
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:112: NOTICE:  pass  [S3] every security definer function has search_path = pg_catalog, public, pg_temp; missing: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:121: NOTICE:  pass  [S4] portico_app is not a member of portico_definer
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:148: NOTICE:  pass  [S5] table-level SELECT and INSERT match the matrix exactly; mismatches: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:160: NOTICE:  pass  [S5] no table-level UPDATE, and no DELETE, TRUNCATE, REFERENCES or TRIGGER anywhere; found on: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:169: NOTICE:  pass  [S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at; got: business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:177: NOTICE:  pass  [S5] SELECT on tenant is exactly (id, slug, name, branding); got: branding, id, name, slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:186: NOTICE:  pass  [S5] no UPDATE on staff_user credentials, and no SELECT or UPDATE on audit_event
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:196: NOTICE:  pass  [S6] mfa_last_used_step and both password_changed_at columns exist
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:203: NOTICE:  pass  [S7] begin_staff_login has lock_timeout=3s
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:209: NOTICE:  pass  [S8] TEMP on the database is revoked from public
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:221: NOTICE:  pass  [S10] portico_definer has an explicit EXECUTE grant on all six helper functions
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+INSERT 0 2
+INSERT 0 4
+INSERT 0 5
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ 3c05ec8e-fee3-4b82-9803-4a1b9fa0934d | 0f6d0b31-d11c-4345-bedb-0c16e27ccc94
+(1 row)
+
+   set_config    |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+-----------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ s008-eee02632c3 | 012931ae-7eb3-4352-bb7c-c46908d633fb | 88576cb8-c054-43db-95a3-db17a2d29329 | 0a4e4c1e-9c62-43e7-a9a3-9e330702f0ff | c1f3a418-4ee4-4ada-814c-6193d4b03928 | debd80b0-1507-4f74-9801-f0c5affa25bc | 04149168-a41f-4aa6-9490-8b63d48b73d3 | 8f16a455-6c69-4fde-95b9-09eab0454943 | 785e4038-2358-4700-908f-7ecaad5da2e0 | 83be75a8-b4bc-4465-84e0-1de1a56b37b4 | 4c16778a-5716-4b3c-ba35-f3b68b967f65 | 20114b89-6ebc-4012-b68b-65cba1b67718
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:303: NOTICE:  pass  [S9] auth_token carries the num_nonnulls(staff_id, account_id) <= 1 check
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:323: NOTICE:  pass  [S9] a token with both actors is refused
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:323: NOTICE:  pass  [S9] a token with one actor, or none, is accepted
+DO
+              set_config              
+--------------------------------------
+ 012931ae-7eb3-4352-bb7c-c46908d633fb
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:341: NOTICE:  pass  [F1] resolve_tenant returns the tenant for its slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:342: NOTICE:  pass  [F1] resolve_tenant returns nothing for an unknown slug
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ 012931ae-7eb3-4352-bb7c-c46908d633fb
+(1 row)
+
+SET
+ set_config 
+------------
+ staff
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:356: NOTICE:  pass  [F1] portico_app with no actor cannot read tenant directly
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:358: NOTICE:  pass  [F1] control: the same read as a staff actor does see the tenant row
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:374: NOTICE:  pass  [F2] resolve_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:377: NOTICE:  pass  [F2] resolve_staff_login returns the staff row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:378: NOTICE:  pass  [F2] resolve_staff_login does not return another tenant's staff
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:380: NOTICE:  pass  [F2] portico_app with no actor cannot read staff_user directly (a staff actor sees its 3)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:389: NOTICE:  pass  [F3] resolve_business_login returns the account
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:391: NOTICE:  pass  [F3] resolve_session returns the session joined to its staff user
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:409: NOTICE:  pass  [F3x] public_submit refuses tenant B's form key with form_not_found
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:411: NOTICE:  pass  [F3x] resolve_session does not return tenant B's session
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:412: NOTICE:  pass  [F3x] resolve_business_login does not return tenant B's account
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:413: NOTICE:  pass  [F3x] get_active_form does not return tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:414: NOTICE:  pass  [F3x] list_active_forms does not list tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:416: NOTICE:  pass  [F3x] the refused cross-tenant submission created nothing
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:424: NOTICE:  pass  [F4] record_login_attempt returns the running failure count
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:427: NOTICE:  pass  [F4] record_login_attempt persisted both rows
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_auth_event 
+-------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:440: NOTICE:  pass  [F5] record_auth_event refuses an unlisted action with auth_action_not_allowed
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:449: NOTICE:  pass  [F5] record_auth_event wrote one system audit row with a hashed, lowercased email and no raw address
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:461: NOTICE:  pass  [F6] record_staff_login_failure locks the account and returns the persisted time
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+(9 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:474: NOTICE:  pass  [F7] failed_logins 10 with only 9 window failures does not lock
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-26 23:52:39.809416+00
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:482: NOTICE:  pass  [F7] the tenth window failure, with failed_logins past 10, locks
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:491: NOTICE:  pass  [F7b] another tenant's staff row is untouched
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:503: NOTICE:  pass  [F8] begin_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+COMMIT
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:510: NOTICE:  pass  [F8] begin_staff_login holds an advisory lock for the transaction
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:511: NOTICE:  pass  [F8] the lock is released when the transaction ends
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:520: NOTICE:  pass  [F9] get_active_form returns the active form
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:521: NOTICE:  pass  [F9] list_active_forms lists it, and not tenant B's
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:526: NOTICE:  pass  [F9] issue_upload_intent persisted an unconsumed intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:553: NOTICE:  pass  [F10] public_submit created the business and the submission with a reference
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:556: NOTICE:  pass  [F10] a replayed idempotency key returns the same submission and creates no second one
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:558: NOTICE:  pass  [F10] a second submission matches the existing unclaimed business
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:562: NOTICE:  pass  [F10] public_submit attached the document and consumed the upload intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:566: NOTICE:  pass  [F10] public_submit wrote one audit row per created submission
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ 9cf918a7-5653-4404-a58b-dc681b731c2e | f406789c-6e02-4bb3-a61c-a1cc921e2281
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ c1f3a418-4ee4-4ada-814c-6193d4b03928
+(1 row)
+
+SET
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:596: NOTICE:  pass  [X1] a caller-supplied account can no longer be passed to claim_business (3-arg call: undefined_function)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:599: NOTICE:  pass  [X1] the business was NOT bound to the account the caller passed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:602: NOTICE:  pass  [X1] no audit row names the passed account as its actor
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session with no actor
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a staff actor
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a business actor with no account in the session
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session account of another tenant
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session account that does not exist
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses an account whose email is not verified
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a suspended account
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a foreign tenant argument
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:650: NOTICE:  pass  [F11] none of the refusals consumed the token, claimed the business, or wrote an audit row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:672: NOTICE:  pass  [F11] the definer role cannot set account_id to another tenant's account
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:672: NOTICE:  pass  [F11] control: the definer role can set account_id to the tenant's own account
+DO
+RESET
+UPDATE 1
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ c1f3a418-4ee4-4ada-814c-6193d4b03928
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:687: NOTICE:  pass  [F11] claim_business bound the session's own account and consumed the token
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:691: NOTICE:  pass  [F11] claim_business wrote the audit row with the session's account as the actor
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+INSERT 0 1
+              set_config              
+--------------------------------------
+ debd80b0-1507-4f74-9801-f0c5affa25bc
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses a business that is already claimed
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses a consumed claim token
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses another tenant's claim token
+DO
+RESET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:722: NOTICE:  pass  [F11] the first claimant keeps the business, and the other tenant's business is still unclaimed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:746: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from claim_token
+CONTEXT:  PL/pgSQL function inline_code_block line 10 at RAISE
+---- confirming kill (3 of 3): re-running suite definer_008 on a fresh clone of the mutant
+---- suite definer_008: fail, passes 73/101, psql exit 3  [psql:definer_008_test.sql:746: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from claim_token]
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:79: NOTICE:  pass  [S1a] the security definer functions are exactly the thirteen expected; differences: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:86: NOTICE:  pass  [S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:95: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:101: NOTICE:  pass  [S2] portico_definer exists as NOLOGIN, not superuser, not bypassrls
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:112: NOTICE:  pass  [S3] every security definer function has search_path = pg_catalog, public, pg_temp; missing: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:121: NOTICE:  pass  [S4] portico_app is not a member of portico_definer
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:148: NOTICE:  pass  [S5] table-level SELECT and INSERT match the matrix exactly; mismatches: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:160: NOTICE:  pass  [S5] no table-level UPDATE, and no DELETE, TRUNCATE, REFERENCES or TRIGGER anywhere; found on: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:169: NOTICE:  pass  [S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at; got: business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:177: NOTICE:  pass  [S5] SELECT on tenant is exactly (id, slug, name, branding); got: branding, id, name, slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:186: NOTICE:  pass  [S5] no UPDATE on staff_user credentials, and no SELECT or UPDATE on audit_event
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:196: NOTICE:  pass  [S6] mfa_last_used_step and both password_changed_at columns exist
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:203: NOTICE:  pass  [S7] begin_staff_login has lock_timeout=3s
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:209: NOTICE:  pass  [S8] TEMP on the database is revoked from public
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:221: NOTICE:  pass  [S10] portico_definer has an explicit EXECUTE grant on all six helper functions
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+INSERT 0 2
+INSERT 0 4
+INSERT 0 5
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ 94f79142-2129-4685-b0e0-ffb91cca3d0d | 9c200457-beab-4de4-87d7-65bcc6186e24
+(1 row)
+
+   set_config    |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+-----------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ s008-6ac6bc4cdf | 67abb463-d5a4-435d-82c4-69e3e588ec58 | 6622f5ee-762d-4c91-a694-9f65e22a2a52 | 07431a43-3962-44df-8c25-d6d4274a45ed | cd4558fa-3313-43f9-804b-e830438b83bc | fc177f81-b291-4762-a895-d6dadb3bdcde | b57f249c-d6b9-48ef-b30d-e9d69780df35 | 3bc1c729-7b15-447a-9f7b-716f9a2d5ac3 | a3da5b04-c32e-408f-add4-bffe0cc7d36e | 844b7283-6ff6-45b8-901f-c7b0c9107c4a | 08acd219-c186-4781-a338-1cac1a0a3c0b | 70593fcd-e2ee-443c-bc8b-e430c0194673
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:303: NOTICE:  pass  [S9] auth_token carries the num_nonnulls(staff_id, account_id) <= 1 check
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:323: NOTICE:  pass  [S9] a token with both actors is refused
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:323: NOTICE:  pass  [S9] a token with one actor, or none, is accepted
+DO
+              set_config              
+--------------------------------------
+ 67abb463-d5a4-435d-82c4-69e3e588ec58
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:341: NOTICE:  pass  [F1] resolve_tenant returns the tenant for its slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:342: NOTICE:  pass  [F1] resolve_tenant returns nothing for an unknown slug
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ 67abb463-d5a4-435d-82c4-69e3e588ec58
+(1 row)
+
+SET
+ set_config 
+------------
+ staff
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:356: NOTICE:  pass  [F1] portico_app with no actor cannot read tenant directly
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:358: NOTICE:  pass  [F1] control: the same read as a staff actor does see the tenant row
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:374: NOTICE:  pass  [F2] resolve_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:377: NOTICE:  pass  [F2] resolve_staff_login returns the staff row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:378: NOTICE:  pass  [F2] resolve_staff_login does not return another tenant's staff
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:380: NOTICE:  pass  [F2] portico_app with no actor cannot read staff_user directly (a staff actor sees its 3)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:389: NOTICE:  pass  [F3] resolve_business_login returns the account
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:391: NOTICE:  pass  [F3] resolve_session returns the session joined to its staff user
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:409: NOTICE:  pass  [F3x] public_submit refuses tenant B's form key with form_not_found
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:411: NOTICE:  pass  [F3x] resolve_session does not return tenant B's session
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:412: NOTICE:  pass  [F3x] resolve_business_login does not return tenant B's account
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:413: NOTICE:  pass  [F3x] get_active_form does not return tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:414: NOTICE:  pass  [F3x] list_active_forms does not list tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:416: NOTICE:  pass  [F3x] the refused cross-tenant submission created nothing
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:424: NOTICE:  pass  [F4] record_login_attempt returns the running failure count
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:427: NOTICE:  pass  [F4] record_login_attempt persisted both rows
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_auth_event 
+-------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:440: NOTICE:  pass  [F5] record_auth_event refuses an unlisted action with auth_action_not_allowed
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:449: NOTICE:  pass  [F5] record_auth_event wrote one system audit row with a hashed, lowercased email and no raw address
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:461: NOTICE:  pass  [F6] record_staff_login_failure locks the account and returns the persisted time
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+(9 rows)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:474: NOTICE:  pass  [F7] failed_logins 10 with only 9 window failures does not lock
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-26 23:52:40.357577+00
+(1 row)
+
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:482: NOTICE:  pass  [F7] the tenth window failure, with failed_logins past 10, locks
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:491: NOTICE:  pass  [F7b] another tenant's staff row is untouched
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:503: NOTICE:  pass  [F8] begin_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+COMMIT
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:510: NOTICE:  pass  [F8] begin_staff_login holds an advisory lock for the transaction
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:511: NOTICE:  pass  [F8] the lock is released when the transaction ends
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:520: NOTICE:  pass  [F9] get_active_form returns the active form
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:521: NOTICE:  pass  [F9] list_active_forms lists it, and not tenant B's
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:526: NOTICE:  pass  [F9] issue_upload_intent persisted an unconsumed intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:553: NOTICE:  pass  [F10] public_submit created the business and the submission with a reference
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:556: NOTICE:  pass  [F10] a replayed idempotency key returns the same submission and creates no second one
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:558: NOTICE:  pass  [F10] a second submission matches the existing unclaimed business
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:562: NOTICE:  pass  [F10] public_submit attached the document and consumed the upload intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:566: NOTICE:  pass  [F10] public_submit wrote one audit row per created submission
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ 40d810ff-6f66-4a28-849a-c47739beeac9 | 067b94e1-59b1-450f-b377-af0c817dd8bc
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ cd4558fa-3313-43f9-804b-e830438b83bc
+(1 row)
+
+SET
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:596: NOTICE:  pass  [X1] a caller-supplied account can no longer be passed to claim_business (3-arg call: undefined_function)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:599: NOTICE:  pass  [X1] the business was NOT bound to the account the caller passed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:602: NOTICE:  pass  [X1] no audit row names the passed account as its actor
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session with no actor
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a staff actor
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a business actor with no account in the session
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session account of another tenant
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a session account that does not exist
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses an account whose email is not verified
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a suspended account
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:644: NOTICE:  pass  [F11] claim_business refuses a foreign tenant argument
+DO
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:650: NOTICE:  pass  [F11] none of the refusals consumed the token, claimed the business, or wrote an audit row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:672: NOTICE:  pass  [F11] the definer role cannot set account_id to another tenant's account
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:672: NOTICE:  pass  [F11] control: the definer role can set account_id to the tenant's own account
+DO
+RESET
+UPDATE 1
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ cd4558fa-3313-43f9-804b-e830438b83bc
+(1 row)
+
+SET
+RESET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:687: NOTICE:  pass  [F11] claim_business bound the session's own account and consumed the token
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:691: NOTICE:  pass  [F11] claim_business wrote the audit row with the session's account as the actor
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+INSERT 0 1
+              set_config              
+--------------------------------------
+ fc177f81-b291-4762-a895-d6dadb3bdcde
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses a business that is already claimed
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses a consumed claim token
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:715: NOTICE:  pass  [F11] claim_business refuses another tenant's claim token
+DO
+RESET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:722: NOTICE:  pass  [F11] the first claimant keeps the business, and the other tenant's business is still unclaimed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/Users/zackkhan/Downloads/portico-build/db/tests/definer_008_test.sql:746: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from claim_token
+CONTEXT:  PL/pgSQL function inline_code_block line 10 at RAISE
+RESULT: KILLED by suite definer_008 (reproduced 3 of 3 reruns): psql:definer_008_test.sql:746: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from claim_token

@@ -112,7 +112,9 @@ public sealed class FormModel(PublicFormService forms) : PublicPageModel
             FieldErrors = all;
             Errors = all.Count <= FormValidator.MaxReportedErrors
                 ? all
-                : [.. all.Take(FormValidator.MaxReportedErrors), new FieldError(null, $"and {all.Count - FormValidator.MaxReportedErrors} more")];
+                // "marked on the form below": every invalid field is flagged inline, so the rest are findable
+                // even though the summary stops at 20 (the JSON endpoint says plain "and N more": it has no form).
+                : [.. all.Take(FormValidator.MaxReportedErrors), new FieldError(null, $"and {all.Count - FormValidator.MaxReportedErrors} more, marked on the form below")];
             Values = Echo(form.Schema, posted);
             return PageWithStatus(StatusCodes.Status400BadRequest);
         }

@@ -138,8 +138,9 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
     public async Task A_form_key_that_belongs_to_another_tenant_is_not_found()
     {
         await PublicForms.EnsureSeededAsync(fx);
+        var slug = await PublicForms.EnsureEmptyTenantAsync(fx);
 
-        var page = await RenderedForm.GetAsync(fx.ClientFor("othercity"), Commercial);
+        var page = await RenderedForm.GetAsync(fx.ClientFor(slug), Commercial);
 
         Assert.Equal(HttpStatusCode.NotFound, page.Status);
         Assert.DoesNotContain("Business Registration Form", page.Text);
@@ -297,7 +298,8 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         // Each bad field says what is wrong, in text, tied to its control.
         var tag = Regex.Match(html, """<input[^>]*id="field-contact_name"[^>]*>""").Value;
         Assert.Contains("aria-invalid=\"true\"", tag);
-        Assert.Matches(""""aria-describedby="[^"]*field-contact_name-error[^"]*"""", tag);
+        // Whole-token match, closing quote included: field-contact_name-error, not field-contact_name-error-2.
+        Assert.Matches(""""aria-describedby="(?:[^"]* )?field-contact_name-error(?: [^"]*)?"""", tag);
         Assert.Matches("""<[a-z]+[^>]*id="field-contact_name-error"[^>]*>""", html);
 
         // What the visitor typed survives, and the key is unchanged so a retry is still one submission.

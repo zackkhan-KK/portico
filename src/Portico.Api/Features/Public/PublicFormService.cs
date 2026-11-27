@@ -44,7 +44,13 @@ public sealed class PublicFormService(RequestDb db, SessionContext session, ILog
     public static bool IsIssuedKeyShape(string? key) =>
         key is { Length: >= 22 and <= 128 } && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
-    /// <summary>Keys a JSON client may choose. Weaker than ours, so the page never accepts them.</summary>
+    /// <summary>
+    /// The SHAPE a JSON client's key must have: 22 to 200 characters from a safe alphabet. That is all this
+    /// proves. A charset and a length do not show the key is random, or that the server issued it; a client can
+    /// send "aaaaaaaaaaaaaaaaaaaaaaaa". The contract therefore tells clients to send a random value of at least
+    /// 128 bits (api/openapi.yaml). Keys are looked up per tenant, so a guessable key lets someone learn the
+    /// reference of another caller's submission; the page never accepts a client-chosen key for that reason.
+    /// </summary>
     public static bool IsClientKeyShape(string? key) =>
         key is { Length: >= 22 and <= 200 } && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':');
 

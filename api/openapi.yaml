@@ -50,7 +50,15 @@ paths:
         header so a double submit does not create two registrations.
         Rate limited to 5/hour and 20/day per IP.
       parameters:
-        - { name: Idempotency-Key, in: header, required: false, schema: { type: string } }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: >
+            A RANDOM value of at least 128 bits, for example 22 or more base64url characters from a
+            cryptographic random source. Never a timestamp, a counter or anything guessable: keys are
+            looked up per tenant, so a guessable key lets another caller learn this submission's
+            reference. Shorter than 22 characters or outside letters, digits and - _ . : is a 400.
+          schema: { type: string, minLength: 22, maxLength: 200 }
       responses:
         "201": { description: Created, with reference number }
         "400": { description: Validation failed, with per-field errors }
@@ -132,24 +140,108 @@ paths:
   /api/staff/submissions:
     get:
       tags: [staff]
-      summary: Review queue
+      summary: Review queue, newest first
       description: >
-        Min role staff_viewer. Cursor paginated, limit capped at 100 server-side.
-        Filters come from a fixed allowlist per endpoint; no pass-through query building.
+        Min role staff_viewer. Keyset cursor on (submitted_at desc, id desc). limit
+        defaults to 50 and is capped at 100 server-side (a larger value returns 100,
+        not an error). Filters come from a fixed allowlist, validated against closed
+        sets: status is one of submitted, in_review, needs_info, accepted, declined;
+        form is a form key this organisation has. No pass-through query building.
+        Every record returned writes a submission.read audit row in the same
+        transaction; if the audit write fails the request fails with 500 and returns
+        no data. Response: { items: [SubmissionSummary], next_cursor: string | null }.
+        Any query parameter other than cursor, limit, status and form is refused, so a
+        typo such as ?statuss= cannot silently widen an audited read.
+        Every 400 code this operation returns: invalid_limit, invalid_cursor,
+        invalid_status, invalid_form, unknown_parameter.
+      x-error-codes:
+        "400": [invalid_limit, invalid_cursor, invalid_status, invalid_form, unknown_parameter]
+        "401": [unauthenticated]
+        "403": [forbidden]
       parameters:
         - { name: cursor, in: query, schema: { type: string } }
-        - { name: limit,  in: query, schema: { type: integer, maximum: 100, default: 50 } }
-        - { name: status, in: query, schema: { type: string } }
-        - { name: form,   in: query, schema: { type: string } }
-      responses: { "200": { description: OK }, "403": { description: Insufficient role } }
+        - { name: limit,  in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/SubmissionStatus" } }
+        - { name: form,   in: query, schema: { type: string, maxLength: 100 } }
+      responses:
+        "200": { description: "OK. Body is { items: SubmissionSummary[], next_cursor }" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
 
   /api/staff/submissions/{id}:
+    get:
+      tags: [staff]
+      summary: One submission with its data and its documents' metadata
+      description: >
+        Min role staff_viewer. Returns the submission, its form key and version, its
+        data, and each document's metadata (never file bytes, never a storage key).
+        Sets an ETag, which PATCH requires back as If-Match. Writes one
+        submission.read audit row in the same transaction. An id in another tenant
+        is 404 not_found, byte-identical to an id that does not exist, as is an id
+        that is not a UUID. This operation has no 400.
+      x-error-codes:
+        "401": [unauthenticated]
+        "403": [forbidden]
+        "404": [not_found]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: "OK. Body is SubmissionDetail; ETag header carries the version" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
     patch:
       tags: [staff]
-      summary: Change status, assign, record the decision
-      description: Min role staff_reviewer. Writes an audit row with before and after.
-      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
-      responses: { "200": { description: Updated }, "403": { description: Insufficient role } }
+      summary: Record a decision on a submission
+      description: >
+        Min role staff_reviewer. Body is exactly { status, note? }; any other member is
+        400 unknown_field, never silently ignored. Legal transitions, and only these:
+        submitted -> in_review | needs_info | accepted | declined;
+        in_review -> needs_info | accepted | declined;
+        needs_info -> in_review | accepted | declined.
+        accepted and declined are final. Anything else is 409 invalid_transition.
+        Optimistic concurrency: If-Match is required and must carry the ETag from the
+        last read. Missing is 428 precondition_required; malformed is 400
+        invalid_if_match; stale is 412 precondition_failed (a lost update, nothing
+        written). "If-Match: *" is not supported: it is 400 invalid_if_match, because
+        a decision must name the version it was made against. Weak validators (W/"n")
+        are accepted. reviewed_by and reviewed_at mean decided: they are set from the
+        session, never from the body, and only when the status becomes accepted or
+        declined. in_review and needs_info leave them as they were (null). An
+        optional note (1 to 2000 characters, no NUL) is stored as an internal
+        submission_note. Writes one submission.decided audit row with before and
+        after in the same transaction; if the audit write fails the decision is not
+        persisted and the response is 500. A cross-tenant id is 404 not_found. The
+        body may not exceed 16 KB.
+        Every 400 code this operation returns: invalid_body (not a JSON object, not
+        valid JSON text such as a lone surrogate, a duplicate member, or over 16 KB),
+        unknown_field, validation_failed (status missing or not one of the five,
+        note empty, too long, not text, or containing NUL), invalid_if_match.
+      x-error-codes:
+        "400": [invalid_body, unknown_field, validation_failed, invalid_if_match]
+        "401": [unauthenticated]
+        "403": [forbidden]
+        "404": [not_found]
+        "409": [invalid_transition]
+        "412": [precondition_failed]
+        "428": [precondition_required]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SubmissionDecision" }
+      responses:
+        "200": { description: "Decided. Body is SubmissionDecisionResult; ETag header carries the new version" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "412": { $ref: "#/components/responses/Error" }
+        "428": { $ref: "#/components/responses/Error" }
 
   /api/staff/businesses:
     get:
@@ -207,3 +299,81 @@ components:
         Stable shape across every endpoint - { error: { code, message, fields? } }.
         Codes are machine-readable strings, never prose. Stack traces and
         database errors never reach a response body.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, pattern: "^[a-z0-9_.]+$", description: "Stable machine-readable code, e.g. not_found, invalid_transition, precondition_failed" }
+            message: { type: string }
+            fields:
+              type: object
+              description: Per-field problems, keyed by field name. Omitted when empty.
+              additionalProperties: { type: string }
+    SubmissionStatus:
+      type: string
+      enum: [submitted, in_review, needs_info, accepted, declined]
+    SubmissionSummary:
+      type: object
+      required: [id, status, form_key, form_version, submitted_at]
+      properties:
+        id: { type: string, format: uuid }
+        reference: { type: [string, "null"] }
+        status: { $ref: "#/components/schemas/SubmissionStatus" }
+        form_key: { type: string }
+        form_version: { type: integer }
+        business_id: { type: [string, "null"], format: uuid }
+        business_name: { type: [string, "null"] }
+        submitter_email: { type: [string, "null"] }
+        submitted_at: { type: string, format: date-time }
+        reviewed_at: { type: [string, "null"], format: date-time }
+    SubmissionDocument:
+      type: object
+      description: Metadata only. File bytes and storage keys are never returned.
+      required: [id, filename, content_type, byte_size, scan_status, uploaded_at]
+      properties:
+        id: { type: string, format: uuid }
+        filename: { type: string }
+        content_type: { type: string }
+        byte_size: { type: integer, format: int64 }
+        scan_status: { type: string, enum: [pending, clean, infected, skipped] }
+        uploaded_at: { type: string, format: date-time }
+    SubmissionDetail:
+      allOf:
+        - { $ref: "#/components/schemas/SubmissionSummary" }
+        - type: object
+          required: [data, documents, version]
+          properties:
+            assigned_to: { type: [string, "null"], format: uuid }
+            reviewed_by: { type: [string, "null"], format: uuid }
+            version: { type: string, description: "Opaque. Also the ETag. Send it back as If-Match." }
+            data: { type: object, additionalProperties: true }
+            documents:
+              type: array
+              items: { $ref: "#/components/schemas/SubmissionDocument" }
+    SubmissionDecision:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { $ref: "#/components/schemas/SubmissionStatus" }
+        note: { type: string, minLength: 1, maxLength: 2000, description: Stored as an internal note. }
+    SubmissionDecisionResult:
+      type: object
+      required: [id, status, reviewed_by, reviewed_at, version]
+      description: reviewed_by and reviewed_at are null unless status is accepted or declined.
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/SubmissionStatus" }
+        reviewed_by: { type: [string, "null"], format: uuid }
+        reviewed_at: { type: [string, "null"], format: date-time }
+        version: { type: string }
+        note_id: { type: [string, "null"], format: uuid }

@@ -85,7 +85,7 @@ public sealed class FormSchemaException(string message) : Exception(message);
 
 public sealed class FormSchema
 {
-    private static readonly Regex KeyPattern = new("^[a-z][a-z0-9_]{0,63}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex KeyPattern = new(@"\A[a-z][a-z0-9_]{0,63}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public string? Description { get; }
     public IReadOnlyList<FormSection> Sections { get; }
