@@ -47,9 +47,14 @@ done
 [[ $n -gt 0 ]] || fail "no migrations in /migrations"
 
 if [[ -n "${PORTICO_SEED_FILES:-}" ]]; then
-  echo "==> seed"
-  IFS=: read -ra seeds <<< "$PORTICO_SEED_FILES"
-  for s in "${seeds[@]}"; do echo "    $s"; psql_ -d "$PGDATABASE" -f "/seed/$s"; done
+  # The seeds insert fixed rows and are not re-runnable, so they load only into a database that has no tenant yet.
+  if [[ "$(psql_ -At -d "$PGDATABASE" -c 'select count(*) from tenant')" == 0 ]]; then
+    echo "==> seed"
+    IFS=: read -ra seeds <<< "$PORTICO_SEED_FILES"
+    for s in "${seeds[@]}"; do echo "    $s"; psql_ -d "$PGDATABASE" -f "/seed/$s"; done
+  else
+    echo "==> seed skipped: the database already has tenants"
+  fi
 fi
 
 echo "==> role passwords (environment provisioning, not schema: the migrations create the roles NOLOGIN)"
@@ -71,4 +76,4 @@ echo "    login enabled for:$provisioned"
 # What the app's own start-up guard will insist on, said here first so the failure names the migration job and not the app.
 bad="$(psql_ -At -d "$PGDATABASE" -c "select string_agg(rolname, ', ') from pg_roles where rolname like 'portico\_%' and (rolsuper or rolbypassrls)")"
 [[ -z "$bad" ]] || fail "application role(s) with SUPERUSER or BYPASSRLS: $bad"
-echo "migrate ok: $n migration files, schema md5 $(pg_dump -s -d "$PGDATABASE" | md5sum | cut -d' ' -f1)"
+echo "migrate ok: $n migration files, schema md5 $(pg_dump -s -d "$PGDATABASE" | grep -Ev '^\\(un)?restrict ' | md5sum | cut -d' ' -f1)"   # pg_dump 16.10+ writes a random \restrict token
