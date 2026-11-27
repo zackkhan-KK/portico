@@ -50,6 +50,9 @@ if [[ ! -f "$WORK/cert.pfx" ]]; then
 fi
 
 dotnet build "$ROOT/src/Portico.Api" -v q --nologo >/dev/null
+# The app runs from a copy under $WORK, not from bin/Debug: on a machine where several worktrees serve their own app, a
+# "stop the app" aimed at another worktree's src/Portico.Api/bin/Debug/... path must not match this one.
+mkdir -p "$WORK/app" && cp -R "$ROOT/src/Portico.Api/bin/Debug/net10.0/." "$WORK/app/"
 dotnet run --project "$ROOT/tests/E2eProvision" -- --keys "$WORK/keys" --port "$PORT" --out "$WORK/accounts.json"
 
 # The specs sign the same three staff accounts in again and again within minutes, which the real per-staff ceiling
@@ -62,7 +65,7 @@ ASPNETCORE_Kestrel__Certificates__Default__Path="$WORK/cert.pfx" \
 ASPNETCORE_Kestrel__Certificates__Default__Password=e2e \
 DataProtection__KeysPath="$WORK/keys" \
 ConnectionStrings__App="$APP" \
-  dotnet "$ROOT/src/Portico.Api/bin/Debug/net10.0/Portico.Api.dll" >"$WORK/app.log" 2>&1 &
+  dotnet "$WORK/app/Portico.Api.dll" >"$WORK/app.log" 2>&1 &
 APP_PID=$!
 trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
 
