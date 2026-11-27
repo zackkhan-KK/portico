@@ -28,7 +28,7 @@ public sealed class DbRoleGuard(
     // against). Any drift, in either direction, between a role's real EXECUTE and the pin stops the host.
 
     /// <summary>Tables the request-path role may only read (every write is a definer function, executed by portico_auth).</summary>
-    internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account", "staff_user"];
+    internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account", "staff_user", "export_job"];
 
     public async Task StartAsync(CancellationToken ct)
     {
@@ -172,7 +172,13 @@ public sealed class DbRoleGuard(
         if (writable.Count > 0)
             throw new InvalidOperationException(
                 $"Refusing to start: the ConnectionStrings:App role can write {string.Join(", ", writable)}. Those tables are written only by " +
-                "definer functions executed by portico_auth (migration 010).");
+                "definer functions (migrations 010 and 012: sign-in tables by portico_auth, export_job by export_request and the export worker).");
+
+        // The export storage key is never readable on the request path: the API learns it only from export_download_open, which checks
+        // the caller and audits the download (migration 012).
+        if (await app.ExecuteScalarAsync<bool>("select has_column_privilege(current_user, 'public.export_job', 'storage_key', 'select')"))
+            throw new InvalidOperationException(
+                "Refusing to start: the ConnectionStrings:App role can read export_job.storage_key. It must reach a storage key only through export_download_open (migration 012).");
 
         // business.account_id IS the claim: only claim_business (definer) may write it. The rest of business is column-granted
         // (W3's allow-list), so the table is not in the list above; this one column is checked on its own.
