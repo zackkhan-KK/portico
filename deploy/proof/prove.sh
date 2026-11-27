@@ -280,15 +280,16 @@ case "$step" in
       doc="$(psql_db -c "select d.id from submission_document d join submission s on s.id = d.submission_id where s.data->>'legal_name' = '${legal//\'/\'\'}'")"
       echo "document id: ${doc:-NONE}"; [[ -n "$doc" ]] || { echo "CLAMD DOWN: FAIL (the upload did not produce a document row, so nothing could be probed)"; exit 0; }
       echo "scan_status right after the upload: $(psql_db -c "select scan_status from submission_document where id = '$doc'")"
-      echo; echo "### the download, probed every 5 s across the down window (12 probes, one minute): every probe must be 403 and never the file"
+      nprobes="${PROOF_DOWN_PROBES:-12}"
+      echo; echo "### the download, probed every 5 s across the down window ($nprobes probes): every probe must be 403 and never the file"
       served=0
-      for i in $(seq 1 12); do
+      for i in $(seq 1 "$nprobes"); do
         r="$(probe)"; st="$(psql_db -c "select scan_status from submission_document where id = '$doc'")"
         echo "  probe $i: $(jget status <<< "$r") $(jget error.code <<< "$r") bytes=$(jget bytes <<< "$r") is_the_uploaded_file=$(jget is_the_uploaded_file <<< "$r") scan_status=$st"
         [[ "$(jget status <<< "$r")" == 403 && "$(jget is_the_uploaded_file <<< "$r")" == false && "$st" != clean ]] || { served=$((served + 1)); fail=1; }
         sleep 5
       done
-      echo "probes that were not a clean 403 refusal: $served of 12"
+      echo "probes that were not a clean 403 refusal: $served of $nprobes"
       echo; echo "### clamd back (docker compose start clamd)"
       dc start clamd 2>&1 | grep -E "Started|Starting" | head -1
       for _ in $(seq 1 60); do [[ "$(docker inspect -f '{{.State.Health.Status}}' "$cname")" == healthy ]] && break; sleep 3; done
@@ -306,7 +307,7 @@ case "$step" in
       echo "  scan_status in the database: $(psql_db -c "select scan_status from submission_document where id = '$doc'")"
       echo "  audit rows for this document: $(psql_db -c "select string_agg(action, ', ' order by created_at) from audit_event where entity_id = '$doc'" 2>/dev/null)"
       ok_after=0; [[ "$(jget status <<< "$r")" == 200 && "$(jget is_the_uploaded_file <<< "$r")" == true && "$(psql_db -c "select scan_status from submission_document where id = '$doc'")" == clean ]] && ok_after=1
-      echo; [[ $fail -eq 0 ]] && echo "CLAMD DOWN SAFETY: PASS (clamd stopped before the upload; the file was never served: 12 probes across the down window and every probe after it were refused unless the document was clean)" || echo "CLAMD DOWN SAFETY: FAIL (a probe served the file, or served it inconsistently with its scan status)"
+      echo; [[ $fail -eq 0 ]] && echo "CLAMD DOWN SAFETY: PASS (clamd stopped before the upload; the file was never served: $nprobes probes across the down window and every probe after it were refused unless the document was clean)" || echo "CLAMD DOWN SAFETY: FAIL (a probe served the file, or served it inconsistently with its scan status)"
       [[ $ok_after -eq 1 ]] && echo "CLAMD DOWN RECOVERY: PASS (once clamd returned the same file was scanned clean and served)" || echo "CLAMD DOWN RECOVERY: FAIL (clamd is back and healthy but the document ended $(psql_db -c "select scan_status from submission_document where id = '$doc'"), not clean: it is never served, and it never clears)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
@@ -341,6 +342,7 @@ case "$step" in
     bk="${PROOF_BACKUP_DIR:-$DIR/backup-$(date -u +%Y%m%dT%H%M%S)}"; echo "$bk" > "$DIR/last-backup"
     export PORTICO_ENV_FILE="$DIR/env" PORTICO_PROJECT="$PROJECT" PORTICO_SRC="$SRC" PORTICO_TAG="$TAG"
     extra="-f $ROOT/deploy/compose.proof.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] && extra="-f $ROOT/deploy/compose.scanner.yaml $extra"
+    [[ -n "${PROOF_DIRECT_TLS:-}" ]] && extra="$extra -f $ROOT/deploy/compose.proof-direct-tls.yaml"   # the restored stack has the topology of the stack that was backed up
     export PORTICO_COMPOSE_EXTRA="$extra"
     export PORTICO_BACKUP_RECIPIENTS="$kd/data.pub" PORTICO_KEYRING_RECIPIENTS="$kd/keyring.pub"
     restore() { PORTICO_BACKUP_IDENTITY="$kd/data.key" PORTICO_KEYRING_IDENTITY="$kd/keyring.key" "$ROOT/deploy/restore.sh" "$@" 2>&1; }
@@ -359,7 +361,9 @@ case "$step" in
     }
     {
       header
-      echo "### backup of the running stack (age: data.tar.age for one holder, keyring.tar.age for another)"
+      echo "### PROOF SETUP: plant the exports-root marker the W5.4 export store writes (this build has no export store; the marker is a file in the attachments volume like any other)"
+      docker run --rm --network none -v "${PROJECT}_attachments:/data" --entrypoint sh "postgres:16@sha256:e17e86066e5ef83e0952a9347f5c792b7ece00972e2aa787a6986f471b3dd3d5" -c 'mkdir -p /data/exports && : > /data/exports/.portico-exports-root && chown -R 10001:10001 /data/exports && ls -la /data/exports | tail -n +2'
+      echo; echo "### backup of the running stack (age: data.tar.age for one holder, keyring.tar.age for another)"
       "$ROOT/deploy/backup.sh" "$bk" 2>&1; rc_backup=$?; echo "backup exit code: $rc_backup"
       echo; echo "### what is in the output directory: two files, mode 600, directory mode 700, and nothing else"
       ls -l "$bk" | sed -n '2,$p' | awk '{print $1, $5, $9}'; echo "directory mode: $(stat -f %Lp "$bk" 2>/dev/null || stat -c %a "$bk")"
@@ -399,7 +403,7 @@ case "$step" in
       dc --profile '*' down -v --remove-orphans > /dev/null 2>&1
       echo "volumes left in this project: $(docker volume ls --filter "label=com.docker.compose.project=$PROJECT" -q | wc -l | tr -d ' ')"
       restore "$bk" > "$DIR/restore.out"; rc=$?; cat "$DIR/restore.out"; echo "restore exit code: $rc"
-      grep -q "^RESTORE VERIFIED" "$DIR/restore.out" && [[ $rc -eq 0 ]] && echo "RESTORE: PASS" || echo "RESTORE: FAIL"
+      grep -q "^RESTORE VERIFIED" "$DIR/restore.out" && grep -q "^exports root marker: present in the backup and present after the restore" "$DIR/restore.out" && [[ $rc -eq 0 ]] && echo "RESTORE: PASS (verified, and the exports-root marker came back)" || echo "RESTORE: FAIL"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 
@@ -410,6 +414,7 @@ case "$step" in
     kd="$DIR/backup-keys"; bk="$(cat "$DIR/last-backup")"
     export PORTICO_ENV_FILE="$DIR/env" PORTICO_PROJECT="$PROJECT" PORTICO_SRC="$SRC" PORTICO_TAG="$TAG"
     export PORTICO_COMPOSE_EXTRA="-f $ROOT/deploy/compose.proof.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] && export PORTICO_COMPOSE_EXTRA="-f $ROOT/deploy/compose.scanner.yaml $PORTICO_COMPOSE_EXTRA"
+    [[ -n "${PROOF_DIRECT_TLS:-}" ]] && export PORTICO_COMPOSE_EXTRA="$PORTICO_COMPOSE_EXTRA -f $ROOT/deploy/compose.proof-direct-tls.yaml"
     {
       header
       bad=0
@@ -695,6 +700,38 @@ case "$step" in
       docker logs "$sc" 2>&1 | grep -iE 'scan pass|scanner' | tail -3 | cut -c1-200
       echo "scanner health: $(docker inspect -f '{{.State.Health.Status}}' "$sc"); web health: $(app_health)"
       echo; [[ $bad -eq 0 ]] && echo "SCANNER SEPARATION: PASS" || echo "SCANNER SEPARATION: FAIL ($bad)"
+    } 2>&1 | sanitise > "$LOG"
+    finish ;;
+
+  scanner-canary)
+    # W2.8: the scanner runs a startup canary outside Development and Testing and exits 1 unless clamd answers `Heuristics.Encrypted.PDF FOUND` for a tiny encrypted PDF. It waits for a HEALTHY
+    # clamd (compose.scanner.yaml) and is restarted by Compose. GREEN with deploy/clamd.conf; RED with AlertEncrypted off (a temporary overlay mounts the "off" file over clamd's config);
+    # GREEN again once the real configuration is back. Needs the stack up with the scanner overlay (a tree with src/Portico.Api/Features/Scanning/ScanCanary.cs).
+    ensure_env
+    sc="${PROJECT}-scanner-1"
+    {
+      header
+      [[ -n "${PROOF_SCANNER:-}" && -f "$SRC/src/Portico.Api/Features/Scanning/ScanCanary.cs" ]] || { echo "SCANNER CANARY: FAIL (this needs the scanner overlay and a tree with ScanCanary.cs)"; exit 0; }
+      dep="$(PORTICO_SRC="$SRC" docker compose -p "$PROJECT" $(compose_files) --env-file "$DIR/env" config --format json 2>/dev/null | node -e 'const c=JSON.parse(require("fs").readFileSync(0,"utf8")).services.scanner; console.log("depends_on clamd:", c.depends_on.clamd.condition, "; restart:", c.restart)')"
+      echo "compose: $dep"
+      sed 's/^AlertEncrypted yes/AlertEncrypted no/;s/^AlertEncryptedDoc yes/AlertEncryptedDoc no/;s/^AlertEncryptedArchive yes/AlertEncryptedArchive no/' "$ROOT/deploy/clamd.conf" > "$DIR/clamd-off.conf"
+      printf 'services:\n  clamd:\n    volumes:\n      - %s:/etc/clamav/clamd.conf:ro\n' "$DIR/clamd-off.conf" > "$DIR/clamd-off.compose.yaml"
+      echo "clamd.conf settings the scanner relies on: $(grep -E '^(AlertEncrypted|ScanPDF|ScanArchive) ' "$ROOT/deploy/clamd.conf" | tr '\n' ';')"
+      state() { echo "scanner: status=$(docker inspect -f '{{.State.Status}}' "$sc") exit=$(docker inspect -f '{{.State.ExitCode}}' "$sc") restarts=$(docker inspect -f '{{.RestartCount}}' "$sc") health=$(docker inspect -f '{{.State.Health.Status}}' "$sc" 2>/dev/null)"; }
+      echo; echo "### GREEN: the stack as deployed (AlertEncrypted yes)"
+      wait_health healthy 240 "$sc"; state; docker logs "$sc" 2>&1 | grep -iE 'canary|encrypted|scan pass' | tail -3 | cut -c1-220
+      g1=0; [[ "$(docker inspect -f '{{.State.Status}}' "$sc")" == running ]] && g1=1
+      echo; echo "### RED: clamd recreated with AlertEncrypted no; the scanner recreated against it"
+      dc -f "$DIR/clamd-off.compose.yaml" up -d --no-deps --force-recreate clamd > /dev/null 2>&1; wait_health healthy 300 "${PROJECT}-clamd-1"; echo "clamd: $(docker inspect -f '{{.State.Health.Status}}' "${PROJECT}-clamd-1"), with: $(docker exec "${PROJECT}-clamd-1" grep -E '^AlertEncrypted ' /etc/clamav/clamd.conf | tr '\n' ';')"
+      dc -f "$DIR/clamd-off.compose.yaml" up -d --no-deps --force-recreate scanner > /dev/null 2>&1
+      for _ in $(seq 1 40); do [[ "$(docker inspect -f '{{.State.ExitCode}}' "$sc")" == 1 || "$(docker inspect -f '{{.RestartCount}}' "$sc")" -ge 1 ]] && break; sleep 3; done
+      state; docker logs "$sc" 2>&1 | grep -iE 'canary|encrypted|refus' | tail -3 | cut -c1-260
+      r=0; [[ "$(docker inspect -f '{{.RestartCount}}' "$sc")" -ge 1 || "$(docker inspect -f '{{.State.ExitCode}}' "$sc")" == 1 ]] && docker logs "$sc" 2>&1 | grep -qiE 'canary' && r=1
+      echo; echo "### GREEN again: the real clamd.conf back, the scanner recreated"
+      dc up -d --no-deps --force-recreate clamd > /dev/null 2>&1; wait_health healthy 300 "${PROJECT}-clamd-1"
+      dc up -d --no-deps --force-recreate scanner > /dev/null 2>&1; wait_health healthy 240 "$sc"; state
+      g2=0; [[ "$(docker inspect -f '{{.State.Status}}' "$sc")" == running && "$(docker inspect -f '{{.RestartCount}}' "$sc")" == 0 ]] && g2=1
+      echo; [[ $g1 -eq 1 && $r -eq 1 && $g2 -eq 1 ]] && echo "SCANNER CANARY: PASS (starts with AlertEncrypted yes; exits 1 with it off and says why; starts again once it is back)" || echo "SCANNER CANARY: FAIL (green $g1, red $r, green again $g2)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 

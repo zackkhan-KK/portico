@@ -105,6 +105,14 @@ verify_db "after migrate"
 sed -n '/^## attachments/,$p' "$stage/manifest.txt" | sed '1d' | sort > "$stage/att.want"
 docker run --rm --network none -v "${PROJECT}_attachments:/data:ro" --entrypoint sh "$HELPER" -c 'cd /data && find . -type f | sort | while read -r f; do sha256sum "$f"; done' | sort > "$stage/att.got"
 if diff -q "$stage/att.want" "$stage/att.got" > /dev/null; then echo "attachments: $(wc -l < "$stage/att.got" | tr -d ' ') files, every checksum equal"; else echo "attachments DIFFER:"; diff "$stage/att.want" "$stage/att.got" || true; fail=1; fi
+# The exports root marker (W5.4): the export store writes exports/.portico-exports-root when it creates exports/, and the retention sweep refuses a directory without it, so an unmounted or
+# emptied volume is never read as "nothing to keep". A backup that held it must bring it back; a restore that loses it would make the sweep refuse (or, worse, a hand-made directory pass).
+if tar -tzf "$stage/attachments.tgz" | grep -qE '(^|/)exports/\.portico-exports-root$'; then
+  m="$(docker run --rm --network none -v "${PROJECT}_attachments:/data:ro" --entrypoint sh "$HELPER" -c 'test -f /data/exports/.portico-exports-root && echo yes || echo no')"
+  if [[ "$m" == yes ]]; then echo "exports root marker: present in the backup and present after the restore"; else echo "exports root marker: present in the backup but MISSING after the restore (DIFFER)"; fail=1; fi
+else
+  echo "exports root marker: not in the backup (this build has no export store yet, or it has not created exports/); nothing to check"
+fi
 own="$(docker run --rm --network none -v "${PROJECT}_keys:/data:ro" --entrypoint sh "$HELPER" -c 'stat -c "%u:%g %a" /data')"
 echo "keys volume owner and mode: $own"; [[ "$own" == "10001:10001 700" ]] || { echo "keys volume ownership DIFFERS (want 10001:10001 700)"; fail=1; }
 st="$(docker inspect -f '{{.State.Health.Status}}' "${PROJECT}-app-1" 2>/dev/null || echo unknown)"

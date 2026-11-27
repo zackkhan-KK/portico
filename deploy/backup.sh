@@ -17,6 +17,9 @@
 # restore.sh decrypts first, then checks SHA256SUMS, and refuses a file that does not decrypt (a wrong key or a changed byte: age authenticates every chunk).
 # What age does NOT give: it does not say who made a file. Anyone holding the PUBLIC recipient can make a valid archive. If that is in the threat model, keep the recipient files
 # as private as the identities, and verify the sha256 of the two .age files you take off the VM against a copy you made there (deploy/README.md, "Backups").
+# The export store's root marker (exports/.portico-exports-root, W5.4) is an ordinary file in the attachments volume and travels with it; restore.sh checks it comes back. Mount the data
+# volume at the attachments/data ROOT, never at exports/ itself: a volume mounted at exports/ that is empty or unmounted would look like an export directory with nothing to keep. If a
+# deployment must mount at exports/, put the marker there once by hand:  docker compose exec app touch /data/attachments/exports/.portico-exports-root
 # A running stack is backed up without stopping it: the dump and the counts are one snapshot; the volumes are copied just after, so a file stored in between is in the volume and
 # not in the dump (an orphan: harmless) and never the other way round.
 set -euo pipefail
@@ -87,6 +90,7 @@ echo "==> manifest"
   echo "portico backup"
   echo "taken (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "project: $PROJECT; database: $DB"
+  echo "exports root marker (exports/.portico-exports-root, W5.4) in attachments.tgz: $(tar -tzf "$stage/attachments.tgz" | grep -qE '(^|/)exports/\.portico-exports-root$' && echo yes || echo no)"
   cat "$stage/manifest-db.txt"
   echo "## attachments (sha256 of every file in attachments.tgz, read from the archive)"
   docker run --rm -i --network none --entrypoint sh "$HELPER" -c 'mkdir /t && tar -xzf - -C /t --no-same-owner --no-same-permissions && cd /t && find . -type f | sort | while read -r f; do sha256sum "$f"; done' < "$stage/attachments.tgz"
