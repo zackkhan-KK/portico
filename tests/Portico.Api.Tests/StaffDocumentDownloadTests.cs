@@ -160,7 +160,7 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
     [InlineData("prefetch")]
     [InlineData("prefetch;prerender")]
     [InlineData("Prefetch")]
-    public async Task A_prefetch_of_the_download_link_is_refused_403_cross_site_request_and_opens_nothing_audits_nothing_and_does_not_count(string purpose)
+    public async Task A_prefetch_of_the_download_link_is_refused_403_cross_site_request_and_opens_nothing_and_audits_nothing(string purpose)
     {
         // A page can ask the browser to fetch a link AHEAD of a click (<link rel=prefetch>, speculation rules). It is a same-origin GET, so the origin
         // check lets it through, and the download is a counted, audited, once-only-ish action that nobody clicked. A prefetch must be refused BEFORE any of that.
