@@ -28,6 +28,10 @@ public static class ApiErrors
         return Of(StatusCodes.Status429TooManyRequests, "retry_later", "Too many invitations just now. Try again later.");
     }
 
+    /// <summary>429 for too many requests IN FLIGHT from one client (ConcurrencyCapMiddleware). The caller sets Retry-After.</summary>
+    public static IResult TooManyRequests() =>
+        Of(StatusCodes.Status429TooManyRequests, "retry_later", "Too many requests at once from your network. Try again in a moment.");
+
     public static IResult PayloadTooLarge() =>
         Of(StatusCodes.Status413PayloadTooLarge, "payload_too_large", "That request is too large.");
 

@@ -103,6 +103,8 @@ app.UseExceptionHandler(e => e.Run(ctx =>
     var error = ctx.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
     return (ApiErrors.IsOutOfConnections(error) ? ApiErrors.TemporarilyUnavailable(ctx) : ApiErrors.Internal()).ExecuteAsync(ctx);
 }));
+app.UsePorticoForwardedHeaders(builder.Configuration);   // X-Forwarded-For is believed ONLY from Http:TrustedProxies; nothing by default
+app.UseMiddleware<ConcurrencyCapMiddleware>();            // gap 18: a per-client cap on requests in flight, before a body is read or a connection opened
 app.UseMiddleware<RequestBodyGuardMiddleware>();   // before ANY connection is opened: a slow body costs a socket, not a pool slot
 app.UseMiddleware<AuthRateLimitMiddleware>();
 app.UseMiddleware<SessionContextMiddleware>();
