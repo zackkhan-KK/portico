@@ -73,6 +73,35 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
     /// files from disk, in that order, so the database never names a file that is gone and no file outlives its intent.
     /// Never throws: the caller is already handling a refusal.
     /// </summary>
+    /// <summary>
+    /// For a REFUSED but healthy request (a replay, a conflict, a stale version): the transaction is fine, so the request's
+    /// own unconsumed intents are removed THROUGH delete_unconsumed_upload_keys, which re-checks consumed_at is null and
+    /// returns the keys it really removed. Files are deleted only for those keys: a key that turned out to be consumed (it
+    /// belongs to a document) is never touched, whatever the submit result said.
+    /// </summary>
+    public async Task DiscardAfterRefusalAsync(StoredAttachments stored)
+    {
+        try
+        {
+            if (stored.Keys.Count > 0)
+            {
+                // A negative age makes the request's own just-issued intents eligible; they are named explicitly, so only they are.
+                var removed = (await db.QueryAsync<string>(
+                    "select storage_key from delete_unconsumed_upload_keys(@tenant, @keys::text[], interval '-2 days')",
+                    new { tenant = session.TenantId, keys = stored.Keys.ToArray() }, CancellationToken.None)).ToList();
+                foreach (var key in removed)
+                    try { await store.DeleteAsync(session.TenantId, key); }
+                    catch (Exception e) { log.LogWarning(e, "Could not remove stored attachment {Key}; the sweep will", key); }
+            }
+        }
+        catch (Exception e)
+        {
+            log.LogWarning(e, "Could not remove a refused request's intents; falling back to the savepoint");
+            await DeleteAsync(stored);
+        }
+        if (ReferenceEquals(_tracked, stored)) _tracked = null;
+    }
+
     public async Task DeleteAsync(StoredAttachments stored)
     {
         if (stored.HasSavepoint)

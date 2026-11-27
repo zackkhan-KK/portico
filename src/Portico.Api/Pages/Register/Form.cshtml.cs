@@ -176,11 +176,11 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
             var result = await forms.SubmitAsync(form, outcome.Data, key, ip, ct, stored.KeysOrNull, stored.Checksums);
             Reference = result.Reference;
             // A replay created nothing, so the files this request just stored belong to no document: remove them now.
-            if (!result.WasCreated) await attachments.DeleteAsync(stored);
+            if (!result.WasCreated) await attachments.DiscardAfterRefusalAsync(stored);
         }
         catch (IdempotencyConflictException)
         {
-            await attachments.DeleteAsync(stored);
+            await attachments.DiscardAfterRefusalAsync(stored);
             // The same page key was already used for DIFFERENT answers. The earlier reference is not shown: it belongs
             // only to an identical replay. The visitor gets their answers back, a new key, and an honest notice.
             IdempotencyKey = PublicFormService.NewIdempotencyKey();
@@ -191,7 +191,7 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
         }
         catch (FormVersionChangedException)
         {
-            await attachments.DeleteAsync(stored);
+            await attachments.DiscardAfterRefusalAsync(stored);
             // The form was published between this request's lookup and its write.
             IdempotencyKey = PublicFormService.NewIdempotencyKey();
             Values = Echo(form.Schema, posted);

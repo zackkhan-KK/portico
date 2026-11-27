@@ -95,7 +95,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         Assert.DoesNotContain("%PDF", body);
         Assert.Equal("pending", await StatusAsync(id));
         var audit = await AuditAsync(id);
-        Assert.Contains(audit, a => a.Action == "document.scan_status_rejected" && a.Detail.StartsWith("scan_failed: unreachable"));
+        Assert.Contains(audit, a => a.Action == "document.scan_failed" && a.Outcome == "scan_failed" && a.Detail.StartsWith("unreachable"));
     }
 
     [Fact]
@@ -129,7 +129,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Equal("pending", await StatusAsync(id));
-        Assert.Contains(await AuditAsync(id), a => a.Detail.StartsWith("scan_failed: ") && a.Detail.Contains("size", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(await AuditAsync(id), a => a.Action == "document.scan_failed" && a.Detail.StartsWith("size_exceeded") );
     }
 
     [Fact]
@@ -202,6 +202,31 @@ public sealed class DocumentScanTests(PorticoFixture fx)
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Equal(0, clamd.Connections);
+    }
+
+    [Theory]
+    [InlineData("../../etc/passwd.pdf")]
+    [InlineData("..\\..\\windows\\evil.pdf")]
+    [InlineData("a\r\nX-Injected: 1\r\n\r\n<html>.pdf")]
+    [InlineData("tab\there\u0007bell\u202Ebidi.pdf")]
+    public async Task A_hostile_stored_file_name_never_reaches_a_path_or_a_raw_header(string hostile)
+    {
+        using var clamd = new FakeClamd { ReplyText = "stream: OK" };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync(filename: hostile);
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+        var before = Directory.GetFiles(Store.Root, "*", SearchOption.AllDirectories).Length;
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+        var disposition = string.Join(" ", response.Content.Headers.GetValues("Content-Disposition"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.DoesNotContain('\r', disposition);
+        Assert.DoesNotContain('\n', disposition);
+        Assert.False(response.Headers.Contains("X-Injected"));
+        Assert.DoesNotContain('/', disposition.Replace("attachment;", ""));
+        Assert.DoesNotContain('\\', disposition);
+        Assert.Equal(before, Directory.GetFiles(Store.Root, "*", SearchOption.AllDirectories).Length);   // nothing written anywhere
     }
 
     // ---- who may ask ----------------------------------------------------------------

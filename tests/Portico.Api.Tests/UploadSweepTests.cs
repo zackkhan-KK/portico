@@ -20,7 +20,7 @@ public sealed class UploadSweepTests(PorticoFixture fx)
             await db.ExecuteAsync(
                 """
                 insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, expires_at, created_at, consumed_at)
-                values (@tenant, @key, 'application/pdf', 100, now() + interval '1 day', now() - @age, case when @consumed then now() else null end)
+                values (@tenant, @key, 'application/pdf', 100, now() - @age + interval '1 day', now() - @age, case when @consumed then now() else null end)
                 """, new { tenant, key, age, consumed });
         if (writeFile)
         {
@@ -42,7 +42,7 @@ public sealed class UploadSweepTests(PorticoFixture fx)
     [Fact]
     public async Task An_expired_unconsumed_intent_loses_its_row_and_then_its_file()
     {
-        var key = await IntentAsync(fx.LakeForestId, TimeSpan.FromHours(3));
+        var key = await IntentAsync(fx.LakeForestId, TimeSpan.FromDays(2));
 
         var result = await Sweep.RunOnceAsync(default);
 
@@ -56,8 +56,8 @@ public sealed class UploadSweepTests(PorticoFixture fx)
     public async Task A_recent_intent_a_consumed_one_and_another_tenants_expired_one_are_handled_correctly()
     {
         var recent = await IntentAsync(fx.LakeForestId, TimeSpan.FromMinutes(5));
-        var consumed = await IntentAsync(fx.LakeForestId, TimeSpan.FromHours(5), consumed: true);
-        var otherTenant = await IntentAsync(fx.OtherCityId, TimeSpan.FromHours(5));
+        var consumed = await IntentAsync(fx.LakeForestId, TimeSpan.FromDays(2), consumed: true);
+        var otherTenant = await IntentAsync(fx.OtherCityId, TimeSpan.FromDays(2));
 
         await Sweep.RunOnceAsync(default);
 
@@ -72,7 +72,7 @@ public sealed class UploadSweepTests(PorticoFixture fx)
     [Fact]
     public async Task An_expired_intent_whose_file_is_already_gone_is_still_cleaned_up_without_error()
     {
-        var key = await IntentAsync(fx.LakeForestId, TimeSpan.FromHours(3), writeFile: false);
+        var key = await IntentAsync(fx.LakeForestId, TimeSpan.FromDays(2), writeFile: false);
 
         await Sweep.RunOnceAsync(default);
 
@@ -111,9 +111,33 @@ public sealed class UploadSweepTests(PorticoFixture fx)
     }
 
     [Fact]
+    public async Task An_intent_created_long_ago_but_not_yet_expired_is_not_swept_expiry_decides()
+    {
+        // created 20 hours ago with the usual 24 hour life: it has 4 hours left, whatever its age says.
+        var key = await IntentAsync(fx.LakeForestId, TimeSpan.FromHours(20));
+
+        await Sweep.RunOnceAsync(default);
+
+        Assert.True(await RowExistsAsync(key));
+        Assert.True(FileExists(fx.LakeForestId, key));
+    }
+
+    [Fact]
+    public async Task More_expired_intents_than_one_batch_are_all_swept_in_one_run()
+    {
+        var keys = new List<string>();
+        for (var i = 0; i < 1105; i++) keys.Add(await IntentAsync(fx.LakeForestId, TimeSpan.FromDays(3), writeFile: false));
+
+        var result = await Sweep.RunOnceAsync(default);
+
+        foreach (var k in keys.Take(3).Concat(keys.TakeLast(3))) Assert.False(await RowExistsAsync(k));
+        Assert.True(result.IntentsDeleted >= 1105);                         // the worker loops until a batch comes back short
+    }
+
+    [Fact]
     public async Task Running_the_sweep_twice_is_harmless()
     {
-        var key = await IntentAsync(fx.LakeForestId, TimeSpan.FromHours(3));
+        var key = await IntentAsync(fx.LakeForestId, TimeSpan.FromDays(2));
 
         await Sweep.RunOnceAsync(default);
         var second = await Sweep.RunOnceAsync(default);

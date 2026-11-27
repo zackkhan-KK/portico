@@ -8,8 +8,9 @@
 // public_submit to return document ids: a contract change, offered in the W2.3 report.)
 //
 // Every verdict, and every failed attempt, is audited by set_document_scan_status (011). A failed attempt has no
-// verdict to record, so it is sent as a request for 'pending', which the function REFUSES (rejected_invalid_status) and
-// audits with the reason in `detail`: "scan_failed: unreachable: ...". The status never moves.
+// verdict to record, so it is reported as the outcome 'scan_failed' (011): the document stays pending, and the audit row
+// (action document.scan_failed) carries the reason in `detail`, for example "unreachable: ...", "timeout: ..." or
+// "size_exceeded: ...". The status never moves.
 using Portico.Api.Features.Public.Attachments;
 using Portico.Api.Infrastructure.Db;
 using Portico.Api.Infrastructure.Session;
@@ -63,11 +64,11 @@ public sealed class DocumentScanService(RequestDb db, SessionContext session, IA
             default:
                 // No verdict: ask for 'pending', which the function refuses and audits. The file stays pending and blocked.
                 log.LogWarning("Scan of document {Document} failed closed: {Detail}", doc.Id, result.Detail);
-                var refused = await db.QuerySingleOrDefaultAsync<Result>(
-                    "select outcome as \"Outcome\", status as \"Status\" from set_document_scan_status(@id, 'pending', @detail)",
-                    new { id = doc.Id, detail = ScanFailedPrefix + result.Detail }, ct);
-                if (refused is not { Outcome: "rejected_invalid_status" })
-                    throw new InvalidOperationException($"A failed scan must be refused as rejected_invalid_status, got {refused?.Outcome}.");
+                var failed = await db.QuerySingleOrDefaultAsync<Result>(
+                    "select outcome as \"Outcome\", status as \"Status\" from set_document_scan_status(@id, 'scan_failed', @detail)",
+                    new { id = doc.Id, detail = result.Detail }, ct);
+                if (failed is not { Outcome: "scan_failed" })
+                    throw new ScanTransitionException(failed?.Outcome ?? "no_result");
                 return ScanAttempt.Failed;
         }
     }

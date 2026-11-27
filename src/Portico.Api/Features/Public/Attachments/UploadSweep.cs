@@ -20,7 +20,9 @@ public sealed record SweepResult(int IntentsDeleted, int FilesDeleted, int Stagi
 
 public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore store, ILogger<UploadSweep> log)
 {
-    public static readonly TimeSpan IntentAge = TimeSpan.FromHours(1);
+    /// <summary>0: an intent is swept once its expires_at has passed (its 24 hour life), never merely because it is old.</summary>
+    public static readonly TimeSpan IntentAge = TimeSpan.Zero;
+    public const int BatchSize = 1000;
     public static readonly TimeSpan StagingAge = TimeSpan.FromHours(1);
 
     public async Task<SweepResult> RunOnceAsync(CancellationToken ct)
@@ -31,13 +33,18 @@ public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore st
             ct.ThrowIfCancellationRequested();
             try
             {
-                var keys = await DeleteRowsAsync(tenant, ct);
-                intents += keys.Count;
-                // Only now that the rows are committed gone.
-                foreach (var key in keys)
+                // One batch at a time, until a batch comes back short: a tenant with more orphans than a batch is still emptied.
+                while (true)
                 {
-                    try { if (File.Exists(store.PathFor(tenant, key))) { await store.DeleteAsync(tenant, key); files++; } }
-                    catch (Exception e) { log.LogWarning(e, "Sweep could not delete the file for an intent it deleted: {Key}", key); }
+                    var (listed, keys) = await DeleteRowsAsync(tenant, ct);
+                    intents += keys.Count;
+                    // Only now that the rows are committed gone.
+                    foreach (var key in keys)
+                    {
+                        try { if (File.Exists(store.PathFor(tenant, key))) { await store.DeleteAsync(tenant, key); files++; } }
+                        catch (Exception e) { log.LogWarning(e, "Sweep could not delete the file for an intent it deleted: {Key}", key); }
+                    }
+                    if (listed < BatchSize || keys.Count == 0) break;
                 }
             }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -62,7 +69,7 @@ public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore st
         return ids;
     }
 
-    private async Task<List<string>> DeleteRowsAsync(Guid tenant, CancellationToken ct)
+    private async Task<(int Listed, List<string> Deleted)> DeleteRowsAsync(Guid tenant, CancellationToken ct)
     {
         await using var conn = await dataSource.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -73,12 +80,12 @@ public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore st
         var age = IntentAge;
         var listed = (await conn.QueryAsync<string>(
             "select storage_key from list_unconsumed_upload_keys(@tenant, @age)", new { tenant, age }, tx)).ToList();
-        if (listed.Count == 0) { await tx.CommitAsync(ct); return []; }
+        if (listed.Count == 0) { await tx.CommitAsync(ct); return (0, []); }
 
         var deleted = (await conn.QueryAsync<string>(
             "select storage_key from delete_unconsumed_upload_keys(@tenant, @keys::text[], @age)", new { tenant, keys = listed.ToArray(), age }, tx)).ToList();
         await tx.CommitAsync(ct);                // the rows are gone for good before any file is touched
-        return deleted;
+        return (listed.Count, deleted);
     }
 }
 
