@@ -52,9 +52,10 @@ No row is red for a reason in W4.2's code. All 117 are a route or page that is n
 | F1 "a registration posted on the OTHER tenant's host" | 1 | my local rig does not load `tests/fixtures/serve-othercity.sql`, so "Form not found" on othercity. It passes in the CI-style run (below), where `bin/serve-app.sh` loads it. | W4.2 (rig); not a product failure |
 
 **Business-actor rows on W4.2's staff endpoints are UNPROVEN.** Until W1.1b merges, a business session cannot be created, so "a business
-session gets 401 on `/api/staff/*`" is asserted by the matrix but has never run against a real business cookie. What does hold, in the
-dotnet suite, is that a request with no cookie, or with a staff cookie from another tenant, is refused, and that the middleware gives a
-business actor no staff role. Do not read the green authz rows as covering the business actor.
+session gets 401 on `/api/staff/*`" is asserted by the matrix but has never run against a real business cookie, anywhere. (An earlier
+version of this paragraph said the dotnet suite covers it; it does not on this branch, so that sentence is removed. W3.1's
+`BusinessRecordsTests` is the first dotnet test that signs a business in and calls a staff route; it lands with W3.1.) Do not read the green
+authz rows as covering the business actor.
 
 ## CI-equivalent run: served ledger mode with provisioned accounts (`../round3/ledger/`)
 
@@ -79,8 +80,10 @@ Ledger diff against main's (173 skips, 40 passes), reviewed:
 * 62 skips removed, all now passes: 54 authz rows, 3 a11y-sweep, 4 F3, 1 F4 (the F4 review half).
 * 135 passes pinned: 72 authz, 50 staff-queue, 5 shell, 4 F3, 3 a11y-sweep, 1 F4. 0 pinned passes lost.
 * **No skip waits on `env:accounts` any more.** 38 skips changed reason from `env:accounts` to the route they really wait on (business
-  login 24, claim-invite 3, exports 3, F2 6, F5 2). 7 skips added: 6 authz rows for the unbuilt claim-invite and exports routes, which
-  used to fail once accounts existed, and W4.2's one replay-after-logout skip (waits on `api:staff-session-revocation`, W1.1b).
+  login 24, claim-invite 3, exports 3, F2 6, F5 2). 7 skips added: 6 are the business_owner and business_other rows of three authz operations on
+  W4.2's own staff routes (`GET /api/staff/forms`, the document download, and `POST /api/auth/staff/logout`), each waiting on
+  `POST /api/auth/business/login` (W1.1b); the seventh is W4.2's replay-after-logout skip (waits on `api:staff-session-revocation`, W1.1b).
+  (The unbuilt claim-invite and exports rows were already skips on main; they only changed reason, as counted above.)
 * Remaining skips and why: 38 `POST /api/auth/business/login` (W1.1b), 11 `ui:attachments` (W2.2), 8 each of `claim/verify`,
   `claim/complete`, `GET /api/business/me`, `GET /api/business/records/{id}`, `PATCH /api/business/records/{id}`,
   `GET /api/business/submissions` (W1.1b / W3.1), the F2 and a11y business-portal pages (W3.1), `ui:staff-exports` (W5), claim-invite
@@ -130,5 +133,10 @@ cannot stand in), and a missing `PORTICO_E2E_DB`; accepts `portico_e2e` (marked 
 ## Red then green, by item (round 3)
 
 Red logs (new tests against the pre-change front end or server): `../round3/red-ui-round3.log`, `red-ui-round3-once.log`,
-`red-ui-round3-twice.log`, `red-server-round3.log`, `red-server-round3-docs.log`. Green: `../round3/green-ui-round3-d.log`,
-`green-server-round3-a.log` and this directory's `dotnet-*.log`.
+`red-ui-round3-twice.log`, `red-server-round3.log`, `red-server-round3-docs.log`.
+
+**What is the green evidence.** The final, authoritative green runs are THIS directory's: `dotnet-*.log` (567 of 567 in four orders),
+`strict-e2e-authz.log` (staff-queue 50 of 50 in the full strict run) and `../round3/ledger/` (175 passed, 118 skipped, 0 failed, `skips:check`
+green). The `../round3/green-ui-round3-*.log`, `green-server-round3-a.log`, `green-ui-round3-signout.log` and similar are DEVELOPMENT runs
+taken while the fixes were being written, at earlier commits and with partial filters; they show a fix going green, not the state of the final
+head, and must not be read as the final result.
