@@ -142,3 +142,54 @@ END of the log: `# skips: none` means the tests that need `::1` really ran.
   `POST /api/public/submissions` and `/api/staff/documents/{id}/...`); if W2's upload prefix differs, `Limits` and `GlobalLimits` take its name, and the
   route-table test will say if one is uncapped.
 * HTTP/2 over TLS and HTTP/3 remain untested (round 1 limit, unchanged).
+
+---
+
+# Round 2 closure (docs/reviews/W1.1e-round2.md, security)
+
+Same pattern. Red: `round2c-red-focused.log` (HEAD f864d4a, 25 of 182). Green and full runs: `round2c-green-focused.log`, `round2c-full-forward.log`,
+`round2c-full-reverse.log` and `round2c-mutants.log` (43 mutants), `round2c-mutants-lock-removed-x5.log`, all made by the committed scripts at the HEAD on their
+first line. `round2c-mutants-recheck.log` re-runs the two mutants whose named killer was wrong in the first run (see the last section).
+
+## The blocker: the wiring is pinned, and the guard cannot be lifted
+
+* **`ConfigureEndpointDefaults` is gone.** On net10 it REPLACES the previous default instead of chaining to it, so a guard written as one is lifted by any
+  later call, and a `ListenUnixSocket` made before it is never seen by it. The refusal is now `TcpOnlyListenerFactory`, an `IConnectionListenerFactory`
+  registered in `Program.cs` (`AddTcpOnlyListeners`). Kestrel asks each registered factory whether it `CanBind` an endpoint, the latest registration first: this one
+  says yes to everything that is not an IP endpoint and throws, and no to IP endpoints, which the socket transport then takes as before. Nothing the options do
+  afterwards can remove a registration.
+* **Proven both ways.** On real Kestrel: a Unix socket in code, a named pipe, `ListenHandle`, and a socket asked for BEFORE a later `ConfigureEndpointDefaults`
+  are all refused (`A_later_ConfigureEndpointDefaults_does_not_lift_the_refusal_...`). Against the real `Program`: `fx.Factory.Services` must contain exactly one
+  `TcpOnlyListenerFactory` and one `TrustedProxiesAdvisory`, so deleting either line in `Program.cs` fails a named test, and a text pin fails any
+  source file that calls `ConfigureEndpointDefaults`. Mutants: `program-listener-registration-deleted`, `program-advisory-registration-deleted`,
+  `second-endpoint-defaults-call`, each killed by its named test.
+* **`ListenHandle` and systemd-activated sockets are refused** (a file-handle endpoint has no peer address either). There is a test row for `ListenHandle`
+  and one for a named pipe. A deployment that wants socket activation puts a TCP-listening proxy in front and names it in `Http:TrustedProxies`.
+
+## Same pass
+
+* **Pool check.** A limit AT or above the pool is refused unless `AllowAbovePool`: a limit equal to the pool lets one client hold every connection. It covers
+  `PerClient`, every `Limits` value and every `GlobalLimits` value (a million is refused; so is 40; 39 is allowed). The connection string's pool counts: with
+  `Maximum Pool Size=100`, 99 is allowed and 100 is not.
+* **`GlobalLimits`** is pool-checked and must sit under a capped prefix, like `Limits`.
+* **The two weak tests**, with the exact scenarios asked for: upload limit 1 and global ceiling 1; client A fills the ceiling, client B is shed once, A finishes, and B
+  must now be ADMITTED (mutant: the slot taken before the shed check). And both limits full by the same client must answer 429 (mutant: the global check first).
+* **CIDR residue.** Everything in `0::/8` except `::1/128` is refused (`::/96`, `::8.8.8.8/128`, `::/128`, `::2`), SIIT (`::ffff:0:0:0/96`, `::ffff:0:8.8.8.8`) is
+  named in the transition list and its refusal, and any entry with a `%` zone id is refused (`fe80::1%eth0` and the others). `::1` stays allowed, and a mutant checks it.
+* **Path spellings on real Kestrel**, written on the wire by hand (HttpClient and `System.Uri` normalise on the client, so a client-built URL cannot test this):
+  `/./api/fast`, `/api/./fast`, `/api/%2e%2e/api/fast`, `/%2e%2e/api/fast`, `/%2e/api/fast`, `//api/fast`, `/api%2Ffast`, `/api%5Cfast` and `/%61pi/fast`. Each must be
+  429 (the cap recognised it) or 400/404 (no endpoint serves it, so there is nothing to cap); NEVER 200 while the client's budget is full.
+
+## Recorded for the owner, NOT accepted
+
+* **Upload starvation.** Eight addresses or /64s, each holding two slow uploads, fill the global ceiling of 16 for about 10 s per reconnect. It is bounded by the body
+  deadline, the 240 B/s floor and the `finally` that gives slots back. Follow-ups: W2's upload handler honours `RequestAborted` and has a total deadline; consider a
+  per-IP-per-minute upload rate later. This is an OPEN RISK for the owner to accept or reject; nothing here accepts it.
+* An empty `Http:TrustedProxies` behind a balancer fails safe but turns the whole site into one client: a W6 deploy check that the list is non-empty in any proxied
+  environment is the follow-up. There is still no catch-all route; re-check at the W2 merge.
+
+## Found by the evidence run
+
+* Two mutants named the wrong killer and survived the first full run: the second occurrence of the prefix check is the `GlobalLimits` one (the generator mutated the
+  `Limits` one), and with the new `0::/8` rule the wide IPv4-mapped ranges are refused anyway, so the IPv4-mapped branch is what lets `::ffff:10.0.0.0/104` through
+  (its killer is the accepted-ranges test). Both were corrected and re-run: `round2c-mutants-recheck.log`.
