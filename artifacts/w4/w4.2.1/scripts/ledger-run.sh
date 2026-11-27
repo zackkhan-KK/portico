@@ -72,4 +72,10 @@ grep -E "^\s+[0-9]+ (passed|failed|skipped|did not run|flaky)" "$OUT/run.log"
 npm run skips:write -- test-results/results.json > "$OUT/skips-write.log" 2>&1
 { echo "$HEAD"; npm run skips:check -- test-results/results.json 2>&1 | tail -8; } > "$OUT/skips-check.log" 2>&1
 git diff -- expected-skips.json > "$OUT/ledger-diff.patch"
+# The records are written in their final form: local paths become <repo> / <work> / <home> and this machine's LAN address $LAN, here, by this script (never by hand afterwards).
+LAN="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
+for f in "$OUT"/*.log "$OUT"/*.patch; do
+  [[ -f "$f" ]] || continue
+  sed -E "s#$(printf '%s' "$PWD" | sed 's/[.[\*^$]/\\&/g')#<repo>#g; s#$(printf '%s' "$WORK" | sed 's/[.[\*^$]/\\&/g')#<work>#g; s#/(private/)?var/folders/[A-Za-z0-9_/.-]*#<tmp>#g; s#/Users/[A-Za-z0-9._-]+#<home>#g${LAN:+; s#$(printf '%s' "$LAN" | sed 's/\./\\./g')#\$LAN#g}" "$f" > "$f.norm" && mv "$f.norm" "$f"
+done
 cut -c1-250 "$OUT/skips-check.log"

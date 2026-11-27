@@ -14,6 +14,7 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/throwaway-guard.sh"
 throwaway_refuse_unless_loopback
 throwaway_refuse_unless_marked
+throwaway_warn_if_unexpected_databases       # this script only creates and alters, so it warns (the scripts that drop refuse)
 SRC="${1:?checkout dir}"; PORT="${2:?port}"; WORK="${3:-$(mktemp -d "${TMPDIR:-/tmp}/portico-serve.XXXXXX")}"
 APPDB="${APPDB:-portico_serve_$$}"
 throwaway_refuse_unless_db_name "$APPDB"          # it goes into SQL unquoted

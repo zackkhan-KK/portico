@@ -19,6 +19,7 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/bin/throwaway-guard.sh"
 throwaway_refuse_unless_loopback
 throwaway_refuse_unless_marked
+throwaway_refuse_if_unexpected_databases     # this script DROPS databases: not beside one this rig did not make
 DB="${DB:-portico}"
 throwaway_refuse_unless_db_name "$DB"
 TESTS_DIR="db/tests"
