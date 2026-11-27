@@ -39,7 +39,11 @@ run() {
   if kill -0 "$RPID" 2>/dev/null; then kill_tree "$RPID"; wait "$RPID" 2>/dev/null; RC="still running after ${max}s (stopped by this proof)"; else wait "$RPID" 2>/dev/null; RC="exit $?"; fi
   RLOG="$log"
 }
-said() { grep -m1 -E 'Refusing|SKIPPED|not fresh|marked |ROLLBACK CHECK|All [0-9]+ suites|TESTS FAILED|ERROR' "$RLOG" | cut -c1-260; }
+said() {   # the line that says what the script did; when it ran to the end without refusing anything, that is said, with its last line, so an empty result is never read as a refusal
+  local l; l="$(grep -m1 -E 'Refusing|SKIPPED|not fresh|marked |ROLLBACK CHECK|All [0-9]+ suites|TESTS FAILED|ERROR' "$RLOG" | cut -c1-260)"
+  [[ -n "$l" ]] || l="(no refusal) last line: $(grep -v '^[[:space:]]*$' "$RLOG" | tail -1 | cut -c1-200)"
+  echo "$l"
+}
 
 {
   git rev-parse HEAD
@@ -93,6 +97,9 @@ said() { grep -m1 -E 'Refusing|SKIPPED|not fresh|marked |ROLLBACK CHECK|All [0-9
   done
 
   echo; echo "### item 5. what a used server has beyond schemas, functions, extensions and roles: the helper must refuse to mark it"
+  # the runs above made the portico_* roles (the migrations create roles, which outlive their databases): a real throwaway has none, so they are removed to put the cluster back to a FRESH state
+  for r in $(q "select rolname from pg_roles where oid <> 10 and rolname !~ '^pg_'"); do dx psql -X -q -U postgres -d postgres -c "drop role \"$r\"" > /dev/null 2>&1; done
+  echo "roles left after the reset: [$(q "select coalesce(string_agg(rolname, ','), '') from pg_roles where oid <> 10 and rolname !~ '^pg_'")]"
   fresh_case() {   # name, database, SQL that adds the trait, SQL that removes it
     q "comment on database postgres is ''" > /dev/null; qd "$2" "$3" > /dev/null
     echo; echo "### freshness case $1"; mark; state; qd "$2" "$4" > /dev/null
