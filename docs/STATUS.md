@@ -397,3 +397,25 @@ Demo flows:     2 of 6 passing end to end on a served CI-equivalent run: flow 3 
                 (second form type). Flows 1, 2 and 5 wait on the W1.1b merge; flow 6 needs W2.2's attachments.
 Confidence:     medium-high for flows 3, 4, 6; LOW for flows 1, 2 and 5 by 8 Dec while the W1.1b merge is blocked
 ```
+
+```
+Cycle:          27 Nov, cycle 18
+Gate:           w6/followup-1 (820fd97, merged with main) — PASS. QA round 2 accepted on content. Reproduced: setup twice,
+                9 suites exact, migrate-twice, gate 73/79 (0 inert), dotnet 567/567, harness 201/295/0; served with
+                provisioned accounts, CI=true: 176 passed / 119 skipped / 0 failed, skips:check exit 0.
+Merged:         b9bce60 w6/followup-1: count probe from the repo root + workflow-directory guard; F8 behind a loud surface
+                probe (ledgered until 011); ledger-red usage/short-run checks and a nightly job outside the gate; mutant
+                records with sha256 provenance; JSON-route tenant test.
+Open:           Implementation (4/4): W1 (empty-password 500 -> W5.1 round 2 -> gap 18) · W2 (round 4 + scan worker, one
+                integration line for flow 1) · W4 (W3.1 business portal, flow 2; then W4.2.1) · W6 (deploy-1: init fix,
+                backup/restore, clamd-down, accounts ledger against the composed app)
+                Rule for all: every evidence log is generated in final form by a COMMITTED script, never edited after.
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** (212465d) — flows 1, 2 and 5 wait on it.
+                Owner: code-owner review; gap 17 written acceptance (incl. exports); proposal into the repo; letter scope.
+Build:          main b9bce60 green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 passing end to end (flows 3 and 4, served CI-equivalent run). Flows 1, 2, 5 wait on the W1.1b merge;
+                flow 6 needs W2.2's attachments.
+Confidence:     medium-high for flows 3, 4, 6; LOW for flows 1, 2 and 5 by 8 Dec while the W1.1b merge is blocked
+```
