@@ -337,3 +337,93 @@ green result is local. All three clauses are now false. Replace it with:
 
 Keep it open, with the scope narrowed. Do not close it, and do not let "CI green"
 stand unqualified in a status block while the `app` job proves nothing.
+
+---
+
+## 11. Supervisor assessment, and where the pressure actually goes.
+
+The owner asked that the supervisor be "very hard on other agents" to protect 8 Dec.
+Reviewed cycles 3 to 9 and the review files. The instruction is answered, but not
+literally, because review strictness is not the constraint and tightening it would
+slow the build.
+
+### 11.1 The supervisor is performing. It is not the bottleneck.
+
+- Runs the cycle unprompted, writes status, dispatches without waiting. Cycles 8 and
+  9 landed with no owner input.
+- Caught two real product defects in W1.1b run 3 (empty password 500, a vacuous
+  `NewSubmission` helper), both fixed red-first. The .NET suite went 148 to 218.
+- Holds the right blockers: "the supervisor holds Q1-Q2 as blockers (audit
+  completeness is never merged on trust)" is section 6 applied correctly.
+- Refused a convenient workaround on its own: W2.1 item 12 "is REJECTED, because a
+  changed payload would silently create a second registration."
+- Mutation discipline is real: 73/79 with every survivor a cut feature, 0 inert.
+- Escalated gap 16 under section 1.2 exactly as required.
+- Pipelines ahead of need: W5 prerequisites and the 011 contract were written before
+  anyone asked.
+
+Reviewers are catching genuine defects on first pass. There is no leniency to fix.
+
+### 11.2 Three real weaknesses, with evidence.
+
+1. **Stale conditional verdicts.** `APPROVE-PENDING-DOCKER` appears on sme-qa in
+   both `W2.1-round2.md` and `W1.1b-round2.md`. Docker returned at 20:00 on 26 Nov.
+   A conditional approval that nobody converted is the same defect class as a job
+   that skips 185 specs and reports green: it looks like a verdict and is not one.
+2. **Round count is climbing on the critical path.** W2.1 is at round 3. W1.1b is
+   past round 2 with contract rulings issued after run 3. W2.2 round 1 was rejected
+   by all three reviewers. PILOT-READINESS costed the remaining work at about 20
+   slices with two rounds each, giving roughly 7 working days. At three rounds that
+   arithmetic does not close.
+3. **Its own escalation trigger has fired twice with no options presented.** Cycles 8
+   and 9 both read "LOW for flow 2 by 8 Dec unless W1.1b round 2 lands in one pass."
+   It did not land in one pass. Section 1.1 requires that a slice putting the date at
+   risk be reported "with the option set." The risk was reported accurately. The
+   option set was never produced.
+
+### 11.3 What "harder" means here, and what it does not.
+
+It does not mean more rejections. More rejections means more rounds, and rounds are
+the thing eating the date. Put the pressure where it removes rounds without lowering
+the bar:
+
+**(a) No stale conditional verdicts, from now.** Convert both outstanding
+`APPROVE-PENDING-DOCKER` verdicts to a real APPROVE or REJECT this cycle. A
+conditional verdict expires the moment its condition clears, and an expired verdict
+blocks the merge.
+
+**(b) Return unreviewed work unreviewed.** The recurring rejection classes are
+predictable and self-checkable, and they are consuming reviewer rounds that should
+be spent on semantics. From the review files, the repeat offenders are: tests that
+cannot fail or that prove the wrong thing (W2.1 round 1 section A, W2.1 round 2
+section Q), and incomplete input validation on the same families twice over
+(Unicode categories Cf/Zl/Zp/Cs, bidi controls U+202A-U+202E and U+2066-U+2069).
+A slice arriving without the section 5.2 self-check complete, including those two
+classes, is returned to the agent before any SME looks at it. That spends the
+agent's round instead of three reviewers' rounds. This is strictly harder on agents
+and strictly cheaper in schedule, which is the combination worth having.
+
+**(c) Round 3 is a dispatch defect, not an agent defect.** When a slice reaches a
+third round, the slice was cut too large or its contract was unclear. Re-cut it
+smaller and re-dispatch. Do not run a third review round on the same artefact. The
+supervisor owns slice size under section 1, so this is its own decision to make and
+its own error to own.
+
+**(d) Produce the flow 2 option set this cycle.** Required by section 1.1 and now
+two cycles overdue. At minimum: re-cut W1.1b into smaller slices; run W3 against a
+stubbed session contract so it stops waiting on W1.1b; cut flow 2's scope to what
+the proposal actually commits; move the date. State the cost of each and recommend
+one. The owner cannot choose from a risk statement with no options attached.
+
+**(e) The cut list is the valve, and it is untouched.** Section 1 grants authority
+over everything on the `SUPERVISOR-DIRECTIVE.md` cut list without asking. Twelve
+days out, 0 of 6 flows passing, and nothing has been cut. Either the cut list has
+nothing left worth cutting, in which case say so explicitly in the next status
+block, or it does, in which case use it now rather than at day ten.
+
+### 11.4 What is not changing.
+
+Section 6 stands in full. The five that never merge on trust stay non-negotiable,
+the mutation gate stays the arbiter of whether a wall is load-bearing, and "rounds
+are expected, two rounds on a hardening slice is the review working" remains true.
+None of the above is licence to merge weaker work faster.
