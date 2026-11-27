@@ -67,7 +67,7 @@ them. Do not report on them.
 
 ## 3. Sequence
 
-Order is fixed. Parallelism is three at a time, never six.
+Order is fixed. ~~Parallelism is three at a time, never six.~~ **Superseded by owner ruling 12.1 (26 Nov):** every workstream holding an unblocked slice runs concurrently. The only limit is the supervisor's own reproduction and review throughput. The ordering below still governs which gate unblocks what.
 
 | # | Workstream | Gate to clear | Unblocks |
 | --- | --- | --- | --- |

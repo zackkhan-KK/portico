@@ -501,3 +501,67 @@ Demo flows:     2 of 6 on main (3, 4). Flows 1 and 6 proven with main's specs ag
                 5 reviewed, needs the worker half after 011.
 Confidence:     high for 3, 4; medium-high for 1, 6 once W1.1b merges; medium for 2; LOW for 5 by 8 Dec
 ```
+
+```
+Cycle:          27 Nov, cycle 22
+CORRECTIONS:    W8's first audit found false lines in my own blocks. Corrected here; the earlier blocks are left as written.
+                1. Cycles 20 and 21 said "approved and waiting only on the W1.1b merge" for W1.1b, W1.1e, w2.4-scanner and
+                   W5.1. False. At those shas, the files of record held: W1.1b QA REJECT narrow (round 4, f34a46f), W1.1e
+                   REJECT, w2.4-scanner QA REJECT narrow (round 5), W5.1 database REJECT narrow (round 3). Closure reviews are
+                   now dispatched. The table of what each branch still needs is in integration-plan.md.
+                2. The Build line never said the gate does not mutate grants or EXECUTE privileges. gate-grants on main shows
+                   11 more survivors (EXECUTE to PUBLIC on 11 functions). The Build line below states its scope.
+                3. My rulings-tracker line "11 and 12 look applied" was false. Corrected in the rulings file.
+                4. Two suite counts in the integration plan were wrong (submit_v2_011 is 187, export_job is 122). Fixed.
+                5. "High" for flow 3 hid a flaky test: the staff-queue focus race failed 1 of the last 5 served runs.
+                   Flow 3 also carries a ledgered skip: a logged-out staff cookie is not revoked until W1.1b lands.
+Gate:           Closure reviews of record, this cycle:
+                W1.1b 212465d: security APPROVE; QA closure running.
+                W5.1 895b78e: database closure running.
+                w2.4-scanner: round-5 QA closure running; gap 21c security REJECT narrow (OS-user separation of the scanner,
+                guard breadth); QA running.
+                W6 serve-guard: security REJECT narrow (host-list bypass); my reproduction green.
+                W6 ci-rehearsal: QA REJECT narrow; my reproduction green on runs 3 and 4.
+                W3.2: REJECT narrow from all four reviewers (round 1).
+Merged:         none this cycle
+Open:           PILOT-READINESS gap 24, new: behind a TLS proxy every browser write is 403 (X-Forwarded-Proto).
+                Integration-plan fixes from W8: no IStaffDocumentSource (every clean file would be 503 after step 4); the
+                TenantPageModel step would have undone W1.1c; one audit vocabulary; one same-origin rule; gate-grants moved to
+                right after step 1.
+Blocked:        Everything after main waits on the owner's W1.1b merge.
+Dispatched:     W5.2 (new: the export worker; nobody owned it, my dispatch failure) · W2.6 (IStaffDocumentSource, a step-4
+                rehearsal), then W2.5 (truthful F1 copy, relabel "Certified") · W4: the W3.2 list plus items 28-30 · W1:
+                gap 23, then W1.1e.1 (re-cut), W1.2 (prefetch on main), W1.1e.2 (+XForwardedProto, cap /account and /staff)
+                · W6: serve-guard round 2, then ci-rehearsal round 2, then deploy-1 (+ the scanner service, a plain-HTTP
+                proxy proof) · closure reviews ×4.
+                W8 findings (ruling 13.7): ux 1, 2, 5, 6 accepted and dispatched; 3, 7, 8, 9 and part of 10 accepted for
+                W4.3 (deferred one cycle); 4 to the owner; the rest of 10 to NOTES. code F1-F7 all accepted and dispatched.
+                Lead 1-7 all accepted: 1, 3, 5 and 6 corrected in this block and its files; 2 (gate-grants after step 1) and
+                4 (merge shas) are in the plan; 7 (ClassOrder throws) is in plan step 1.
+Options (11d):  Flow 5 (LOW). Recommend A.
+                  A. W5.2 builds the worker on w5.1 + w2.4 now. It lands after integration steps 1 to 4 and 6.
+                  B. Show flow 5 at the demo from a recorded proof, and land it after 8 Dec.
+                  C. Move the date.
+                  Trigger: if W5.2 has not handed back green by 2 Dec, the owner chooses B or C. It is announced, never dropped.
+                Flow 2 (medium). Recommend A.
+                  A. W3.2 round-1 rework in one pass; it lands after steps 1 to 3.
+                  B. If round 2 rejects, re-cut per 11(c) (security and journey items first, copy after) instead of a
+                     round 3.
+Cut list (11e): Nothing left worth cutting. Segments, outreach, the dashboard, branding and form publish are already cut. Everything
+                remaining is inside the six flows; within the flows, W4.3's copy items are the next to defer.
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`.** It merges main into the W1.1b branch.
+                W1.1b lands on main only after its QA closure (running) and my reproduction.
+                Owner: code-owner review; gap 17 acceptance; proposal into the repo; letter scope; encrypted-PDF policy
+                (21f); gap 18 upload starvation; tenant colour vs cobalt; export scope narrowed against the openapi's "Data
+                Portability Commitment" (full CSV only, not businesses/submissions/documents in csv/json/zip).
+Build:          main 2479679: mutation gate 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra; gate sha256
+                937c511e97d4. Scope: policies, definer functions and RLS tables only. Grants and EXECUTE are NOT measured
+                until gate-grants lands (11 known EXECUTE-to-PUBLIC survivors). dotnet 581/581, harness 201/298/0, served
+                179/119/0 (artifacts/supervisor/sg-*).
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 on main (3, 4). Flow 3 caveats: the staff-queue focus race (1 of the last 5 served runs; W4 is fixing it
+                on w4.2.2), and the ledgered sign-out revocation skip until W1.1b.
+Confidence:     medium-high for 3 (until 5 consecutive clean served runs after w4.2.2), high for 4; medium-high for 1 and 6
+                once W1.1b merges; medium for 2; LOW for 5 (option A running)
+```
