@@ -194,13 +194,46 @@ jobs:
           path: tests/playwright-report
           retention-days: 3
 
+  # Every RLS policy, security-definer function and RLS table is neutered one at a time on its own database, and every registered
+  # suite must notice (docs/NOTES.md, section on the mutation gate). --require-full: a filtered run cannot stand in for this one.
+  # A survivor or an inert mutant exits 1, an infrastructure failure exits 3, a red control exits 2: each fails the job.
+  mutation:
+    name: Mutation gate (full run, --require-full)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: .
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v7
+      - name: Mutation gate
+        run: db/tests/mutation_gate.sh --require-full --out-root "$RUNNER_TEMP/mutation"
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutation-gate
+          path: ${{ runner.temp }}/mutation
+          retention-days: 3
+
   # The single required check (owner ruling 4). Required status checks are per job and the workflow name cannot be
   # required, so this job aggregates. `if: always()` with an explicit result check is deliberate: without it a skipped
   # or cancelled dependency leaves the gate skipped, and a skipped required check is reported as neutral, not failing.
   gate:
     name: gate
     if: always()
-    needs: [harness, dotnet, postgres16, app]
+    needs: [harness, dotnet, postgres16, app, mutation]
     runs-on: ubuntu-latest
     defaults:
       run:
