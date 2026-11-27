@@ -137,9 +137,11 @@ function runJob(id, job, results) {
       if (step.uses) {
         const u = step.uses.split('@')[0];
         if (u === 'actions/checkout') {
-          const r = sh('bash', ['-c', `git -C '${ROOT}' archive HEAD | docker exec -i -u runner ${ctr} tar -x -C ${WS}`]);
+          // A real repository, as actions/checkout leaves one (tests/lib/workflow-calls.ts runs `git ls-files`): the tracked files of HEAD, committed once. Untracked and ignored
+          // files of this working tree are absent, so a file that was never committed is missing here as it would be on the runner.
+          const r = sh('bash', ['-c', `git -C '${ROOT}' archive HEAD | docker exec -i -u runner ${ctr} tar -x -C ${WS} && docker exec -u runner -w ${WS} ${ctr} bash -c "git init -q && git add -A && git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -qm 'checkout of ${HEAD}'"`]);
           status = r.status; fs.writeFileSync(out, r.stderr);
-          log(`uses ${step.uses}: a fresh checkout of ${HEAD.slice(0, 7)} (git archive: tracked files only)`);
+          log(`uses ${step.uses}: a fresh checkout of ${HEAD.slice(0, 7)} (the tracked files of HEAD in a new git repository)`);
         } else if (u === 'actions/setup-node') {
           const want = String(step.with?.['node-version']); const v = inCtr(ctr, 'node -v').stdout.trim();
           status = v.startsWith(`v${want}.`) ? 0 : 1; log(`uses ${step.uses}: node ${want} -> ${v}${status ? ' MISMATCH' : ''}`);
