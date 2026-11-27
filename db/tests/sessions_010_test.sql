@@ -194,17 +194,22 @@ select pg_temp.s010_true(
 -- portico_app serves the request path (sessions are validated and revoked there, public forms are served);
 -- portico_auth serves sign-in and claim (the only role that can mint a session or a claim link).
 select pg_temp.s010_true(
-  -- the pin IS this literal list (so editing 990 without editing this fails), and the real EXECUTE equals the pin
-  (select count(*) = 9 and bool_and(signature = any (array[
+  -- the pin IS this literal list (so editing 990 without editing this fails), and the real EXECUTE equals the pin.
+  -- Nine from 010, plus the two 012 adds (export_request, export_download_open) counted only when 012 is applied, so the 010
+  -- rollback check (which applies 010 and 990 without 012) still sees exactly nine.
+  (select count(*) = 9 + (select count(*) from unnest(array['export_request(uuid,text,text)', 'export_download_open(uuid,uuid)']) s
+                          where to_regprocedure(s) is not null)
+          and bool_and(signature = any (array[
       'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text)', 'list_active_forms(uuid)',
       'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)', 'record_app_auth_event(uuid,text,citext,inet,jsonb)',
-      'resolve_tenant(text)', 'session_revoke(uuid,text)', 'session_revoke_all(uuid,text)', 'session_validate(uuid,text)']))
+      'resolve_tenant(text)', 'session_revoke(uuid,text)', 'session_revoke_all(uuid,text)', 'session_validate(uuid,text)',
+      'export_request(uuid,text,text)', 'export_download_open(uuid,uuid)']))
    from role_execute_pin where role_name = 'portico_app')
   and (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_app', p.oid, 'execute'))
       = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_app'),
-  '[E2] portico_app may execute exactly its pinned definer functions (nine)');
+  '[E2] portico_app may execute exactly its pinned definer functions (nine from 010, two more once 012 is applied)');
 select pg_temp.s010_true(
   (select count(*) = 14 and bool_and(signature = any (array[
       'begin_business_login(uuid,citext)', 'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)',

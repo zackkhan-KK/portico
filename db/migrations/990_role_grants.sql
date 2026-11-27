@@ -54,6 +54,8 @@ do $r$
 declare
   pins constant text[][] := array[
     -- role,           signature
+    ['portico_app',  'export_download_open(uuid,uuid)'],
+    ['portico_app',  'export_request(uuid,text,text)'],
     ['portico_app',  'get_active_form(uuid,text)'],
     ['portico_app',  'issue_upload_intent(uuid,text,bigint,text)'],
     ['portico_app',  'list_active_forms(uuid)'],
