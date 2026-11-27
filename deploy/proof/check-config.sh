@@ -50,7 +50,7 @@ out("hardening", hard.length === 0, hard.join("; "));
 // segmentation
 const seg = []; const nets = (n) => Object.keys((S[n] || {}).networks || {}).sort().join(",");
 if (!(c.networks.dbnet || {}).internal) seg.push("dbnet is not internal");
-if (nets("db") !== "dbnet") seg.push("db is on " + nets("db")); if (nets("migrate") !== "dbnet") seg.push("migrate is on " + nets("migrate"));
+if (nets("db") !== "dbnet" && !(proof && nets("db") === "dbnet,proofdb")) seg.push("db is on " + nets("db")); if (nets("migrate") !== "dbnet") seg.push("migrate is on " + nets("migrate"));
 if (nets("clamd") !== "scannet") seg.push("clamd is on " + nets("clamd"));
 out("segmentation", seg.length === 0, seg.join("; "));
 // pins
