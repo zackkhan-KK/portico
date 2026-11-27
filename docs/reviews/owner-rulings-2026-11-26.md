@@ -1,7 +1,14 @@
 # Owner rulings, 26 Nov 2026
 
-**APPLIED:** 1-10 (`fc106c2`, PILOT-READINESS gaps 9/10/11/15/16 + the 011 contract). Ruling 6 confirmed live (cycle 10 `Pushed:` line).
-**UNAPPLIED:** 11, 12. Cycle 11 dispatched without them. W3 is still idle against a contract decided four cycles ago, W5 has never started, and the parallelism cap is still in force. Apply at the next dispatch and update this line.
+**APPLIED:** 1-10 (`fc106c2`). Rulings 4, 5, 9 landed in CI (gate aggregator, `tests/expected-skips.json`, the app job serving the app, action pins, push on main only). Ruling 6 live (`Pushed:` line). 11 and 12 look applied (W3 and W5 dispatched, cap lifted) — supervisor to confirm and set this line.
+**Supervisor, 27 Nov, cycle 23. This line is set from W8's machine-checked audit, not from memory:**
+- **11 and 12:**
+  - Applied: 11(a) (four stale conditionals stamped), 11(d) and (e) (option sets and the cut-list statement in STATUS cycle 22), and 12.1 to 12.6.
+  - Unverifiable: 11(b).
+  - Partial: 11(c). It is applied to W1.1e (re-cut into W1.1e.1, now APPROVED) and to every slice from now on. W2.4, W5.1, W1.1b, W2.2 and W4.2 had already gone past round 2.
+- **13: APPLIED.** W8 cycle 1 ran. Its 24 findings are triaged in `docs/reviews/W8-cycle1-triage.md` and corrected in STATUS cycle 22.
+- **14: APPLIED.** W9 is dispatched on the 14.6 first task (branch `w9/specs-1`, specs only).
+- **15 and 16: APPLIED at this dispatch.** Every active window (W1, W2, W4, W5.2, W6, W9) is told that reading is direct, that requests go through `docs/coordination/` and never block, and that approval, rejection, merging and dispatch stay with the supervisor. The supervisor reads `docs/coordination/` every cycle.
 
 Issued by the technical lead on the owner's authority. These close four open
 escalations and set one standing rule. Charter section references are to
@@ -512,3 +519,334 @@ by lowering the evidence bar, and no reading of this ruling or of the owner's
 directive authorises that. A control waved through on 27 Nov that fails on 7 Dec
 costs more than the days it saved, because on 7 Dec there is no time left to fix it.
 Speed here comes from never waiting, not from trusting.
+
+---
+
+## 13. W8, an independent audit stream. Owner directive, 27 Nov.
+
+The owner asks for a separate window: a team of SDET and inspector agents that
+find defects, audit code quality and UI/UX, check that development is on track,
+and report to the supervisor, which then dispatches the work. Established as
+**W8**, continuous, alongside W6 and W7 in charter §3.
+
+### 13.1 Why it is worth a window
+
+Two defects got past every slice-level review in this project. CI's `app` job
+reported success while skipping all 185 of its specs, for weeks, and the
+mutation gate had never mutated a single grant or EXECUTE privilege, so every
+"gate zero" claim silently excluded the grant-based controls that 008, 009 and
+010 rest on. Neither was visible from inside a slice, and neither was anybody's
+job to find. That is the class of defect W8 owns.
+
+### 13.2 The agents
+
+In `.claude/agents/`: `audit-lead`, `sdet`, `inspector-code`, `inspector-ux`.
+`sdet` may write under `tests/` and `db/tests/` only, to produce a failing test
+that proves a finding. Every other agent in the stream is read-only. Nothing in
+W8 writes production code, migrations or a fix.
+
+### 13.3 Reporting line
+
+W8 reports to the supervisor and to nobody else. It never dispatches work, never
+opens a rework list with a workstream, and never contacts another stream's
+agents. The supervisor triages and dispatches, which is both what the owner
+asked for and what §1 already requires.
+
+### 13.4 Scope, hard-bounded
+
+Only: the six flows end to end and across slice boundaries; the five that never
+merge on trust (§6); every surface W2 to W5 builds, against
+`docs/DESIGN-DIRECTION.md`; and whether the claims in `docs/STATUS.md` are true.
+
+Anything else goes to `docs/NOTES.md` as post-v1 debt with the date, and is
+never reported for dispatch. §2 cuts everything outside the six flows, and an
+unbounded auditor eleven days from the target generates work against cut scope
+faster than anyone can decline it.
+
+### 13.5 Output contract
+
+One report per cycle. Ranked worst first. **At most ten findings.** Each one
+carries the flow or control it breaks, file and line, a concrete reproduction or
+the machine output that shows it, what correct looks like, and a severity. No
+findings is a valid and useful report, stated plainly rather than padded.
+
+W8 is explicitly not a second round of SME review on an open slice, not a
+re-discovery of what the mutation gate already finds, and not a style critic.
+
+### 13.6 Auditing the claims, not only the code
+
+Every cycle W8 checks the latest status block against machine output: mutant
+counts against the committed gate artifacts at the gate's own sha256; `Demo
+flows: n of 6` against what the specs assert rather than what they skip; a green
+CI run against whether its jobs executed; any `APPROVE-PENDING-x` verdict whose
+condition has since cleared; and the `UNAPPLIED` line of this rulings file.
+
+A false line in the status file is high severity. The owner and the supervisor
+both steer by that file, and last night it carried a wrong gap-17 conclusion, a
+stale "nothing merged" line, and two pending verdicts whose condition had
+cleared hours earlier.
+
+### 13.7 What this costs, and the limit on it
+
+W8 produces findings, not merges, so it adds to the supervisor's review queue
+without adding throughput. Ruling 11 established that round count is what
+threatens 8 Dec. So: the ten-finding cap is a hard cap, and the supervisor may
+defer a whole W8 report by one cycle when a merge is in flight, but not two.
+
+The supervisor records on its `Dispatched` line which W8 findings it accepted
+and which it deferred. A finding that is neither dispatched nor deferred in
+writing is the audit failing quietly, which is the thing W8 was created to stop.
+
+---
+
+## 14. W9, the design window. Owner directive, 27 Nov, built differently from how it was asked.
+
+The owner asks for a window of frontend SME agents, UI/UX designer teams and a
+UX auditor, to "fully develop the frontend in parallel", reporting to the
+supervisor, which then wires backend to frontend by delegating to other windows.
+
+Established as **W9** in charter §3, with four agents. One part of the request is
+deliberately not built, and this section says why on the record.
+
+### 14.1 What is not built: a second window writing frontend code
+
+W2, W3, W4 and W5 are writing frontend code right now. W2.1 merged the shared
+shell and the public registration form. W4.2 merged the staff console and queue,
+and flows 3 and 4 pass end to end on main. W3.2 is mid-rework on the business
+portal. There is no unbuilt frontend to parallelise; there is a frontend in
+flight across four workstreams.
+
+A fifth writer on the same surfaces produces exactly the defect this build has
+already paid for. `src/Portico.Api/Web/Assets/staff.css` sits beside
+`portico.css` today, and `_StaffLayout` had to be dropped for the shared `_Shell`
+in W4.2 round 2, because two workstreams styled the same product twice. Adding
+another writer makes that worse, and it adds review rounds to the one bottleneck
+that ruling 11 identified as the threat to 8 Dec.
+
+Two further constraints rule out "latest techniques" in the sense of a new stack.
+`tests/e2e/public-form-errors.spec.ts` and `tests/e2e/staff-queue.spec.ts`
+contain tests that pass with JavaScript disabled, and they pass now. Session
+cookies are `__Host-` prefixed and there is no client build step. A framework,
+client router or bundler introduced eleven days from the target would break the
+JS-off tests, the accessibility work proposal §10 commits to, and flow 6. In this
+codebase "modern" means modern CSS and correct semantic HTML.
+
+### 14.2 What is built: the authority that was actually missing
+
+`docs/DESIGN-DIRECTION.md` is a standards document, not a set of designs. Until
+now each surface has been invented by whichever workstream built it. The cost is
+already visible: W3.2 round 1 came back with "staff cannot reach the new pages
+from the console" and "flow 2 is not yet one journey in the tests." Those are
+information-architecture failures. No agent owned information architecture.
+
+W9 owns it, and it works **ahead** of the builders rather than beside them. A
+surface spec exists before the surface is built, so the page arrives closer to
+approvable. That reduces review rounds instead of adding them, which is the only
+way a new stream helps at this point in the schedule.
+
+### 14.3 The agents
+
+`design-lead`, `ux-designer`, `ui-designer`, `frontend-architect`. Each names the
+skills it loads: `design-skills:journey-mapping`,
+`design-skills:interaction-design`, `design-skills:ux-writing`,
+`design-skills:design-systems`, `design-skills:design-elevation`,
+`design-skills:design-critique`, `design-skills:design-ops`,
+`anthropic-skills:frontend-design`, `zizi-skills:frontend`, and the Figma tools
+where a visual is faster drawn than written.
+
+The UX auditor the owner asked for already exists as `inspector-ux` in W8, and it
+audits W9's output independently. `sme-frontend` and `sme-accessibility` review
+it in the normal loop. So the full set is present: designers who design, SMEs who
+review, and an auditor outside both.
+
+### 14.4 The ownership line, which is the whole point
+
+W9 writes only: `src/Portico.Api/Pages/Shared/**`,
+`src/Portico.Api/Web/Assets/portico.css`, `design/portico-tokens.json`,
+`docs/DESIGN-DIRECTION.md`, and `docs/design/surface-*.md`.
+
+W9 never writes a feature page. Those belong to the workstream building the flow.
+One writer per artefact.
+
+Feature workstreams consume W9's named components rather than inventing their
+own. A workstream that needs a component W9 has not built requests it; it does
+not add a second layout or a second stylesheet.
+
+### 14.5 Reporting line
+
+W9 reports to the supervisor, which delegates implementation to W2 to W5. W9
+never hands work to a workstream directly. This is what the owner described and
+what §1 already requires.
+
+### 14.6 First task, corrected
+
+**Not** the `staff.css` fold. That was this ruling's first draft and it was the
+wrong call: it is cosmetic debt, flows 3 and 4 pass on main today, and touching
+the stylesheet they render through risks un-passing the only two flows that
+currently work, for zero demo value. Deferred to after 8 Dec, or taken only if
+W6's a11y-flake work is already in that area.
+
+The first task is the surface specs for what is **not yet built**: the business
+portal and claim screens (W3), and export (W5). No regression risk, and it is
+where a spec actually saves review rounds.
+
+### 14.8 Two guards on W9, because it can do damage
+
+**A shell change risks every flow at once.** `frontend-architect` writes
+`Pages/Shared/**` and `portico.css`, which every surface renders through. Flows 3
+and 4 pass on main and a shell regression un-passes them. So: no shell change
+merges without the full e2e suite green **on the served app**, not the harness
+alone, plus `sme-accessibility` on anything touching focus order or an error
+surface. Shell slices stay small enough to review in one pass; a large one is
+unreviewable and risks all six flows simultaneously.
+
+**A spec never blocks a builder who is ready.** W9 works ahead, not in the way.
+W3.2 is mid-rework with 11 open blockers; it finishes on its current list and
+does not wait for a spec. Specs apply to surfaces not yet built. If the
+supervisor ever has to choose between dispatching a ready slice and waiting for a
+spec, it dispatches the slice and W9 specs the next one. A design stream that
+gates the critical path has inverted its own purpose.
+
+**W9's review output is capped like W8's.** `design-lead` reviewing built
+surfaces against specs is a round-producing activity. Same rule as ruling 13.5:
+at most ten findings per cycle, ranked by what a buyer sees in the demo, and no
+findings is a valid report.
+
+### 14.7 Sequencing
+
+Do not redesign flows 3 and 4; they are on main and passing. Specs are needed
+for what is coming and has none: the business portal and claim screens (W3), and
+export (W5).
+
+---
+
+## 15. Communication topology. Who may speak to whom, and about what.
+
+Asked by the owner, 27 Nov, about W9. The answer applies to every window, so it
+is written once here and governs W2 to W9.
+
+### 15.1 There is no message bus. The repository is the channel.
+
+Each window is a separate session in a separate worktree. No window can send a
+message to another; there is nothing to send it over. "Speaking" between windows
+means exactly two things: a committed artefact that another window reads, and a
+dispatch prompt the supervisor writes. Any topology described here is really a
+rule about what gets committed and who acts on it.
+
+### 15.2 Reading is direct, unrestricted, and encouraged
+
+Every window reads every committed document, with no routing and no permission:
+`docs/design/surface-*.md`, the component inventory, migration contracts, review
+lists, `DESIGN-DIRECTION.md`, `STATUS.md`, this rulings file, another
+workstream's code.
+
+This needs saying because rulings 13 and 14 told W8 and W9 to "never contact
+another stream," and that could be misread as "do not read their work." The
+opposite is intended. W3 reads W9's spec straight from the repository and builds
+from it; that is the mechanism, not a workaround. A spec nobody reads without
+being told to is a spec that does nothing.
+
+### 15.3 Asking, assigning, rejecting and escalating go through the supervisor
+
+Only the supervisor dispatches work, and that is §1, not a new rule. So:
+
+- W9 does not hand a spec to W3 as an instruction, or open a rework list with it.
+- W8 does not take a finding to the workstream that caused it.
+- No window rejects another window's work. Findings go to the supervisor, which
+  decides.
+- A workstream needing a component W9 has not built requests it through the
+  supervisor, and does not build its own.
+
+Nothing here lets a window negotiate a standard with another window. That is the
+reason for the shape: two streams agreeing to lower a bar between themselves is
+precisely what a single decision-maker prevents.
+
+### 15.4 W8 and W9 are peers, and neither outranks the SMEs
+
+`inspector-ux` audits W9's output. `design-lead` reviews built surfaces against
+W9's specs. Neither has authority over the other, over a feature workstream, or
+over `sme-accessibility`, whose WCAG findings remain authoritative. When they
+disagree the supervisor arbitrates, exactly as §5.5 already has it arbitrating
+between SMEs.
+
+### 15.5 The W8 and W9 overlap, bounded
+
+Both look at surfaces, so without a line they report the same thing twice and
+charge the supervisor twice for it. The line:
+
+- `design-lead` asks **"was what we specified actually built?"** Conformance to
+  the spec.
+- `inspector-ux` asks **"does this work for a person, and is the spec itself
+  wrong?"** It is free to find that the specification is the defect, which is the
+  reason an independent auditor exists at all.
+
+They do not both review the same surface in the same cycle.
+
+### 15.6 The combined finding budget
+
+Ten findings from W8 and ten from W9 is twenty reports per cycle arriving at the
+one reviewer that ruling 11 identified as the constraint on 8 Dec. So when both
+are at their cap, the supervisor takes W8's first, because defects outrank
+polish, and may defer W9's report by one cycle. Not two.
+
+---
+
+## 16. Windows coordinate directly. Supersedes 15.3.
+
+The owner is right and ruling 15.3 was over-restrictive. Routing every question
+between nine windows through the supervisor makes it a relay, and ruling 11
+already established the supervisor's queue as the one constraint on 8 Dec. A
+topology that adds load to the constraint to protect something already protected
+elsewhere is a bad design.
+
+### 16.1 Why the restriction was unnecessary
+
+The supervisor's control point is the **merge gate**, not the conversation.
+Nothing reaches `main` without the supervisor reproducing it on a trial merge
+(§5.3), the SMEs reviewing it (§5.4), and the mutation gate proving the controls
+load-bearing. The thing 15.3 was guarding against, two windows quietly agreeing
+a lower standard, cannot survive any of those three. The conversation was never
+what was holding the line.
+
+### 16.2 What goes direct, from now
+
+Windows ask each other for things, answer each other, and hand artefacts over
+directly, through `docs/coordination/`. W2 asks W9 for a component. W5 asks W2
+about the upload contract. W9 asks W4 which console entry point a new page should
+hang off. No relay, no waiting for a cycle boundary.
+
+The mechanism is a committed file per thread, since the repository is the only
+channel: `docs/coordination/<from>-to-<to>-<topic>.md`, with a `Status:` line,
+answered by appending to the same file. `docs/coordination/README.md` has the
+convention.
+
+**A request never blocks.** If an answer has not arrived by the time you need it,
+proceed on your best reading, record that reading in the file, and carry on. The
+point is removing a stall.
+
+### 16.3 What still does not go direct
+
+- **No window approves another's work.** Agreement between windows is not a
+  merge. Only the supervisor merges.
+- **No window rejects another's work.** A finding or an objection is advice until
+  the supervisor rules on it. Nobody can stop another window's slice.
+- **One writer per artefact.** You may ask the owner of an artefact to change it.
+  You may not change it yourself. Rulings 14.4 and this clause are unchanged.
+- **W8's findings still go up, not sideways.** An auditor that negotiates with
+  the audited has stopped auditing. W8 may ask factual questions in
+  `docs/coordination/`; defects go to the supervisor.
+- **Escalations go up.** The six in §1 reach the owner through the supervisor.
+
+### 16.4 The supervisor still sees everything
+
+`docs/coordination/` is committed and the supervisor reads the whole directory
+each cycle. Direct coordination is visible coordination, which is why it is safe.
+It is also evidence: when a slice arrives built on an assumption, the thread
+shows what was asked and what was answered.
+
+### 16.5 Dispatch is unchanged
+
+The supervisor still decides which slice each window starts, still cuts slices,
+still rejects and reworks, and still writes the status file. §1 is untouched.
+Windows now coordinate on the work they already have; they do not assign
+themselves new work.

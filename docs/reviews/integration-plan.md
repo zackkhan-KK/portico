@@ -11,7 +11,22 @@ The supervisor reproduces every step on a trial merge before merging:
 
 Each step regenerates the skip ledger, and the diff is reviewed.
 
+## Merge inputs and what each still needs (W8 audit, 27 Nov)
+
+Earlier STATUS blocks called every branch below "approved". That was false. A branch is approved only when a dated review file names the reviewer, the sha and the verdict.
+
+| Branch | Merge at | Reviews of record at that sha | Still needed |
+| --- | --- | --- | --- |
+| w1.1b | 212465d, then merged with main | database APPROVE (W5.1-round2.md); **security APPROVE at 212465d (round 5)**; QA REJECT narrow (round 5: no evidence on a tree merged with main) | the owner's merge of main, then W1's one evidence commit (W1.1b-round5.md) |
+| w1.1c | ce6bcd2 | see W1.1c-round2.md and W5.1-round2.md | the merge conditions in step 2 |
+| w1.1e | after W1.1e.1 | round 2 REJECT narrow (de6254d) | W1.1e.1 (re-cut, ruling 11(c)), then a security review of only that diff |
+| w2.4-scanner | 64ce45d (code) | database APPROVE and security APPROVE with conditions (round 5); **QA round-5 closure APPROVE**; gap 22 security APPROVE (round 6) | the gap 21c rework (W2.4-21c-round1.md: security and QA REJECT narrow), then the step-4 merge train |
+| w5.1 | 895b78e, plus gap 23 after review | api and security APPROVE (round 3); **database APPROVE (round 4, closure)** | review of gap 23 (94bd965) when W1 hands it back; merge to-dos in W5.1-round4.md (the definer column pin; re-measure definer_008 and sessions_010) |
+| w3.2 | — | round 1 REJECT narrow from all four reviewers | W4's rework |
+
 ## Order
+
+**Changed 27 Nov (W8 audit finding 2):** gate-grants (formerly step 7) is re-baselined and merged right AFTER step 1. That way the new 011 and 012 functions land under grant and EXECUTE mutation, not after it.
 1. **W1.1b** (w1.1b 212465d, merged with main).
    - `TenantPageModel` uses `RequestDb.EstablishAnonymousAsync` (the one-line edit).
    - `git rm tests/.../ReversibleTestFramework.cs`. Main's `ClassOrder.cs` is the single test framework, driven by `PORTICO_TEST_CLASS_ORDER`.
@@ -50,10 +65,14 @@ Each step regenerates the skip ledger, and the diff is reviewed.
    Database's merge mechanics:
    - 990: keep W2's static `roles := array[...]`, and delete line 87 (`array_append`); `grep -c array_append` gives 0. `990_before_011.sql` stays W1's 212465d file, sha-pinned. If W1.1b lands at another commit, refresh the copy and the constant together.
    - `grants_990_scanner_check.sh`: take W2's rewrite, and W2's wording in setup.sh and CI.
-   - `TenantPageModel.cs`: take W2's whole file, a superset with `DeleteTrackedAsync`.
+   - `TenantPageModel.cs`: **corrected 27 Nov (W8 code F6).** Do NOT take W2's whole file: it calls `SessionContextMiddleware.TenantSlug`, which W1.1c removed. Keep W1.1c's `PublicUrls.TenantSlug`, take ONLY W2's `DeleteTrackedAsync` hunk, and add a test that the page and API tenant resolvers agree on an odd Host.
    - `git rm tests/.../OrderedTestFramework.cs`. `final.sh` uses `PORTICO_TEST_CLASS_ORDER`. Re-run the three-order dotnet evidence on the merged tree.
-   - SUITES, CI and `bin/status.sh`: 11 suites (sessions_010 189, control_coverage 187, submit_v2_011 167, export_job 35), identical in all three places. Run `bin/check-registration.sh`.
+   - SUITES, CI and `bin/status.sh`: 11 suites (sessions_010 189, control_coverage 187, submit_v2_011 **187** (corrected from 167 by the W8 audit; the branch at 25644d8 and 64ce45d says 187), export_job 35), identical in all three places. Run `bin/check-registration.sh`.
    - The CI env block is main's (W6's). `bin/serve-app.sh` takes W2's scanner patch (via W6's `w6/serve-roles`).
+   - **One merge train (W2.4-21c-round1 item 6).** From 64ce45d the web process refuses `ConnectionStrings__Scanner`. So this step lands together with:
+     - serve-app.sh writing `$WORK/scanner.connection` (W2's patch, on top of serve-guard);
+     - a CI app-job step that starts `--role scanner`.
+     The CI app job must be green on the merged result, and W2's e2e re-runs at the post-guard script on a marked cluster.
    - `PorticoFixture.cs` keeps both: main's `Limits:StaffRequestsPerMinute`, and W2's Auth and Scanner strings with `max_connections=400`.
    - csproj keeps W2's `InternalsVisibleTo`.
    - PILOT-READINESS: main's rows, plus W2's rows 19 and 20 renumbered after main's.
@@ -65,9 +84,15 @@ Each step regenerates the skip ledger, and the diff is reviewed.
      - Ruling: ONE route and ONE refusal survives. Main's W4.2 route and console links win. W2's scan gate, worker wake and audit move behind it, and the refusal code is the one main's openapi and console already use.
      - W2's endpoint is deleted, not kept as an alias. F1's assertion (w6/serve-roles 4f9c855) moves to the surviving route.
      - The authz matrix and openapi carry one entry.
+     - **The bytes seam (W8 code F1, 27 Nov).** Main's route answers 503 `downloads_unavailable` unless an `IStaffDocumentSource` is registered, and no branch implements one. Without it, every clean file is 503 after this step.
+       - W2 builds the production `IStaffDocumentSource` over `IAttachmentStore.OpenRead`, with the tenant from the session, per the DB-issued key contract.
+       - W2's pre-serve SHA-256 recheck ("a file changed after its scan is never served") MOVES into that source; it is not dropped.
+       - Test: no fake registered, a clean file downloads with 200, and a file altered after its scan is refused.
+     - **One audit vocabulary (W8 code F4).** Every action on this entity is `submission_document.*`: `downloaded`, `download_refused`, `scan_status_set`, `scan_failed`, `scan_status_rejected`. Rename W2's `document.*` names, including in 011. Add a closed-list test like `AuthAuditClosedListTests`. A refused pending, infected or skipped download writes a row.
    - Run main's F1, F6 and a11y-sweep served. Flow 1 passes only then.
    - Merged-tree forwarded-headers tests: an untrusted peer's XFF is ignored; a trusted peer's changes both `ip_hash` and the W1.1e key; both keys agree on IPv4, IPv6 /64, mapped and null.
    - W1.1e's order test re-run with W2's startup filter.
+   - `appsettings.json` (not only test config) carries `Http:BodyLimits:/api/public/submissions=262144`. Otherwise the body guard's 64 KB default undercuts the endpoint's 256 KB (W8 code note).
 5. **Flow 2** (w3.2 = W3.1 on w1.1c), after its review. Flow 2 runs end to end served.
 6. **Flow 5**: W5.1 (w5.1 895b78e; api, security and database APPROVE).
    - Condition: a **full setup.sh run on the rebased merge head**, not on 895b78e.
@@ -81,7 +106,15 @@ Each step regenerates the skip ledger, and the diff is reviewed.
    - rollback `012_down 990_down 011_down 010_down`;
    - `rollback_011_check` step 2 `012_down, 990_down, 011_down, 990_before_011`, and step 5 `011, 012, 990`;
    - `990_before_012.sql` generated from the merged 990 minus the export pins (don't touch the 011 sha pin);
-   - SUITES export_job 115.
+   - SUITES export_job **122** (corrected from 115 by the W8 audit: 115 was 47d9510, and the branch at 895b78e says 122). The other counts in this step are re-derived by the database closure review that is running.
 
-   Then the W5 worker half.
-7. **gate-grants** (w6/gate-grants c3bd4f2), re-baselined after 990 lands: the 11 EXECUTE-to-PUBLIC survivors must die.
+   - **One same-origin rule (W8 code F5).** `w5.1`'s `SameOrigin.cs` is deleted only AFTER main's `SameOriginWrites` refuses `Sec-Purpose: prefetch` on reads (W1 slice W1.2, on main). Its prefetch test (`StaffExportsTests.cs:586`) carries over. The refusal is 403 `cross_site_request`, and w5.1's openapi `forbidden` changes to it.
+   - An empty-body POST to `/api/staff/exports` gets 415 under main's JSON content-type rule. Document `{}` as the default body in openapi, and keep w5.1's matrix rows (scope `full` only).
+
+   Then the W5 worker half: **W5.2**, dispatched 27 Nov on `w5.2` (w5.1 plus w2.4-scanner). Its `MERGE-RESOLUTIONS.md` is compared against this plan at integration.
+7. **gate-grants** (w6/gate-grants c3bd4f2): **moved to right after step 1** (see the top). It is re-baselined once 990 lands, and the 11 EXECUTE-to-PUBLIC survivors must die.
+
+**Step 1 evidence trap (W8 audit finding 7).** Step 1 deletes `ReversibleTestFramework.cs`, the only reader of `PORTICO_TEST_ORDER=reverse`. After that, a "reversed" run is a normal run with a wrong label.
+- At step 1, main's `ClassOrder` throws when `PORTICO_TEST_ORDER` is set.
+- W1's and W5's scripts switch to `PORTICO_TEST_CLASS_ORDER` plus `PORTICO_TEST_CLASS_ORDER_LOG`.
+- Evidence asserts the logged order.

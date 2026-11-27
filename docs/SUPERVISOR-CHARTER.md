@@ -67,7 +67,7 @@ them. Do not report on them.
 
 ## 3. Sequence
 
-Order is fixed. Parallelism is three at a time, never six.
+Order is fixed. ~~Parallelism is three at a time, never six.~~ **Superseded by owner ruling 12.1 (26 Nov):** every workstream holding an unblocked slice runs concurrently. The only limit is the supervisor's own reproduction and review throughput. The ordering below still governs which gate unblocks what.
 
 | # | Workstream | Gate to clear | Unblocks |
 | --- | --- | --- | --- |
@@ -78,6 +78,8 @@ Order is fixed. Parallelism is three at a time, never six.
 | 5 | W5 export only | F6 produces a complete file | F6 |
 | — | W6 | Continuous. Owns harness, CI, the gate, status.sh | all |
 | — | W7 survivor backlog | The blocking survivor set in §4 | F1, F2, F3 |
+| — | W8 audit | Continuous. Independent audit: SDET, code, UX, and whether STATUS is true. Reports to the supervisor only | all |
+| — | W9 design | Continuous. Surface specs ahead of the builders, the shared shell, the one stylesheet. Reports to the supervisor only | W2, W3, W4, W5 |
 
 W1 is the only serial dependency. The moment W1.1a merges, start W2 and W4
 alongside W1.1b. W7 runs throughout and is not gated on anything.

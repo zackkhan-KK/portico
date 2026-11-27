@@ -34,6 +34,45 @@ They report, they never edit.
 Dispatch several at once on the same diff; they are cheap and independent. The
 supervisor arbitrates when they disagree.
 
+## Audit stream (W8)
+
+Independent of the slice-review loop. It hunts the systemic defects that a
+slice-level review structurally cannot see, and it reports to the supervisor
+only. It never dispatches work and never approaches a workstream directly.
+
+| Agent | Looks at |
+| --- | --- |
+| `audit-lead` | Owns the stream. Cross-flow defects, and whether `docs/STATUS.md` is true |
+| `sdet` | Writes the failing test that proves a finding, with its red log |
+| `inspector-code` | Duplicated rules drifting apart, dead paths, boundary violations, error taxonomy |
+| `inspector-ux` | Every surface against `docs/DESIGN-DIRECTION.md`, and whether a person can finish each flow |
+
+`sdet` is the only agent in this folder that may write, and only under `tests/`
+and `db/tests/`. The rest are read-only like the SMEs.
+
+It exists because two defects got past every slice review here: a CI job that
+reported success while skipping all 185 of its specs, and a mutation gate that
+had never mutated a grant or an EXECUTE privilege.
+
+## Design window (W9)
+
+Produces the designs the feature workstreams implement. It does not build
+feature pages, because W2 to W5 already do and two writers on one surface is how
+`staff.css` drifted from `portico.css`.
+
+| Agent | Owns |
+| --- | --- |
+| `design-lead` | The stream, `docs/DESIGN-DIRECTION.md`, surface specs, handoff to the supervisor |
+| `ux-designer` | Information architecture, flows, every state, the words |
+| `ui-designer` | Visual design against the tokens, kept inside the axe and contrast gates |
+| `frontend-architect` | `Pages/Shared/**` and `portico.css`. The only W9 agent that writes application code |
+
+`sme-frontend` and `sme-accessibility` review the result. `inspector-ux` in W8
+audits it independently. Specs live in `docs/design/`.
+
+Progressive enhancement is load-bearing here: forms work with JavaScript off and
+tests assert it. There is no client build step and no framework.
+
 ## The point
 
 These are deliberately hard to satisfy, and deliberately read-only. A reviewer
