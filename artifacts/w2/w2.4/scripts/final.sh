@@ -21,7 +21,13 @@ stamp() { # stamp <out> <command line shown> -- <command...>
   { echo "$HEAD_SHA"
     local state; state="$(tree_state | tr '\n' ' ')"
     echo "git status --porcelain (untracked files included, the output directory excluded): ${state:-clean}"
-    echo "command: $shown"; echo; "$@" 2>&1 | cut -c1-300; } > "$out"
+    echo "command: $shown"; echo
+    local run; run="$("$@" 2>&1 | cut -c1-300)"
+    if grep -q "ResourceReaperException" <<<"$run"; then   # Testcontainers' reaper did not start: infrastructure, no test of ours ran. Said here, then run again.
+      echo "attempt 1: the Testcontainers resource reaper did not start ($(grep -c '^  Failed ' <<<"$run") tests 'failed' with ResourceReaperException, none ran); attempt 2:"; echo
+      run="$("$@" 2>&1 | cut -c1-300)"
+    fi
+    echo "$run"; } > "$out"
   echo "== $out"; tail -3 "$out"
 }
 

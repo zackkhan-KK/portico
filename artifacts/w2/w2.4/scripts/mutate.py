@@ -50,12 +50,19 @@ try:
     for f, text in mutated.items():
         open(root + f, 'w').write(text)
     log += ['--- patch ---', subprocess.run(['git', 'diff', '--'] + sorted(originals), capture_output=True, text=True, cwd=root).stdout, '--- result ---']
-    r = subprocess.run(cmd, capture_output=True, text=True, cwd=root)
-    text = r.stdout + '\n' + r.stderr
+    INFRA_MARKS = ('ResourceReaperException', 'Cannot connect to the Docker', 'Docker API responded with status code')
+    for attempt in (1, 2):
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=root)
+        text = r.stdout + '\n' + r.stderr
+        if not any(m in text for m in INFRA_MARKS): break
+        # The test containers could not be started: no test of ours ran, so this says nothing about the mutant (a run of tests that ALL fail for that reason must never read as KILLED).
+        log += ['(attempt %d: the Testcontainers/Docker infrastructure failed, not a test: %s)' % (attempt, next(m for m in INFRA_MARKS if m in text))]
     keep = [l.rstrip()[:260] for l in text.splitlines()
             if l.strip().startswith(('✓', '✘', 'Failed ', '  Failed', 'Passed!', 'Failed!', 'COUNT PROBE', 'count probe')) or 'passed' in l or ' failed' in l or 'error CS' in l or 'No test matches' in l]
     log += keep or ['(no result lines: %s)' % (r.stdout[-300:] + r.stderr[-300:])]
-    if 'error CS' in text or 'Build FAILED' in text or 'No test matches' in text or 'No test is available' in text:
+    if any(m in text for m in INFRA_MARKS):
+        verdict = 'INFRA (Docker/Testcontainers failed twice)'
+    elif 'error CS' in text or 'Build FAILED' in text or 'No test matches' in text or 'No test is available' in text:
         verdict = 'INFRA (the mutant did not build, or the filter matched no test)'
     elif r.returncode != 0 or any(l.strip().startswith(('✘', 'Failed')) for l in keep):
         verdict = 'KILLED'
