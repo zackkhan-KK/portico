@@ -175,6 +175,9 @@ public sealed class PorticoApiFactory(string appConnectionString) : WebApplicati
     {
         builder.UseEnvironment("Testing");
         builder.UseSetting("ConnectionStrings:App", appConnectionString);
+        // The staff ceiling (60 a minute per member) is for real use. Hundreds of tests share a handful of staff
+        // accounts, so the test host raises it; StaffRateLimitTests sets explicit values, and clears it to prove the default.
+        builder.UseSetting("Limits:StaffRequestsPerMinute", "100000");
         builder.ConfigureTestServices(services =>
             services.AddSingleton<IEndpointModule, ProbeEndpoints>());
     }

@@ -24,6 +24,7 @@ public static class StaffUiServices
     public static IServiceCollection AddPorticoStaffUi(this IServiceCollection services)
     {
         services.AddSingleton<StaffAssets>();
+        services.AddSingleton<Portico.Api.Infrastructure.Http.StaffRequestLimiter>();
         services.AddSingleton<IEndpointModule, StaffUiEndpoints>();
         return services;
     }

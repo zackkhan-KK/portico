@@ -79,7 +79,7 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     }
 
     public sealed record SubmissionSummary(
-        Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
+        Guid Id, string? Reference, string Status, string? StatusLabel, string FormKey, string? FormTitle, int FormVersion,
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail,
         DateTime SubmittedAt, DateTime? ReviewedAt);
 
@@ -90,7 +90,8 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
         string DownloadName);
 
     public sealed record SubmissionDetail(
-        Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
+        Guid Id, string? Reference, string Status, string StatusLabel, string FormKey, string FormTitle, int FormVersion,
+        IReadOnlyList<StatusLabel> FormStatuses,
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail, Guid? AssignedTo,
         DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version,
         JsonElement Data, IReadOnlyList<AnswerEntry> Answers, IReadOnlyList<DocumentMetadata> Documents,
@@ -107,7 +108,7 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     public sealed record DecisionResult(Guid Id, string Status, Guid? ReviewedBy, DateTime? ReviewedAt, string Version, Guid? NoteId);
 
     private sealed record DetailRow(
-        Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
+        Guid Id, string? Reference, string Status, string FormKey, string FormTitle, int FormVersion,
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail, Guid? AssignedTo,
         DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version, string Data, string? FormSchema);
 
@@ -161,7 +162,12 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
         }
 
         var rows = (await db.QueryAsync<SubmissionSummary>("""
-            select s.id, s.reference, s.status, f.key as form_key, s.form_version,
+            select s.id, s.reference, s.status,
+                   case when jsonb_typeof(f.schema->'statuses') = 'array' then
+                     (select nullif(trim(e->>'label'), '') from jsonb_array_elements(f.schema->'statuses') e
+                      where jsonb_typeof(e) = 'object' and e->>'key' = s.status and nullif(trim(e->>'label'), '') is not null limit 1)
+                   end as status_label,
+                   f.key as form_key, f.title as form_title, s.form_version,
                    s.business_id, b.legal_name as business_name, s.submitter_email::text as submitter_email,
                    s.submitted_at, s.reviewed_at
             from submission s
@@ -177,6 +183,8 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
 
         var hasMore = rows.Count > limit;
         if (hasMore) rows.RemoveAt(rows.Count - 1);
+        // A form that names no word for a status gets the plain default, so the console never shows a blank.
+        rows = rows.Select(r => r with { StatusLabel = r.StatusLabel ?? FormStatuses.DefaultLabel(r.Status) }).ToList();
 
         await audit.WriteManyAsync("submission.read", "submission", rows.Select(r => r.Id).ToList(), ct);
 
@@ -192,7 +200,7 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
         if (!Guid.TryParse(id, out var submissionId)) return NotFound();
 
         var row = await db.QuerySingleOrDefaultAsync<DetailRow>("""
-            select s.id, s.reference, s.status, f.key as form_key, s.form_version,
+            select s.id, s.reference, s.status, f.key as form_key, f.title as form_title, s.form_version,
                    s.business_id, b.legal_name as business_name, s.submitter_email::text as submitter_email,
                    s.assigned_to, s.submitted_at, s.reviewed_at, s.reviewed_by,
                    s.xmin::text as version, s.data::text as data, f.schema::text as form_schema
@@ -239,8 +247,9 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
 
         http.Response.Headers.ETag = ETag(row.Version);
         using var data = JsonDocument.Parse(row.Data);
+        var formStatuses = FormStatuses.For(row.FormSchema);
         return Results.Ok(new SubmissionDetail(
-            row.Id, row.Reference, row.Status, row.FormKey, row.FormVersion,
+            row.Id, row.Reference, row.Status, formStatuses.First(x => x.Key == row.Status).Label, row.FormKey, row.FormTitle, row.FormVersion, formStatuses,
             row.BusinessId, row.BusinessName, row.SubmitterEmail, row.AssignedTo,
             row.SubmittedAt, row.ReviewedAt, row.ReviewedBy, row.Version,
             data.RootElement.Clone(), StaffAnswers.Build(row.FormSchema, row.Data), documents,

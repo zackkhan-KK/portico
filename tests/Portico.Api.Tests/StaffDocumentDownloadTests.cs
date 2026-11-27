@@ -29,6 +29,7 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
     private sealed class FakeSource : IStaffDocumentSource
     {
         public int Opens;
+        public List<Guid> Tenants { get; } = [];
         public Dictionary<string, byte[]> Files { get; } = [];
 
         /// <summary>Runs while the file is being opened: the scanner changing its mind mid-request.</summary>
@@ -37,6 +38,7 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         public async Task<Stream?> OpenReadAsync(Guid tenantId, string storageKey, CancellationToken ct)
         {
             Interlocked.Increment(ref Opens);
+            lock (Tenants) Tenants.Add(tenantId);
             if (WhileOpening is not null) await WhileOpening();
             return Files.TryGetValue(storageKey, out var bytes) ? new MemoryStream(bytes) : null;
         }
@@ -85,6 +87,39 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         Assert.Equal(0, source.Opens);   // the storage was never asked for it
         Assert.Equal(0, await DownloadAuditCount(document));
         Assert.Equal([scan], await RefusedReasons(document));   // R4: the refusal itself is on the record, with why
+
+        await using var db = await fx.OpenPrivilegedAsync();
+        var row = await db.QuerySingleAsync(
+            "select tenant_id, actor_type, actor_id, entity_type from audit_event where action = 'submission_document.download_refused' and entity_id = @document", new { document });
+        Assert.Equal(fx.LakeForestId, (Guid)row.tenant_id);
+        Assert.Equal("staff", (string)row.actor_type);
+        Assert.Equal(fx.LakeReviewer.Id, (Guid)row.actor_id);
+        Assert.Equal("submission_document", (string)row.entity_type);
+    }
+
+    [Fact]
+    public async Task If_the_audit_insert_fails_a_REFUSED_download_fails_closed_too()
+    {
+        var (submission, document, key) = await NewDocument(fx.LakeForestId, "pending");
+        var source = new FakeSource { Files = { [key] = Content } };
+        using var client = ClientWith(source, out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        await using var db = await fx.OpenPrivilegedAsync();
+        await db.ExecuteAsync("revoke insert on audit_event from portico_app");
+        try
+        {
+            var response = await StaffLogin.GetAsync(client, Url(submission, document), cookie);
+
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);   // an unaudited refusal is not a quiet 409
+            Assert.Equal("internal_error", await StaffBusinessesTests.ErrorCode(response));
+            Assert.Equal(0, source.Opens);
+        }
+        finally
+        {
+            await db.ExecuteAsync("grant insert on audit_event to portico_app");
+        }
     }
 
     [Fact]
@@ -106,6 +141,7 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         Assert.Equal("nosniff", string.Join(",", response.Headers.GetValues("X-Content-Type-Options")));
         Assert.Equal("no-store", string.Join(",", response.Headers.GetValues("Cache-Control")));
         Assert.Equal(1, source.Opens);
+        Assert.Equal([fx.LakeForestId], source.Tenants);   // storage is asked for THIS session's tenant, never another
 
         await using var db = await fx.OpenPrivilegedAsync();
         var row = await db.QuerySingleAsync("""
@@ -141,6 +177,9 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Equal("document_not_clean", await StaffBusinessesTests.ErrorCode(response));
         Assert.DoesNotContain("%PDF", System.Text.Encoding.UTF8.GetString(body));
+        var text = System.Text.Encoding.UTF8.GetString(body);
+        Assert.Contains("blocked", text, StringComparison.OrdinalIgnoreCase);              // the real status, not "awaiting a scan"
+        Assert.DoesNotContain("awaiting", text, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, await DownloadAuditCount(document));
         Assert.Equal(["changed_during_request"], await RefusedReasons(document));
     }

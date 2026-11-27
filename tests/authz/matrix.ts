@@ -93,6 +93,7 @@ export const MATRIX: Record<string, MatrixRow> = {
     expect: staff(404, 404, 404),
     why: 'a document id that does not exist is 404 for every staff role; the scan gate and the audit row are proven in the .NET tests',
   },
+  'GET /api/staff/forms': { expect: staff(200, 200, 200) },
   'GET /api/staff/businesses': { expect: staff(200, 200, 200) },
   'GET /api/staff/businesses/{id}': { params: { id: 'anyBusinessId' }, expect: staff(200, 200, 200) },
   'POST /api/staff/exports': { body: { scope: 'businesses', format: 'csv' }, expect: staff(403, 403, 202) },

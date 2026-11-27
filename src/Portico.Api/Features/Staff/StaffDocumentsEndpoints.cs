@@ -107,18 +107,24 @@ public sealed class StaffDocumentsEndpoints : IEndpointModule
             return ApiErrors.Of(StatusCodes.Status404NotFound, "document_missing",
                 "This file is no longer in storage. Nothing was changed. Tell an administrator so it can be restored.");
 
-        // Second check, with the file open and before any byte: the scan result may have changed meanwhile.
-        var stillClean = await db.ExecuteScalarAsync<bool>(
-            "select scan_status = 'clean' from submission_document where id = @id", new { id = document.Id }, ct);
-        if (!stillClean)
-        {
-            await stream.DisposeAsync();
-            await Refused(audit, document, "changed_during_request", ct);
-            return NotClean("pending");
-        }
-
         try
         {
+            // Second check, with the file open and before any byte: the scan result may have changed meanwhile. It
+            // is inside this try so that anything that goes wrong here, or in the audit insert below, drops the stream.
+            var current = await db.QuerySingleOrDefaultAsync<string>(
+                "select scan_status from submission_document where id = @id", new { id = document.Id }, ct);
+            if (current is null)
+            {
+                await stream.DisposeAsync();
+                return NotFound();
+            }
+            if (current != "clean")
+            {
+                await stream.DisposeAsync();
+                await Refused(audit, document, "changed_during_request", ct);
+                return NotClean(current);   // what the file IS now, not what it was
+            }
+
             // Accountable before any byte leaves: if this insert fails the stream is dropped and the request fails.
             await audit.WriteAsync("submission_document.downloaded", "submission_document", document.Id, ct: ct);
         }

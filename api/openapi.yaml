@@ -142,6 +142,9 @@ paths:
       tags: [staff]
       summary: Review queue, newest first
       description: >
+        Every route under /api/staff is limited to 60 requests a minute per staff member (Limits:StaffRequestsPerMinute);
+        the 61st gets 429 rate_limited with a Retry-After header, and a refused request writes nothing. This exists so the
+        audit rows these routes write cannot be flooded.
         Min role staff_viewer. Keyset cursor on (submitted_at desc, id desc). limit
         defaults to 50 and is capped at 100 server-side (a larger value returns 100,
         not an error). Filters come from a fixed allowlist, validated against closed
@@ -158,6 +161,7 @@ paths:
         "400": [invalid_limit, invalid_cursor, invalid_status, invalid_form, unknown_parameter]
         "401": [unauthenticated]
         "403": [forbidden]
+        "429": [rate_limited]
       parameters:
         - { name: cursor, in: query, schema: { type: string } }
         - { name: limit,  in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
@@ -168,6 +172,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/staff/submissions/{id}:
     get:
@@ -183,12 +188,14 @@ paths:
       x-error-codes:
         "401": [unauthenticated]
         "403": [forbidden]
+        "429": [rate_limited]
         "404": [not_found]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: "OK. Body is SubmissionDetail; ETag header carries the version" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     patch:
       tags: [staff]
@@ -225,6 +232,7 @@ paths:
         "400": [invalid_body, unknown_field, validation_failed, invalid_if_match]
         "401": [unauthenticated]
         "403": [forbidden, cross_site_request]
+        "429": [rate_limited]
         "404": [not_found]
         "409": [invalid_transition]
         "412": [precondition_failed]
@@ -243,6 +251,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "412": { $ref: "#/components/responses/Error" }
@@ -277,6 +286,7 @@ paths:
       x-error-codes:
         "401": [unauthenticated]
         "403": [forbidden]
+        "429": [rate_limited]
         "404": [not_found, document_missing]
         "409": [document_not_clean]
         "503": [downloads_unavailable]
@@ -287,9 +297,27 @@ paths:
         "200": { description: "The file's bytes, as an attachment. Only for a clean file." }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+
+  /api/staff/forms:
+    get:
+      tags: [staff]
+      summary: The forms this organisation has, with the words each uses for the five statuses
+      description: >
+        Min role staff_viewer. Active forms only, by title. Each item is { key, title, statuses: [{ key, label }] } with all
+        five statuses (submitted, in_review, needs_info, accepted, declined) in work order, using the form's own words where
+        its schema.statuses gives them and the plain default otherwise. The review console builds its Form and Status
+        filters from this. No audit row: a form definition holds no personal data.
+      x-error-codes:
+        "401": [unauthenticated]
+        "429": [rate_limited]
+      responses:
+        "200": { description: "OK. Body is { items: [{ key, title, statuses }] }" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/staff/businesses:
     get:
@@ -388,12 +416,18 @@ components:
       enum: [submitted, in_review, needs_info, accepted, declined]
     SubmissionSummary:
       type: object
-      required: [id, status, form_key, form_version, submitted_at]
+      required: [id, status, status_label, form_key, form_version, submitted_at]
       properties:
         id: { type: string, format: uuid }
         reference: { type: [string, "null"] }
         status: { $ref: "#/components/schemas/SubmissionStatus" }
+        status_label:
+          type: string
+          description: >
+            The status in the form's own words ("Certified — letter issued"), or the plain default when the form names
+            none. Clients show this, never a label of their own.
         form_key: { type: string }
+        form_title: { type: [string, "null"] }
         form_version: { type: integer }
         business_id: { type: [string, "null"], format: uuid }
         business_name: { type: [string, "null"] }
@@ -426,11 +460,20 @@ components:
       allOf:
         - { $ref: "#/components/schemas/SubmissionSummary" }
         - type: object
-          required: [data, answers, documents, version, allowed_decisions, audit]
+          required: [data, answers, documents, version, allowed_decisions, audit, form_statuses]
           properties:
             assigned_to: { type: [string, "null"], format: uuid }
             reviewed_by: { type: [string, "null"], format: uuid }
             version: { type: string, description: "Opaque. Also the ETag. Send it back as If-Match." }
+            form_statuses:
+              type: array
+              description: All five statuses with this form's words, in work order, so a client can name any status in its history.
+              items:
+                type: object
+                required: [key, label]
+                properties:
+                  key: { $ref: "#/components/schemas/SubmissionStatus" }
+                  label: { type: string }
             data: { type: object, additionalProperties: true }
             answers:
               type: array

@@ -52,7 +52,10 @@ public sealed class StaffBusinessDetailTests(PorticoFixture fx)
     public async Task Another_tenants_record_and_a_missing_id_are_the_same_404_and_write_no_audit_row()
     {
         await using var db = await fx.OpenPrivilegedAsync();
-        var foreign = await db.ExecuteScalarAsync<Guid>("select id from business where tenant_id = @t limit 1", new { t = fx.OtherCityId });
+        var privateTenant = await PrivateTenant.EnsureAsync(fx);
+        var foreign = await db.ExecuteScalarAsync<Guid>(
+            "insert into business (tenant_id, legal_name, source) values (@t, 'Foreign Holdings LLC', 'staff') returning id", new { t = privateTenant });
+        Assert.NotEqual(Guid.Empty, foreign);   // a real row, so the 404 below is isolation and not an empty fixture
         var client = fx.ClientFor("lakeforest");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
         // That tenant's own staff already read it elsewhere in the suite, so the claim is "this request adds none".
