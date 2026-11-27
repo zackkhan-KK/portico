@@ -1,0 +1,33 @@
+Registration guard: enumerate with `git ls-files --cached --others --exclude-standard`
+Base: 9684c6a. Temp copy of the repo (git archive, then git init + commit), guard run with
+REGISTRATION_ROOT=<temp copy>. "old" = bin/check-registration.sh at 9684c6a (filesystem find).
+
+1. RED: only IGNORED strays present
+   - .claude/worktrees/agent-x/tests/Stray.Tests/Stray.Tests.csproj (ignored by .claude/worktrees/)
+   - tests/ignored-dir/Foo.Tests/Foo.Tests.csproj and tests/ignored-dir/stray.spec.ts
+     (dir listed in the copy's ignore file)
+
+   old guard, exit 1:
+     REGISTRATION FAILED:
+       tests/ignored-dir/stray.spec.ts is not under the testDir of any Playwright project in tests/playwright.config.ts
+       .claude/worktrees/agent-x/tests/Stray.Tests/Stray.Tests.csproj is not in Portico.slnx, so 'dotnet test Portico.slnx' never runs it
+       tests/ignored-dir/Foo.Tests/Foo.Tests.csproj is not in Portico.slnx, so 'dotnet test Portico.slnx' never runs it
+
+   fixed guard, exit 0:
+     registration ok: every db suite, Playwright spec and .NET test project is wired into what CI runs
+
+2. The fixed guard still FAILS on strays that are not ignored. Added
+   tests/untracked/Bar.Tests/Bar.Tests.csproj, tests/untracked/orphan.spec.ts, db/tests/orphan.sql
+   (a) untracked, not ignored: exit 1; (b) after `git add` (tracked): exit 1. Both print:
+     REGISTRATION FAILED:
+       db/tests/orphan.sql is a .sql file that is not named *_test.sql, so it can never be a suite
+       tests/untracked/orphan.spec.ts is not under the testDir of any Playwright project in tests/playwright.config.ts
+       tests/untracked/Bar.Tests/Bar.Tests.csproj is not in Portico.slnx, so 'dotnet test Portico.slnx' never runs it
+
+3. Real worktree (no REGISTRATION_ROOT, run from /): exit 0, "registration ok".
+
+Notes
+ - A path that is tracked but deleted from the working tree is skipped (the guard only judges files that exist).
+ - Outside a git work tree the guard now exits 1 with a message: it needs git to know what is ignored.
+ - In a checkout that contains agent worktrees under .claude/worktrees/ (ignored), the old guard
+   failed with ".claude/worktrees/agent-*/tests/Portico.Api.Tests/Portico.Api.Tests.csproj is not in Portico.slnx".
