@@ -58,3 +58,129 @@ Confidence:     medium that W1.1a + W7.2 land by 27 Nov; LOW that all six flows 
 Dispatched:     W7 round 2 (009) · W1.1b (010, auth contract, sessions, claim) · W2.1 (shell + form,
                 flow 1 and flow 4) · W4.1 (queue API, flow 3)
 ```
+
+```
+Cycle:          26 Nov, cycle 3 (session restart; every agent resumed from its transcript)
+Gate:           mutation gate v2 — PASS (sme-qa APPROVE; proof debt tracked)
+                W1.1a round 3 — reproduced on a combined trial (main + W7 + W1.1a): 008-scope 48/48 killed,
+                full 73 mutants, 65 killed / 8 survived / 0 inert, dotnet 59/59, harness 88/1/0.
+                setup.sh FAILS on W1's registration guard, which walks gitignored .claude/worktrees/ (W6 fixing).
+                3 SME reviews are pending, re-dispatched after the restart.
+Merged:         63d3069 mutation gate v2 (gate sha256 9bd9093a) to main since last cycle
+Open:           W1.1a round 3 (in SME review) · W1.1b round 1 · W2.1 round 1 · W4.1 round 1 · W7 round 2 (009) ·
+                W6 (registration guard, gate proof debt)
+At risk:        Session restart lost no commits, but W2, W4 and W7 round 2 had only uncommitted work.
+                All agents are now told to commit at each green milestone.
+                Pilot NOT ready (docs/PILOT-READINESS.md). The four owner escalations are unchanged.
+Build:          main green (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed, 10 survived,
+                11 inert, 0 infra. After W1.1a merges, expected 65/73, 8 survived (backlog), 0 inert.
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 · W4.2 (queue UI) on the W2.1 shell
+Confidence:     medium that W1.1a + the guard fix merge by 27 Nov
+Dispatched:     resumed W1.1b, W2.1, W4.1, W7 round 2, W6 (guard + proof debt), and the 3 W1.1a SME reviews
+```
+
+```
+Cycle:          26 Nov, cycle 4
+Gate:           W1.1a round 3 — sme-security APPROVE (2 mediums folded into W1.1b); sme-database and sme-qa pending
+                W4.1 round 1 — NOT VERIFIED (code, contract, matrix and 67 tests written; red shown 64/67;
+                never run green, because Docker is down)
+Merged:         nothing since 3de8fbf
+Open:           W1.1a r3 (review) · W1.1b · W2.1 · W4.1 (awaiting Docker) · W7 r2 (009) · W6 (guard, proof debt)
+At risk:        ESCALATION §1.6: the Docker daemon is DOWN since the session restart. Every reproduction, the
+                mutation gate, setup.sh and the .NET integration tests need it, so nothing can merge. Local
+                Postgres has client tools only. The sandbox cannot launch Docker.app; the user must run
+                `open -a Docker`.
+Build:          main green as of the last measured run (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants
+                29/50 killed, 10 survived, 11 inert, 0 infra (not re-measured: Docker is down)
+Demo flows:     0 of 6 passing end to end
+Blocked:        all merges on Docker (owner) · W3 on W1.1b · W5 on W3 · W4.2 on the W2.1 shell
+Confidence:     medium that W1.1a + W4.1 merge within one cycle of Docker returning
+Dispatched:     all agents told to keep building and committing, and to mark DB-dependent evidence "pending
+                Docker" · W4.1 rulings (transition table, xmin ETag, matrix loosening accepted; $ref Error
+                envelope required) · W1.1b gets sme-security's DbRoleGuard and session-provenance findings
+```
+
+```
+Cycle:          26 Nov, cycle 5 (static-review cycle while Docker is down)
+Gate:           W1.1a r3 — security/database/qa APPROVE; pre-merge fix commit in progress
+                W6 registration guard (40a533b) — supervisor-verified without a DB: prove.sh 22/22 as required
+                W7 009 — security + database APPROVE; tightening commit in progress
+                W4.1 — security + api APPROVE; rework in progress (deterministic lock test, NUL-note 500)
+                W2.1 — FAIL: accessibility REJECT (title, error summary without JS), qa REJECT (6 assertions
+                that can never match, 1 that double-counts, no integration red); security APPROVE with 2 mediums
+                (JSON idempotency payload binding, error-count cap)
+Merged:         nothing since 3de8fbf (no DB evidence possible)
+Open:           W1.1a pre-merge · W7 r2 tightening · W4.1 r2 · W2.1 r2 · W1.1b · W6 gate proof debt (runs pending)
+At risk:        ESCALATION §1.6 continues: Docker down; `open -a Docker` needed. ESCALATION §1.4 sharpened:
+                hosting needs a true Postgres superuser (managed services excluded), see PILOT-READINESS.md
+Build:          main as last measured (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed,
+                10 survived, 11 inert (not re-measured)
+Demo flows:     0 of 6 passing end to end
+Blocked:        every merge on Docker (owner) · W3 on W1.1b · W5 on W3 · W4.2 on W2.1
+Confidence:     medium that W1.1a + W6 guard + W4.1 + W7 009 all merge within one cycle of Docker returning;
+                LOW for 8 Dec if Docker stays down another day
+Dispatched:     one rework list each to W1.1a, W7, W4.1, W2.1 (all reviewer findings consolidated)
+```
+
+```
+Cycle:          26 Nov, cycle 6 (pre-built integration while Docker is down)
+Gate:           integration/c6 = main + W1.1a (fdb5069) + W6 guard (40a533b) + W4.1 (d963e87) + W7 009 (a42c564).
+                Wiring conflicts resolved (setup.sh, CI, status.sh); registration guard OK; dotnet build 0/0.
+                No DB evidence yet, so it is NOT a merge candidate until the runs pass.
+Merged:         nothing since 3de8fbf
+Open:           W1.1a, W6 guard, W4.1, W7 009: code complete, reviewed, awaiting runs.
+                W2.1 round 2 (a11y + qa + security rework). W1.1b (66343ea): sessions, claim, 010, limiter;
+                Docker-free checks 27/27; DB work unrun.
+                W6 gate proof debt (a1cf89e, unrun)
+At risk:        ESCALATION §1.6: Docker down (`open -a Docker`). ESCALATION §1.4: hosting needs a true superuser.
+                W1's 008 policy sweep was denied by the permission layer; accepted a fail-loud alternative instead.
+Build:          main as last measured (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed, 10 survived,
+                11 inert (not re-measured)
+Demo flows:     0 of 6 passing end to end
+Blocked:        all merges on Docker · W3 on W1.1b · W5 on W3 · W4.2 on W2.1
+Confidence:     medium that integration/c6 merges within one cycle of Docker returning; LOW for 8 Dec if Docker
+                stays down past 27 Nov
+Dispatched:     W1 ruling (fail-loud sweep accepted; hold for Docker); W7 rulings applied (a42c564)
+```
+
+```
+Cycle:          27 Nov, cycle 7 (static-review cycle; Docker still down)
+Gate:           W2.1 round 1 — code complete at f7f30a7: unit 37/112 red (13bcf86) → 113/113 green, 5/5 unit mutants
+                caught, harness 82/82. No DB-backed test has executed. Re-review by a11y, qa and security running.
+                Item 12 payload binding deferred to migration 011 (known medium; key ≥ 22 chars). Rulings: cbe47fa.
+Merged:         nothing since 3de8fbf (docs only: 9d35583, cbe47fa)
+Open:           integration/c6 (W1.1a, W6 guard, W4.1, W7 009): awaiting runs · W1.1b rework · W2.1 re-review ·
+                W2.2 (attachment on the public form, app side, local disk, scan_status 'pending') dispatched
+At risk:        ESCALATION §1.6: Docker down (`open -a Docker`). ESCALATION §1.4: hosting (true superuser),
+                attachment storage/scanner. W2.1 and W1.1b carry a growing unrun DB test backlog; expect first-run fixes.
+Build:          main as last measured (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed, 10 survived,
+                11 inert (not re-measured)
+Demo flows:     0 of 6 passing end to end
+Blocked:        all merges on Docker · W3 on W1.1b · W5 on W3 · W4.2 on W2.1
+Confidence:     LOW for 8 Dec unless Docker returns by 27 Nov
+Dispatched:     3 SME re-reviews of W2.1 · W2.2 app-side attachments (no migrations; contract request if schema needed)
+```
+
+```
+Cycle:          27 Nov, cycle 8 (Docker back; §1.6 closed)
+Gate:           integration/c6 — PASS on run 2 (d0325b3), PostgreSQL 16.15. setup.sh 8 suites exact (10/20/12/7/21/105/181/77)
+                plus rerun; migrations applied twice on one DB, all 8 suites exact; rollback_008/009 ok; dotnet 148/148;
+                harness 88 passed / 186 skipped / 0 failed (skips are e2e specs with no surface yet); gate 71/79.
+                Run 1 (b8160a8) was red 147/148: W4.1 fixture never inserted the cross-tenant row (3 vacuous tests);
+                fixed red→green in 7cbc47e. No product defect.
+Merged:         3968915 integration/c6 = W1.1a (008) + W6 registration guard + W4.1 (staff queue API) + W7 009 (write split)
+Open:           W1.1b round 2 (security + database REJECT; portico_auth login-role contract; docs/reviews/W1.1b-round2.md) ·
+                W2.1 first DB run + round 2 (docs/reviews/W2.1-round2.md; all three SMEs approve statically) ·
+                W4.2 split-view queue UI (flow 3; first priority under DESIGN-DIRECTION) · W6 gate proof-debt
+                (qa APPROVE; evidence fixes, then gate into CI) · W2.2 attachments (after W2.1)
+At risk:        Gap 16 manual keyboard/screen-reader pass: UNASSIGNED (~18 h); escalates under §1.2 at cycle 9 if unnamed.
+                Gap 17 (new): RLS trusts app-set identity; owner risk acceptance before real client data.
+                ESCALATIONS still open: hosting (true superuser), git remote/CI, attachment storage/scanner, proposal in repo.
+Build:          main 3968915 green — mutants 71/79 killed, 8 survived (contact_segment, export_job, outreach_message,
+                outreach_recipient: dated backlog, NOTES §6), 0 inert, 0 infra (gate 9bd9093a, re-measured on main)
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 · W4.2 merge on W2.1 shell
+Confidence:     medium that W2.1 + W4.2 land flows 1, 3, 4 by 2 Dec; LOW for flow 2 by 8 Dec unless W1.1b round 2 lands in one pass
+Dispatched:     W1.1b round 2 · W2.1 DB run + round 2 + token check · W4.2 · W6 evidence fixes
+```

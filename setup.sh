@@ -33,6 +33,40 @@ migrate() {
   for f in db/migrations/*.sql; do echo "    $f"; PGOPTIONS='-c client_min_messages=warning' $PSQL -d "$1" -f "$f"; done
 }
 
+# name | file | expected passes | extra seed loaded into the suite's database
+SUITES=(
+  "isolation|isolation_test.sql|10|db/seed/000_test_fixture.sql"
+  "security_003|security_003_test.sql|20|"
+  "hardening_005|hardening_005_test.sql|12|"
+  "auth_audit_006|auth_audit_006_test.sql|7|"
+  "staff_login_007|staff_login_007_test.sql|21|"
+  "definer_008|definer_008_test.sql|105|"
+  "control_coverage|control_coverage_test.sql|181|"
+  "write_split_009|write_split_009_test.sql|77|"
+)
+
+# Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new
+# suite cannot sit in db/tests unrun while this script reports green. Checked before
+# anything is created.
+unregistered=()
+for path in "$TESTS_DIR"/*.sql; do
+  base="$(basename "$path")"
+  if [[ "$base" != *_test.sql ]]; then unregistered+=("$base (not named *_test.sql)"); continue; fi
+  found=0
+  for entry in "${SUITES[@]}"; do
+    IFS='|' read -r _ file _ _ <<< "$entry"
+    if [[ "$file" == "$base" ]]; then found=1; break; fi
+  done
+  if [[ $found -eq 0 ]]; then unregistered+=("$base"); fi
+done
+if [[ ${#unregistered[@]} -gt 0 ]]; then
+  echo "SUITE REGISTRATION FAILED: not listed in SUITES in setup.sh: ${unregistered[*]}" >&2
+  exit 1
+fi
+# The same guard for the CI workflow, bin/status.sh, the Playwright projects and the .NET
+# solution (a spec or test project nothing runs).
+bin/check-registration.sh
+
 echo "==> creating database $DB"
 recreate "$DB"
 
@@ -48,17 +82,6 @@ if [[ -n "${PORTICO_APP_PASSWORD:-}" ]]; then
   echo "alter role portico_app login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -v pw="$PORTICO_APP_PASSWORD" -d "$DB"
   echo "    portico_app may now log in (password from PORTICO_APP_PASSWORD)"
 fi
-
-# name | file | expected passes | extra seed loaded into the suite's database
-SUITES=(
-  "isolation|isolation_test.sql|10|db/seed/000_test_fixture.sql"
-  "security_003|security_003_test.sql|20|"
-  "hardening_005|hardening_005_test.sql|12|"
-  "auth_audit_006|auth_audit_006_test.sql|7|"
-  "staff_login_007|staff_login_007_test.sql|21|"
-  "control_coverage|control_coverage_test.sql|181|"
-  "write_split_009|write_split_009_test.sql|77|"
-)
 
 echo "==> test suites (one database per suite, from migrations)"
 failed=0
@@ -87,6 +110,23 @@ for entry in "${SUITES[@]}"; do
     grep -E "FAIL|ERROR|pass  " <<< "$output" >&2 || true
   fi
 done
+
+# The rollback of 008 is part of the tool: apply everything, run db/rollback/008_down.sql, and
+# prove definer_008_test.sql then fails on function ownership. Own database, built fresh.
+rdb="${DB}_t_rollback_008"
+recreate "$rdb"
+set +e
+rollback_out="$(db/tests/rollback_008_check.sh "$rdb" 2>&1)"
+rollback_status=$?
+set -e
+if [[ $rollback_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' rollback_008 'down file ok, suite fails on ownership')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' rollback_008 'FAILED')")
+  echo "---- rollback_008: output (database $rdb kept for inspection) ----" >&2
+  echo "$rollback_out" >&2
+fi
 
 # The rollback of 009 is part of the tool: apply everything, run db/rollback/009_down.sql, and
 # prove write_split_009_test.sql then fails on [B1]. Own database, built fresh.

@@ -33,6 +33,8 @@ Every figure below was measured on `main` and is backed by `artifacts/`.
 | 12 | **The 8,000-record migration** has a generator for synthetic data only. The client's real data path and claim invitations (mail) are not built. | Blocking for a pilot | W3, W5 | Later |
 | 13 | **Rate limiting and lock-timeout auditing.** Login is DoS-able by one email address; this is known and deferred. | High before public exposure | W1.1b | Next |
 | 15 | **A business can approve its own registration** and rewrite or delete its documents, including setting `scan_status='clean'`, with no audit row. `submission_access` and `submission_document_access` (002) are `FOR ALL` with a business branch. Found by sme-security on 26 Nov, and verified unchanged since 002. | Blocking (authorization, non-negotiable) | W7 round 2 (migration 009) | Dispatched |
+| 16 | **No manual screen-reader pass.** Flow 6 is automated with axe and focus assertions only. Real NVDA and JAWS (on Windows) and VoiceOver (macOS and iOS) need a person. iOS may not announce the error summary after a failed submit. | High for flow 6. Proposal §10's conformance report cannot be issued without it (DESIGN-DIRECTION §6). | **UNASSIGNED.** The owner must name a person. Estimate about 18 h: a keyboard-only pass of the six flows (3 h); a screen-reader pass with NVDA+Firefox, JAWS+Chrome, VoiceOver macOS Safari and VoiceOver iOS Safari across the six flows (12 h); and a recorded write-up (3 h). Session 1 covers flows 1, 3, 4 and 6 after W2.1 and W4.2 merge. Session 2 covers flows 2 and 5 after W3 and W5. | If no one is named by cycle 9, escalate under charter §1.2 (scope at risk) |
+| 17 | **Row-level security trusts identity that the app sets.** Since 002, `portico_app` sets `app.tenant_id`, `app.actor_type`, `app.staff_id` and `app.account_id` itself. RLS stops missing-filter bugs and cross-tenant mistakes. It does NOT stop a SQL injection on the app connection from acting as any staff member in a tenant. W1.1b moves session minting and claim-link issue to a separate `portico_auth` role, so injection cannot create a login. The wider gap needs signed session context, which is a design change after the demo. Found 27 Nov (sme-security, sme-database). | High: owner must accept in writing before real client data | Owner (risk acceptance) | **Escalation** |
 | 14 | **Proposal and build contract absent from the repo.** Charter escalation 3 (proposal §5, §9, §14) cannot be checked. | Unknown | Owner | **Escalation** |
 
 Out of the demo, recorded as debt in NOTES §6: segments, export jobs as a feature, outreach.
@@ -50,8 +52,14 @@ nothing slips. That leaves 2-3 days of margin before 8 Dec.
 
 ## Decisions only the owner can make (charter §1)
 
-1. **Hosting for the pilot** (escalation 4: money / vendor). A container host and a managed Postgres
-   16, with a real superuser available, because migration 008 requires one.
+1. **Hosting for the pilot** (escalation 4: money / vendor). A container host plus Postgres 16 **with a
+   true superuser for migrations**. Every security-definer function since 002 relies on it, not only 008
+   (sme-database, 26 Nov). Managed services such as RDS, Cloud SQL and Azure Database for PostgreSQL do
+   not grant a true superuser. So the options are:
+   - (a) self-managed Postgres on a VM or in a container, with backups we run;
+   - (b) a provider that gives a real superuser;
+   - (c) a redesign so migrations run as a non-superuser owner. That means owner roles with BYPASSRLS on
+     managed Postgres. It is about 1-2 days of work and re-review, and it is not planned.
 2. **A git remote with CI** (GitHub is assumed from the existing workflow file). Until then "CI green" cannot be claimed.
 3. **Attachment storage and scanning** (escalation 4). Object storage plus a malware scanner, or an
    explicit decision that the demo stores files on local disk with `scan_status = 'pending'`.
