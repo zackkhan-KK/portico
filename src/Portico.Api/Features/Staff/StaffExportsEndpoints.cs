@@ -26,8 +26,8 @@
 //
 // AUDIT OF REFUSALS. A database refusal is an exception, which aborts the transaction, so this layer restarts it and writes the audit row itself
 // (export.request_refused / export.download_refused, with the reason), at most one per (staff, job, reason) per minute so a loop cannot flood the
-// trail. export_busy (SQLSTATE 40001: the database asks the caller to retry) is a 503 with Retry-After, never a 500. A request refused by the ROLE filter (a viewer or reviewer on an admin route) or by the same-origin check never reaches the database and is
-// NOT audited here: it is refused before any handler runs.
+// trail. export_busy (SQLSTATE 40001: the database asks the caller to retry) is a 503 with Retry-After, never a 500. A ROLE-DENIED request (a signed-in viewer or reviewer on an admin route) is audited the same way with the reason insufficient_role (gap 23). A
+// caller who is not staff has no actor to name and is 401, not audited; a same-origin refusal is not audited here either (the check runs on the request alone).
 //
 // NOT IN THIS SLICE (recorded in PILOT-READINESS): a recent-MFA step-up before a download, and notifying the other admins of a tenant.
 using System.Text.Json;
@@ -57,10 +57,11 @@ public sealed class StaffExportsEndpoints : IEndpointModule
     public void Map(IEndpointRouteBuilder app)
     {
         var group = app.MapApiGroup("/api/staff/exports");
-        group.MapPost("", CreateAsync).RequireStaff(StaffRole.Admin).RequireSameOrigin();
+        // AuditRoleDenied runs BEFORE RequireStaff's own gate (filters run in the order they are added): a signed-in staff member below the minimum is audited, then refused.
+        group.MapPost("", CreateAsync).AddEndpointFilter(AuditRoleDenied(StaffRole.Admin, "export.request_refused", withJob: false)).RequireStaff(StaffRole.Admin).RequireSameOrigin();
         group.MapGet("", ListAsync).RequireStaff(StaffRole.Viewer);
         group.MapGet("/{id}", GetAsync).RequireStaff(StaffRole.Viewer);
-        group.MapGet("/{id}/download", DownloadAsync).RequireStaff(StaffRole.Admin).RequireSameOrigin();
+        group.MapGet("/{id}/download", DownloadAsync).AddEndpointFilter(AuditRoleDenied(StaffRole.Admin, "export.download_refused", withJob: true)).RequireStaff(StaffRole.Admin).RequireSameOrigin();
     }
 
     private sealed record Created(Guid JobId, string Status, bool AlreadyOpen);
@@ -102,6 +103,25 @@ public sealed class StaffExportsEndpoints : IEndpointModule
             new { action, staff = session.StaffId, jobId, reason }, ct);
         if (!seen) await audit.WriteAsync(action, "export_job", jobId, after: new { reason }, ct: ct);
     }
+
+    /// <summary>
+    /// A role-denied request (a viewer or reviewer on an admin route) is audited like every other refusal here: the staff member's own id, the reason
+    /// insufficient_role, the job when the route names one, and at most once per (staff, job, reason) per minute. A caller who is not staff has no actor
+    /// to name and is not audited (401).
+    /// </summary>
+    private static Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>> AuditRoleDenied(StaffRole minimum, string action, bool withJob) =>
+        async (context, next) =>
+        {
+            var http = context.HttpContext;
+            var session = http.RequestServices.GetRequiredService<SessionContext>();
+            if (session.IsStaff && session.StaffRole is { } role && role < minimum)
+            {
+                Guid? job = withJob && Guid.TryParse(http.GetRouteValue("id") as string, out var parsed) ? parsed : null;
+                await AuditRefusalAsync(http.RequestServices.GetRequiredService<RequestDb>(), http.RequestServices.GetRequiredService<AuditWriter>(), session, action, job, "insufficient_role", http.RequestAborted);
+                return ApiErrors.Forbidden();
+            }
+            return await next(context);
+        };
 
     private static async Task<IResult> CreateAsync(
         HttpRequest request, HttpContext ctx, RequestDb db, SessionContext session, AuditWriter audit, IConfiguration config, CancellationToken ct)

@@ -28,11 +28,15 @@ public sealed class OutboxLocation
 
     public string Directory { get; }
 
-    /// <summary>Creates the directory (0700) if needed, and tightens it if it already exists with wider permissions.</summary>
+    /// <summary>
+    /// Creates the directory (0700) if needed, and tightens it if it already exists with wider permissions. A directory that exists must be OWNED by the
+    /// effective uid (an explicit comparison, made before any chmod: gap 23), or this throws and the host refuses to start.
+    /// </summary>
     public void Ensure()
     {
         if (OperatingSystem.IsWindows()) { System.IO.Directory.CreateDirectory(Directory); return; }
-        System.IO.Directory.CreateDirectory(Directory, DirectoryMode);
+        System.IO.Directory.CreateDirectory(Directory, DirectoryMode);                // a no-op for a directory that exists
+        Startup.UnixOwner.RequireOwnedByService(Directory, "Mail:OutboxPath");
         File.SetUnixFileMode(Directory, DirectoryMode);
     }
 

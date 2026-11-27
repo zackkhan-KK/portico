@@ -3,8 +3,8 @@
 //   - the directory is created 0700, and an existing wider one is tightened; a directory this service cannot make private (it does not own it)
 //     refuses to start. This is the same rule as the claim-mail outbox.
 //   - the effective caps are logged, so an operator sees what a configured value was clamped to.
-// NOT DONE (said plainly): "owned by the service user" is enforced by the chmod failing for anyone who does not own the directory; it is not an
-// explicit comparison of the owner with geteuid(), so a service running as root would take any directory. Run the service unprivileged.
+// "Owned by the service user" is an explicit comparison of the directory's owner with the effective uid (gap 23; UnixOwner), made before any chmod;
+// RunAsRootGuard refuses to start as euid 0 outside Development and Testing, so a root process cannot take any directory.
 namespace Portico.Api.Infrastructure.Export;
 
 public sealed class ExportStoreStartup(IConfiguration config, IHostEnvironment env, ILogger<ExportStoreStartup> log) : IHostedService
@@ -24,7 +24,8 @@ public sealed class ExportStoreStartup(IConfiguration config, IHostEnvironment e
         {
             try
             {
-                Directory.CreateDirectory(path, PrivateDirectory);
+                Directory.CreateDirectory(path, PrivateDirectory);                          // a no-op for a directory that exists
+                Startup.UnixOwner.RequireOwnedByService(path, "Export:StoragePath");        // owned by the effective uid, compared explicitly, BEFORE any chmod
                 File.SetUnixFileMode(path, PrivateDirectory);
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
