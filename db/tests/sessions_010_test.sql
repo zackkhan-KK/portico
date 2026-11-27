@@ -180,30 +180,52 @@ select pg_temp.s010_true(
   not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
               where n.nspname = 'public' and p.prosecdef and has_function_privilege('public', p.oid, 'execute')),
   '[E1] PUBLIC may execute no security definer function');
--- [E2] The EXACT set each login role may execute, pinned: a function added, or a grant left behind, fails here.
+-- [E2]/[E3] The EXACT set each login role may execute is the pin that 990_role_grants.sql records in role_execute_pin
+-- (the same list DbRoleGuard reads at startup): a function added, or a grant left behind, in either direction, fails here.
 -- portico_app serves the request path (sessions are validated and revoked there, public forms are served);
 -- portico_auth serves sign-in and claim (the only role that can mint a session or a claim link).
 select pg_temp.s010_true(
-  (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
-   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-   where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_app', p.oid, 'execute'))
-  = (select array_agg(f order by f) from unnest(array[
-       'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text)', 'list_active_forms(uuid)',
-       'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)', 'record_auth_event(uuid,text,citext,inet,jsonb)',
-       'resolve_tenant(text)', 'session_revoke(uuid,text)', 'session_revoke_all(uuid,text)', 'session_validate(uuid,text)']) as f),
-  '[E2] portico_app may execute exactly the nine request-path definer functions');
+  (select count(*) = 9 from role_execute_pin where role_name = 'portico_app')
+  and (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
+       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_app', p.oid, 'execute'))
+      = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_app'),
+  '[E2] portico_app may execute exactly its pinned definer functions (nine)');
 select pg_temp.s010_true(
-  (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
-   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-   where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_auth', p.oid, 'execute'))
-  = (select array_agg(f order by f) from unnest(array[
-       'begin_business_login(uuid,citext)', 'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)',
-       'record_auth_event(uuid,text,citext,inet,jsonb)', 'record_business_login_failure(uuid,uuid)',
-       'record_login_attempt(uuid,text,citext,boolean,inet)', 'record_staff_login_failure(uuid,uuid)',
-       'register_business_account(uuid,text,text)', 'resolve_business_login(uuid,citext)', 'resolve_staff_login(uuid,citext)',
-       'session_create(uuid,text,inet,text,text)', 'session_validate(uuid,text)', 'token_consume(uuid,text,text,boolean)',
-       'token_issue(uuid,text,text,uuid,citext)']) as f),
-  '[E3] portico_auth may execute exactly the fourteen sign-in and claim definer functions');
+  (select count(*) = 14 from role_execute_pin where role_name = 'portico_auth')
+  and (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
+       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_auth', p.oid, 'execute'))
+      = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_auth'),
+  '[E3] portico_auth may execute exactly its pinned definer functions (fourteen)');
+select pg_temp.s010_true(
+  not exists (select 1 from role_execute_pin where role_name = 'portico_app' and signature in
+                ('session_create(uuid,text,inet,text,text)', 'token_issue(uuid,text,text,uuid,citext)', 'register_business_account(uuid,text,text)',
+                 'claim_business(uuid,text)', 'token_consume(uuid,text,text,boolean)', 'begin_staff_login(uuid,citext)', 'resolve_staff_login(uuid,citext)'))
+  and exists (select 1 from role_execute_pin where role_name = 'portico_auth' and signature = 'session_create(uuid,text,inet,text,text)')
+  and exists (select 1 from role_execute_pin where role_name = 'portico_auth' and signature = 'token_issue(uuid,text,text,uuid,citext)'),
+  '[E5] the pin keeps session minting, claim tokens, account creation and the lockout functions off portico_app');
+-- [GR] 990 is idempotent and fails closed. Re-applied, nothing changes; with a pinned signature gone, it refuses.
+select md5(string_agg(p.oid::regprocedure::text || ':' || coalesce(p.proacl::text, ''), ',' order by p.oid::regprocedure::text)) as gr_before
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prosecdef \gset
+\ir ../migrations/990_role_grants.sql
+select md5(string_agg(p.oid::regprocedure::text || ':' || coalesce(p.proacl::text, ''), ',' order by p.oid::regprocedure::text)) as gr_after
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prosecdef \gset
+select pg_temp.s010_true(:'gr_before' = :'gr_after', '[GR1] re-applying 990 changes no function ACL (it is idempotent)');
+\unset LAST_ERROR_MESSAGE
+\set ON_ERROR_STOP off
+begin;
+alter function token_consume(uuid, text, text, boolean) rename to token_consume_renamed;
+\ir ../migrations/990_role_grants.sql
+rollback;
+\set ON_ERROR_STOP on
+\if :{?LAST_ERROR_MESSAGE}
+  select pg_temp.s010_true(:'LAST_ERROR_MESSAGE' like '990: token_consume(uuid,text,text,boolean) is pinned for portico_auth but does not exist%',
+    '[GR2] 990 refuses to run when a pinned signature does not exist');
+\else
+  select pg_temp.s010_true(false, '[GR2] 990 refused to run with a pinned signature missing (it ran)');
+\endif
+select pg_temp.s010_true(to_regprocedure('token_consume(uuid,text,text,boolean)') is not null, '[GR2] the rolled-back rename left the function as it was');
 select pg_temp.s010_true(
   not has_function_privilege('portico_app', 'invalidate_claim_tokens_on_email_change()', 'execute')
   and not has_function_privilege('portico_auth', 'invalidate_claim_tokens_on_email_change()', 'execute')

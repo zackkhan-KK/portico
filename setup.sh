@@ -41,7 +41,7 @@ SUITES=(
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
   "definer_008|definer_008_test.sql|105|"
-  "sessions_010|sessions_010_test.sql|168|"
+  "sessions_010|sessions_010_test.sql|172|"
   "control_coverage|control_coverage_test.sql|187|"
   "write_split_009|write_split_009_test.sql|77|"
 )
@@ -164,6 +164,24 @@ else
   summary+=("$(printf '  %-16s %s' rollback_009 'FAILED')")
   echo "---- rollback_009: output (database $rdb9 kept for inspection) ----" >&2
   echo "$rollback9_out" >&2
+fi
+
+# The rollback of 010 (with 990) is part of the tool: migrate to 009 and snapshot, apply the rest of the chain TWICE
+# (suite green), run 990_down and 010_down twice, require the snapshot to be IDENTICAL (grants, EXECUTE lists, audit
+# policies) and portico_auth to hold nothing, then re-apply and require the suite green again. Own database, fresh.
+rdb10="${DB}_t_rollback_010"
+recreate "$rdb10"
+set +e
+rollback10_out="$(db/tests/rollback_010_check.sh "$rdb10" 2>&1)"
+rollback10_status=$?
+set -e
+if [[ $rollback10_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' rollback_010 'restores the pre-010 state exactly; chain applies twice')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' rollback_010 'FAILED')")
+  echo "---- rollback_010: output (database $rdb10 kept for inspection) ----" >&2
+  echo "$rollback10_out" >&2
 fi
 
 echo

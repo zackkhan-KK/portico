@@ -835,50 +835,10 @@ begin
   end loop;
 end $r$;
 
--- EXECUTE, per login role, for EVERY definer function in public. Each role gets exactly what the code on
--- its own connection calls, so a SQL-injection-grade compromise of the request path (portico_app) cannot reach
--- the account-creating, lockout-capable, enumeration-capable or session-minting paths:
---   portico_app  - the request path: session_validate (middleware), session_revoke (logout), session_revoke_all,
---                  record_auth_event (logout audit), resolve_tenant, and the public form functions.
---   portico_auth - sign-in and claim, on the AuthDb connection: session_create, token_issue, token_consume,
---                  register_business_account, claim_business, begin_*_login, resolve_*_login,
---                  record_*_login_failure, record_login_attempt, plus session_validate (the pre-MFA and invite
---                  endpoints establish an actor from a session on their OWN connection) and record_auth_event.
---   neither      - resolve_session (005, unused since sessions are validated by session_validate) and the trigger function.
--- db/rollback/010_down.sql puts 005-009's grants back. DbRoleGuard and sessions_010 pin the same two lists.
-do $r$
-declare
-  p record;
-  app_fns  constant text[] := array[
-    'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text)', 'list_active_forms(uuid)',
-    'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)', 'record_auth_event(uuid,text,citext,inet,jsonb)',
-    'resolve_tenant(text)', 'session_revoke(uuid,text)', 'session_revoke_all(uuid,text)', 'session_validate(uuid,text)'];
-  auth_fns constant text[] := array[
-    'begin_business_login(uuid,citext)', 'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)',
-    'record_auth_event(uuid,text,citext,inet,jsonb)', 'record_business_login_failure(uuid,uuid)',
-    'record_login_attempt(uuid,text,citext,boolean,inet)', 'record_staff_login_failure(uuid,uuid)',
-    'register_business_account(uuid,text,text)', 'resolve_business_login(uuid,citext)', 'resolve_staff_login(uuid,citext)',
-    'session_create(uuid,text,inet,text,text)', 'session_validate(uuid,text)', 'token_consume(uuid,text,text,boolean)',
-    'token_issue(uuid,text,text,uuid,citext)'];
-  f text;
-begin
-  -- A name in either list that does not exist is a typo or a dropped function: refuse, do not skip.
-  foreach f in array app_fns || auth_fns loop
-    if to_regprocedure(f) is null then raise exception '010: % is in a role EXECUTE list but does not exist', f; end if;
-  end loop;
-
-  for p in
-    select pr.oid, pr.oid::regprocedure::text as sig
-    from pg_proc pr join pg_namespace n on n.oid = pr.pronamespace
-    where n.nspname = 'public' and pr.prosecdef
-  loop
-    execute format('revoke all on function %s from public', p.oid::regprocedure);
-    if p.sig = any (app_fns)  then execute format('grant execute on function %s to portico_app', p.oid::regprocedure);
-                              else execute format('revoke execute on function %s from portico_app', p.oid::regprocedure); end if;
-    if p.sig = any (auth_fns) then execute format('grant execute on function %s to portico_auth', p.oid::regprocedure);
-                              else execute format('revoke execute on function %s from portico_auth', p.oid::regprocedure); end if;
-  end loop;
-end $r$;
+-- WHO MAY EXECUTE WHAT is NOT decided here. Each function above is revoked from PUBLIC (default-deny until the
+-- grants run), and db/migrations/990_role_grants.sql, the last migration, pins and applies the per-role EXECUTE lists
+-- on every migrate (see docs/reviews/role-grants-contract.md): it survives a later migration that replaces a signature,
+-- which a list pinned here could not. DbRoleGuard and sessions_010 [E2]/[E3] read the pin that file records.
 
 -- The trigger function is owned by the definer too, executable by nobody directly.
 alter function invalidate_claim_tokens_on_email_change() owner to portico_definer;

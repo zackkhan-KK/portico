@@ -23,24 +23,9 @@ public sealed class DbRoleGuard(
     NpgsqlDataSource dataSource, [FromKeyedServices(AuthDataSource.Key)] NpgsqlDataSource authSource,
     ILogger<DbRoleGuard> log, IConfiguration config, IHostEnvironment env) : IHostedService
 {
-    // The EXACT definer functions each login role may execute (migration 010, pinned there in sessions_010 [E2], [E3]).
-    // Any drift, in either direction, stops the host: a function nobody listed here must not be reachable.
-    internal static readonly string[] AppExecute =
-    [
-        "get_active_form(uuid,text)", "issue_upload_intent(uuid,text,bigint,text)", "list_active_forms(uuid)",
-        "public_submit(uuid,text,jsonb,jsonb,text[],text,inet)", "record_auth_event(uuid,text,citext,inet,jsonb)",
-        "resolve_tenant(text)", "session_revoke(uuid,text)", "session_revoke_all(uuid,text)", "session_validate(uuid,text)",
-    ];
-
-    internal static readonly string[] AuthExecute =
-    [
-        "begin_business_login(uuid,citext)", "begin_staff_login(uuid,citext)", "claim_business(uuid,text)",
-        "record_auth_event(uuid,text,citext,inet,jsonb)", "record_business_login_failure(uuid,uuid)",
-        "record_login_attempt(uuid,text,citext,boolean,inet)", "record_staff_login_failure(uuid,uuid)",
-        "register_business_account(uuid,text,text)", "resolve_business_login(uuid,citext)", "resolve_staff_login(uuid,citext)",
-        "session_create(uuid,text,inet,text,text)", "session_validate(uuid,text)", "token_consume(uuid,text,text,boolean)",
-        "token_issue(uuid,text,text,uuid,citext)",
-    ];
+    // The EXACT definer functions each login role may execute are NOT listed here: the single list is the pin that
+    // db/migrations/990_role_grants.sql records in role_execute_pin (the same list sessions_010 [E2]/[E3] compare
+    // against). Any drift, in either direction, between a role's real EXECUTE and the pin stops the host.
 
     /// <summary>Tables the request-path role may only read (every write is a definer function, executed by portico_auth).</summary>
     internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account", "staff_user"];
@@ -184,12 +169,20 @@ public sealed class DbRoleGuard(
                 $"Refusing to start: the ConnectionStrings:App role can write {string.Join(", ", writable)}. Those tables are written only by " +
                 "definer functions executed by portico_auth (migration 010).");
 
-        await AssertExecuteSetAsync(app, "App", AppExecute);
-        await AssertExecuteSetAsync(auth, "Auth", AuthExecute);
+        // The pin is read over the App connection (portico_auth holds no table privilege, not even this one).
+        if (!await app.ExecuteScalarAsync<bool>("select to_regclass('public.role_execute_pin') is not null"))
+            throw new InvalidOperationException(
+                "Refusing to start: the EXECUTE pin (role_execute_pin) does not exist. Migration 990_role_grants.sql, the last migration, is not applied.");
+        var pinned = (await app.QueryAsync<(string Role, string Signature)>("select role_name, signature from role_execute_pin")).ToList();
+        await AssertExecuteSetAsync(app, "App", pinned.Where(p => p.Role == "portico_app").Select(p => p.Signature).ToArray());
+        await AssertExecuteSetAsync(auth, "Auth", pinned.Where(p => p.Role == "portico_auth").Select(p => p.Signature).ToArray());
     }
 
     private static async Task AssertExecuteSetAsync(NpgsqlConnection conn, string label, string[] expected)
     {
+        if (expected.Length == 0)
+            throw new InvalidOperationException(
+                $"Refusing to start: no EXECUTE pin for the ConnectionStrings:{label} role. Migration 990_role_grants.sql (the last migration) is not applied.");
         var actual = (await conn.QueryAsync<string>("""
             select p.oid::regprocedure::text
             from pg_proc p join pg_namespace n on n.oid = p.pronamespace

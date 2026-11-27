@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Proves db/rollback/990_down.sql + db/rollback/010_down.sql put the database back to exactly what it was before 010,
+# and that the chain can be re-applied (and applied twice) afterwards. A rollback that is not tested is a leap of faith.
+#
+#   db/tests/rollback_010_check.sh <database>
+#
+# <database> must already exist and be EMPTY. Connection comes from the standard PG* env vars; superuser required.
+#   1. migrate 001-009 only and take a snapshot of every fact 010 changes: each security-definer function's owner and
+#      who can execute it, portico_app's table and column privileges on the six tables 010 revokes, the two audit
+#      policies' expressions, and that no role_execute_pin table exists;
+#   2. apply the REST of the chain (010, 990), twice, and run sessions_010 green (control, and "migrate twice stays green");
+#   3. run 990_down then 010_down, each twice (idempotent);
+#   4. the snapshot taken again must be IDENTICAL (so resolve_session is executable by portico_app again, the write
+#      grants are back, the audit policies are 005/008's, every 010 function is gone), and portico_auth must hold nothing;
+#   5. re-apply the chain from 010 and sessions_010 is green again with the same pass count.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+DBN="${1:?usage: rollback_010_check.sh <empty database>}"
+PSQL=(psql -X -q -v ON_ERROR_STOP=1 -d "$DBN")
+SUITE=db/tests/sessions_010_test.sql
+SNAP="$(mktemp -d)"
+fail() { echo "ROLLBACK 010 CHECK FAILED: $*" >&2; exit 1; }
+quiet() { PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" "$@" >/dev/null; }
+
+snapshot() {
+  psql -X -At -d "$DBN" <<'SQL'
+select 'fn|' || p.oid::regprocedure::text || '|owner=' || pg_get_userbyid(p.proowner)
+       || '|public=' || has_function_privilege('public', p.oid, 'execute')
+       || '|app=' || has_function_privilege('portico_app', p.oid, 'execute')
+       || '|definer=' || has_function_privilege('portico_definer', p.oid, 'execute')
+       || '|path=' || coalesce(array_to_string(p.proconfig, ','), '')
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'public' and p.prosecdef
+union all
+select 'tbl|' || t || '|' || coalesce((select string_agg(privilege_type, ',' order by privilege_type)
+                                       from information_schema.role_table_grants g
+                                       where g.grantee = 'portico_app' and g.table_name = t), '')
+from unnest(array['app_session','auth_token','login_attempt','claim_token','business_account','staff_user']) t
+union all
+select 'col|' || table_name || '|' || string_agg(column_name || ':' || privilege_type, ',' order by column_name, privilege_type)
+from information_schema.column_privileges
+where grantee = 'portico_app' and table_name in ('app_session','auth_token','login_attempt','claim_token','business_account','staff_user')
+group by table_name
+union all
+select 'pol|' || policyname || '|' || cmd || '|' || permissive || '|' || array_to_string(roles, ',') || '|' || coalesce(qual, '') || '|' || coalesce(with_check, '')
+from pg_policies where tablename = 'audit_event' and policyname in ('audit_append', 'definer_insert_actor_type')
+union all
+select 'pin|' || (to_regclass('public.role_execute_pin') is not null)::text
+order by 1;
+SQL
+}
+
+suite_passes() {
+  local out
+  out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "$1: the suite is not green: $(grep -m1 -E 'FAIL|ERROR' <<< "$out")"
+  grep -c 'NOTICE:  pass  ' <<< "$out"
+}
+
+# 1. before 010
+for f in db/migrations/*.sql; do
+  [[ "$(basename "$f" | cut -c1-3)" > "009" ]] && continue
+  quiet -f "$f"
+done
+snapshot > "$SNAP/before.txt"
+[[ -s "$SNAP/before.txt" ]] || fail "the snapshot before 010 is empty"
+
+# 2. the rest of the chain, TWICE, and the suite green
+for round in 1 2; do
+  for f in db/migrations/*.sql; do
+    [[ "$(basename "$f" | cut -c1-3)" < "010" ]] && continue
+    quiet -f "$f"
+  done
+done
+before="$(suite_passes 'after applying 010 and 990 twice')"
+snapshot > "$SNAP/during.txt"
+cmp -s "$SNAP/before.txt" "$SNAP/during.txt" && fail "the snapshot did not change when 010 and 990 were applied (the check proves nothing)"
+
+# 3. down, newest first, each twice
+# ROLLBACK_FILE_010 overrides 010_down.sql; it exists only to prove this check goes red against a deficient rollback.
+for down in db/rollback/990_down.sql "${ROLLBACK_FILE_010:-db/rollback/010_down.sql}"; do
+  quiet -f "$down" || fail "$down failed"
+  quiet -f "$down" || fail "$down is not idempotent"
+done
+
+# 4. identical to the state before 010; portico_auth holds nothing
+snapshot > "$SNAP/after.txt"
+diff -u "$SNAP/before.txt" "$SNAP/after.txt" > "$SNAP/diff.txt" || fail "the database after the rollback is not the database before 010: $(head -12 "$SNAP/diff.txt" | tr '\n' ' ')"
+q() { psql -X -At -d "$DBN" -c "$1"; }
+[[ "$(q "select count(*) from pg_roles where rolname = 'portico_auth'")" == 1 ]] || fail "portico_auth should remain (a role is cluster-wide) but is gone"
+[[ "$(q "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r','v','m','p','f','S') and (has_table_privilege('portico_auth', c.oid, 'select, insert, update, delete, truncate, references, trigger') or has_any_column_privilege('portico_auth', c.oid, 'select, insert, update, references'))")" == 0 ]] \
+  || fail "portico_auth still holds a table, column or sequence privilege"
+[[ "$(q "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and has_function_privilege('portico_auth', p.oid, 'execute') and not has_function_privilege('public', p.oid, 'execute')")" == 0 ]] \
+  || fail "portico_auth can still execute a function that is not executable by PUBLIC"
+[[ "$(q "select count(*) from pg_auth_members where member = 'portico_auth'::regrole")" == 0 ]] || fail "portico_auth is a member of another role"
+
+# 5. reversible
+for f in db/migrations/*.sql; do
+  [[ "$(basename "$f" | cut -c1-3)" < "010" ]] && continue
+  quiet -f "$f"
+done
+after="$(suite_passes 'after re-applying 010 and 990')"
+[[ "$before" == "$after" ]] || fail "pass count differs after re-applying ($before before, $after after)"
+
+echo "rollback_010: 990_down + 010_down are idempotent and restore the pre-010 state exactly (EXECUTE lists incl. resolve_session, write grants on 6 tables, audit policies, no pin), portico_auth holds nothing, the chain applies twice and re-applies green ($after passes)"
