@@ -90,8 +90,8 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
   const LEASE = tinyPdf('lease.pdf');
   const INSURANCE = tinyPdf('insurance.pdf', 137);
 
-  test('both attachments are stored against the one registration, in the right tenant, awaiting their virus scan', async ({ page, request, surfaces, baseURL }) => {
-    await surfaces.require(WITH_FILES_DB);
+  test('both attachments are stored against the one registration, in the right tenant, pending or clean, and never downloadable before they are clean', async ({ page, request, surfaces, baseURL, as }) => {
+    await surfaces.require([...WITH_FILES_DB, 'env:accounts']);
     const form = await liveForm(request, FORM);
     const values = syntheticValues(form.fields);
     await page.goto(ROUTES.publicForm(FORM));
@@ -115,8 +115,8 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     const [submission] = queryRows<{ id: string; tenant_id: string; business_id: string; reference: string }>(
       `select id, tenant_id, business_id, reference from submission where data->>'legal_name' = '${lit}'`,
     );
-    const docs = queryRows<{ tenant_id: string; submission_id: string; content_type: string; scan_status: string; byte_size: number }>(
-      `select d.tenant_id, d.submission_id, d.content_type, d.scan_status, d.byte_size from submission_document d join submission s on s.id = d.submission_id where s.data->>'legal_name' = '${lit}' order by d.byte_size`,
+    const docs = queryRows<{ id: string; tenant_id: string; submission_id: string; content_type: string; scan_status: string; byte_size: number }>(
+      `select d.id, d.tenant_id, d.submission_id, d.content_type, d.scan_status, d.byte_size from submission_document d join submission s on s.id = d.submission_id where s.data->>'legal_name' = '${lit}' order by d.byte_size`,
     );
     // And absent for the other tenant: a row made on this host must not exist under othercity.
     const [other] = queryRows<{ id: string }>(`select id from tenant where slug = 'othercity'`);
@@ -135,7 +135,29 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     // Both files, with their own sizes, awaiting a scan. Not asserted: the file NAMES. The database stores the storage key in
     // submission_document.filename, so the visitor's original names are not kept anywhere (migration 011, item 3, is where they go).
     expect(docs.map((d) => d.byte_size)).toEqual([LEASE.buffer.length, INSURANCE.buffer.length]);
-    expect(docs.map((d) => [d.content_type, d.scan_status])).toEqual([['application/pdf', 'pending'], ['application/pdf', 'pending']]);
+    expect(docs.map((d) => d.content_type)).toEqual(['application/pdf', 'application/pdf']);
+    // Not "pending": an app with a scan worker running may have scanned them by the time this reads. The invariant that holds either way is that a file is
+    // `pending` or `clean` (never infected or skipped: these are harmless PDFs), and that a staff download is refused unless the file is clean.
+    for (const d of docs) expect(['pending', 'clean'], `scan status of a fresh upload (${d.byte_size} bytes)`).toContain(d.scan_status);
+
+    // The download, checked against the status read on BOTH sides of the request so a scan landing in between cannot make this flaky: still pending on both
+    // sides means refused (not 2xx, no attachment stream); clean on both sides means served. (Once clean, a file never goes back.)
+    const api = await as('staff_viewer');
+    for (const d of docs) {
+      const statusOf = () => queryRows<{ scan_status: string }>(`select scan_status from submission_document where id = '${d.id}'`)[0]!.scan_status;
+      const before = statusOf();
+      const res = await api.get(`/api/staff/submissions/${submission!.id}/documents/${d.id}/download`);
+      const after = statusOf();
+      const what = `download of the ${d.byte_size}-byte file (scan ${before} -> ${after}, HTTP ${res.status()})`;
+      if (before === 'pending' && after === 'pending') {
+        expect(res.status(), what).toBeGreaterThanOrEqual(400);
+        expect(res.headers()['content-disposition'], what).toBeUndefined();
+      } else if (before === 'clean') {
+        expect(res.status(), what).toBe(200);
+      }
+      // Whatever the timing, a file is only ever served once it is clean.
+      if (res.ok()) expect(after, what).toBe('clean');
+    }
   });
 
   test('a double click on Submit creates one registration, and the page that answers shows its reference', async ({ page, request, surfaces }) => {
