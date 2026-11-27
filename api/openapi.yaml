@@ -424,15 +424,28 @@ paths:
         Commitment, which is a contractual term, so this must stay self-service.
       responses: { "202": { description: Export queued } }
 
-  /api/staff/businesses/{id}/claim-invite:
+  /api/staff/businesses/{id}/claim-invitations:
     post:
       tags: [staff]
+      operationId: claimInvitationCreate
       summary: Send a claim invitation to a migrated, unclaimed record
-      x-min-role: staff_admin
+      x-min-role: staff_reviewer
       security: [{ staffSession: [] }]
-      description: Min role staff_admin. Single-use token, 24h expiry, stored hashed.
+      description: >
+        Min role staff_reviewer (reviewer or admin). Issues a single-use token valid for 24 hours, stored
+        hashed and bound to the record's current contact email, and hands the message (with the claim link) to
+        the mailer. A new invitation retires the previous open one for the business. The raw token is NEVER
+        in the response: it exists only in the message the mailer delivers (until real mail is chosen, a file
+        outbox). 404 not_found covers a business that does not exist in this tenant, is already claimed, or
+        has no contact email: the cases are not distinguished. The issue is audited (claim.invited).
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
-      responses: { "202": { description: Invitation sent } }
+      responses:
+        "202":
+          description: Invitation queued for delivery
+          content: { application/json: { schema: { $ref: "#/components/schemas/ClaimInvitationAccepted" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
 components:
   securitySchemes:
@@ -539,6 +552,11 @@ components:
           minLength: 12
           maxLength: 1024
           description: Required unless the caller already has a business session.
+    ClaimInvitationAccepted:
+      type: object
+      required: [expires_at]
+      properties:
+        expires_at: { type: string, format: date-time, description: When the invitation stops working. }
     BusinessMe:
       type: object
       required: [account, businesses]

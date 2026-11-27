@@ -68,7 +68,7 @@ export const SURFACES = {
   'api:staff-review': { workstream: API, what: '/api/staff/submissions (queue + decision)', probe: api('GET', '/api/staff/submissions') },
   'api:staff-businesses': { workstream: API, what: 'GET /api/staff/businesses/{id}', probe: api('GET', `/api/staff/businesses/${ZERO}`) },
   'api:staff-exports': { workstream: API, what: 'POST /api/staff/exports', probe: api('POST', '/api/staff/exports') },
-  'api:staff-claim-invite': { workstream: API, what: 'POST /api/staff/businesses/{id}/claim-invite', probe: api('POST', `/api/staff/businesses/${ZERO}/claim-invite`) },
+  'api:staff-claim-invite': { workstream: API, what: 'POST /api/staff/businesses/{id}/claim-invitations', probe: api('POST', `/api/staff/businesses/${ZERO}/claim-invitations`) },
   'ui:public-form': { workstream: WEB, what: `public form page ${ROUTES.publicForm('{key}')}`, probe: page(ROUTES.publicForm('commercial_registration')) },
   'ui:business-portal': { workstream: WEB, what: `business sign-in + portal ${ROUTES.businessSignIn}`, probe: page(ROUTES.businessSignIn) },
   'ui:business-claim': { workstream: WEB, what: `claim page ${ROUTES.businessClaimBase}`, probe: page(ROUTES.businessClaimBase) },

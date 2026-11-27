@@ -97,5 +97,5 @@ export const MATRIX: Record<string, MatrixRow> = {
   'GET /api/staff/businesses': { expect: staff(200, 200, 200) },
   'GET /api/staff/businesses/{id}': { params: { id: 'anyBusinessId' }, expect: staff(200, 200, 200) },
   'POST /api/staff/exports': { body: { scope: 'businesses', format: 'csv' }, expect: staff(403, 403, 202) },
-  'POST /api/staff/businesses/{id}/claim-invite': { params: { id: 'unclaimedBusinessId' }, expect: staff(403, 403, 202) },
+  'POST /api/staff/businesses/{id}/claim-invitations': { params: { id: 'unclaimedBusinessId' }, expect: staff(403, 202, 202), why: 'reviewer and admin; a viewer is 403' },
 };

@@ -68,6 +68,24 @@ test.describe('contract: auth slice', () => {
   });
 });
 
+test.describe('contract: staff claim invitations (W1.1c)', () => {
+  const op = ops.find((o) => o.path === '/api/staff/businesses/{id}/claim-invitations' && o.method === 'post')?.op;
+
+  test('the operation exists, is reviewer-or-above, and never returns the token', () => {
+    expect(op, 'POST /api/staff/businesses/{id}/claim-invitations').toBeTruthy();
+    expect(op!['x-min-role']).toBe('staff_reviewer');
+    expect(JSON.stringify(op!.security)).toContain('staffSession');
+    const ok = (op!.responses as Record<string, any>)['202'];
+    expect(ok).toBeTruthy();
+    expect(JSON.stringify(ok)).not.toMatch(/token/i);   // the raw token goes to the outbox only
+    for (const status of ['401', '403', '404']) expect(Object.keys(op!.responses!), status).toContain(status);
+  });
+
+  test('the old claim-invite path is gone', () => {
+    expect(ops.some((o) => o.path.endsWith('/claim-invite'))).toBe(false);
+  });
+});
+
 test.describe('contract: staff operations', () => {
   test('every /api/staff operation declares x-min-role and a staff session', () => {
     const staffOps = ops.filter((o) => o.path.startsWith('/api/staff/'));
