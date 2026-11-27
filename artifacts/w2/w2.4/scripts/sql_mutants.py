@@ -1,0 +1,56 @@
+"""Body mutants of db/migrations/011_submit_v2.sql (the 011-on-990 line): the quota, the keyset queue, known_storage_keys, the scanner wall, the 20-file cap and the
+lock timeout. Each applies ONE change to a copy of the migration, builds a fresh database from db/migrations with that copy (artifacts/w2/w2.4/scripts/sqlsuite.sh),
+runs db/tests/submit_v2_011_test.sql, and reports KILLED (the suite failed) or SURVIVED.
+Run from the repository root with PGHOST/PGPORT/PGUSER/PGPASSWORD set (a superuser on a throwaway server):
+    python3 artifacts/w2/w2.4/scripts/sql_mutants.py <out file>
+The first line of the log is git rev-parse HEAD, the second the command."""
+import os, subprocess, sys
+
+root = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+out = sys.argv[1]
+src = open(root + '/db/migrations/011_submit_v2.sql').read()
+head = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True, cwd=root).stdout.strip()
+
+SRC_Q = "where u.tenant_id = p_tenant and u.ip_hash = p_ip_hash and u.created_at > now() - interval '24 hours';"
+SESSION_USER_CHECK = "  if not pg_has_role(session_user, 'portico_scanner', 'member') then\n    raise exception 'scanner_only' using errcode = '42501';\n  end if;\n  if v_tenant is null then"
+mutants = [
+    ('Q1 the per-source check is gone', "  if p_ip_hash is not null then\n    select count(*) filter", "  if false then\n    select count(*) filter"),
+    ('Q2 per-source count compares > instead of >= (allows 51)', "if v_n >= 50 or", "if v_n > 50 or"),
+    ('Q3 per-source bytes cap raised to 5 GiB', "v_bytes + p_max_bytes > 209715200", "v_bytes + p_max_bytes > 5368709120"),
+    ('Q4 the per-source count goes back to UNCONSUMED intents only (rounds 2 and 3)', SRC_Q, SRC_Q.replace("where u.tenant_id = p_tenant and", "where u.tenant_id = p_tenant and u.consumed_at is null and")),
+    ('Q5 the per-source count window is 24 hours, not an hour', "select count(*) filter (where u.created_at > now() - interval '1 hour'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes\n    from upload_intent u",
+     "select count(*) filter (where u.created_at > now() - interval '24 hours'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes\n    from upload_intent u"),
+    ('Q6 the tenant cap compares > instead of >=', "if v_n >= 2000 or", "if v_n > 2000 or"),
+    ('Q7 the tenant byte cap raised to 50 GiB', "v_bytes + p_max_bytes > 5368709120 then", "v_bytes + p_max_bytes > 53687091200 then"),
+    ('Q8 known_storage_keys: the INTENT side drops its tenant filter', "select u.storage_key from upload_intent u where u.tenant_id = p_tenant and u.storage_key = any(p_keys)", "select u.storage_key from upload_intent u where u.storage_key = any(p_keys)"),
+    ('Q9 known_storage_keys forgets documents', "    union\n    select d.storage_key from submission_document d where d.tenant_id = p_tenant and d.storage_key = any(p_keys);", "    ;"),
+    ('Q10 the per-source BYTES count only the last hour', SRC_Q, SRC_Q.replace("interval '24 hours'", "interval '1 hour'")),
+    ('Q11 a submission may name any number of files', "cardinality(p_storage_keys) > 20", "cardinality(p_storage_keys) > 20000"),
+    ('Q12 the unused expiry index is not dropped', "drop index if exists upload_intent_expiry_idx;", "-- kept"),
+    ('Q13 known_storage_keys: the DOCUMENT side drops its tenant filter', "select d.storage_key from submission_document d where d.tenant_id = p_tenant and d.storage_key = any(p_keys);", "select d.storage_key from submission_document d where d.storage_key = any(p_keys);"),
+    ('Q14 issue_upload_intent waits for the tenant lock for ever (no lock_timeout)', "  set lock_timeout = '3s'      -- the 008 pattern", "  -- MUTANT no lock_timeout      -- the 008 pattern"),
+    ('Q15 delete_own_unconsumed_upload_keys may delete intents of any age (no created_at = now())', "      and u.created_at = now()                      -- now() is the TRANSACTION's start", "      and true                                      -- MUTANT"),
+    ('Q16 set_document_scan_status: the session_user check is removed', SESSION_USER_CHECK, "  if v_tenant is null then"),
+    ('Q17 list_pending_documents: the session_user check is removed', "begin\n  if not pg_has_role(session_user, 'portico_scanner', 'member') then\n    raise exception 'scanner_only' using errcode = '42501';\n  end if;\n  perform assert_session_tenant(p_tenant);\n  return query\n    select d.id, d.storage_key, d.byte_size, d.checksum, d.uploaded_at",
+     "begin\n  perform assert_session_tenant(p_tenant);\n  return query\n    select d.id, d.storage_key, d.byte_size, d.checksum, d.uploaded_at"),
+    ('R1 list_pending_documents ignores its keyset cursor', "      and (p_after_uploaded_at is null or (d.uploaded_at, d.id) > (p_after_uploaded_at, coalesce(p_after_id, '00000000-0000-0000-0000-000000000000'::uuid)))", "      and true"),
+    ('R2 list_pending_documents pages of 100, not 200', "    order by d.uploaded_at, d.id\n    limit 200;", "    order by d.uploaded_at, d.id\n    limit 100;"),
+    ('R3 the partial pending index is not created', "create index if not exists submission_document_pending_idx on submission_document (tenant_id, uploaded_at, id) where scan_status = 'pending';", "-- MUTANT: no pending index"),
+    ('R4 the quota index is not created', "create index if not exists upload_intent_quota_idx on upload_intent (tenant_id, created_at);", "-- MUTANT: no quota index"),
+]
+lines = [head, 'command: python3 artifacts/w2/w2.4/scripts/sql_mutants.py ' + out, 'runner: db/tests/submit_v2_011_test.sql against a database built from db/migrations with ONE mutated copy of 011', '']
+survived = 0
+for name, old, new in mutants:
+    assert src.count(old) == 1, (name, src.count(old))
+    mutated = '%s/011_mutant_%d.sql' % (os.environ.get('TMPDIR', '/tmp'), os.getpid())
+    open(mutated, 'w').write(src.replace(old, new, 1))
+    db = 'w24_m_%s_%d' % (name.split()[0].lower(), os.getpid())
+    r = subprocess.run(['sh', root + '/artifacts/w2/w2.4/scripts/sqlsuite.sh', db, mutated], capture_output=True, text=True, cwd=root)
+    res = [l for l in r.stdout.splitlines() if 'FAIL' in l or 'passes' in l or 'failed to apply' in l]
+    killed = any('FAIL' in l or 'failed to apply' in l for l in res)
+    survived += 0 if killed else 1
+    lines.append(('KILLED   ' if killed else 'SURVIVED ') + name + '\n    ' + '\n    '.join(l[:230] for l in res))
+lines.append('')
+lines.append('result: %d mutants, %d killed, %d survived' % (len(mutants), len(mutants) - survived, survived))
+open(root + '/' + out, 'w').write('\n'.join(lines) + '\n')
+print('\n'.join(l for l in lines if l.startswith(('KILLED', 'SURVIVED', 'result'))))

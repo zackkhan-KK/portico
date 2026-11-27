@@ -16,7 +16,7 @@ for name, old, new in muts:
     assert src.count(old) == 1, name
     f = '/tmp/011_omut_%d.sql' % os.getpid()
     open(f, 'w').write(src.replace(old, new, 1))
-    r = subprocess.run(['sh', root + '/db/tests/sqlsuite.sh', 'w22_om_%s_%d' % (name.split()[0].lower(), os.getpid()), f], capture_output=True, text=True, cwd=root)
+    r = subprocess.run(['sh', root + '/artifacts/w2/w2.4/scripts/sqlsuite.sh', 'w22_om_%s_%d' % (name.split()[0].lower(), os.getpid()), f], capture_output=True, text=True, cwd=root)
     res = [l[:200] for l in r.stdout.splitlines() if 'FAIL' in l or 'passes' in l]
     log.append(('KILLED   ' if any('FAIL' in l for l in res) else 'SURVIVED ') + name + '  ' + ' | '.join(res))
 print('\n'.join(log))

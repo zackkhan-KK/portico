@@ -53,6 +53,11 @@
 -- No policy for portico_app changes: direct DML on these tables stays staff and business only, and 009's revoke of
 -- UPDATE (scan_status) from portico_app stands.
 --
+-- PRE-FLIGHT, before applying 011 to a database that holds data. 011 adds CHECK constraints (added NOT VALID, then validated in their own transaction), and
+-- validation raises if an existing row breaks one. Three of the four are on columns 011 itself adds (null on every existing row, so they cannot fail); the fourth is
+-- on submission_document.checksum, which exists today (empty until now). Count the rows that would fail it, and fix them first; the count must be 0:
+--     select count(*) from submission_document where checksum <> '' and checksum !~ '^[0-9a-f]{64}$';
+--
 -- RE-RUNNING. Additive and idempotent (columns, constraints, grants, policies); the two function signatures that
 -- changed are dropped by their OLD signature, which is a no-op the second time.
 -- ROLLBACK: db/rollback/011_down.sql, tested by db/tests/rollback_011_check.sh. It restores the 004 functions and the

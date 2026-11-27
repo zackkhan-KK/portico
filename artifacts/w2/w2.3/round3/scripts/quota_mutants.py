@@ -1,7 +1,7 @@
 """Body mutants of the 011 quota, known_storage_keys and public_submit's file cap. Each applies ONE change to a copy of db/migrations/011_submit_v2.sql,
 builds a fresh database from the migrations with that copy, runs db/tests/submit_v2_011_test.sql, and reports KILLED (the suite failed) or SURVIVED.
 Run from the repository root with PGHOST/PGPORT/PGUSER/PGPASSWORD set:  python3 artifacts/w2/w2.3/round3/scripts/quota_mutants.py <out file>
-(db/tests/sqlsuite.sh is the runner's database builder.) The first line of the log is git rev-parse HEAD, the second the command."""
+(artifacts/w2/w2.4/scripts/sqlsuite.sh is the runner's database builder.) The first line of the log is git rev-parse HEAD, the second the command."""
 import os, subprocess, sys
 
 root = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
@@ -31,7 +31,7 @@ for name, old, new, expect in mutants:
     mutated = '/tmp/011_mutant_%d.sql' % os.getpid()
     open(mutated, 'w').write(src.replace(old, new, 1))
     db = 'w22_mq_%s_%d' % (name.split()[0].lower(), os.getpid())
-    r = subprocess.run(['sh', root + '/db/tests/sqlsuite.sh', db, mutated], capture_output=True, text=True, cwd=root)
+    r = subprocess.run(['sh', root + '/artifacts/w2/w2.4/scripts/sqlsuite.sh', db, mutated], capture_output=True, text=True, cwd=root)
     res = [l for l in r.stdout.splitlines() if 'FAIL' in l or 'passes' in l]
     killed = any('FAIL' in l for l in res)
     survived += 0 if killed else 1

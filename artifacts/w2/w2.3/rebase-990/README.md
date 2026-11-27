@@ -10,7 +10,7 @@ The draft is the branch `w2.3-011-on-990-draft`, head c202e1a (on 46f676c, the s
 | `db/migrations/011_submit_v2.sql` | creates `portico_scanner` (NOLOGIN, no table privilege); revokes EXECUTE from PUBLIC only (no grant to `portico_app`); `delete_own_unconsumed_upload_keys` (request path, only rows this transaction inserted, at most 20 keys); `set_document_scan_status` checks `session_user` is a member of `portico_scanner`; the scanner-only functions refuse a negative interval and more than 1000 keys (`22023`, `invalid_interval` / `too_many_keys`) |
 | `db/migrations/990_role_grants.sql` | the pins: scanner executes `set_document_scan_status`, `list_pending_documents`, `list_tenant_ids`, `list_unconsumed_upload_keys`, `delete_unconsumed_upload_keys`, `known_storage_keys`; app executes `issue_upload_intent`, `public_submit`, `delete_own_unconsumed_upload_keys` |
 | `db/tests/submit_v2_011_test.sql` | acts as the scanner with `SET SESSION AUTHORIZATION` (`SET ROLE` does not change `session_user`); [O1]-[O5] the amendment (151 passes) |
-| `db/tests/definer_008_test.sql`, `db/tests/sessions_010_test.sql` | [S1a] names the thirty-one definer functions; [E2]/[E3] compare with `role_execute_pin`, not a literal list |
+| `db/tests/definer_008_test.sql`, `db/tests/sessions_010_test.sql` | [S1a] names the thirty-one definer functions; sessions_010 [E2]/[E3] pin the LITERAL per-role lists (W1.1b's design), and the draft adds 011's functions to those literals |
 | `db/rollback/011_down.sql`, `990_before_011.sql`, `990_down.sql`, `db/tests/rollback_011_check.sh` | chain 990_down -> 011_down -> 010_down -> 008_down; no hard-coded 13; 011_down restores the exact pre-011 definitions |
 | `setup.sh` | 10 suites; counts |
 

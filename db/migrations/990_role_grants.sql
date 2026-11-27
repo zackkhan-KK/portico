@@ -11,24 +11,27 @@
 --   1. Raises if a listed signature does not exist (it is the newest file and must match the schema), and if a
 --      security-definer function in public is listed for NO role and not on the explicit "executable by nobody" list:
 --      a new function must be placed here deliberately.
---   2. Revokes EXECUTE on every security-definer function in public from PUBLIC, portico_app, portico_auth (and
---      portico_scanner when it exists).
+--   2. Revokes EXECUTE on every security-definer function in public from PUBLIC, portico_app, portico_auth and
+--      portico_scanner (all four roles must exist: 011 creates portico_scanner, and 990 raises without it).
 --   3. Grants exactly the pinned signatures to each role.
 --   4. Records the pin in role_execute_pin, the single list that DbRoleGuard reads at startup and that sessions_010
 --      [E2]/[E3] compare against. portico_app can read it; nothing but a superuser can write it.
 --
 -- WHO MAY EXECUTE WHAT
---   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout.
---   portico_scanner  the scan and sweep WORKER (ConnectionStrings:Scanner), which never serves a request: it records scan verdicts
---                 (set_document_scan_status, which also checks session_user), lists the pending documents, walks the tenants, and
---                 runs the intent sweep and the orphan reconcile. The request path cannot record a verdict.
+--   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout, and the one
+--                 cleanup it may run, delete_own_unconsumed_upload_keys (only intents the calling transaction inserted, at most 20).
+--   portico_scanner  the scan and sweep WORKER (ConnectionStrings:Scanner), which never serves a request, and exactly SIX functions:
+--                 set_document_scan_status (which also checks session_user), list_pending_documents, list_tenant_ids,
+--                 list_unconsumed_upload_keys, delete_unconsumed_upload_keys (the sweep's delete) and known_storage_keys. The
+--                 request path cannot record a verdict, list the queue or run the sweep.
 --   portico_auth  sign-in and claim: the ONLY role that can execute session_create and token_issue, and the lockout,
 --                 account-creating and enumeration-capable functions (see 010's header for why).
 --   nobody        resolve_session (005, retired) and the email-change trigger function.
 --
 -- ADDING OR REPLACING A SECURITY-DEFINER FUNCTION: edit the lists below in the same commit as the migration that does it.
 -- ROLLBACK: db/rollback/990_down.sql drops role_execute_pin and nothing else; roll the migration that changed the lists
--- back, restore the previous version of this file, and re-run it.
+-- back, restore the previous version of this file, and re-run it. The chain, newest first: 990_down, 011_down, 010_down, 008_down
+-- (db/tests/rollback_011_check.sh does the 011 step and compares the pin before and after).
 
 begin;
 
