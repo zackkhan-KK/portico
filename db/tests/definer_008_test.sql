@@ -212,7 +212,8 @@ left join (values
     ('app_session',         true,  true),
     ('auth_token',          true,  true),
     ('login_attempt',       true,  true),
-    ('audit_event',         false, true)
+    ('audit_event',         false, true),
+    ('export_job',          true,  true)   -- 012: export_request, export_download_open (the staff_only policy covers a staff session)
   ) as want(relname, sel, ins) on want.relname = have.relname
 where have.sel is distinct from coalesce(want.sel, false)
    or have.ins is distinct from coalesce(want.ins, false) \gset s5a_
