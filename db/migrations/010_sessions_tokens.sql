@@ -638,13 +638,20 @@ begin
       exists (select 1 from business_account a where a.tenant_id = p_tenant and a.email = v_biz.contact_email);
 
   elsif p_purpose = 'email_verification' then
+    -- Lock order: account FIRST, token second, the order token_issue's resend takes them in (the opposite order was an
+    -- ABBA deadlock between a resend and a verification click). The token is read unlocked to find its account, the
+    -- account is locked, then the token is locked and RE-CHECKED: if a resend retired it while the account lock was
+    -- awaited, it is no longer open and the click is the ordinary invalid-token refusal.
     select t.id, t.account_id into v_tok from auth_token t
     where t.tenant_id = p_tenant and t.purpose = 'email_verification' and t.token_hash = p_token_hash
-      and t.consumed_at is null and t.expires_at > now()
-    for update;
+      and t.consumed_at is null and t.expires_at > now();
     if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
     select a.id, a.email into v_acct from business_account a
     where a.id = v_tok.account_id and a.tenant_id = p_tenant for update;
+    if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
+    perform 1 from auth_token t
+    where t.id = v_tok.id and t.tenant_id = p_tenant and t.consumed_at is null and t.expires_at > now()
+    for update;
     if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
     if p_consume then
       update auth_token t set consumed_at = now() where t.id = v_tok.id;
