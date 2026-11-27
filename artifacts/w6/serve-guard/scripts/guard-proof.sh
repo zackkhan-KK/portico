@@ -24,7 +24,7 @@ state() { echo "   server state: databases=[$(q "select string_agg(datname, ',' 
 # one case: name, then the environment as `VAR=value` words; runs the script from the checkout and stops it as soon as it has either refused or got as far as printing "database ..." (it then serves forever)
 run_case() {
   local name="$1"; shift
-  local log="$T/$name.log" db="guard_${name//-/_}_$$"
+  local log="$T/$name.log" db="guard_$(echo "$name" | tr 'A-Z-' 'a-z_')_$$"
   echo; echo "### case $name: $*"
   ( cd "$PWD" && env PGUSER=postgres PGPASSWORD="$PW" PGPORT="$PORT" APPDB="$db" "$@" "$T/serve-app.sh" "$PWD" 7491 "$T/work-$name" > "$log" 2>&1 ) &
   local pid=$! i
