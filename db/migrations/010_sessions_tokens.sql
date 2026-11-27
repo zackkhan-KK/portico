@@ -9,38 +9,53 @@
 -- set after it verified a credential (app.actor_type, app.staff_id, app.account_id), never from a
 -- parameter.
 --
--- WHAT portico_app CAN AND CANNOT DO WITH THE TABLES THESE FUNCTIONS OWN
---   003 granted portico_app select, insert and update on app_session, auth_token and login_attempt,
---   guarded only by a `staff_only` policy that reads app.actor_type, a setting the application role can
---   set for itself. So an injection-grade compromise of the application role could MINT a session for any
---   staff id by inserting into app_session. 010 therefore REVOKES insert, update and delete on those three
---   tables from portico_app. It keeps SELECT, still under the staff_only policy. Every write goes through
---   a definer function: session_create / session_validate / session_revoke / session_revoke_all,
---   token_issue / token_consume / register_business_account, record_login_attempt (005).
+-- TWO LOGIN ROLES, AND WHAT EACH CAN AND CANNOT DO
+--   portico_app  the request path. Reads under row-level security, validates and revokes sessions, serves the
+--                public forms. It can NOT write app_session, auth_token, login_attempt, claim_token or
+--                business_account (010 revokes insert, update and delete on all five; SELECT stays, under the
+--                staff_only and tenant policies), and it can NOT execute session_create, token_issue,
+--                register_business_account, claim_business, token_consume or any login-lockout function.
+--   portico_auth NEW, login-only, created here NOLOGIN (setup.sh grants LOGIN from PORTICO_AUTH_PASSWORD, as for
+--                portico_app). It has NO table, column or sequence privilege at all: it reaches data only through
+--                the 14 definer functions it may execute (pinned in sessions_010 [E3] and in DbRoleGuard). It is the
+--                ONLY role that can execute session_create and token_issue. The API uses it for sign-in and claim
+--                (one connection, ConnectionStrings:Auth, one transaction per request: AuthDb).
+--   Why: portico_app can set app.actor_type / app.staff_id / app.account_id for itself (the middleware does, from a
+--   validated session). With session_create and token_issue executable by portico_app, a compromise of the request
+--   path could set a staff identity and MINT a session or a claim link with no password, TOTP or reviewer. Now that
+--   needs the portico_auth credentials.
+--   RESIDUAL, STATED HONESTLY (the mint threat is REDUCED, NOT CLOSED): any process that holds the portico_auth
+--   credentials can still set an identity and call session_create. The wider baseline, that row-level security
+--   trusts identity settings the application role can set for itself for ordinary reads and writes, is unchanged
+--   (a signed session context is a later, owner-level design change; see PILOT-READINESS).
 --
 --   session_create(tenant, token_hash, ip, user_agent, replace_hash)
---       Issues a session for the actor already established in the transaction. The token itself never
---       reaches the database, only its SHA-256 (hex). It refuses a locked or inactive person (a lockout
---       must not be defeated and cleared by a sign-in), resets the sign-in counters, optionally revokes the
---       session the browser presented (replace_hash), and audits.
+--       portico_auth ONLY. Issues a session for the actor already established in the transaction. The token
+--       itself never reaches the database, only its SHA-256 (hex). It refuses a locked or inactive person (a
+--       lockout must not be defeated and cleared by a sign-in), resets the sign-in counters, optionally revokes
+--       the session the browser presented (replace_hash; only if it is THIS person's, and audited), and writes
+--       auth.login_succeeded itself, as that actor with actor_id set, in the same transaction.
 --   session_validate(tenant, token_hash)
 --       Resolves a cookie to an actor, enforcing revocation, an 8 h absolute lifetime, a 30 min idle
 --       timeout, that the person is STILL active, and that the session was issued after the person's last
 --       password change (a password change ends every older session).
 --   session_revoke(tenant, token_hash) / session_revoke_all(tenant, except_hash)
---       Logout, and "sign out everywhere" for the context actor. Revocation takes effect on the very next
---       request. Both audit.
+--       Logout, and "sign out everywhere", both scoped to the actor in the verified context (another person's
+--       token in the same tenant, a business context presenting a staff token, an anonymous caller: nothing is
+--       revoked). Revocation takes effect on the very next request. Both audit.
 --   begin_business_login / record_business_login_failure
 --       The business twins of 007's pair: a per-account advisory lock (3 s wait, then 55P03) and a
---       failure counter that counts login_attempt rows itself.
+--       failure counter that counts login_attempt rows itself, and audits auth.locked when it newly locks.
 --   token_issue(tenant, purpose, token_hash, business_id, email)
---       'claim_invitation' (staff reviewer or above; ONE open token per business, 24 h; stores the
---       recipient email it was issued for) and 'email_verification' (anonymous resend; reveals nothing
---       about whether an account exists). Audits.
+--       portico_auth ONLY. 'claim_invitation' (staff reviewer or above; ONE open token per business, 24 h; the
+--       business row is locked first; stores the recipient email it was issued for) and 'email_verification'
+--       (anonymous resend; reveals nothing about whether an account exists). Returns what the mailer needs from
+--       the row it locked (token id, expiry, bound address, legal name), so the address mailed is the address
+--       bound. Audits.
 --   token_consume(tenant, purpose, token_hash, consume)
 --       Looks a token up (consume := false: the claim page's confirmation) or burns it. An unknown,
 --       expired, used, wrong-tenant or email-mismatched token are the same error. Consuming an
---       email_verification token verifies the account.
+--       email_verification token verifies the account and audits auth.email_verified.
 --   register_business_account(tenant, claim_token_hash, password_hash)
 --       Creates the business account for the invited contact email, and ONLY through a valid claim token
 --       (it proves control of that mailbox, so the account is created verified). It does not consume the
@@ -58,20 +73,34 @@
 -- CLAIM TOKEN INTEGRITY. claim_token gains recipient_email. A token with no recipient (nothing issued by
 -- this migration's token_issue) is not honoured by any function here. Constraints added: token hashes are
 -- 64 lowercase hex characters on claim_token, auth_token and app_session; a token expires after it was
--- created; at most one OPEN claim token per business and one open auth_token per (account, purpose).
+-- created, and a claim token lives at most 72 h (the endpoint issues 24 h); at most one OPEN claim token per
+-- business and one open auth_token per (account, purpose). Lock order is business, then token, everywhere
+-- (token_issue, claim_business, register_business_account, the email-change trigger), so concurrent invitations
+-- and claims queue instead of deadlocking.
 --
--- The application sets the actor settings only after a verification (password, or claim token), and runs
--- session_create and claim_business in the same transaction as that verification. From then on
--- app.actor_type, app.account_id and app.staff_id come ONLY from a validated app_session row
--- (SessionContextMiddleware); a cookie, header or body can never name them.
+-- A CLAIM LINK IS A BEARER CREDENTIAL. Whoever holds the link controls, for its lifetime, the claim of that
+-- business and the account creation for the invited address: possession equals mailbox control. The API serves
+-- the claim pages with Referrer-Policy: no-referrer and Cache-Control: no-store, never logs the token, and caps
+-- its life. A second verification step after registration (so a leaked link alone is not enough) is DEFERRED.
 --
--- KNOWN RESIDUAL (not fixed here, recorded so nobody assumes otherwise): 005's audit_append policy trusts
--- app.actor_type and app.account_id for portico_app, and portico_app can set them with set_config in any
--- statement it can run. The definer functions are protected against that (their restrictive policies bound
--- the audit rows they write, and they derive identity from app.* only after the application has verified
--- it), and portico_app can no longer write sessions or tokens, but a SQL-injection-grade compromise of the
--- application role could still forge an AUDIT row's actor. Closing it needs the application to stop being
--- able to set those settings (a signed context, or a definer-only setter), which is a later slice.
+-- The application sets the actor settings (on the portico_auth connection) only after a verification (password
+-- AND TOTP, or a claim token), and runs session_create and claim_business in the same transaction as that
+-- verification. From then on app.actor_type, app.account_id and app.staff_id come ONLY from a validated
+-- app_session row (SessionContextMiddleware); a cookie, header or body can never name them.
+--
+-- AUDIT ATTRIBUTION. A 'staff' audit row, from the application OR from a definer function, must name the staff
+-- member the verified context names (005's audit_append and 008's definer policy are both replaced here); a
+-- 'business' row must name the context's account. The sign-in itself (auth.login_succeeded), a replaced session
+-- (auth.session_revoked), a new lock (auth.locked) and a verified address (auth.email_verified) are audited INSIDE
+-- the function that did the work, in its transaction.
+--
+-- KNOWN RESIDUALS (recorded so nobody assumes otherwise):
+--   * Anything that holds the portico_auth credentials can set an identity and mint a session. The role split
+--     reduces the blast radius of a request-path compromise; it does not remove the capability.
+--   * The remaining baseline: row-level security trusts identity settings that the application role can set for
+--     itself, for ordinary reads and writes (not for the writes of sessions, tokens and accounts any more). Closing
+--     it needs a signed session context, an owner-level design change after the demo.
+--   * staff lock-outs (007's record_staff_login_failure) are still audited by the API, not inside the function.
 --
 -- ORDERING. 010 must run after 008 (it needs portico_definer and 008's grants). Re-running 008 ALONE after
 -- 010 wipes 010's grants (008 starts with `revoke all ... from portico_definer`), so the migration loop in
@@ -132,6 +161,8 @@ begin
     ('auth_token',  'auth_token_hash_hex',         $c$token_hash ~ '^[0-9a-f]{64}$'$c$),
     ('app_session', 'app_session_hash_hex',        $c$token_hash ~ '^[0-9a-f]{64}$'$c$),
     ('claim_token', 'claim_token_expiry_after_created', 'expires_at > created_at'),
+    -- A claim link is a bearer credential: possession is control of the mailbox. It lives at most 72 h.
+    ('claim_token', 'claim_token_expiry_max_72h',   $c$expires_at <= created_at + interval '72 hours'$c$),
     ('auth_token',  'auth_token_expiry_after_created',  'expires_at > created_at'),
     ('app_session', 'app_session_expiry_after_issued',  'expires_at > issued_at')
   ) as v(tbl, name, expr)
@@ -205,6 +236,24 @@ begin
   end loop;
 end $r$;
 
+-- Staff attribution of audit rows. 005's audit_append bound a business row to the session's account but left a
+-- staff row's actor_id free, and 008's restrictive policy refused 'staff' rows from definers altogether. Now a
+-- 'staff' row, from the application OR from a definer function, must name the staff member the verified
+-- context names (so session_create can audit a sign-in as that person, and nobody can write a row as another).
+alter policy audit_append on audit_event
+  with check (
+    tenant_id = app_tenant()
+    and actor_type = app_actor_type()
+    and (app_actor_type() <> 'business' or actor_id = app_account())
+    and (app_actor_type() <> 'staff' or actor_id = app_staff())
+  );
+alter policy definer_insert_actor_type on audit_event to portico_definer
+  with check (
+    actor_type = 'system'
+    or (actor_type = 'business' and app_actor_type() = 'business' and actor_id = app_account())
+    or (actor_type = 'staff' and app_actor_type() = 'staff' and actor_id = app_staff())
+  );
+
 -- ---------------------------------------------------------------------------
 -- 4. Sessions
 -- ---------------------------------------------------------------------------
@@ -219,6 +268,7 @@ declare
   v_account uuid        := app_account();
   v_locked  timestamptz;
   v_id      uuid;
+  v_old     uuid;
   v_expires timestamptz := now() + interval '8 hours';
 begin
   perform assert_session_tenant(p_tenant);
@@ -233,18 +283,28 @@ begin
     if not found or v_locked > now() then
       raise exception 'not_authenticated' using errcode = '42501';
     end if;
+    -- A session the browser presented is replaced only if it is THIS person's: another person's token in the
+    -- same tenant is not revoked by this sign-in.
     if p_replace_hash is not null then
       update app_session s set revoked_at = now()
-      where s.tenant_id = p_tenant and s.token_hash = p_replace_hash and s.revoked_at is null;
+      where s.tenant_id = p_tenant and s.token_hash = p_replace_hash and s.revoked_at is null and s.staff_id = v_staff
+      returning s.id into v_old;
+      if found then
+        insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after, ip, user_agent)
+        values (p_tenant, 'system', 'auth.session_revoked', 'app_session', v_old,
+                jsonb_build_object('actor_type', 'staff', 'staff_id', v_staff, 'reason', 'replaced_by_sign_in'), p_ip, left(p_user_agent, 512));
+      end if;
     end if;
     update staff_user u set failed_logins = 0, locked_until = null, last_login_at = now()
     where u.id = v_staff and u.tenant_id = p_tenant;
     insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at, ip, user_agent)
     values (p_tenant, 'staff', v_staff, p_token_hash, v_expires, p_ip, left(p_user_agent, 512))
     returning id into v_id;
-    insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after, ip, user_agent)
-    values (p_tenant, 'system', 'auth.session_created', 'app_session', v_id,
-            jsonb_build_object('actor_type', 'staff', 'staff_id', v_staff), p_ip, left(p_user_agent, 512));
+    -- The sign-in is audited HERE, in the transaction that issued the session, as the staff member it was for
+    -- (the audit policies let a definer write a 'staff' row only for the staff actor the context names).
+    insert into audit_event (tenant_id, actor_type, actor_id, action, entity_type, entity_id, after, ip, user_agent)
+    values (p_tenant, 'staff', v_staff, 'auth.login_succeeded', 'staff_user', v_staff,
+            jsonb_build_object('session_id', v_id), p_ip, left(p_user_agent, 512));
   elsif v_actor = 'business' and v_account is not null then
     select a.locked_until into v_locked from business_account a
     where a.id = v_account and a.tenant_id = p_tenant
@@ -254,7 +314,13 @@ begin
     end if;
     if p_replace_hash is not null then
       update app_session s set revoked_at = now()
-      where s.tenant_id = p_tenant and s.token_hash = p_replace_hash and s.revoked_at is null;
+      where s.tenant_id = p_tenant and s.token_hash = p_replace_hash and s.revoked_at is null and s.account_id = v_account
+      returning s.id into v_old;
+      if found then
+        insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after, ip, user_agent)
+        values (p_tenant, 'system', 'auth.session_revoked', 'app_session', v_old,
+                jsonb_build_object('actor_type', 'business', 'account_id', v_account, 'reason', 'replaced_by_sign_in'), p_ip, left(p_user_agent, 512));
+      end if;
     end if;
     update business_account a set failed_logins = 0, locked_until = null, last_login_at = now()
     where a.id = v_account and a.tenant_id = p_tenant;
@@ -262,8 +328,8 @@ begin
     values (p_tenant, 'business', v_account, p_token_hash, v_expires, p_ip, left(p_user_agent, 512))
     returning id into v_id;
     insert into audit_event (tenant_id, actor_type, actor_id, action, entity_type, entity_id, after, ip, user_agent)
-    values (p_tenant, 'business', v_account, 'auth.session_created', 'app_session', v_id,
-            jsonb_build_object('actor_type', 'business', 'account_id', v_account), p_ip, left(p_user_agent, 512));
+    values (p_tenant, 'business', v_account, 'auth.login_succeeded', 'business_account', v_account,
+            jsonb_build_object('session_id', v_id), p_ip, left(p_user_agent, 512));
   else
     raise exception 'not_authenticated' using errcode = '42501';
   end if;
@@ -310,11 +376,17 @@ end $fn$;
 create or replace function session_revoke(p_tenant uuid, p_token_hash text)
 returns boolean
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
-declare v_id uuid; v_type text; v_staff uuid; v_acct uuid;
+declare
+  v_id uuid; v_type text; v_staff uuid; v_acct uuid;
+  v_actor text := app_actor_type(); v_ctx_staff uuid := app_staff(); v_ctx_acct uuid := app_account();
 begin
   perform assert_session_tenant(p_tenant);
+  -- Only the session of the actor in the verified context: another person's token in the same tenant is not
+  -- revocable by presenting it, and a caller with no actor revokes nothing.
   update app_session s set revoked_at = now()
   where s.tenant_id = p_tenant and s.token_hash = p_token_hash and s.revoked_at is null
+    and ((v_actor = 'staff'    and v_ctx_staff is not null and s.staff_id   = v_ctx_staff)
+      or (v_actor = 'business' and v_ctx_acct  is not null and s.account_id = v_ctx_acct))
   returning s.id, s.actor_type, s.staff_id, s.account_id into v_id, v_type, v_staff, v_acct;
   if not found then return false; end if;
 
@@ -374,10 +446,11 @@ declare
   v_email    citext;
   v_failures bigint;
   v_locked   timestamptz;
+  v_prev     timestamptz;
 begin
   perform assert_session_tenant(p_tenant);
 
-  select a.email into v_email from business_account a
+  select a.email, a.locked_until into v_email, v_prev from business_account a
   where a.id = p_account_id and a.tenant_id = p_tenant
   for update;
   if not found then return null; end if;
@@ -394,6 +467,14 @@ begin
   where a.id = p_account_id and a.tenant_id = p_tenant
   returning a.locked_until into v_locked;
 
+  -- The lock being NEWLY set is audited here, in the same transaction as the counter that set it
+  -- (not by the caller, who could forget or fail between the two).
+  if v_locked is not null and v_locked > now() and (v_prev is null or v_prev <= now()) then
+    insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
+    values (p_tenant, 'system', 'auth.locked', 'business_account', p_account_id,
+            jsonb_build_object('locked_until', v_locked, 'window_failures', v_failures + 1));
+  end if;
+
   return v_locked;
 end $fn$;
 
@@ -403,7 +484,7 @@ end $fn$;
 create or replace function token_issue(
   p_tenant uuid, p_purpose text, p_token_hash text,
   p_business_id uuid default null, p_email citext default null)
-returns table (expires_at timestamptz, email citext)
+returns table (token_id uuid, expires_at timestamptz, email citext, legal_name text)
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
 #variable_conflict use_column
 declare v_biz record; v_acct record; v_role text; v_id uuid; v_expires timestamptz := now() + interval '24 hours';
@@ -428,8 +509,12 @@ begin
       raise exception 'insufficient_role' using errcode = '42501';
     end if;
 
-    select b.id, b.contact_email, b.account_id into v_biz from business b
-    where b.id = p_business_id and b.tenant_id = p_tenant;
+    -- Lock order is business first, everywhere (claim_business, register_business_account, the email-change
+    -- trigger), so two concurrent invitations (or an invitation and a claim) queue instead of deadlocking, and the
+    -- address read here is the address the token is bound to.
+    select b.id, b.contact_email, b.account_id, b.legal_name into v_biz from business b
+    where b.id = p_business_id and b.tenant_id = p_tenant
+    for update;
     if not found or v_biz.account_id is not null or v_biz.contact_email is null then
       raise exception 'claim_not_available' using errcode = '22023';
     end if;
@@ -437,18 +522,22 @@ begin
     update claim_token c set consumed_at = now()
     where c.tenant_id = p_tenant and c.business_id = v_biz.id and c.consumed_at is null;
     insert into claim_token (tenant_id, business_id, token_hash, recipient_email, expires_at)
-    values (p_tenant, v_biz.id, p_token_hash, v_biz.contact_email, v_expires);
+    values (p_tenant, v_biz.id, p_token_hash, v_biz.contact_email, v_expires)
+    returning id into v_id;
     insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
     values (p_tenant, 'system', 'claim.invited', 'business', v_biz.id,
             jsonb_build_object('invited_by_staff_id', app_staff(), 'expires_at', v_expires,
                                'recipient_email_hash', encode(digest(lower(v_biz.contact_email::text), 'sha256'), 'hex')));
-    return query select v_expires, v_biz.contact_email;
+    -- Everything the mailer needs, from the SAME locked row the token was bound to: the address the link is sent
+    -- to is the address in the token, never one the caller reads separately.
+    return query select v_id, v_expires, v_biz.contact_email, v_biz.legal_name;
 
   elsif p_purpose = 'email_verification' then
     -- Anonymous resend. Whether anything was issued is visible only in the (empty or not) result,
     -- which the application never shows the caller.
     select a.id, a.email into v_acct from business_account a
-    where a.tenant_id = p_tenant and a.email = p_email and a.email_verified_at is null and a.status = 'pending';
+    where a.tenant_id = p_tenant and a.email = p_email and a.email_verified_at is null and a.status = 'pending'
+    for update;
     if not found then return; end if;
     update auth_token t set consumed_at = now()
     where t.tenant_id = p_tenant and t.account_id = v_acct.id
@@ -459,7 +548,7 @@ begin
     insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
     values (p_tenant, 'system', 'auth.email_verification_sent', 'business_account', v_acct.id,
             jsonb_build_object('expires_at', v_expires));
-    return query select v_expires, v_acct.email;
+    return query select v_id, v_expires, v_acct.email, null::text;
 
   else
     raise exception 'token_purpose_invalid' using errcode = '22023';
@@ -510,6 +599,9 @@ begin
       set email_verified_at = coalesce(a.email_verified_at, now()),
           status = case when a.status = 'pending' then 'active' else a.status end
       where a.id = v_acct.id and a.tenant_id = p_tenant;
+      insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
+      values (p_tenant, 'system', 'auth.email_verified', 'business_account', v_acct.id,
+              jsonb_build_object('token_id', v_tok.id));
     end if;
     return query select null::uuid, null::text, v_acct.email, true;
 
@@ -528,15 +620,23 @@ begin
     raise exception 'password_hash_invalid' using errcode = '22023';
   end if;
 
-  select c.id, c.business_id, c.recipient_email into v_tok from claim_token c
+  -- Lock order: business, then token (the email-change trigger and token_issue take them in the same order).
+  -- The token is read unlocked to find its business, the business is locked, then the token is locked and
+  -- re-checked: whatever changed while the business lock was awaited is seen.
+  select c.id, c.business_id into v_tok from claim_token c
   where c.tenant_id = p_tenant and c.token_hash = p_token_hash
-    and c.consumed_at is null and c.expires_at > now()
-  for update;
+    and c.consumed_at is null and c.expires_at > now();
   if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
 
   select b.contact_email into v_biz from business b
   where b.id = v_tok.business_id and b.tenant_id = p_tenant
-    and b.account_id is null and b.contact_email is not null;
+    and b.account_id is null and b.contact_email is not null
+  for update;
+  if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
+
+  select c.id, c.business_id, c.recipient_email into v_tok from claim_token c
+  where c.id = v_tok.id and c.tenant_id = p_tenant and c.consumed_at is null and c.expires_at > now()
+  for update;
   if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
   if v_tok.recipient_email is null or v_tok.recipient_email is distinct from v_biz.contact_email then
     raise exception 'token_invalid' using errcode = '22023';
@@ -576,10 +676,11 @@ begin
     raise exception 'claim_account_not_eligible' using errcode = '42501';
   end if;
 
+  -- Lock order: business, then token (see register_business_account). The token is read unlocked to find its
+  -- business, the business is locked, then the token is locked and re-checked.
   select * into v_token from claim_token c
   where c.tenant_id = p_tenant and c.token_hash = p_token_hash
-    and c.consumed_at is null and c.expires_at > now()
-  for update;
+    and c.consumed_at is null and c.expires_at > now();
   if not found then
     raise exception 'claim_token_invalid' using errcode = '22023';
   end if;
@@ -588,6 +689,13 @@ begin
   where b.id = v_token.business_id and b.tenant_id = p_tenant for update;
   -- A token whose business is not in this tenant (or is gone) is not a claim token here. Without
   -- this, v_biz is NULL, the bind below updates nothing, and the token is still consumed.
+  if not found then
+    raise exception 'claim_token_invalid' using errcode = '22023';
+  end if;
+
+  select * into v_token from claim_token c
+  where c.id = v_token.id and c.tenant_id = p_tenant and c.consumed_at is null and c.expires_at > now()
+  for update;
   if not found then
     raise exception 'claim_token_invalid' using errcode = '22023';
   end if;
@@ -623,6 +731,11 @@ returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
 begin
   if new.contact_email is distinct from old.contact_email then
+    -- The burn is scoped to the row's own tenant and runs as the definer under the tenant policies; with
+    -- another tenant in the context it would silently burn nothing. Refuse the email change instead.
+    if app_tenant() is distinct from new.tenant_id then
+      raise exception 'tenant_mismatch' using errcode = '42501';
+    end if;
     update claim_token c set consumed_at = now()
     where c.business_id = new.id and c.tenant_id = new.tenant_id and c.consumed_at is null;
   end if;

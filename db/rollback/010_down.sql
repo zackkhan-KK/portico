@@ -135,6 +135,7 @@ revoke all on auth_token from portico_definer;
 -- 8. Constraints, indexes and the column 010 added.
 alter table claim_token drop constraint if exists claim_token_hash_hex;
 alter table claim_token drop constraint if exists claim_token_expiry_after_created;
+alter table claim_token drop constraint if exists claim_token_expiry_max_72h;
 alter table auth_token  drop constraint if exists auth_token_hash_hex;
 alter table auth_token  drop constraint if exists auth_token_expiry_after_created;
 alter table app_session drop constraint if exists app_session_hash_hex;
@@ -143,6 +144,18 @@ drop index if exists claim_token_one_open_per_business;
 drop index if exists auth_token_one_open_per_account_purpose;
 -- app_session_expires_idx and login_attempt_attempted_idx are KEPT: the retention job (W1.1c) uses them.
 alter table claim_token drop column if exists recipient_email;
+
+-- 8b. The audit policies as 005 and 008 left them (010 added staff attribution to both).
+alter policy audit_append on audit_event
+  with check (
+    tenant_id = app_tenant()
+    and actor_type = app_actor_type()
+    and (app_actor_type() <> 'business' or actor_id = app_account())
+  );
+alter policy definer_insert_actor_type on audit_event to portico_definer
+  with check (
+    (actor_type = 'system') or (actor_type = 'business' and app_actor_type() = 'business' and actor_id = app_account())
+  );
 
 -- 9. portico_app's writes on the session, token and account tables, as 002-003 left them.
 grant insert, update on app_session, auth_token, login_attempt to portico_app;

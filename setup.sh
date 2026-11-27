@@ -41,8 +41,8 @@ SUITES=(
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
   "definer_008|definer_008_test.sql|105|"
-  "sessions_010|sessions_010_test.sql|131|"
-  "control_coverage|control_coverage_test.sql|181|"
+  "sessions_010|sessions_010_test.sql|157|"
+  "control_coverage|control_coverage_test.sql|184|"
   "write_split_009|write_split_009_test.sql|77|"
 )
 
@@ -114,6 +114,19 @@ for entry in "${SUITES[@]}"; do
   else
     failed=1
     summary+=("$(printf '  %-16s %s/%s  FAILED (psql exit %s)' "$name" "$passes" "$expected" "$status")")
+    # A suite that dies midway leaves its cc_* helper functions behind, and some of them can write past
+    # row-level security (control_coverage_test.sql says so). The database is kept for inspection, so it must
+    # not keep them: remove every cc_* function from it before leaving it around.
+    psql -q -d "$tdb" -v ON_ERROR_STOP=0 <<'SQL' || true
+do $cleanup$
+declare f regprocedure;
+begin
+  for f in select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.proname like 'cc\_%' loop
+    execute format('drop function if exists %s', f);
+  end loop;
+end $cleanup$;
+SQL
     echo "---- $name: output (database $tdb kept for inspection) ----" >&2
     grep -E "FAIL|ERROR|pass  " <<< "$output" >&2 || true
   fi

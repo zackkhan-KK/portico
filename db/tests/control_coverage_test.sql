@@ -506,6 +506,28 @@ begin
   end loop;
 end $t$;
 
+-- [PL] The write-denied tables are protected by TWO things, and the behavioural assertions above only see the
+-- first through reads: portico_app has no write grant (privileges), and the staff_only policy still gates every
+-- read. They also depend on the definer policies that let the functions write. List them, so a dropped or
+-- renamed policy is a visible failure and not only a mutant that happens to be killed.
+select cc_assert_true(
+  (select count(*) = 4 from pg_policies where schemaname = 'public' and policyname = 'staff_only'
+     and tablename in ('app_session', 'auth_token', 'login_attempt', 'claim_token') and permissive = 'PERMISSIVE'),
+  '[PL1] staff_only is still a policy on app_session, auth_token, login_attempt and claim_token');
+select cc_assert_true(
+  (select array_agg(tablename || '.' || policyname order by tablename, policyname) from pg_policies
+   where schemaname = 'public' and policyname like 'definer\_%'
+     and tablename in ('app_session', 'auth_token', 'claim_token', 'business_account'))
+  = array['app_session.definer_insert', 'app_session.definer_select', 'app_session.definer_update',
+          'auth_token.definer_insert', 'auth_token.definer_select', 'auth_token.definer_update',
+          'business_account.definer_insert', 'business_account.definer_select', 'business_account.definer_update',
+          'claim_token.definer_insert', 'claim_token.definer_select', 'claim_token.definer_update'],
+  '[PL2] the twelve definer policies (008 and 010) on the session, token and account tables are all present, and no others');
+select cc_assert_true(
+  (select count(*) = 2 from pg_policies where schemaname = 'public' and tablename = 'audit_event'
+     and policyname in ('audit_append', 'definer_insert_actor_type')),
+  '[PL3] the audit attribution policies (audit_append, definer_insert_actor_type) are both present');
+
 -- Cleanup (superuser): tenants cascade to every fixture row.
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');
 drop function cc_del(text, text);

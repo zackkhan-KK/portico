@@ -94,6 +94,9 @@ select encode(digest('h-staff-'   || :'slug', 'sha256'), 'hex') as h_staff,
        encode(digest('h-rep0-'    || :'slug', 'sha256'), 'hex') as h_rep0,
        encode(digest('h-rep1-'    || :'slug', 'sha256'), 'hex') as h_rep1,
        encode(digest('h-rep2-'    || :'slug', 'sha256'), 'hex') as h_rep2,
+       encode(digest('h-rep3-'    || :'slug', 'sha256'), 'hex') as h_rep3,
+       encode(digest('h-rep4-'    || :'slug', 'sha256'), 'hex') as h_rep4,
+       encode(digest('h-rb-'      || :'slug', 'sha256'), 'hex') as h_rb,
        encode(digest('h-x1-'      || :'slug', 'sha256'), 'hex') as h_x1,
        encode(digest('h-x2-'      || :'slug', 'sha256'), 'hex') as h_x2,
        encode(digest('h-xv-'      || :'slug', 'sha256'), 'hex') as h_xv,
@@ -335,9 +338,13 @@ select pg_temp.s010_true(
   (select failed_logins = 0 and locked_until is null and last_login_at is not null from staff_user where id = :'st1'::uuid),
   '[SC1] session_create reset the staff sign-in counters');
 select pg_temp.s010_true(
-  exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.session_created'
-            and entity_id = :'sc1_sid'::uuid and actor_type = 'system' and after->>'staff_id' = :'st1'),
-  '[SC1] session_create wrote its audit row in the same transaction');
+  (select count(*) = 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.login_succeeded'
+            and actor_type = 'staff' and actor_id = :'st1'::uuid and entity_type = 'staff_user' and entity_id = :'st1'::uuid
+            and after->>'session_id' = :'sc1_sid'),
+  '[SC1] session_create wrote auth.login_succeeded as that staff member, naming the session, in the same transaction');
+select pg_temp.s010_true(
+  not exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.session_created'),
+  '[SC1] and the application no longer needs a second, separate audit row for the sign-in');
 
 select set_config('app.actor_type', 'business', false), set_config('app.staff_id', '', false), set_config('app.account_id', :'acc_ok', false);
 set role portico_auth;
@@ -351,9 +358,10 @@ select pg_temp.s010_true(
   (select failed_logins = 0 and last_login_at is not null from business_account where id = :'acc_ok'::uuid),
   '[SC2] session_create reset the business sign-in counters');
 select pg_temp.s010_true(
-  exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.session_created'
-            and entity_id = :'sc2_sid'::uuid and actor_type = 'business' and actor_id = :'acc_ok'::uuid),
-  '[SC2] session_create audited the business session as that business actor');
+  (select count(*) = 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.login_succeeded'
+            and actor_type = 'business' and actor_id = :'acc_ok'::uuid and entity_type = 'business_account'
+            and after->>'session_id' = :'sc2_sid'),
+  '[SC2] session_create wrote auth.login_succeeded as that business actor, naming the session');
 
 -- Refusals, by exact message. The context is the ONLY identity input.
 set role portico_auth;
@@ -409,6 +417,30 @@ select pg_temp.s010_true(:'sc4_n' = '1'
   '[SC4] a fresh sign-in revokes the session that was presented and issues a new one');
 select pg_temp.s010_true(:'sc5_n' = '1' and (select revoked_at is null from app_session where token_hash = :'h_staffb'),
   '[SC4] presenting another tenant''s session token revokes nothing');
+select pg_temp.s010_true(
+  (select count(*) = 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.session_revoked'
+     and entity_id = (select id from app_session where token_hash = :'h_rep0') and after->>'reason' = 'replaced_by_sign_in'),
+  '[SC4] a session replaced by a sign-in is audited as revoked, once');
+
+-- ... and the presented session must be THIS person's: a SAME-TENANT session of a different person is not revoked
+-- by presenting its token (a business context cannot revoke a staff session either).
+insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
+values (:'ta'::uuid, 'staff', :'stv'::uuid, encode(digest('h-other-' || :'slug', 'sha256'), 'hex'), now() + interval '1 hour');
+set role portico_auth;
+select count(*) as n from session_create(:'ta'::uuid, :'h_rep3', null, null, encode(digest('h-other-' || :'slug', 'sha256'), 'hex')) \gset sc6_
+reset role;
+select pg_temp.s010_true(:'sc6_n' = '1'
+  and (select revoked_at is null from app_session where token_hash = encode(digest('h-other-' || :'slug', 'sha256'), 'hex'))
+  and not exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.session_revoked'
+                    and entity_id = (select id from app_session where token_hash = encode(digest('h-other-' || :'slug', 'sha256'), 'hex'))),
+  '[SC6] presenting another person''s session (same tenant) revokes nothing, and writes no revocation audit');
+select set_config('app.actor_type', 'business', false), set_config('app.staff_id', '', false), set_config('app.account_id', :'acc_ok', false);
+set role portico_auth;
+select count(*) as n from session_create(:'ta'::uuid, :'h_rep4', null, null, :'h_rep1') \gset sc7_
+reset role;
+select pg_temp.s010_true(:'sc7_n' = '1' and (select revoked_at is null from app_session where token_hash = :'h_rep1'),
+  '[SC7] a business sign-in cannot revoke a staff session by presenting its token');
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false), set_config('app.account_id', '', false);
 
 -- ===========================================================================
 -- session_validate / session_revoke (no actor: this is the middleware, before anyone is established)
@@ -483,12 +515,28 @@ select pg_temp.s010_true(:'idle2_n' = '1' and (select last_seen_at = :'before_fr
 -- ===========================================================================
 -- session_revoke / session_revoke_all
 -- ===========================================================================
+-- The context is the logged-in actor (the logout request: the middleware set it from the very session being revoked).
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
 set role portico_app;
 select session_revoke(:'ta'::uuid, :'h_staff') as r1 \gset
 select session_revoke(:'ta'::uuid, :'h_staff') as r2 \gset
 select count(*) as n from session_validate(:'ta'::uuid, :'h_staff') \gset v10_
 select session_revoke(:'ta'::uuid, :'h_staffb') as r3 \gset
+-- Same tenant, a DIFFERENT person's session (stv's h_pw2): not revocable by presenting its token.
+select session_revoke(:'ta'::uuid, :'h_pw2') as r4 \gset
 reset role;
+select set_config('app.actor_type', 'business', false), set_config('app.staff_id', '', false), set_config('app.account_id', :'acc_ok', false);
+set role portico_app;
+select session_revoke(:'ta'::uuid, :'h_pw2') as r5 \gset
+reset role;
+select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
+set role portico_app;
+select session_revoke(:'ta'::uuid, :'h_pw2') as r6 \gset
+reset role;
+select pg_temp.s010_true(:'r4' = 'f' and :'r5' = 'f' and :'r6' = 'f' and (select revoked_at is null from app_session where token_hash = :'h_pw2')
+  and not exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.session_revoked'
+                    and entity_id = (select id from app_session where token_hash = :'h_pw2')),
+  '[SR2] session_revoke revokes only the context actor''s own session: another person''s, a business context''s and an anonymous caller''s attempts revoke nothing and audit nothing');
 select pg_temp.s010_true(:'r1' = 't' and :'r2' = 'f' and :'v10_n' = '0',
   '[SR1] session_revoke revokes once, is idempotent, and the revoked cookie validates to nothing');
 select pg_temp.s010_true(
@@ -530,8 +578,10 @@ select set_config('app.actor_type', 'business', false), set_config('app.account_
 set role portico_app;
 select session_revoke_all(:'ta'::uuid) as rab \gset
 reset role;
-select pg_temp.s010_true(:'rab' = '1' and (select revoked_at is not null from app_session where token_hash = :'h_biz'),
-  '[SR6] session_revoke_all for a business actor revokes that account''s sessions');
+select pg_temp.s010_true(:'rab'::bigint >= 1 and (select revoked_at is not null from app_session where token_hash = :'h_biz')
+  and not exists (select 1 from app_session where account_id = :'acc_ok'::uuid and revoked_at is null)
+  and (select count(*) from app_session where token_hash = :'h_staffb' and revoked_at is null) = 1,
+  '[SR6] session_revoke_all for a business actor revokes every session of that account and nobody else''s');
 select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
 
 -- ===========================================================================
@@ -931,6 +981,183 @@ select pg_temp.s010_true(
   (select count(*) > 0 and bool_and(consumed_at is not null) from auth_token where tenant_id = :'ta'::uuid)
   and (select count(*) > 0 and bool_and(consumed_at is null) from auth_token where tenant_id = :'tb'::uuid),
   '[W3] an unfiltered UPDATE of auth_token changed tenant A rows and left tenant B''s alone');
+
+-- ===========================================================================
+-- Round 2: audit completeness, attribution, the return shape the mailer needs, and the "same transaction" claim
+-- ===========================================================================
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false),
+       set_config('app.staff_id', '', false), set_config('app.account_id', '', false);
+
+-- [AU1] auth.locked is written INSIDE record_business_login_failure, when the lock is newly set, and only then.
+select pg_temp.s010_true(
+  (select count(*) = 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.locked'
+     and entity_type = 'business_account' and entity_id = :'acc_lock'::uuid and after ? 'locked_until'),
+  '[AU1] the failure that newly locked the account wrote auth.locked once, inside the function');
+set role portico_auth;
+select record_login_attempt(:'ta'::uuid, 'business', 'lock@s010.test', false, null);
+select record_business_login_failure(:'ta'::uuid, :'acc_lock'::uuid);
+reset role;
+select pg_temp.s010_true(
+  (select count(*) = 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.locked' and entity_id = :'acc_lock'::uuid),
+  '[AU1] a further failure while the account is already locked does not write a second auth.locked');
+
+-- [AU2] auth.email_verified is written inside token_consume when an email_verification token is burned.
+select pg_temp.s010_true(
+  (select count(*) = 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.email_verified'
+     and entity_type = 'business_account' and entity_id = :'acc_unv'::uuid),
+  '[AU2] consuming the verification token wrote auth.email_verified, once, inside the function');
+
+-- [TI] token_issue returns everything the mailer needs, from the row it locked: the token id, the expiry, the
+-- address the token is bound to, and the legal name. The caller reads nothing else.
+insert into business (tenant_id, legal_name, contact_email, source)
+values (:'ta'::uuid, 'Claim Co H', 'owner-h@s010.test', 'migration');
+select id::text as biz_h from business where tenant_id = :'ta'::uuid and legal_name = 'Claim Co H' \gset
+select encode(digest('h-tokh-' || :'slug', 'sha256'), 'hex') as h_tok_h \gset
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
+set role portico_auth;
+select token_id::text as tid, email::text as em, legal_name as ln, expires_at as ex from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok_h', :'biz_h'::uuid, null) \gset ti9_
+reset role;
+select pg_temp.s010_true(
+  :'ti9_tid' = (select id::text from claim_token where token_hash = :'h_tok_h')
+  and :'ti9_em' = 'owner-h@s010.test' and :'ti9_ln' = 'Claim Co H'
+  and :'ti9_ex'::timestamptz = (select expires_at from claim_token where token_hash = :'h_tok_h'),
+  '[TI9] token_issue returns the token id, expiry, bound address and legal name of the token it stored');
+select pg_temp.s010_true(
+  (select count(*) = 1 from pg_proc where proname = 'token_issue'
+     and position('for update' in prosrc) between 1 and position('update claim_token c set consumed_at' in prosrc)),
+  '[TI10] token_issue locks the business row BEFORE it retires the old token (lock order: business, then token)');
+
+-- [TR] The email-change trigger refuses to run for another tenant's context, rather than burning nothing.
+select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false), set_config('app.tenant_id', :'tb', false);
+do $t$
+declare msg text;
+begin
+  begin update business set contact_email = 'moved@s010.test' where id = current_setting('t010.biz_a')::uuid;
+  exception when others then msg := sqlstate || ':' || sqlerrm; end;
+  if msg is distinct from '42501:tenant_mismatch' then
+    raise exception 'FAIL [TR] a contact_email change with another tenant in the context: expected 42501:tenant_mismatch, got %', coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [TR] changing a contact_email under another tenant''s context is refused (the burn can never silently do nothing)';
+end $t$;
+select set_config('app.tenant_id', :'ta', false);
+
+-- [CT] A claim link lives at most 72 h.
+do $t$
+declare msg text;
+begin
+  begin
+    insert into claim_token (tenant_id, business_id, token_hash, created_at, expires_at)
+    values (current_setting('t010.ta')::uuid, current_setting('t010.biz_e')::uuid, repeat('9', 64), now(), now() + interval '73 hours');
+  exception when check_violation then msg := sqlerrm; end;
+  if msg is null or msg not like '%expiry_max_72h%' then
+    raise exception 'FAIL [CT] a claim token valid for 73 hours was accepted: %', coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [CT] a claim token cannot be valid for more than 72 hours';
+end $t$;
+
+-- [AP] Audit attribution. A 'staff' audit row must name the staff member the verified context names, whether it is
+-- written by the application role (005's audit_append) or by a definer function (008's restrictive policy, replaced).
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false), set_config('app.account_id', '', false);
+do $t$
+declare r text; c record; msg text; ta uuid := current_setting('t010.ta')::uuid;
+begin
+  foreach r in array array['portico_definer', 'portico_app'] loop
+    execute format('set role %I', r);
+    -- the control: the actor the context names
+    insert into audit_event (tenant_id, actor_type, actor_id, action, entity_type)
+    values (ta, 'staff', current_setting('t010.st1')::uuid, 'ap.control', 'ap');
+    raise notice 'pass  [AP] % may write a staff audit row as the staff member in the context', r;
+    for c in select * from (values
+      ('another staff member',       'staff', current_setting('t010.stv')),
+      ('no staff id at all',         'staff', ''),
+      ('a business actor in a staff context', 'business', current_setting('t010.st1'))
+    ) as v(label, actor, actor_id) loop
+      msg := null;
+      begin
+        insert into audit_event (tenant_id, actor_type, actor_id, action, entity_type)
+        values (ta, c.actor, nullif(c.actor_id, '')::uuid, 'ap.forged', 'ap');
+      exception when sqlstate '42501' then msg := sqlerrm; end;
+      if msg is null or msg not like '%row-level security%' then
+        raise exception 'FAIL [AP] % wrote a staff-attributed audit row naming %: %', r, c.label, coalesce(msg, '(accepted)');
+      end if;
+      raise notice 'pass  [AP] % cannot write an audit row naming %', r, c.label;
+    end loop;
+    reset role;
+  end loop;
+end $t$;
+reset role;
+select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
+do $t$
+declare r text; msg text;
+begin
+  foreach r in array array['portico_definer', 'portico_app'] loop
+    execute format('set role %I', r);
+    msg := null;
+    begin
+      insert into audit_event (tenant_id, actor_type, actor_id, action, entity_type)
+      values (current_setting('t010.ta')::uuid, 'staff', current_setting('t010.st1')::uuid, 'ap.forged', 'ap');
+    exception when sqlstate '42501' then msg := sqlerrm; end;
+    reset role;
+    if msg is null or msg not like '%row-level security%' then
+      raise exception 'FAIL [AP] % wrote a staff audit row with NO staff actor in the context: %', r, coalesce(msg, '(accepted)');
+    end if;
+    raise notice 'pass  [AP] % cannot write a staff audit row when the context has no staff actor', r;
+  end loop;
+end $t$;
+select pg_temp.s010_true(not exists (select 1 from audit_event where action = 'ap.forged') and (select count(*) = 2 from audit_event where action = 'ap.control'),
+  '[AP] only the two control rows exist; no forged row landed');
+
+-- [OR] An ORPHAN claim token: tenant A's token whose business belongs to tenant B. The recipient and the foreign
+-- business's contact_email are BOTH the session account's address, so the address binding cannot refuse it:
+-- only the tenant guard can (the same shape as definer_008's F11, here for 010's claim_business and token_consume).
+insert into business (tenant_id, legal_name, contact_email, source)
+values (:'tb'::uuid, 'Claim Co B2', 'orphan-owner@s010.test', 'migration');
+insert into business_account (tenant_id, email, password_hash, status, email_verified_at)
+values (:'ta'::uuid, 'orphan-owner@s010.test', '$argon2id$x', 'active', now());
+select id::text as acc_or from business_account where tenant_id = :'ta'::uuid and email = 'orphan-owner@s010.test' \gset
+select encode(digest('h-tokor-' || :'slug', 'sha256'), 'hex') as h_tok_or \gset
+select set_config('t010.h_tok_or_v', :'h_tok_or', false);
+insert into claim_token (tenant_id, business_id, token_hash, recipient_email, created_at, expires_at)
+select :'ta'::uuid, b.id, :'h_tok_or', 'orphan-owner@s010.test', now(), now() + interval '1 day'
+from business b where b.tenant_id = :'tb'::uuid and b.legal_name = 'Claim Co B2';
+select set_config('app.actor_type', 'business', false), set_config('app.account_id', :'acc_or', false);
+set role portico_auth;
+do $t$
+declare msg text;
+begin
+  begin perform * from claim_business(current_setting('t010.ta')::uuid, current_setting('t010.h_tok_or_v'));
+  exception when others then msg := sqlerrm; end;
+  if msg is distinct from 'claim_token_invalid' then
+    raise exception 'FAIL [OR] claim_business with a token whose business is in another tenant: expected claim_token_invalid, got %', coalesce(msg, '(accepted)');
+  end if;
+  msg := null;
+  begin perform * from token_consume(current_setting('t010.ta')::uuid, 'claim_invitation', current_setting('t010.h_tok_or_v'), false);
+  exception when others then msg := sqlerrm; end;
+  if msg is distinct from 'token_invalid' then
+    raise exception 'FAIL [OR] token_consume with a token whose business is in another tenant: expected token_invalid, got %', coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [OR] an orphan token (matching address, foreign tenant business) is refused by claim_business and token_consume: only the tenant guard can have refused it';
+end $t$;
+reset role;
+select pg_temp.s010_true(
+  (select consumed_at is null from claim_token where token_hash = :'h_tok_or')
+  and (select account_id is null from business where tenant_id = :'tb'::uuid and legal_name = 'Claim Co B2'),
+  '[OR] the orphan token is still unconsumed and the tenant B business is still unclaimed');
+select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
+
+-- [RB] "In the same transaction": a rolled-back sign-in leaves no session and no audit row behind.
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
+begin;
+set role portico_auth;
+select session_id::text as rb_sid from session_create(:'ta'::uuid, :'h_rb', null, null) \gset
+reset role;
+select count(*) as inside_n from app_session where token_hash = :'h_rb' \gset
+rollback;
+select pg_temp.s010_true(:'inside_n' = '1'
+  and not exists (select 1 from app_session where token_hash = :'h_rb')
+  and not exists (select 1 from audit_event where action = 'auth.login_succeeded' and after->>'session_id' = :'rb_sid'),
+  '[RB] a sign-in that is rolled back leaves no session and no auth.login_succeeded row (they commit or vanish together)');
+select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
 
 -- Cleanup (privileged): tenants cascade to every fixture row.
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');

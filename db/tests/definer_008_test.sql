@@ -6,11 +6,14 @@
 -- them is a superuser and so bypasses FORCE ROW LEVEL SECURITY. Changing the owner
 -- subjects them to RLS. A function that then silently returns zero rows, or updates
 -- zero rows, does not raise: login simply fails closed while every structural check
--- stays green. So the F section calls each re-owned function as portico_app against
--- real fixture rows and asserts the EFFECT (rows returned, rows written, audit rows
--- present), not merely that the call did not error. The A section then acts as
--- portico_definer itself, with tenant A in the session, and proves it reads, inserts
--- and updates nothing that belongs to tenant B, and cannot write a 'staff' audit row.
+-- stays green. So the F section calls each re-owned function against real fixture rows,
+-- as the login role that may execute it since 010 (portico_app for the request path,
+-- portico_auth for sign-in and claim; resolve_session, which neither may execute, as the
+-- definer), and asserts the EFFECT (rows returned, rows written, audit rows present), not
+-- merely that the call did not error. The A section then acts as portico_definer itself,
+-- with tenant A in the session, and proves it reads, inserts and updates nothing that
+-- belongs to tenant B, and writes a 'staff' audit row only as the staff actor the
+-- context names (010 relaxed 008's blanket refusal to exactly that).
 --
 -- Self-seeding: its own tenants under a unique slug (stale ones from an aborted run are
 -- removed first), ids captured as the privileged role before `set role`. The helpers
@@ -315,7 +318,9 @@ values (:'ta'::uuid, 'reg008',  1, 'S008 Registration A', '{"fields":[]}'::jsonb
 insert into business (tenant_id, legal_name, contact_email, source)
 values (:'ta'::uuid, 'Claimable 008',    'acct@s008.test',     'migration'),
        (:'tb'::uuid, 'Victim Biz 008',   'victimb@s008.test',  'migration'),
-       (:'tb'::uuid, 'Victim Biz 2 008', 'victimb2@s008.test', 'migration');
+       -- Its contact email is acct2's address ON PURPOSE: the orphan-token case below (tenant A's token pointing at this
+       -- tenant B business, recipient acct2) must be refusable ONLY by the tenant guard, never by an address mismatch.
+       (:'tb'::uuid, 'Victim Biz 2 008', 'acct2@s008.test', 'migration');
 
 select (select id::text from staff_user      where tenant_id = :'ta'::uuid and email = 'login@s008.test')   as login_id,
        (select id::text from staff_user      where tenant_id = :'ta'::uuid and email = 'lock@s008.test')    as lock_id,
@@ -335,14 +340,11 @@ insert into claim_token (tenant_id, business_id, token_hash, expires_at)
 values (:'ta'::uuid, :'claim_biz_id'::uuid, (md5('tok-a-' || :'slug') || md5('xtok-a-' || :'slug')), now() + interval '1 day'),
        (:'tb'::uuid, :'bizb_id'::uuid,      (md5('tok-b-' || :'slug') || md5('xtok-b-' || :'slug')), now() + interval '1 day');
 
--- 010 binds a claim token to the email it was issued for. When it is applied, record the recipient (the
--- business's contact email) on the fixture tokens; on a database without 010 there is no such column.
-do $t$ begin
-  if exists (select 1 from information_schema.columns
-             where table_schema = 'public' and table_name = 'claim_token' and column_name = 'recipient_email') then
-    execute 'update claim_token set recipient_email = (select b.contact_email from business b where b.id = claim_token.business_id) where recipient_email is null';
-  end if;
-end $t$;
+-- 010 binds a claim token to the email it was issued for: record the recipient (the business's contact email) on
+-- the fixture tokens. This suite runs against ALL migrations (S1a below counts the twenty-three functions, ten of
+-- them 010's), so the column always exists; there is no 008-only variant of it any more.
+update claim_token set recipient_email = (select b.contact_email from business b where b.id = claim_token.business_id)
+where recipient_email is null;
 
 insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
 values (:'ta'::uuid, 'staff', :'login_id'::uuid,  (md5('sess-' || :'slug') || md5('xsess-' || :'slug')), now() + interval '1 hour'),
@@ -783,12 +785,12 @@ insert into claim_token (tenant_id, business_id, token_hash, expires_at)
 values (:'ta'::uuid, :'claim_biz_id'::uuid, (md5('tok-a2-' || :'slug') || md5('xtok-a2-' || :'slug')), now() + interval '1 day'),
        -- tenant A's token pointing at tenant B's business: the business is not in this tenant
        (:'ta'::uuid, (select id from business where tenant_id = :'tb'::uuid and legal_name = 'Victim Biz 2 008'), (md5('tok-orphan-' || :'slug') || md5('xtok-orphan-' || :'slug')), now() + interval '1 day');
-do $t$ begin
-  if exists (select 1 from information_schema.columns
-             where table_schema = 'public' and table_name = 'claim_token' and column_name = 'recipient_email') then
-    execute 'update claim_token set recipient_email = (select b.contact_email from business b where b.id = claim_token.business_id) where recipient_email is null';
-  end if;
-end $t$;
+update claim_token set recipient_email = (select b.contact_email from business b where b.id = claim_token.business_id)
+where recipient_email is null;
+-- The orphan token's recipient is the SESSION account's address (acct2), exactly the foreign business's
+-- contact_email, so the email binding cannot be what refuses it: only the tenant guard can.
+update claim_token set recipient_email = 'acct2@s008.test'
+where token_hash = md5('tok-orphan-' || :'slug') || md5('xtok-orphan-' || :'slug');
 select set_config('app.account_id', :'acct2_id', false);
 set role portico_auth;
 do $t$
