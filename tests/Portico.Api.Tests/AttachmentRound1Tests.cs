@@ -299,11 +299,16 @@ public sealed class AttachmentRound1Tests : IDisposable
         Assert.Equal(fresh.Root, again.Root);
     }
 
-    private static IHost Host(string environment, string? root, string? ipSecret = "an-ip-hash-secret-of-at-least-32-chars")
+    private static IHost Host(string environment, string? root, string? ipSecret = "an-ip-hash-secret-of-at-least-32-chars",
+        string? clamd = "tcp://clamd.internal:3310", string? bodyDeadline = "300")
     {
         var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder(new Microsoft.AspNetCore.Builder.WebApplicationOptions { EnvironmentName = environment });
         if (root is not null) builder.Configuration["Attachments:RootPath"] = root;
         if (ipSecret is not null) builder.Configuration["Attachments:IpHashKey"] = ipSecret;
+        if (clamd is not null) builder.Configuration["Scanner:Clamd:Endpoint"] = clamd;
+        if (bodyDeadline is not null) builder.Configuration["Intake:BodyDeadlineSeconds"] = bodyDeadline;
+        builder.WebHost.UseUrls("http://127.0.0.1:0");                 // these hosts START: a port of their own, never the default one
+        builder.Host.UseDefaultServiceProvider(o => { o.ValidateScopes = false; o.ValidateOnBuild = false; });   // Development validates the container; this one holds only what a start needs
         builder.Services.AddDataProtection();
         // The hosted worker needs data sources to be CONSTRUCTED; these never connect (the worker is off in these hosts, and its first pass is minutes away).
         builder.Services.AddSingleton(Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Database=none"));
@@ -338,6 +343,57 @@ public sealed class AttachmentRound1Tests : IDisposable
     public async Task In_Production_with_the_root_and_the_secret_set_it_starts()
     {
         using var host = Host("Production", Path.Combine(_tmp, "prod-b"));
+
+        await host.StartAsync();
+        await host.StopAsync();
+    }
+
+    // The two settings W6's deploy proofs found missing without a refusal: where the scanner is, and how long a body may take. A default for either is a deploy that
+    // looks configured and is not (a clamd on this machine's loopback that is not there, so every file is "not checked"; a 300 s hold on every upload nobody chose).
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    public async Task Outside_Development_and_Testing_a_missing_clamd_endpoint_stops_the_host_and_names_the_key(string environment)
+    {
+        using var host = Host(environment, Path.Combine(_tmp, $"clamd-{environment}"), clamd: null);
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync());
+
+        Assert.Contains("Scanner:Clamd:Endpoint", Flatten(ex));
+    }
+
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    public async Task Outside_Development_and_Testing_a_missing_body_deadline_stops_the_host_and_names_the_key(string environment)
+    {
+        using var host = Host(environment, Path.Combine(_tmp, $"deadline-{environment}"), bodyDeadline: null);
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync());
+
+        Assert.Contains("Intake:BodyDeadlineSeconds", Flatten(ex));
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("  ")]
+    public async Task A_body_deadline_that_is_not_a_positive_number_of_seconds_stops_a_production_host_too(string value)
+    {
+        using var host = Host("Production", Path.Combine(_tmp, $"deadline-bad-{Math.Abs(value.GetHashCode())}"), bodyDeadline: value);
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync());
+
+        Assert.Contains("Intake:BodyDeadlineSeconds", Flatten(ex));
+    }
+
+    [Theory]
+    [InlineData("Development")]
+    [InlineData("Testing")]
+    public async Task In_Development_and_Testing_neither_setting_is_required(string environment)
+    {
+        using var host = Host(environment, Path.Combine(_tmp, $"dev-{environment}"), clamd: null, bodyDeadline: null);
 
         await host.StartAsync();
         await host.StopAsync();
