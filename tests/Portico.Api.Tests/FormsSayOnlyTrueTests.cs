@@ -111,6 +111,10 @@ public sealed partial class FormsSayOnlyTrueTests(PorticoFixture fx)
         Assert.Contains("href=\"mailto:help@elsewhere.example\"", html);
         Assert.Contains("href=\"tel:5550102030\"", html);
         Assert.Matches("<strong class=\"reference\">[0-9]{4}-[0-9]{6}</strong>", html);   // and the reference is still there, prominent, in its own element
+
+        // main's flows (F1, F2) and the attachment spec find the reference with getByText(/reference/i), which is a STRICT locator: the word may appear in exactly one place on the page
+        var text = Regex.Replace(Regex.Replace(html, "<title>.*?</title>", "", RegexOptions.Singleline), "<[^>]+>", " ");
+        Assert.Equal(1, Regex.Matches(text, "reference", RegexOptions.IgnoreCase).Count);
     }
 
     [Fact]
