@@ -91,6 +91,16 @@ public sealed class PublicFormsEndpoints : IEndpointModule
                 var read = SubmissionJson.Read(dataEl);
                 if (read.Malformed) return Malformed();
 
+                // JSON cannot carry files. A form that REQUIRES one is refused, so this endpoint is never a way
+                // around the file checks the web form applies.
+                var needsFiles = form.Schema.Fields.Where(f => f.IsFile && f.Required)
+                    .Select(f => new FieldError(f.Key, $"{f.Label} must be attached through the web form, not as JSON.")).ToList();
+                if (needsFiles.Count > 0)
+                    return Results.Json(
+                        new ApiErrors.ErrorBody(new ApiErrors.ErrorDetail("validation_failed", "The submission was not accepted.",
+                            needsFiles.ToDictionary(e => e.FieldKey!, e => e.Message))),
+                        statusCode: StatusCodes.Status400BadRequest);
+
                 var outcome = FormValidator.Validate(form.Schema, read.Pairs);
                 // One cap over EVERYTHING the client is told: values of the wrong shape and validation errors together.
                 var errors = FormValidator.Cap(read.Invalid.Concat(outcome.AllErrors).ToList());

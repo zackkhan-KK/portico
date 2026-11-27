@@ -40,9 +40,10 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     await expect(page.getByText(/reference/i)).toContainText(/[A-Z0-9][A-Z0-9-]{5,}/);
   });
 
-  // PENDING W2.2: the attachment step. Unchanged from the original flow; it runs once uploads exist.
-  test.fixme('anonymous visitor registers a business with two attachments and gets a reference number', async ({ page, request, a11y, surfaces }) => {
-    await surfaces.require(FLOWS.F1.surfaces);
+  // W2.2: the attachment step. Files go through the form itself (multipart), so this needs the same surfaces as the
+  // step above; flows.ts F1.surfaces also lists api:public-uploads (a presigned-upload endpoint this design does not have).
+  test('anonymous visitor registers a business with two attachments and gets a reference number', async ({ page, request, a11y, surfaces }) => {
+    await surfaces.require(WITHOUT_ATTACHMENTS);
     const form = await liveForm(request, FORM);
     await page.goto(ROUTES.publicForm(FORM));
     await expect(page.getByRole('heading', { level: 1 })).toContainText(form.title);
@@ -60,7 +61,8 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     await fillForm(page, form.fields, syntheticValues(form.fields));
     const files = form.fields.find((f) => f.type === 'file_multi')!;
     await page.getByLabel(files.label, { exact: true }).setInputFiles([tinyPdf('lease.pdf'), tinyPdf('insurance.pdf')]);
-    await expect(page.getByText('lease.pdf')).toBeVisible();
+    await expect(page.getByText('lease.pdf')).toBeVisible();      // the chosen-files list the control shows
+    await a11y('files chosen');
     await page.getByRole('button', { name: /submit|register/i }).click();
 
     await expect(page.getByRole('heading', { level: 1 })).toContainText(/received|thank you|submitted/i);

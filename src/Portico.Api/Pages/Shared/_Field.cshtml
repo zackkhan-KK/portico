@@ -1,3 +1,4 @@
+@using Portico.Api.Features.Public.Attachments
 @model FieldViewModel
 @{
     var f = Model.Field;
@@ -10,6 +11,8 @@
     var hintParts = new List<string>();
     if (!string.IsNullOrWhiteSpace(f.Help)) hintParts.Add(f.Help.Trim());
     if (f.Type == FieldTypes.Date) hintParts.Add("For example, 2026-03-14.");
+    var fileRules = f.IsFile ? AttachmentRules.For(f) : null;
+    if (fileRules is not null) hintParts.Add(fileRules.Describe());
     if (!f.Required) hintParts.Add("Optional.");
     var hintText = string.Join(' ', hintParts);
     var hasHint = hintParts.Count > 0;
@@ -52,7 +55,21 @@
     {
         <p class="hint" id="@hintId">@hintText</p>
     }
-    @if (f.Type == FieldTypes.Select)
+    @if (f.IsFile)
+    {
+        // The control has four states (docs/DESIGN-DIRECTION.md section 8). With no script: empty (the hint says what
+        // goes here), and failed or done on the next page (errors in the summary and beside the field; the
+        // confirmation). With script, portico.js adds chosen (the list below), too large or too many (what to do),
+        // and uploading (a status while the browser sends the files).
+        <input type="file" id="@id" name="@name" multiple accept="@string.Join(",", fileRules!.Accept)"
+               data-max-bytes="@fileRules.MaxBytes" data-max-files="@fileRules.MaxFiles"
+               aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">
+        <div class="file-state" data-files-for="@id" aria-live="polite">
+            <p class="file-status" id="@(id)-status"></p>
+            <ul class="file-list" id="@(id)-files"></ul>
+        </div>
+    }
+    else if (f.Type == FieldTypes.Select)
     {
         <select id="@id" name="@name" aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">
             <option value="">Select an option</option>
@@ -67,7 +84,7 @@
         <textarea id="@id" name="@name" rows="5" maxlength="@maxLength"
                   aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">@Model.Value</textarea>
     }
-    else if (f.Type != FieldTypes.Checkbox)
+    else if (f.Type != FieldTypes.Checkbox && !f.IsFile)
     {
         <input type="@inputType" id="@id" name="@name" value="@Model.Value"
                min="@min" max="@max" step="@step" maxlength="@maxLength" autocomplete="@autocomplete"

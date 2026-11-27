@@ -82,7 +82,7 @@ public sealed class PublicFormService(RequestDb db, SessionContext session, ILog
     /// is rolled back to the savepoint, and the retry finds the winner's committed row.
     /// </summary>
     public async Task<string> SubmitAsync(ActiveForm form, IReadOnlyDictionary<string, object> data, string idempotencyKey,
-        string? ip, CancellationToken ct)
+        string? ip, CancellationToken ct, string[]? storageKeys = null)
     {
         var business = new Dictionary<string, string>();
         foreach (var field in form.Schema.Fields)
@@ -100,9 +100,10 @@ public sealed class PublicFormService(RequestDb db, SessionContext session, ILog
             business = JsonSerializer.Serialize(business),
             key = idempotencyKey,
             ip,
+            keys = storageKeys,
         };
         const string call = """
-            select reference from public_submit(@tenant, @form, @data::jsonb, @business::jsonb, null::text[], @key, @ip::inet)
+            select reference from public_submit(@tenant, @form, @data::jsonb, @business::jsonb, @keys::text[], @key, @ip::inet)
             """;
 
         await db.ExecuteAsync("savepoint public_submit", null, ct);

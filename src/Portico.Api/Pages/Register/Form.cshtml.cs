@@ -6,6 +6,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Portico.Api.Features.Public;
+using Portico.Api.Features.Public.Attachments;
 using Portico.Api.Web;
 
 namespace Portico.Api.Pages.Register;
@@ -13,9 +14,15 @@ namespace Portico.Api.Pages.Register;
 public enum RegisterView { Form, NotFound, Unavailable, Received }
 
 [RequestSizeLimit(PostLimitBytes)]
-public sealed class FormModel(PublicFormService forms) : PublicPageModel
+public sealed class FormModel(PublicFormService forms, AttachmentService attachments) : PublicPageModel
 {
-    public const int PostLimitBytes = 256 * 1024;
+    /// <summary>
+    /// The most one POST may carry: five 10 MB files and the form. Antiforgery reads the body before any
+    /// handler runs, so this cannot depend on whether THIS form has a file field; every /register POST gets it.
+    /// That is a wider anonymous upload surface than text-only forms need, and it is why rate limiting
+    /// (W1.1b) matters before this goes public.
+    /// </summary>
+    public const int PostLimitBytes = 56 * 1024 * 1024;
     public const string FieldPrefix = "f.";
 
     private static readonly HashSet<string> Framework = new(StringComparer.Ordinal)
@@ -106,6 +113,34 @@ public sealed class FormModel(PublicFormService forms) : PublicPageModel
         var outcome = FormValidator.Validate(form.Schema, pairs);
         var all = errors.Concat(outcome.AllErrors).ToList();
 
+        // Files. A part is accepted only for an attachment field, only if it is what its bytes say it is, and the
+        // whole set is all or nothing. Nothing touches disk until every check, text and file, has passed.
+        var accepted = new List<AcceptedFile>();
+        var sentFiles = false;
+        var fileFields = form.Schema.Fields.Where(f => f.IsFile).ToList();
+        var incoming = fileFields.ToDictionary(f => f.Key, _ => new List<IncomingFile>(), StringComparer.Ordinal);
+        foreach (var file in Request.Form.Files)
+        {
+            if (file.Length == 0 && string.IsNullOrEmpty(file.FileName)) continue;   // the empty part a browser sends when nothing was chosen
+            sentFiles = true;
+            var field = file.Name.StartsWith(FieldPrefix, StringComparison.Ordinal)
+                ? fileFields.FirstOrDefault(f => string.Equals(f.Key, file.Name[FieldPrefix.Length..], StringComparison.Ordinal))
+                : null;
+            if (field is null) { all.Add(new FieldError(null, FormValidator.UnknownFieldMessage(file.Name))); continue; }
+            incoming[field.Key].Add(new IncomingFile(file.FileName, file.Length, file.OpenReadStream));
+        }
+        foreach (var field in fileFields)
+        {
+            if (incoming[field.Key].Count == 0)
+            {
+                if (field.Required) all.Add(new FieldError(field.Key, $"{field.Label}: choose at least one file"));
+                continue;
+            }
+            var check = AttachmentChecker.Check(field, incoming[field.Key]);
+            all.AddRange(check.Errors);
+            accepted.AddRange(check.Accepted);
+        }
+
         if (all.Count > 0)
         {
             IdempotencyKey = key;
@@ -116,10 +151,22 @@ public sealed class FormModel(PublicFormService forms) : PublicPageModel
                 // even though the summary stops at 20 (the JSON endpoint says plain "and N more": it has no form).
                 : [.. all.Take(FormValidator.MaxReportedErrors), new FieldError(null, $"and {all.Count - FormValidator.MaxReportedErrors} more, marked on the form below")];
             Values = Echo(form.Schema, posted);
+            // A browser cannot put files back into a file input, so say so rather than let them think they were kept.
+            if (sentFiles) Errors = [.. Errors, new FieldError(null, "Choose your files again. Your browser cannot keep them after an error.")];
             return PageWithStatus(StatusCodes.Status400BadRequest);
         }
 
-        Reference = await forms.SubmitAsync(form, outcome.Data, key, PublicFormService.ClientIp(HttpContext.Connection.RemoteIpAddress), ct);
+        var ip = PublicFormService.ClientIp(HttpContext.Connection.RemoteIpAddress);
+        var stored = await attachments.StoreAsync(accepted, ip, ct);
+        try
+        {
+            Reference = await forms.SubmitAsync(form, outcome.Data, key, ip, ct, stored.KeysOrNull);
+        }
+        catch
+        {
+            await attachments.DeleteAsync(stored);     // the request transaction rolls back; the files must not outlive it
+            throw;
+        }
         View = RegisterView.Received;
         return Page();
     }
