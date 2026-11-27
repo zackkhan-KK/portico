@@ -112,6 +112,32 @@ public sealed class ConcurrencyCapPipelineTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, status);
     }
 
+    // ---- the Program.cs wiring is pinned by the REAL host, not by a copy of it (round 2 closure) ----
+
+    [Fact]
+    public void The_real_Program_registers_the_tcp_only_listener_factory_and_the_Production_proxy_advisory()
+    {
+        var services = fx.Factory.Services;
+
+        Assert.Single(services.GetServices<Microsoft.AspNetCore.Connections.IConnectionListenerFactory>().OfType<TcpOnlyListenerFactory>());   // deleting the registration in Program.cs leaves a host that binds a Unix socket
+        Assert.Single(services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<TrustedProxiesAdvisory>());
+    }
+
+    [Fact]
+    public void No_source_file_calls_ConfigureEndpointDefaults_because_on_net10_a_later_call_REPLACES_the_earlier_one()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Portico.slnx"))) dir = dir.Parent;
+        var offenders = Directory.EnumerateFiles(Path.Combine(dir!.FullName, "src", "Portico.Api"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+            .Where(f => File.ReadAllLines(f).Any(l => l.Contains("ConfigureEndpointDefaults(") && !l.TrimStart().StartsWith("//") && !l.TrimStart().StartsWith("///")))
+            .Select(Path.GetFileName).ToList();
+
+        // The non-TCP refusal lives in an IConnectionListenerFactory (TcpOnlyListenerFactory), which no later call can replace. A ConfigureEndpointDefaults
+        // here would silently replace anyone else's, and a guard written as one is lifted by the next call.
+        Assert.True(offenders.Count == 0, "ConfigureEndpointDefaults is called in: " + string.Join(", ", offenders));
+    }
+
     // At the integrated merge W2's /register routes arrive; this is the check that nothing public is served outside the capped prefixes.
     [Fact]
     public void Every_route_the_host_serves_is_inside_a_capped_prefix_or_on_the_reviewed_list()

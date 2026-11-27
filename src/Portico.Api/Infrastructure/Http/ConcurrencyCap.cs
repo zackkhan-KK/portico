@@ -48,6 +48,7 @@
 // deployment requirement in PILOT-READINESS gap 9a, the same as the invitation throttle.
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Npgsql;
@@ -342,4 +343,16 @@ public static class TrustedProxies
     }
 
     private static bool Overlaps(byte[] a, int aLength, byte[] b, int bLength) => Covers(a, aLength, b, bLength) || Covers(b, bLength, a, aLength);
+}
+
+/// <summary>RED STUB (round 2 closure): refuses nothing.</summary>
+public sealed class TcpOnlyListenerFactory : IConnectionListenerFactory, IConnectionListenerFactorySelector
+{
+    public bool CanBind(EndPoint endpoint) => false;
+    public ValueTask<IConnectionListener> BindAsync(EndPoint endpoint, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+}
+
+public static class TcpOnlyListeners
+{
+    public static IServiceCollection AddTcpOnlyListeners(this IServiceCollection services) => services.AddSingleton<IConnectionListenerFactory, TcpOnlyListenerFactory>();
 }

@@ -35,7 +35,7 @@ public sealed class ConcurrencyCapKestrelTests
         public TaskCompletionSource Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Reached;
 
-        public static async Task<Loopback> StartAsync(IDictionary<string, string?> config, HttpProtocols protocols = HttpProtocols.Http1, string? unixSocket = null, string? codeUnixSocket = null)
+        public static async Task<Loopback> StartAsync(IDictionary<string, string?> config, HttpProtocols protocols = HttpProtocols.Http1, string? unixSocket = null, string? codeUnixSocket = null, Action<KestrelServerOptions>? kestrel = null)
         {
             var host = new Loopback();
             var builder = WebApplication.CreateBuilder();
@@ -43,11 +43,12 @@ public sealed class ConcurrencyCapKestrelTests
             builder.Configuration.AddInMemoryCollection(config);
             builder.WebHost.ConfigureKestrel(o =>
             {
-                KestrelTcpOnly.Apply(o);   // the same bind-time refusal of a non-IP endpoint the real host has
+                kestrel?.Invoke(o);
                 if (codeUnixSocket is not null) o.ListenUnixSocket(codeUnixSocket);   // asked for in CODE: no address is listed for it anywhere
                 else if (unixSocket is null) o.ListenAnyIP(0, l => l.Protocols = protocols);   // dual-stack: 127.0.0.1 and ::1 are different clients
             });
             // A Unix socket the way an operator asks for one: a Kestrel endpoint in configuration (Kestrel does not list code-configured endpoints as addresses).
+            builder.Services.AddTcpOnlyListeners();   // the same refusal of a non-IP endpoint the real host registers
             if (unixSocket is not null) builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Kestrel:Endpoints:Sock:Url"] = $"http://unix:{unixSocket}" });
             host.App = builder.Build();
             host.App.UsePorticoForwardedHeaders(builder.Configuration);
@@ -351,7 +352,83 @@ public sealed class ConcurrencyCapKestrelTests
         (await held.WaitAsync(Bound)).Dispose();
     }
 
+    // ---- path spellings: the cap sees what the router serves ----
+
+    private static async Task<int> RawStatusAsync(int port, string rawPath)
+    {
+        // HttpClient and System.Uri normalise dot segments and encodings on the CLIENT, so the spelling must be written on the wire by hand.
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, port).WaitAsync(Bound);
+        var stream = tcp.GetStream();
+        await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes($"GET {rawPath} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")).AsTask().WaitAsync(Bound);
+        var line = await new StreamReader(stream, System.Text.Encoding.ASCII).ReadLineAsync().WaitAsync(Bound);
+        return int.Parse(line!.Split(' ')[1]);
+    }
+
+    [Theory]
+    [InlineData("/api/fast")]                  // the plain spelling: the control
+    [InlineData("/./api/fast")]                // a dot segment
+    [InlineData("/api/./fast")]
+    [InlineData("/api/%2e%2e/api/fast")]       // an encoded parent segment
+    [InlineData("/%2e%2e/api/fast")]
+    [InlineData("/%2e/api/fast")]
+    [InlineData("//api/fast")]                 // doubled slashes
+    [InlineData("/api%2Ffast")]                // an encoded slash
+    [InlineData("/api%5Cfast")]                // an encoded backslash
+    [InlineData("/%61pi/fast")]                // an encoded letter
+    public async Task A_path_spelling_is_either_capped_like_the_path_it_means_or_not_served_at_all(string rawPath)
+    {
+        await using var host = await Loopback.StartAsync(new Dictionary<string, string?> { ["Http:Concurrency:PerClient"] = "1" });
+        using var v4 = host.V4();
+        var held = Hold(v4, "/api/slow");
+        await WaitForAsync(() => Volatile.Read(ref host.Reached) == 1);
+
+        var status = await RawStatusAsync(host.Port, rawPath);
+
+        // 429: the cap recognised it. 400/404: no endpoint serves that spelling, so there is nothing to cap. NEVER 200: that would be a request served past the cap.
+        Assert.True(status is 429 or 400 or 404, $"{rawPath} was answered {status} while the client's budget was full");
+        if (rawPath == "/api/fast") Assert.Equal(429, status);
+        host.Gate.SetResult();
+        (await held.WaitAsync(Bound)).Dispose();
+    }
+
     // ---- the listener ----
+
+    [Fact]
+    public async Task ListenHandle_and_systemd_activated_sockets_are_refused_like_any_endpoint_that_is_not_TCP()
+    {
+        var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), kestrel: o => o.ListenHandle(1234));
+        });
+        Assert.Contains("not TCP", ex.ToString());
+    }
+
+    [Fact]
+    public async Task A_named_pipe_is_refused_like_any_endpoint_that_is_not_TCP()
+    {
+        var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), kestrel: o => o.ListenNamedPipe("portico-test-" + Guid.NewGuid().ToString("N")[..12]));
+        });
+        Assert.Contains("not TCP", ex.ToString());
+    }
+
+    [Fact]
+    public async Task A_later_ConfigureEndpointDefaults_does_not_lift_the_refusal_and_neither_does_the_order_of_the_calls()
+    {
+        var socket = Path.Combine("/tmp", $"pc{Guid.NewGuid():N}"[..14] + ".sock");
+        try
+        {
+            var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+            {
+                // The socket is asked for FIRST, then the endpoint defaults are replaced: on net10 the second call replaces whatever the first installed.
+                await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), kestrel: o => { o.ListenUnixSocket(socket); o.ConfigureEndpointDefaults(_ => { }); });
+            });
+            Assert.Contains("not TCP", ex.ToString());
+        }
+        finally { if (File.Exists(socket)) File.Delete(socket); }
+    }
 
     [Fact]
     public async Task A_Unix_socket_asked_for_in_CODE_refuses_to_start_at_bind_time()

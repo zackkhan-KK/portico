@@ -90,15 +90,39 @@ public sealed class ConcurrencyCapRound2Tests
     // ---- limits above the app pool ----
 
     [Theory]
+    [InlineData("Http:Concurrency:PerClient", "40")]
     [InlineData("Http:Concurrency:PerClient", "41")]
+    [InlineData("Http:Concurrency:Limits:/register", "40")]
     [InlineData("Http:Concurrency:Limits:/register", "41")]
+    [InlineData("Http:Concurrency:Limits:/api/public/submissions", "40")]
     [InlineData("Http:Concurrency:Limits:/api/public/submissions", "41")]
-    public void A_limit_above_the_app_pool_refuses_to_start_and_says_how_to_allow_it(string key, string value)
+    [InlineData("Http:Concurrency:GlobalLimits:/api/public/submissions", "40")]
+    [InlineData("Http:Concurrency:GlobalLimits:/api/public/submissions", "1000000")]
+    public void A_limit_AT_or_above_the_app_pool_refuses_to_start_and_says_how_to_allow_it(string key, string value)
     {
+        // A limit equal to the pool lets ONE client hold every connection, which is what the ceiling exists to prevent: the pool itself is the first value refused.
         var ex = Assert.Throws<InvalidOperationException>(() => Make(_ => Task.CompletedTask, (key, value)));
 
         Assert.Contains("Http:Concurrency:AllowAbovePool", ex.Message);
-        Make(_ => Task.CompletedTask, (key, "40"));   // exactly the pool is allowed
+        Make(_ => Task.CompletedTask, (key, "39"));   // one below the pool is allowed
+    }
+
+    [Fact]
+    public void AllowAbovePool_lifts_the_check_for_the_global_limits_too()
+    {
+        var cap = Make(_ => Task.CompletedTask, ("Http:Concurrency:GlobalLimits:/api/public/submissions", "1000000"), ("Http:Concurrency:AllowAbovePool", "true"));
+
+        Assert.Equal(1000000, cap.GlobalLimitFor("/api/public/submissions"));
+    }
+
+    [Fact]
+    public void A_global_limit_must_name_a_path_under_a_capped_prefix()
+    {
+        Make(_ => Task.CompletedTask, ("Http:Concurrency:GlobalLimits:/api/public/forms", "3"));   // under /api: allowed
+        var ex = Assert.Throws<InvalidOperationException>(() => Make(_ => Task.CompletedTask, ("Http:Concurrency:GlobalLimits:/elsewhere", "3")));
+
+        Assert.Contains("Http:Concurrency:GlobalLimits", ex.Message);
+        Assert.Contains("capped prefix", ex.Message);
     }
 
     [Fact]
@@ -114,7 +138,8 @@ public sealed class ConcurrencyCapRound2Tests
     {
         var raised = ("ConnectionStrings:App", "Host=db;Database=portico;Username=portico_app;Password=x;Maximum Pool Size=100");
 
-        Make(_ => Task.CompletedTask, raised, ("Http:Concurrency:PerClient", "100"));
+        Make(_ => Task.CompletedTask, raised, ("Http:Concurrency:PerClient", "99"));
+        Assert.Throws<InvalidOperationException>(() => Make(_ => Task.CompletedTask, raised, ("Http:Concurrency:PerClient", "100")));
         Assert.Throws<InvalidOperationException>(() => Make(_ => Task.CompletedTask, raised, ("Http:Concurrency:PerClient", "101")));
     }
 
@@ -168,6 +193,47 @@ public sealed class ConcurrencyCapRound2Tests
         var after = Request("203.0.113.9", "/api/public/submissions");
         await cap.InvokeAsync(after).WaitAsync(Bound);
         Assert.NotEqual(StatusCodes.Status503ServiceUnavailable, after.Response.StatusCode);   // the ceiling came back when the uploads finished
+    }
+
+    [Fact]
+    public async Task A_shed_request_takes_no_client_slot()
+    {
+        // The upload limit is 1 per client and the global ceiling 1. Client A fills the ceiling; client B is shed once; A finishes; B must now be ADMITTED.
+        // If the shed request had taken a slot of B's (an increment made before the shed check), B would be at its own limit of 1 and get a 429 here.
+        var gate = new TaskCompletionSource();
+        var cap = Make(async _ => await gate.Task,
+                       ("Http:Concurrency:Limits:/api/public/submissions", "1"), ("Http:Concurrency:GlobalLimits:/api/public/submissions", "1"));
+        var a = cap.InvokeAsync(Request("203.0.113.1", "/api/public/submissions"));
+        await Task.Delay(30);
+
+        var shed = Request("203.0.113.2", "/api/public/submissions");
+        await cap.InvokeAsync(shed).WaitAsync(Bound);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, shed.Response.StatusCode);   // the ceiling is full: B is shed
+        gate.SetResult();
+        await a.WaitAsync(Bound);
+
+        var again = Request("203.0.113.2", "/api/public/submissions");
+        await cap.InvokeAsync(again).WaitAsync(Bound);
+        Assert.NotEqual(StatusCodes.Status429TooManyRequests, again.Response.StatusCode);   // B's budget is whole: the shed took nothing
+        Assert.NotEqual(StatusCodes.Status503ServiceUnavailable, again.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task The_per_client_check_runs_first_so_a_client_over_both_limits_is_told_429()
+    {
+        // The client's own budget (1) AND the global ceiling (1) are both full, by the same client: the answer is the CLIENT's, a 429, not the service's 503.
+        var gate = new TaskCompletionSource();
+        var cap = Make(async _ => await gate.Task,
+                       ("Http:Concurrency:Limits:/api/public/submissions", "1"), ("Http:Concurrency:GlobalLimits:/api/public/submissions", "1"));
+        var held = cap.InvokeAsync(Request("203.0.113.1", "/api/public/submissions"));
+        await Task.Delay(30);
+
+        var second = Request("203.0.113.1", "/api/public/submissions");
+        await cap.InvokeAsync(second).WaitAsync(Bound);
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, second.Response.StatusCode);
+        gate.SetResult();
+        await held.WaitAsync(Bound);
     }
 
     [Fact]
@@ -283,6 +349,8 @@ public sealed class ConcurrencyCapRound2Tests
     [InlineData("2002:c000:204::1")]         // one address inside 6to4
     [InlineData("64:ff9b::c000:204")]        // one address inside NAT64
     [InlineData("2000::/12")]                // contains all four
+    [InlineData("::ffff:0:0:0/96")]          // SIIT (RFC 7915): IPv4 addresses translated into IPv6
+    [InlineData("::ffff:0:8.8.8.8")]         // one address inside the SIIT range
     public void The_transition_mechanism_ranges_are_refused_in_any_form(string range)
     {
         var ex = Assert.Throws<InvalidOperationException>(() => Forwarded(("Http:TrustedProxies:0", range)));
@@ -300,6 +368,31 @@ public sealed class ConcurrencyCapRound2Tests
     {
         var ex = Assert.Throws<InvalidOperationException>(() => Forwarded(("Http:TrustedProxies:0", range)));
         Assert.Contains("Http:TrustedProxies", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("0::/8")]                    // the whole of the reserved first IPv6 octet: only ::1 may be named out of it
+    [InlineData("::/96")]                    // IPv4-compatible (deprecated) space
+    [InlineData("::8.8.8.8/128")]            // one IPv4-compatible address
+    [InlineData("::8.8.8.8")]
+    [InlineData("::/128")]                   // the unspecified address
+    [InlineData("::2")]                      // anything else in ::/8 except ::1
+    public void Everything_in_the_reserved_first_octet_except_loopback_is_refused(string range)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => Forwarded(("Http:TrustedProxies:0", range)));
+        Assert.Contains("Http:TrustedProxies", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("fe80::1%eth0")]
+    [InlineData("fe80::1%1")]
+    [InlineData("fe80::/10%eth0")]
+    [InlineData("10.0.0.1%eth0")]
+    public void An_entry_with_a_zone_id_is_refused_because_it_names_an_interface_and_not_a_network(string entry)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => Forwarded(("Http:TrustedProxies:0", entry)));
+        Assert.Contains("Http:TrustedProxies", ex.Message);
+        Assert.Contains("zone", ex.Message);
     }
 
     [Theory]
