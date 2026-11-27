@@ -22,6 +22,18 @@ public static class AuthAuditQueries
             """, new { t = fx.LakeForestId, action, hash = EmailHash(email), reason });
     }
 
+    /// <summary>
+    /// auth.locked rows for this staff member. Since migration 010 record_staff_login_failure writes them itself, keyed by
+    /// the account (entity_type 'staff_user', entity_id), not by an email hash.
+    /// </summary>
+    public static async Task<long> StaffLockedCountAsync(PorticoFixture fx, Guid staffId)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<long>(
+            "select count(*) from audit_event where tenant_id = @t and action = 'auth.locked' and entity_type = 'staff_user' and entity_id = @id",
+            new { t = fx.LakeForestId, id = staffId });
+    }
+
     public static async Task<(int FailedLogins, DateTime? LockedUntil)> StaffStateAsync(PorticoFixture fx, Guid staffId)
     {
         await using var db = await fx.OpenPrivilegedAsync();

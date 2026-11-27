@@ -92,7 +92,7 @@ public sealed class StaffAuthTests(PorticoFixture fx)
         // that carries a hash of the email and never the address.
         var hash = EmailHash(fx.LakeLockout.Email);
         Assert.Equal(10, await AuditCountAsync("auth.login_failed", hash));
-        Assert.Equal(1, await AuditCountAsync("auth.locked", hash));
+        Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, fx.LakeLockout.Id));
 
         // Correct password, but the account is locked: same response as an unknown account.
         var (locked, cookie) = await StaffLogin.PasswordStepAsync(client, fx.LakeLockout.Email, PorticoFixture.StaffPassword);
@@ -109,7 +109,7 @@ public sealed class StaffAuthTests(PorticoFixture fx)
         // The attempt made while locked is audited as a failed login with reason 'locked' and is
         // recorded in login_attempt, but it is not a second lock.
         Assert.Equal(11, await AuditCountAsync("auth.login_failed", hash));
-        Assert.Equal(1, await AuditCountAsync("auth.locked", hash));
+        Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, fx.LakeLockout.Id));
         Assert.Equal(1, await db.ExecuteScalarAsync<long>("""
             select count(*) from audit_event
             where tenant_id = @t and action = 'auth.login_failed'

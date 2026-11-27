@@ -9,10 +9,12 @@
 // no code or package reference shared.
 using System.Net;
 using Dapper;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Auth;
@@ -225,9 +227,31 @@ public sealed record ClaimSeed(Guid BusinessId, string Token, string LegalName, 
 public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDictionary<string, string>? settings = null)
     : WebApplicationFactory<Program>
 {
+    private readonly List<string> _logs = [];
+
+    /// <summary>Every log line the host wrote (category, level, message, exception), for tests about what must never be logged.</summary>
+    public IReadOnlyList<string> CapturedLogs() { lock (_logs) return [.. _logs]; }
+
+    private sealed class CapturingProvider(List<string> sink) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoryName) => new Capturing(categoryName, sink);
+        public void Dispose() { }
+
+        private sealed class Capturing(string category, List<string> sink) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel logLevel) => true;
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                lock (sink) sink.Add($"{category} {logLevel}: {formatter(state, exception)} {exception}");
+            }
+        }
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.ConfigureLogging(l => l.AddProvider(new CapturingProvider(_logs)));
         builder.UseSetting("ConnectionStrings:App", appConnectionString);
         // The sign-in login: same server and database as whatever app connection the test uses, as portico_auth.
         // A test about the Auth connection overrides ConnectionStrings:Auth through `settings`.
@@ -242,8 +266,29 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
         builder.UseSetting("DataProtection:AllowEphemeralKeys", "true");  // ditto: no key ring in a test host
         foreach (var (key, value) in settings ?? new Dictionary<string, string>()) builder.UseSetting(key, value);
         builder.ConfigureTestServices(services =>
-            services.AddSingleton<IEndpointModule, ProbeEndpoints>());
+        {
+            services.AddSingleton<IEndpointModule, ProbeEndpoints>();
+            services.AddTransient<Microsoft.AspNetCore.Hosting.IStartupFilter, TestRemoteIpStartupFilter>();
+        });
     }
+}
+
+/// <summary>
+/// Lets a test choose the client address of a request (the in-memory server has none): the X-Test-Remote-Ip header
+/// becomes Connection.RemoteIpAddress, first thing in the pipeline. Only the TEST host registers this.
+/// </summary>
+internal sealed class TestRemoteIpStartupFilter : Microsoft.AspNetCore.Hosting.IStartupFilter
+{
+    public Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> Configure(Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (ctx, nxt) =>
+        {
+            if (ctx.Request.Headers.TryGetValue("X-Test-Remote-Ip", out var value) && System.Net.IPAddress.TryParse(value.ToString(), out var ip))
+                ctx.Connection.RemoteIpAddress = ip;
+            await nxt();
+        });
+        next(app);
+    };
 }
 
 [CollectionDefinition(Name)]

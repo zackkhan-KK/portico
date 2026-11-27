@@ -1005,7 +1005,7 @@ select pg_temp.s010_true(
 -- failure function on every rejection, locked included, so every rejection does the same database work), for both
 -- the business function and 007's staff twin that 010 replaces; a lock newly set on a staff account is audited too.
 update business_account set locked_until = now() + interval '5 minutes' where id = :'acc_acl'::uuid;
-select locked_until as acl_before from business_account where id = :'acc_acl'::uuid \gset
+select locked_until as acl_before, failed_logins as acl_failed from business_account where id = :'acc_acl'::uuid \gset
 update staff_user set locked_until = now() + interval '5 minutes', failed_logins = 20 where id = :'stl'::uuid;
 select locked_until as stl_before from staff_user where id = :'stl'::uuid \gset
 set role portico_auth;
@@ -1015,8 +1015,8 @@ select record_login_attempt(:'ta'::uuid, 'staff', 'staffl@s010.test', false, nul
 select record_staff_login_failure(:'ta'::uuid, :'stl'::uuid);
 reset role;
 select pg_temp.s010_true(
-  (select locked_until = :'acl_before'::timestamptz and failed_logins >= 1 from business_account where id = :'acc_acl'::uuid)
-  and (select locked_until = :'stl_before'::timestamptz from staff_user where id = :'stl'::uuid)
+  (select locked_until = :'acl_before'::timestamptz and failed_logins = :'acl_failed'::int from business_account where id = :'acc_acl'::uuid)
+  and (select locked_until = :'stl_before'::timestamptz and failed_logins = 20 from staff_user where id = :'stl'::uuid)
   and not exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.locked'
                     and entity_id in (:'acc_acl'::uuid, :'stl'::uuid)),
   '[LK1] a failure recorded on an already-locked account (business and staff) leaves the lock as it was and audits nothing new');

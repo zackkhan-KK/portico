@@ -118,13 +118,16 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             hasher.Verify(password.Length <= MaxPasswordLength ? password : "", dummy.Value);
             return InvalidCredentials();
         }
-        if (!limiter.TryAcquireEmail(session.TenantId, email, out var retryAfter))
+        // The per-email limit counts FAILED sign-ins only (a victim's correct password is never refused because of
+        // someone else's bad ones); every rejection below goes through Rejected(), which counts one.
+        if (limiter.IsEmailThrottled(session.TenantId, email, out var retryAfter))
             return new RateLimitedResult(retryAfter);
+        IResult Rejected() { limiter.RecordEmailFailure(session.TenantId, email); return InvalidCredentials(); }
 
         if (!await TryBeginAttemptAsync(db, session.TenantId, email, ct))
         {
             hasher.Verify(password, dummy.Value);   // same cost as every other rejection
-            return InvalidCredentials();
+            return Rejected();
         }
 
         // The definer function is scoped to the host's tenant; credentials from another tenant are simply not found.
@@ -134,27 +137,27 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         {
             hasher.Verify(password, dummy.Value);
             await RecordFailureAsync(ctx, db, audit, session.TenantId, email, null, AuthAuditAction.LoginFailed, "unknown_account", ct);
-            return InvalidCredentials();
+            return Rejected();
         }
 
         var passwordOk = hasher.Verify(password, user.PasswordHash);
 
         if (user.LockedUntil > DateTime.UtcNow)
         {
-            await RecordWhileLockedAsync(ctx, db, audit, session.TenantId, email, AuthAuditAction.LoginFailed, ct);
-            return InvalidCredentials();
+            await RecordWhileLockedAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.LoginFailed, ct);
+            return Rejected();
         }
 
         if (!passwordOk)
         {
             await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.LoginFailed, "wrong_password", ct);
-            return InvalidCredentials();
+            return Rejected();
         }
 
         if (user.Status != "active")
         {
             await audit.WriteAuthEventAsync(AuthAuditAction.LoginFailed, email, new { reason = "suspended" }, ct);
-            return InvalidCredentials();
+            return Rejected();
         }
 
         // Only reachable with the correct password, so this does not reveal whether an email exists.
@@ -212,7 +215,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         if (rejection is not null)
         {
             if (rejection == "locked")
-                await RecordWhileLockedAsync(ctx, db, audit, session.TenantId, email, AuthAuditAction.MfaFailed, ct);
+                await RecordWhileLockedAsync(ctx, db, audit, session.TenantId, email, user!.Id, AuthAuditAction.MfaFailed, ct);
             else
                 await audit.WriteAuthEventAsync(AuthAuditAction.MfaFailed, email, new { reason = rejection }, ct);
             return InvalidCode();
@@ -279,13 +282,17 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
     /// <summary>
     /// An attempt made while the account is locked: recorded and audited as a failure with reason
-    /// 'locked'. It is not counted towards a new lock and never writes auth.locked.
+    /// 'locked'. It makes the SAME database calls as every other rejection (record_login_attempt, the audit row,
+    /// record_staff_login_failure), so a locked account does not answer measurably faster than an unlocked one;
+    /// the function leaves an active lock exactly as it was (migration 010), so it neither extends it nor writes
+    /// auth.locked. This REDUCES the timing difference between the paths; it does not close it.
     /// </summary>
     private static async Task RecordWhileLockedAsync(HttpContext ctx,
-        AuthDb db, AuditWriter audit, Guid tenantId, string email, AuthAuditAction action, CancellationToken ct)
+        AuthDb db, AuditWriter audit, Guid tenantId, string email, Guid staffId, AuthAuditAction action, CancellationToken ct)
     {
         await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
         await audit.WriteAuthEventAsync(action, email, new { reason = "locked" }, ct);
+        await db.ExecuteScalarAsync<DateTime?>("select record_staff_login_failure(@tenantId, @staffId)", new { tenantId, staffId }, ct);
     }
 
     /// <summary>
@@ -302,11 +309,9 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         await audit.WriteAuthEventAsync(action, email, new { reason }, ct);
 
         // An unknown email makes the same database call, against a random id that matches nothing.
-        var lockedUntil = await db.ExecuteScalarAsync<DateTime?>(
+        // The function audits auth.locked itself when it newly sets a lock (migration 010).
+        await db.ExecuteScalarAsync<DateTime?>(
             "select record_staff_login_failure(@tenantId, @staffId)", new { tenantId, staffId = staffId ?? Guid.NewGuid() }, ct);
-        if (staffId is not null && lockedUntil > DateTime.UtcNow)
-            await audit.WriteAuthEventAsync(AuthAuditAction.Locked, email,
-                new { minutes = Math.Round((lockedUntil.Value - DateTime.UtcNow).TotalMinutes) }, ct);
     }
 
     private static ClaimsPrincipal Principal(string scheme, Guid staffId, Guid tenantId) =>

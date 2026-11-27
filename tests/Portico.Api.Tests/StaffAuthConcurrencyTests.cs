@@ -127,7 +127,7 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
         var email = fx.LakeBurstLogin.Email;
         Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "wrong_password"));
         AssertQueuedAttemptsWereLockedOrTimedOut(await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "locked"), slow);
-        Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.locked", email));
+        Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, fx.LakeBurstLogin.Id));
 
         // Locked means locked, even for the correct password, and it says nothing different.
         var (locked, cookie2) = await StaffLogin.PasswordStepAsync(client, email, PorticoFixture.StaffPassword);
@@ -168,7 +168,7 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
         var email = fx.LakeBurstVerify.Email;
         Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "wrong_code"));
         AssertQueuedAttemptsWereLockedOrTimedOut(await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "locked"), slow);
-        Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.locked", email));
+        Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, fx.LakeBurstVerify.Id));
 
         // The right code on the same pending cookie no longer signs in.
         var correct = await StaffLogin.VerifyStepAsync(client, pending!, StaffLogin.CurrentCode(fx.LakeBurstVerify));

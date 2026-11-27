@@ -100,7 +100,10 @@
 --   * The remaining baseline: row-level security trusts identity settings that the application role can set for
 --     itself, for ordinary reads and writes (not for the writes of sessions, tokens and accounts any more). Closing
 --     it needs a signed session context, an owner-level design change after the demo.
---   * staff lock-outs (007's record_staff_login_failure) are still audited by the API, not inside the function.
+--   * TIMING IS REDUCED, NOT CLOSED. A locked account, an unknown address and a wrong password now run the same
+--     database calls (record_login_attempt, the audit row, record_*_login_failure), and the unknown address takes the
+--     same statement shapes against a random id. Row counts, lock waits and cache state still differ measurably
+--     between the paths; do not describe sign-in as constant-time.
 --
 -- ORDERING. 010 must run after 008 (it needs portico_definer and 008's grants). Re-running 008 ALONE after
 -- 010 wipes 010's grants (008 starts with `revoke all ... from portico_definer`), so the migration loop in
@@ -461,9 +464,9 @@ begin
     and l.attempted_at > now() - interval '15 minutes';
 
   -- A failure recorded while the account is ALREADY locked (the sign-in path calls this on every rejection so the
-  -- locked path costs the same as the others) changes nothing about the lock: it is never extended by more guesses.
+  -- locked path costs the same as the others) changes neither the lock nor the counter: more guesses never extend it.
   update business_account a
-  set failed_logins = a.failed_logins + 1,
+  set failed_logins = case when a.locked_until > now() then a.failed_logins else a.failed_logins + 1 end,
       locked_until  = case when a.locked_until > now() then a.locked_until
                            when v_failures >= 10 and a.failed_logins + 1 >= 10
                            then now() + interval '15 minutes' else a.locked_until end
@@ -507,7 +510,7 @@ begin
     and l.attempted_at > now() - interval '15 minutes';
 
   update staff_user u
-  set failed_logins = u.failed_logins + 1,
+  set failed_logins = case when u.locked_until > now() then u.failed_logins else u.failed_logins + 1 end,
       locked_until  = case when u.locked_until > now() then u.locked_until
                            when v_failures >= 10 and u.failed_logins + 1 >= 10
                            then now() + interval '15 minutes' else u.locked_until end

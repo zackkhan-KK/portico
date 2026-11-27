@@ -53,6 +53,7 @@ public sealed class ClaimTests(PorticoFixture fx)
         var used = await fx.SeedClaimAsync(fx.LakeForestId, "Used Co", BusinessLogin.NewEmail("owner"));
         Assert.Equal(HttpStatusCode.NoContent, (await BusinessLogin.PostAsync(client, Complete, new { token = used.Token, password = GoodPassword })).StatusCode);
 
+        var failedBefore = await ClaimFailedAsync("token_invalid");
         var bodies = new List<string>();
         foreach (var token in new[] { "no-such-token-at-all", expired.Token, used.Token })
         {
@@ -62,7 +63,46 @@ public sealed class ClaimTests(PorticoFixture fx)
             bodies.Add(await response.Content.ReadAsStringAsync());
         }
         Assert.Single(bodies.Distinct());
-        Assert.True(await BusinessLogin.AuditCountAsync(fx, "claim.failed") >= 3);
+        // Exactly one claim.failed row per rejected token, each with the reason: a delta, not a lower bound.
+        Assert.Equal(failedBefore + 3, await ClaimFailedAsync("token_invalid"));
+    }
+
+    private async Task<long> ClaimFailedAsync(string reason)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<long>(
+            "select count(*) from audit_event where tenant_id = @t and action = 'claim.failed' and after->>'reason' = @reason",
+            new { t = fx.LakeForestId, reason });
+    }
+
+    [Fact]
+    public async Task The_claim_token_is_never_written_to_the_log_and_the_claim_responses_are_not_cacheable_or_referrable()
+    {
+        using var factory = new PorticoApiFactory(fx.AppConnectionString);
+        using var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false,
+        });
+        var good = await fx.SeedClaimAsync(fx.LakeForestId, "Quiet Logs Co", BusinessLogin.NewEmail("owner"));
+        var bad = "bad-token-" + Guid.NewGuid().ToString("N");
+
+        var responses = new List<HttpResponseMessage>
+        {
+            await BusinessLogin.PostAsync(client, Verify, new { token = good.Token }),
+            await BusinessLogin.PostAsync(client, Verify, new { token = bad }),
+            await BusinessLogin.PostAsync(client, Complete, new { token = bad, password = GoodPassword }),
+            await BusinessLogin.PostAsync(client, Complete, new { token = good.Token, password = GoodPassword }),
+        };
+
+        foreach (var response in responses)
+        {
+            Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+            Assert.True(response.Headers.TryGetValues("Referrer-Policy", out var policy) && policy.Single() == "no-referrer");
+        }
+        var log = string.Join("\n", factory.CapturedLogs());
+        Assert.NotEmpty(log);   // the capture works: the host did log something
+        foreach (var secret in new[] { good.Token, bad, Uri.EscapeDataString(good.Token), Portico.Api.Infrastructure.Auth.TokenHash.Of(good.Token) })
+            Assert.DoesNotContain(secret, log);
     }
 
     [Fact]

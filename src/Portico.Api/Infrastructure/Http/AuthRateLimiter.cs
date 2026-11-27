@@ -9,9 +9,11 @@
 // Configuration (appsettings or environment, section RateLimit:Auth):
 //   Enabled           true by default.
 //   AllowDisable      false by default. See below.
-//   PerIpPerMinute    default 60.
-//   PerEmailPerMinute default 10.
-//   MaxKeys           hard cap on tracked keys, default 100000.
+//   PerIpPerMinute    default 60: EVERY /api/auth request from one client (IPv6 keyed by its /64). Max 600 outside Development/Testing.
+//   PerEmailPerMinute default 30: FAILED sign-ins per tenant+email. Successes are never counted, so one address's
+//                     traffic can never lock the owner's correct password out; the per-account lockout is the
+//                     database's, not this. Max 100 outside Development/Testing.
+//   MaxKeys           hard cap on tracked keys, default 100000 (overflow shared in 64 shards, not one bucket).
 //
 // Turning the limiter OFF takes THREE things at once: Enabled=false, AllowDisable=true, and an environment
 // that is Development or Testing. Any other combination that has Enabled=false refuses to start, so a test
@@ -43,14 +45,24 @@ public sealed class AuthRateLimiter : IDisposable
     public int PerIpPerMinute { get; }
     public int PerEmailPerMinute { get; }
 
+    /// <summary>Production ceilings: a limit above these is a limiter in name only, so the host refuses to start.</summary>
+    public const int MaxPerIpPerMinute = 600;
+    public const int MaxPerEmailPerMinute = 100;
+    private const int OverflowShards = 64;
+
     public AuthRateLimiter(IConfiguration config, IHostEnvironment env, TimeProvider time)
     {
         _time = time;
         var section = config.GetSection("RateLimit:Auth");
         Enabled = section.GetValue("Enabled", true);
         PerIpPerMinute = section.GetValue("PerIpPerMinute", 60);
-        PerEmailPerMinute = section.GetValue("PerEmailPerMinute", 10);
+        PerEmailPerMinute = section.GetValue("PerEmailPerMinute", 30);   // FAILED attempts per tenant+email per minute
         _maxKeys = section.GetValue("MaxKeys", 100_000);
+
+        if (!(env.IsDevelopment() || env.IsEnvironment("Testing")) && (PerIpPerMinute > MaxPerIpPerMinute || PerEmailPerMinute > MaxPerEmailPerMinute))
+            throw new InvalidOperationException(
+                $"RateLimit:Auth limits above {MaxPerIpPerMinute} per IP or {MaxPerEmailPerMinute} per email per minute are refused outside " +
+                $"Development and Testing (environment is '{env.EnvironmentName}'): a limit that high is no limit.");
 
         if (!Enabled)
         {
@@ -66,19 +78,51 @@ public sealed class AuthRateLimiter : IDisposable
         if (Enabled) _purger = _time.CreateTimer(_ => Purge(), null, PurgeEvery, PurgeEvery);
     }
 
+    /// <summary>Every request counts, whatever its outcome (a flood from one address is a flood).</summary>
     public bool TryAcquireIp(string? ip, out int retryAfterSeconds) =>
-        TryAcquire("ip", ip ?? "unknown", PerIpPerMinute, out retryAfterSeconds);
+        TryAcquire("ip", NormalizeIp(ip), PerIpPerMinute, count: true, out retryAfterSeconds);
 
-    public bool TryAcquireEmail(Guid tenantId, string email, out int retryAfterSeconds) =>
-        TryAcquire("email", $"{tenantId:N}:{email.ToLowerInvariant()}", PerEmailPerMinute, out retryAfterSeconds);
+    /// <summary>
+    /// True when this tenant+email has had too many FAILED attempts this minute. It counts nothing itself:
+    /// only <see cref="RecordEmailFailure"/> does. So an attacker's traffic from one address can never make the
+    /// account's owner's CORRECT password get refused (successes are not counted, and the per-account database
+    /// lockout, not this limiter, is what stops guessing).
+    /// </summary>
+    public bool IsEmailThrottled(Guid tenantId, string email, out int retryAfterSeconds) =>
+        !TryAcquire("email", EmailSubject(tenantId, email), PerEmailPerMinute, count: false, out retryAfterSeconds);
 
-    private bool TryAcquire(string kind, string subject, int limit, out int retryAfterSeconds)
+    /// <summary>One failed attempt (a rejected credential, a locked account, a timed-out wait) against this tenant+email.</summary>
+    public void RecordEmailFailure(Guid tenantId, string email) =>
+        TryAcquire("email", EmailSubject(tenantId, email), int.MaxValue, count: true, out _);
+
+    private static string EmailSubject(Guid tenantId, string email) => $"{tenantId:N}:{email.ToLowerInvariant()}";
+
+    /// <summary>
+    /// IPv6 clients are keyed by their /64 (one subscriber holds a whole /64, so per-address keys would let one
+    /// host mint 2^64 free budgets). IPv4, and IPv4-mapped IPv6, stay per address.
+    /// </summary>
+    internal static string NormalizeIp(string? ip)
+    {
+        if (string.IsNullOrEmpty(ip)) return "unknown";
+        if (!System.Net.IPAddress.TryParse(ip, out var address)) return ip;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        if (address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6) return address.ToString();
+        var bytes = address.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+        return new System.Net.IPAddress(bytes).ToString() + "/64";
+    }
+
+    private bool TryAcquire(string kind, string subject, int limit, bool count, out int retryAfterSeconds)
     {
         retryAfterSeconds = 0;
         if (!Enabled) return true;
 
         var key = kind + ":" + subject;
-        if (!_counters.ContainsKey(key) && _counters.Count >= _maxKeys) key = "overflow:" + kind;
+        // Past the cap a new key shares an overflow counter. The overflow is SHARDED by the subject, not one global
+        // bucket: otherwise a flood of unique keys would exhaust the single shared budget and lock every honest
+        // new client out together. Now it can only crowd out the 1/64 of strangers that hash alongside it.
+        if (!_counters.ContainsKey(key) && _counters.Count >= _maxKeys)
+            key = $"overflow:{kind}:{(uint)StringComparer.Ordinal.GetHashCode(subject) % OverflowShards}";
 
         var now = _time.GetUtcNow();
         var counter = _counters.GetOrAdd(key, _ => new Counter());
@@ -90,7 +134,7 @@ public sealed class AuthRateLimiter : IDisposable
                 retryAfterSeconds = Math.Max(1, (int)Math.Ceiling((counter.WindowStart + Window - now).TotalSeconds));
                 return false;
             }
-            counter.Count++;
+            if (count) counter.Count++;
             return true;
         }
     }

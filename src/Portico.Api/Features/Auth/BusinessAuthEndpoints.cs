@@ -84,14 +84,16 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
             hasher.Verify(password.Length <= MaxPasswordLength ? password : "", dummy.Value);
             return InvalidCredentials();
         }
-        if (!limiter.TryAcquireEmail(session.TenantId, email, out var retryAfter))
+        // The per-email limit counts FAILED sign-ins only (see AuthRateLimiter); every rejection below counts one.
+        if (limiter.IsEmailThrottled(session.TenantId, email, out var retryAfter))
             return new RateLimitedResult(retryAfter);
+        IResult Rejected() { limiter.RecordEmailFailure(session.TenantId, email); return InvalidCredentials(); }
 
         // Phase 1: read the account under the lock, then let the lock go.
         if (!await TryLockAsync(db, audit, session.TenantId, email, ct))
         {
             hasher.Verify(password, dummy.Value);
-            return InvalidCredentials();
+            return Rejected();
         }
         var first = await ResolveAsync(db, session.TenantId, email, ct);
         await db.RestartAsync(ct);
@@ -101,35 +103,40 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
         var passwordOk = verified && first?.PasswordHash is not null;
 
         // Phase 2: lock again and decide on the account as it is NOW.
-        if (!await TryLockAsync(db, audit, session.TenantId, email, ct)) return InvalidCredentials();
+        if (!await TryLockAsync(db, audit, session.TenantId, email, ct)) return Rejected();
         var user = await ResolveAsync(db, session.TenantId, email, ct);
 
         if (user is null || first is null)
         {
             await RecordFailureAsync(ctx, db, audit, session.TenantId, email, null, "unknown_account", ct);
-            return InvalidCredentials();
+            return Rejected();
         }
         if (user.Id != first.Id || user.PasswordHash != first.PasswordHash)
         {
             // The account changed while the hash ran (a password change, a deletion and re-creation): not a sign-in.
             await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, "stale_credentials", ct);
-            return InvalidCredentials();
+            return Rejected();
         }
         if (user.LockedUntil > DateTime.UtcNow)
         {
+            // The same database calls as every other rejection (record_login_attempt, the audit row, the failure
+            // function), so a locked account does not answer measurably faster. The function leaves an active lock
+            // as it was. This reduces the timing difference between the paths; it does not close it.
             await RecordAttemptAsync(ctx, db, session.TenantId, email, succeeded: false, ct);
             await audit.WriteAuthEventAsync(AuthAuditAction.LoginFailed, email, new { reason = "locked" }, ct);
-            return InvalidCredentials();
+            await db.ExecuteScalarAsync<DateTime?>(
+                "select record_business_login_failure(@tenantId, @accountId)", new { tenantId = session.TenantId, accountId = user.Id }, ct);
+            return Rejected();
         }
         if (!passwordOk)
         {
             await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, "wrong_password", ct);
-            return InvalidCredentials();
+            return Rejected();
         }
         if (user.Status == "suspended")
         {
             await audit.WriteAuthEventAsync(AuthAuditAction.LoginFailed, email, new { reason = "suspended" }, ct);
-            return InvalidCredentials();
+            return Rejected();
         }
         // Only reachable with the correct password, so this does not reveal whether an email exists.
         if (user.Status != "active" || user.EmailVerifiedAt is null)
