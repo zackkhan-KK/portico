@@ -26,7 +26,7 @@ export const FLOWS = {
     title: 'A migrated business claims its record and updates it',
     surfaces: [
       'api:staff-claim-invite', 'api:business-claim', 'api:business-auth', 'api:business-records',
-      'ui:staff-console', 'ui:business-claim', 'ui:business-portal', 'env:accounts', 'env:mail-sink',
+      'ui:staff-console', 'ui:business-claim', 'ui:business-portal', 'env:accounts', 'env:outbox',
     ],
   },
   F3: {

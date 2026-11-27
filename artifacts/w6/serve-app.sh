@@ -15,11 +15,15 @@ mkdir -p "$WORK/attachments" "$WORK/keys"
 psql -X -q -v ON_ERROR_STOP=1 -c "create database $APPDB" postgres
 for f in "$SRC"/db/migrations/*.sql; do PGOPTIONS='-c client_min_messages=warning' psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$f"; done
 psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$SRC/db/seed/001_lakeforest.sql"
+# A second tenant (othercity, with its own active forms) so tenant isolation is tested against a database that holds more than one.
+# The file lives next to THIS script's repository, not in the app checkout being served (which may be an older export).
+OTHER="$(cd "$(dirname "$0")/../.." && pwd)/tests/fixtures/serve-othercity.sql"
+if [[ -f "$OTHER" ]]; then psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$OTHER"; fi
 psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_app login password '$APP_PW'"
 
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/key.pem" -out "$WORK/cert.pem" -days 2 \
-  -subj "/CN=lakeforest.localhost" -addext "subjectAltName=DNS:lakeforest.localhost,DNS:othercity.localhost,DNS:localhost" 2>/dev/null
-openssl pkcs12 -export -out "$WORK/cert.pfx" -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -passout pass:serve 2>/dev/null
+  -subj "/CN=lakeforest.localhost" -addext "subjectAltName=DNS:lakeforest.localhost,DNS:othercity.localhost,DNS:localhost" 
+openssl pkcs12 -export -out "$WORK/cert.pfx" -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -passout pass:serve 
 
 export ConnectionStrings__App="Host=${PGHOST:-127.0.0.1};Port=${PGPORT:-5432};Database=$APPDB;Username=portico_app;Password=$APP_PW"
 export Attachments__RootPath="$WORK/attachments"
@@ -28,6 +32,9 @@ export ASPNETCORE_ENVIRONMENT="${ASPNETCORE_ENVIRONMENT:-Development}"
 export ASPNETCORE_URLS="https://localhost:$PORT"
 export ASPNETCORE_Kestrel__Certificates__Default__Path="$WORK/cert.pfx"
 export ASPNETCORE_Kestrel__Certificates__Default__Password="serve"
-echo "database $APPDB, work dir $WORK"
+# The claim mailer writes one JSON file per message here (W1.1c FileOutboxClaimMailer); the tests read the same directory as PORTICO_OUTBOX_PATH.
+mkdir -p "$WORK/outbox"
+export Mail__OutboxPath="$WORK/outbox"
+echo "database $APPDB, work dir $WORK, outbox $WORK/outbox"
 cd "$SRC"
 exec dotnet run --project src/Portico.Api --no-launch-profile -c Release

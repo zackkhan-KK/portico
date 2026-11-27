@@ -57,7 +57,7 @@ Node doesn't resolve `*.localhost` on macOS (Chromium does). The cross-tenant
 matrix needs two tenants reachable at two origins. How does a local or CI app map host to tenant?
 
 **8. Mail sink** (owner: Platform)
-F2 reads the claim invitation from Mailpit (`PORTICO_MAILPIT_URL`). Non-production must never send real mail.
+F2 reads the claim invitation from the app's file outbox (`PORTICO_OUTBOX_PATH` = `Mail:OutboxPath`, W1.1c; docs/reviews/W3-contract.md), not Mailpit. Non-production must never send real mail: the only mailer writes files.
 
 **9. Nowhere to read audit rows** (owner: API)
 F3 (decision audit, `business.read`) and F5 (export count reconciliation) query the
