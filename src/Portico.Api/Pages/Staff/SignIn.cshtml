@@ -1,0 +1,70 @@
+@page "/staff/sign-in"
+@model Portico.Api.Pages.Staff.SignInModel
+@inject StaffAssets Assets
+@inject TenantView Tenant
+@{
+    ViewData["Title"] = "Staff sign in";
+    ViewData["Shell"] = Model.Shell;
+}
+<link rel="stylesheet" href="@Assets.CssUrl">
+<script src="@Assets.JsUrl" defer></script>
+@*
+    Both forms POST to this page, never GET: a form that fails to run its script must not put an email, a
+    password or a code into the address bar, the history or a server log. staff.js takes the submit over and calls
+    the sign-in API; without it the POST lands on OnPost, which says the page needs JavaScript and reads nothing.
+*@
+<div class="signin" id="signin" data-next="@Model.Next" data-site="@Tenant.PortalTitle">
+    <h1 id="signin-heading">Staff sign in</h1>
+
+    @if (Model.SessionEnded)
+    {
+        <div class="error-summary" role="alert">
+            <p>Your session ended, so nothing more was saved. Sign in again to continue.</p>
+        </div>
+    }
+
+    @if (Model.NeedsScript)
+    {
+        <div class="error-summary" role="alert">
+            <p>Staff sign-in needs JavaScript, and it isn't running. Nothing you typed was sent. Turn JavaScript on in your browser, then reload this page.</p>
+        </div>
+    }
+
+    @* One message when the script is not running: the posted form gets the server-side one above, a plain page load this one. *@
+    @if (!Model.NeedsScript)
+    {
+        <noscript>
+            <div class="error-summary" role="alert">
+                <p>Staff sign-in needs JavaScript, and it isn't running. Turn it on in your browser, then reload this page.</p>
+            </div>
+        </noscript>
+    }
+
+    <div id="signin-messages"></div>
+
+    <form id="step-credentials" class="stack" method="post" action="/staff/sign-in" novalidate>
+        <p class="lede" id="credentials-lede">Sign in with your work email. You will be asked for a code from your authenticator app next. All fields are required.</p>
+        <div class="field">
+            <label for="email">Email</label>
+            <input id="email" name="email" type="email" autocomplete="username" required aria-required="true">
+        </div>
+        <div class="field">
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required aria-required="true">
+        </div>
+        <button class="button" type="submit">Sign in</button>
+    </form>
+
+    <form id="step-code" class="stack" method="post" action="/staff/sign-in" novalidate hidden>
+        <h2 id="mfa-heading">Enter your verification code</h2>
+        <p class="lede" id="code-lede">Open your authenticator app and enter the 6-digit code for <strong id="code-for"></strong>. All fields are required.</p>
+        <div class="field">
+            <label for="code">Verification code</label>
+            <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required aria-required="true" aria-describedby="code-lede">
+        </div>
+        <div class="actions">
+            <button class="button" type="submit">Verify</button>
+            <button class="button button--quiet" type="button" id="start-over">Use a different account</button>
+        </div>
+    </form>
+</div>

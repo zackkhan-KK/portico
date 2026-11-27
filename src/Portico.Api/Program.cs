@@ -18,6 +18,7 @@ using Portico.Api.Infrastructure.Db;
 using Portico.Api.Infrastructure.Http;
 using Portico.Api.Infrastructure.Mail;
 using Portico.Api.Infrastructure.Session;
+using Portico.Api.Web;
 
 DefaultTypeMap.MatchNamesWithUnderscores = true;
 
@@ -83,6 +84,13 @@ services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.DictionaryKeyPolicy = JsonNamingPolicy.SnakeCaseLower;
 });
 
+// Server-rendered pages and the public intake slice. Pages map through IEndpointModule, so the
+// request pipeline below is unchanged.
+services.AddRazorPages();
+services.AddPorticoWeb();
+services.AddPorticoBusinessUi();
+services.AddPorticoStaffUi();   // the staff console's pages, stylesheet and script (Web/StaffUi.cs)
+
 services.AddSingleton<IEndpointModule, StaffAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();
 services.AddSingleton<IEndpointModule, BusinessAuthEndpoints>();
@@ -95,6 +103,10 @@ services.AddSingleton<InvitationThrottle>();
 services.AddSingleton<OutboxLocation>();
 services.AddHostedService<OutboxSweeper>();   // 24 h sweep; also makes a missing Mail:OutboxPath a startup failure outside Development/Testing
 services.AddSingleton<IClaimMailer, FileOutboxClaimMailer>();
+services.AddSingleton<IEndpointModule, Portico.Api.Features.Business.BusinessRecordsEndpoints>();
+services.AddSingleton<IEndpointModule, StaffDocumentsEndpoints>();
+services.AddSingleton<IEndpointModule, StaffFormsEndpoints>();
+services.AddSingleton<IEndpointModule, StaffBusinessDetailEndpoints>();
 
 var app = builder.Build();
 

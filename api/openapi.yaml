@@ -55,18 +55,30 @@ paths:
         "200": { description: Form definition, with version }
         "404": { description: No active form with that key }
 
-  /api/public/uploads:
+  /register/{key}:
     post:
       tags: [public]
-      summary: Request a presigned upload target
+      summary: Submit the registration form, with its attachments
       description: >
-        Rate limited to 20/hour/IP. Content type allowlist and magic-byte check
-        are enforced on completion, not on this call. Orphaned uploads older
-        than 24h are deleted by a scheduled job.
+        The public form is a server-rendered page at this address (GET renders it); this is its POST. Attachments
+        are parts of this multipart/form-data request, field name `f.<field key>`, repeated once per file. There is no
+        separate upload call: files are judged by their sniffed type, size and count, and the whole set is accepted
+        or refused together. The request must carry the antiforgery token the page issued, so a bare POST is refused
+        with 400 for every caller and creates nothing. Rate limited per IP.
+        Contract decision (W6, supervisor ruling): unverified against the proposal, see owner ruling 7.
+      parameters: [{ name: key, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { type: object, description: "Antiforgery token, form_version, idempotency_key, f.<field key> values and file parts" }
       responses:
-        "200": { description: Upload URL and storage key }
-        "415": { description: Content type not allowed }
+        "200": { description: Submission received (HTML page with the reference number) }
+        "400": { description: Validation or antiforgery failure; nothing created (HTML page with an error summary) }
+        "404": { description: No open form with that key }
+        "409": { description: The form changed while it was open; resubmit }
         "429": { description: Rate limited }
+        "503": { description: Form temporarily unavailable }
 
   /api/public/submissions:
     post:
@@ -79,7 +91,15 @@ paths:
         header so a double submit does not create two registrations.
         Rate limited to 5/hour and 20/day per IP.
       parameters:
-        - { name: Idempotency-Key, in: header, required: false, schema: { type: string } }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: >
+            A RANDOM value of at least 128 bits, for example 22 or more base64url characters from a
+            cryptographic random source. Never a timestamp, a counter or anything guessable: keys are
+            looked up per tenant, so a guessable key lets another caller learn this submission's
+            reference. Shorter than 22 characters or outside letters, digits and - _ . : is a 400.
+          schema: { type: string, minLength: 22, maxLength: 200 }
       responses:
         "201": { description: Created, with reference number }
         "400": { description: Validation failed, with per-field errors }
@@ -183,30 +203,92 @@ paths:
   /api/business/records/{id}:
     get:
       tags: [business]
-      summary: One owned business record
+      summary: One owned business record, its fields labelled by the organisation's own form
       security: [{ businessSession: [] }]
-      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
-      responses: { "200": { description: OK }, "404": { description: Not found or not owned } }
-    patch:
-      tags: [business]
-      summary: Update own record
       description: >
-        Allowlisted fields only: contact_name, contact_email, contact_phone,
-        website, dba, address_line1, address_line2, city, state, postal_code.
-        Sending status, source, account_id or tenant_id is a 400, not a silent
-        drop, so the failure is visible in testing.
-      security: [{ businessSession: [] }]
+        Business session only (a staff session or none is 401 unauthenticated). A record the account does not
+        own, one in another tenant and one that does not exist are the same 404 not_found; so is an id that is
+        not a UUID. The labels come from the tenant's active forms (a field whose maps_to is business.<column>);
+        a column no form names gets a plain default. Sets an ETag (the row's xmin, shortcut as in the staff
+        queue), which PATCH requires back as If-Match. Never cached.
+      x-error-codes:
+        "401": [unauthenticated]
+        "404": [not_found]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Updated }
-        "400": { description: Field not permitted }
+        "200":
+          description: OK. ETag header carries the version
+          content: { application/json: { schema: { $ref: "#/components/schemas/BusinessRecord" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [business]
+      summary: Change the owned record (nine fields)
+      security: [{ businessSession: [] }]
+      description: >
+        Allow-list: contact_name, contact_phone, website, dba, address_line1, address_line2, city, state,
+        postal_code. contact_email is NOT on it (changing it burns open claim tokens and the address a claim is
+        bound to; a verified email change is a later slice). Any other key (status, source, account_id, tenant_id,
+        legal_name, naics, business_type, contact_email, a typo) is 400 unknown_field and the whole request is
+        refused, the allowed keys beside it included. Values are text, trimmed; an empty string clears an
+        optional field; null is not a value. website must be an http(s) address, contact_phone a phone number,
+        no control characters, each field has a length cap (validation_failed with the field named under
+        error.fields). The body may not exceed 16 KB and must be JSON. A write must also come from this site:
+        Sec-Fetch-Site or Origin that is not this origin is 403 cross_site_request, a non-JSON Content-Type is
+        415 unsupported_media_type, and both change nothing. The record is looked up first (not yours: 404),
+        then If-Match is required: missing is 428 precondition_required, malformed is 400 invalid_if_match, stale
+        is 412 precondition_failed (the row is locked FOR UPDATE, so two changes on one version cannot both win).
+        A change that alters nothing is 200 with the same ETag and writes no audit row. A change writes one
+        business.updated audit row in the same transaction with before and after of the changed fields only;
+        if that write fails nothing is saved.
+      x-error-codes:
+        "400": [invalid_body, unknown_field, validation_failed, invalid_if_match]
+        "401": [unauthenticated]
+        "403": [cross_site_request]
+        "404": [not_found]
+        "412": [precondition_failed]
+        "415": [unsupported_media_type]
+        "428": [precondition_required]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: If-Match, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/BusinessRecordChange" } } }
+      responses:
+        "200":
+          description: Updated, or unchanged. Body is the record; ETag header carries the new version
+          content: { application/json: { schema: { $ref: "#/components/schemas/BusinessRecord" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "412": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "428": { $ref: "#/components/responses/Error" }
 
   /api/business/submissions:
     get:
       tags: [business]
-      summary: Own submission history with status
+      summary: Own submission history with status, newest first
       security: [{ businessSession: [] }]
-      responses: { "200": { description: OK } }
+      description: >
+        Only the account's own submissions (row-level security), keyset paged by (submitted_at, id). Query
+        parameters: limit (1 to 100, default 50) and cursor; any other parameter is 400 unknown_parameter. Each
+        item is { id, reference, status, form_key, submitted_at, decided_at }: no notes, no staff names, no
+        submitter. decided_at is set only when the status is accepted or declined.
+      x-error-codes:
+        "400": [unknown_parameter, invalid_limit, invalid_cursor]
+        "401": [unauthenticated]
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: cursor, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/BusinessSubmissionPage" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
 
   /api/auth/staff/login:
     post:
@@ -279,6 +361,9 @@ paths:
       x-min-role: staff_viewer
       security: [{ staffSession: [] }]
       description: >
+        Every route under /api/staff is limited to 60 requests a minute per staff member (Limits:StaffRequestsPerMinute);
+        the 61st gets 429 rate_limited with a Retry-After header, and a refused request writes nothing. This exists so the
+        audit rows these routes write cannot be flooded.
         Min role staff_viewer. Keyset cursor on (submitted_at desc, id desc). limit
         defaults to 50 and is capped at 100 server-side (a larger value returns 100,
         not an error). Filters come from a fixed allowlist, validated against closed
@@ -295,6 +380,7 @@ paths:
         "400": [invalid_limit, invalid_cursor, invalid_status, invalid_form, unknown_parameter]
         "401": [unauthenticated]
         "403": [forbidden]
+        "429": [rate_limited]
       parameters:
         - { name: cursor, in: query, schema: { type: string } }
         - { name: limit,  in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
@@ -305,6 +391,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/staff/submissions/{id}:
     get:
@@ -322,12 +409,14 @@ paths:
       x-error-codes:
         "401": [unauthenticated]
         "403": [forbidden]
+        "429": [rate_limited]
         "404": [not_found]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: "OK. Body is SubmissionDetail; ETag header carries the version" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     patch:
       tags: [staff]
@@ -351,7 +440,16 @@ paths:
         submission_note. Writes one submission.decided audit row with before and
         after in the same transaction; if the audit write fails the decision is not
         persisted and the response is 500. A cross-tenant id is 404 not_found. The
-        body may not exceed 16 KB.
+        body may not exceed 16 KB. Every write under /api/staff must send Content-Type
+        application/json (else 415 unsupported_media_type) and, when the browser sends
+        Sec-Fetch-Site it must be same-origin, and when it sends Origin it must be this
+        origin (else 403 cross_site_request; same-site is not enough, because tenants
+        are sibling subdomains). A script that sends neither header is allowed. Every
+        READ under /api/staff is checked the same way before anything is read, audited or
+        counted toward the per-staff ceiling: Sec-Fetch-Site must be same-origin or none,
+        and Origin, when sent, this origin, so a page on a sibling tenant's host cannot
+        spend a staff member's quota or fill the audit log with their reads (403
+        cross_site_request).
         Every 400 code this operation returns: invalid_body (not a JSON object, not
         valid JSON text such as a lone surrogate, a duplicate member, or over 16 KB),
         unknown_field, validation_failed (status missing or not one of the five,
@@ -359,10 +457,12 @@ paths:
       x-error-codes:
         "400": [invalid_body, unknown_field, validation_failed, invalid_if_match]
         "401": [unauthenticated]
-        "403": [forbidden]
+        "403": [forbidden, cross_site_request]
+        "429": [rate_limited]
         "404": [not_found]
         "409": [invalid_transition]
         "412": [precondition_failed]
+        "415": [unsupported_media_type]
         "428": [precondition_required]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -377,12 +477,76 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "412": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
         "428": { $ref: "#/components/responses/Error" }
       x-min-role: staff_reviewer
       security: [{ staffSession: [] }]
+
+  /api/staff/submissions/{id}/documents/{documentId}/download:
+    get:
+      tags: [staff]
+      summary: Download one attached file, only if it has passed the virus scan
+      description: >
+        Min role staff_viewer (reading a submission already includes its files). A file is downloaded ONLY when
+        its scan_status is clean. Attachments are stored pending and nothing marks them clean until a scanner is
+        chosen, so today every real file is refused. A pending, infected or skipped file is answered 409
+        document_not_clean with a JSON error body; storage is never asked for it and no byte is sent. A clean file
+        is returned as application/octet-stream with Content-Disposition attachment and X-Content-Type-Options
+        nosniff, never rendered inline. Every successful download writes a submission_document.downloaded audit
+        row in the same transaction, before any byte is returned; if the audit write fails the response is 500 and
+        nothing is sent. A document in another organisation, or one that does not belong to the submission in the
+        path, is 404 not_found, identical to an id that does not exist. While no document storage is registered a
+        clean file is answered 503 downloads_unavailable (downloads stay off rather than guess a path).
+        A refused download (409, or 503 for want of storage) writes one submission_document.download_refused audit
+        row whose after.reason says why (pending, infected, skipped, no_source, or changed_during_request when the
+        scan result changed while the file was being opened) and whose after.status is the file's scan status when it
+        was refused (for changed_during_request, the status it had by then), so an attempt to take an unscanned file
+        is on the record. The scan status is checked before storage is asked for the file and again before the first byte.
+        The stored key is opaque and database-issued; a key that is empty, rooted, holds a backslash or control
+        character, or has a "." or ".." segment is never passed to storage and reads as 404 document_missing.
+        The saved name is the server's cleaned download_name (control, format, bidirectional and separator
+        characters removed, at most 150 characters), never the raw filename.
+        Every code: 401 unauthenticated, 403 forbidden, 404 not_found or document_missing (storage no longer holds
+        the file), 409 document_not_clean, 503 downloads_unavailable.
+      x-error-codes:
+        "401": [unauthenticated]
+        "403": [forbidden]
+        "429": [rate_limited]
+        "404": [not_found, document_missing]
+        "409": [document_not_clean]
+        "503": [downloads_unavailable]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: documentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "The file's bytes, as an attachment. Only for a clean file." }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /api/staff/forms:
+    get:
+      tags: [staff]
+      summary: The forms this organisation has, with the words each uses for the five statuses
+      description: >
+        Min role staff_viewer. Active forms only, by title. Each item is { key, title, statuses: [{ key, label }] } with all
+        five statuses (submitted, in_review, needs_info, accepted, declined) in work order, using the form's own words where
+        its schema.statuses gives them and the plain default otherwise. The review console builds its Form and Status
+        filters from this. No audit row: a form definition holds no personal data.
+      x-error-codes:
+        "401": [unauthenticated]
+        "429": [rate_limited]
+      responses:
+        "200": { description: "OK. Body is { items: [{ key, title, statuses }] }" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/staff/businesses:
     get:
@@ -481,6 +645,56 @@ components:
       description: Data-protected, 5 minute, purpose-bound pending credential. Grants nothing but POST /api/auth/staff/mfa/verify.
 
   schemas:
+    BusinessRecord:
+      type: object
+      required: [id, legal_name, status, updated_at, version, fields]
+      properties:
+        id: { type: string, format: uuid }
+        legal_name: { type: string }
+        status: { type: string }
+        updated_at: { type: string, format: date-time }
+        version: { type: string, description: The ETag value without quotes }
+        fields:
+          type: array
+          items:
+            type: object
+            required: [key, label, value, editable]
+            properties:
+              key: { type: string }
+              label: { type: string }
+              value: { type: string, nullable: true }
+              editable: { type: boolean }
+    BusinessRecordChange:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        contact_name: { type: string, maxLength: 200 }
+        contact_phone: { type: string, maxLength: 40 }
+        website: { type: string, maxLength: 300 }
+        dba: { type: string, maxLength: 200 }
+        address_line1: { type: string, maxLength: 200 }
+        address_line2: { type: string, maxLength: 200 }
+        city: { type: string, maxLength: 100 }
+        state: { type: string, maxLength: 50 }
+        postal_code: { type: string, maxLength: 20 }
+    BusinessSubmissionPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, reference, status, form_key, submitted_at, decided_at]
+            properties:
+              id: { type: string, format: uuid }
+              reference: { type: string, nullable: true }
+              status: { type: string, enum: [submitted, in_review, needs_info, accepted, declined] }
+              form_key: { type: string }
+              submitted_at: { type: string, format: date-time }
+              decided_at: { type: string, format: date-time, nullable: true }
+        next_cursor: { type: string, nullable: true }
     Error:
       type: object
       required: [error]
@@ -602,12 +816,18 @@ components:
       enum: [submitted, in_review, needs_info, accepted, declined]
     SubmissionSummary:
       type: object
-      required: [id, status, form_key, form_version, submitted_at]
+      required: [id, status, status_label, form_key, form_version, submitted_at]
       properties:
         id: { type: string, format: uuid }
         reference: { type: [string, "null"] }
         status: { $ref: "#/components/schemas/SubmissionStatus" }
+        status_label:
+          type: string
+          description: >
+            The status in the form's own words ("Certified — letter issued"), or the plain default when the form names
+            none. Clients show this, never a label of their own.
         form_key: { type: string }
+        form_title: { type: [string, "null"] }
         form_version: { type: integer }
         business_id: { type: [string, "null"], format: uuid }
         business_name: { type: [string, "null"] }
@@ -617,7 +837,7 @@ components:
     SubmissionDocument:
       type: object
       description: Metadata only. File bytes and storage keys are never returned.
-      required: [id, filename, content_type, byte_size, scan_status, uploaded_at]
+      required: [id, filename, content_type, byte_size, scan_status, uploaded_at, downloadable, download_name]
       properties:
         id: { type: string, format: uuid }
         filename: { type: string }
@@ -625,19 +845,80 @@ components:
         byte_size: { type: integer, format: int64 }
         scan_status: { type: string, enum: [pending, clean, infected, skipped] }
         uploaded_at: { type: string, format: date-time }
+        download_name:
+          type: string
+          description: >
+            The filename cleaned for saving: control, format (zero-width and bidirectional), line and paragraph
+            separator characters, quotes, path separators and header delimiters removed, leading dots removed, at
+            most 150 characters, and "document" if nothing is left. Clients save under this, never under filename.
+        downloadable:
+          type: boolean
+          description: >
+            True only when scan_status is clean. The download endpoint enforces the same rule itself; this
+            field lets a client show the right control without holding a copy of the rule.
     SubmissionDetail:
       allOf:
         - { $ref: "#/components/schemas/SubmissionSummary" }
         - type: object
-          required: [data, documents, version]
+          required: [data, answers, documents, version, allowed_decisions, audit, form_statuses]
           properties:
             assigned_to: { type: [string, "null"], format: uuid }
             reviewed_by: { type: [string, "null"], format: uuid }
             version: { type: string, description: "Opaque. Also the ETag. Send it back as If-Match." }
+            form_statuses:
+              type: array
+              description: All five statuses with this form's words, in work order, so a client can name any status in its history.
+              items:
+                type: object
+                required: [key, label]
+                properties:
+                  key: { $ref: "#/components/schemas/SubmissionStatus" }
+                  label: { type: string }
             data: { type: object, additionalProperties: true }
+            answers:
+              type: array
+              description: >
+                The stored answers with the labels their form gave them, in the form's order, then any key the form
+                does not describe (with a readable label). Values are in words: Yes or No, "Not provided", lists
+                joined with commas, objects as "Name: value; Name: value". A client shows these and holds no labels.
+              items:
+                type: object
+                required: [key, label, value]
+                properties:
+                  key: { type: string }
+                  label: { type: string }
+                  value: { type: string }
             documents:
               type: array
               items: { $ref: "#/components/schemas/SubmissionDocument" }
+            allowed_decisions:
+              type: array
+              description: >
+                The statuses this staff member may move this submission to now, in the order a reviewer
+                works in. Empty for a staff_viewer and for a decided submission. Clients draw their
+                decision controls from this and keep no copy of the transition table or the role rule.
+              items: { $ref: "#/components/schemas/SubmissionStatus" }
+            audit:
+              type: array
+              description: >
+                The submission's history, oldest first: its creation and each decision. submission.read
+                events are not listed. At most the 100 most recent events.
+              items: { $ref: "#/components/schemas/SubmissionAuditEntry" }
+    SubmissionAuditEntry:
+      type: object
+      required: [action, at, actor]
+      properties:
+        action: { type: string, enum: [submission.created, submission.decided] }
+        at: { type: string, format: date-time }
+        actor:
+          type: object
+          required: [type]
+          properties:
+            type: { type: string, enum: [staff, business, system, platform] }
+            name: { type: [string, "null"], description: "The staff member's display name. Null for the system." }
+        from_status: { type: [string, "null"] }
+        to_status: { type: [string, "null"] }
+        note: { type: [string, "null"], description: "The internal note recorded with the decision." }
     SubmissionDecision:
       type: object
       additionalProperties: false

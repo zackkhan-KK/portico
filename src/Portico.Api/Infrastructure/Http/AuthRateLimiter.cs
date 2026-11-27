@@ -174,6 +174,8 @@ public sealed class AuthRateLimiter : IDisposable
 /// <summary>429 with Retry-After, in the one error shape.</summary>
 public sealed class RateLimitedResult(int retryAfterSeconds) : IResult
 {
+    public int RetryAfterSeconds => retryAfterSeconds;
+
     public Task ExecuteAsync(HttpContext httpContext)
     {
         httpContext.Response.Headers.RetryAfter = retryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);

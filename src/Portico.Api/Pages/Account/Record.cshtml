@@ -1,0 +1,75 @@
+@page "/account/records/{id}"
+@model Portico.Api.Pages.Account.RecordModel
+@using Portico.Api.Features.Business
+@inject BusinessAssets Assets
+@{
+    ViewData["Title"] = Model.Record is null ? "Record not found" : "Your business details";
+    ViewData["Shell"] = Model.Shell;
+}
+<link rel="stylesheet" href="@Assets.CssUrl">
+<partial name="_AccountHeader" model='"home"' />
+@if (Model.Record is null)
+{
+    <h1>Record not found</h1>
+    <p>There is no such business on your account. It may have been removed, or the link may be wrong.</p>
+    <p class="actions"><a class="button" href="/account">Back to your businesses</a></p>
+}
+else
+{
+    var record = Model.Record;
+    @if (Model.Saved)
+    {
+        <p class="notice" role="status">Your changes are saved.</p>
+    }
+    @* An error summary comes first (GOV.UK pattern); the shared script moves focus to it. *@
+    @if (Model.Errors.Count > 0 || Model.Notice is not null)
+    {
+        <div id="error-summary" class="error-summary" role="alert" tabindex="-1">
+            @if (Model.Notice is not null) { <p>@Model.Notice</p> }
+            @if (Model.Errors.Count > 0)
+            {
+                <p>Some of what you entered is not valid, so nothing was saved.</p>
+                <ul>
+                    @foreach (var (key, message) in Model.Errors)
+                    {
+                        <li><a href="#field-@key">@message</a></li>
+                    }
+                </ul>
+            }
+        </div>
+    }
+    <h1>Your business details</h1>
+    <dl class="facts">
+        @foreach (var field in record.Fields.Where(f => !f.Editable))
+        {
+            <dt>@field.Label</dt>
+            <dd>@(string.IsNullOrEmpty(field.Value) ? "Not given" : field.Value)</dd>
+        }
+    </dl>
+    <p class="hint">To change the name or the email address on record, contact the city: those are checked before they change.</p>
+
+    <form method="post" class="record-form stack" novalidate>
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="version" value="@record.Version">
+        <fieldset>
+            <legend>Contact and address</legend>
+            <p class="hint">All of these are optional. Clear a box and save to remove what is there.</p>
+            @foreach (var field in record.Fields.Where(f => f.Editable))
+            {
+                var invalid = Model.Errors.TryGetValue(field.Key, out var error);
+                var id = "field-" + field.Key;
+                <div class="field@(invalid ? " field--error" : "")">
+                    <label for="@id">@field.Label</label>
+                    <input id="@id" name="@field.Key" type="@RecordModel.InputTypeFor(field.Key)" value="@Model.ValueOf(field.Key, field.Value)"
+                           maxlength="@BusinessRecordsEndpoints.Editable[field.Key]" autocomplete="@RecordModel.AutocompleteFor(field.Key)"
+                           aria-invalid="@(invalid ? "true" : null)" aria-describedby="@(invalid ? id + "-error" : null)">
+                    @if (invalid) { <p class="field-error" id="@(id + "-error")">@error</p> }
+                </div>
+            }
+        </fieldset>
+        <div class="actions">
+            <button class="button" type="submit">Save changes</button>
+            <a href="/account">Cancel</a>
+        </div>
+    </form>
+}

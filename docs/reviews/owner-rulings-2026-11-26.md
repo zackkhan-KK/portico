@@ -1,0 +1,514 @@
+# Owner rulings, 26 Nov 2026
+
+**APPLIED:** 1-10 (`fc106c2`, PILOT-READINESS gaps 9/10/11/15/16 + the 011 contract). Ruling 6 confirmed live (cycle 10 `Pushed:` line).
+**UNAPPLIED:** 11, 12. Cycle 11 dispatched without them. W3 is still idle against a contract decided four cycles ago, W5 has never started, and the parallelism cap is still in force. Apply at the next dispatch and update this line.
+
+Issued by the technical lead on the owner's authority. These close four open
+escalations and set one standing rule. Charter section references are to
+`docs/SUPERVISOR-CHARTER.md`. Fold each into `PILOT-READINESS.md` and the next
+`STATUS.md` block; do not wait for a prompt.
+
+## 1. Hosting: self-managed Postgres 16 on a container host. Escalation 1.4 CLOSED.
+
+`PILOT-READINESS.md` section "Decisions only the owner can make", item 1, option **(a)**.
+
+One Linux VM running Docker Compose: the ASP.NET app, Postgres 16, and a mounted
+volume for attachments. Migrations run as the real `postgres` superuser, which is
+what migration 008 asserts on its first statement. Backups are ours to run.
+
+Rejected, with reasons, so this is not reopened:
+
+- **Neon, direct or through the Vercel marketplace.** Neon does not grant the
+  Postgres superuser account; it grants `neon_superuser` instead, so 008's
+  `rolsuper` guard stops the migration. The deeper objection is that roles created
+  through Neon's Console, CLI or API inherit `neon_superuser`, which carries
+  `BYPASSRLS`. 008 exists to stop a definer-function owner from bypassing
+  `FORCE ROW LEVEL SECURITY`. On Neon the migration role bypasses RLS by
+  construction, so the control 008 adds would be void even with the guard patched
+  out. Routing through Vercel changes billing only, not the role model.
+- **Vercel as the app host.** No first-party .NET runtime. The Docker-on-Functions
+  path exists but Functions run a read-only filesystem with `/tmp` scratch only,
+  which does not hold attachments, and serverless is the wrong shape for a Razor
+  app with server-side sessions.
+- **Option (c), the non-superuser redesign.** Not funded. It is 1 to 2 days of work
+  plus re-review and it buys nothing that option (a) does not already give us.
+
+Neon stays in use on other Kode Kinetics products. Migration 008 is the difference.
+
+## 2. Attachment storage and scanning: ClamAV sidecar. Escalation 1.4 CLOSED. Gap 11 CLOSED.
+
+ClamAV as a sidecar container in the same Compose file. `clamd` on a private
+network, the app streams each upload with `INSTREAM` and records the verdict. No
+vendor, no spend, no new production credential, and no client files leaving the
+host. Storage is the mounted volume from ruling 1, for both the demo and the pilot.
+No object storage.
+
+This does not change W2.2's current slice. Keep writing `scan_status = 'pending'`
+and keep the staff download gated on `'clean'`, which is the behaviour already
+agreed. The audited `pending -> clean | infected | skipped` transition is the
+definer function that 009's header reserves for W2.2; ClamAV is what calls it.
+"Awaiting virus scan" on every file is correct until that lands.
+
+## 3. Gap 16 owner: Waseem Khan. Escalation 1.2 CLOSED.
+
+Named. Waseem owns the manual keyboard and screen-reader pass, roughly 18 h in two
+sessions as estimated in `PILOT-READINESS.md`.
+
+He needs a Windows machine for NVDA and JAWS. NVDA is free and JAWS runs in its
+40-minute demo mode, which is long enough for a flow pass, so there is no spend and
+this is not a 1.4 escalation. VoiceOver is on the Mac and iOS already.
+
+Session 1 covers flows 1, 3, 4 and 6 once W2.1 and W4.2 merge. Session 2 covers
+flows 2 and 5 after W3 and W5. Proposal section 10's conformance report depends on
+the recorded write-up, so the write-up is a deliverable, not a note.
+
+## 4. CI and branch protection: signal first, gating second.
+
+Order, and it matters:
+
+1. Enable Actions on `kodekinetics79/Portico`.
+2. Push `main`. See ruling 5.
+3. Let the first run happen and fix what it surfaces. CI has never executed in this
+   repository, so every green result to date is local. Expect first-run wiring
+   failures and treat them as such, not as product defects.
+4. Add the aggregator job below, because required status checks are per job.
+   `portico-tests` is the workflow name and cannot be required.
+5. Protect `main` with a ruleset requiring the single `gate` check, with the owner
+   account as a bypass actor. CI then reports on every push and blocks nobody.
+   Required checks otherwise reject direct pushes to `main`, which would stop the
+   supervisor merging and halt the build.
+6. Remove the bypass at the 8 Dec freeze.
+
+```yaml
+  gate:
+    name: gate
+    if: always()
+    needs: [harness, dotnet, postgres16, app]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every required job succeeded
+        run: |
+          results='${{ join(needs.*.result, " ") }}'
+          echo "needs: $results"
+          for r in $results; do
+            [ "$r" = "success" ] || { echo "::error::a required job reported $r"; exit 1; }
+          done
+```
+
+`if: always()` with an explicit result check is deliberate. Without it a skipped or
+cancelled dependency leaves the gate skipped, and a skipped required check is
+reported as neutral rather than failing.
+
+Also fix while in that file: `on: push` with no branch filter plus `on:
+pull_request` runs every PR branch twice. Restrict `push` to `main` and tags.
+
+## 5. Replace the surface skip clause. Do not delete it yet.
+
+`vars.PORTICO_WEB_SERVER_CMD != ''` on line 167 of the workflow stays until the
+ledger below exists. Deleting it today sets `PORTICO_STRICT_SURFACES=1` on `main`
+with zero Razor pages, every missing surface throws instead of skipping, and `main`
+goes red and stays red until W2.1 and W4.2 land. Combined with ruling 4 step 5 that
+would block every merge.
+
+The clause is still the defect it looks like. A repository variable nobody set is
+quietly turning 186 skipped specs into a green job, which is the same shape as the
+`|| true` in `setup.sh` that passed human review twice (section 6). Replace it, do
+not merely delete it:
+
+- Commit an expected-skip ledger listing every spec allowed to skip and the
+  workstream it waits on. `scripts/waiting-report.ts` already derives this from
+  `FLOWS` and `SURFACES`, so the ledger is a committed snapshot of that, not new
+  machinery.
+- CI asserts the skipped set equals the ledger **exactly**. A spec that regresses
+  into skipping fails. A spec that starts passing while still listed also fails, so
+  the ledger is forced to shrink as each surface lands.
+- When the ledger reaches empty, delete the variable clause and run strict
+  everywhere.
+
+W2's strict HTTPS run already supplies the seed ledger, and it should be used rather
+than rebuilt: 9 accessibility sweeps of the sign-in and claim pages (W1, W3, W4),
+1 staff accept and registration letter (W4), 1 `/api/public/uploads` now dropped
+from the contract (W6 updates the flow file). That run is the model for every later
+reproduction: own database, app over HTTPS, every skipped surface treated as a
+failure.
+
+## 6. Standing rule: push every cycle.
+
+`main` is 49 commits ahead of `origin/main`, which is still at `d1269d3`. The
+integration/c6 merge, both W7 export-job merges, every gate re-measurement and
+cycles 8 and 9 exist on one laptop disk. That is the entire post-Docker recovery
+with no second copy.
+
+The Cowork sandbox blocks `git push`, so the supervisor pushes from its own terminal
+at the end of every cycle. Add `Pushed:` to the section 7 status block. A cycle that
+ends with `main` unpushed is not finished.
+
+## 7. Still open, and still the owner's: the proposal is not in the repository.
+
+Gap 14 and escalation 1.3. W2 has just dropped `/api/public/uploads` from the
+contract, and nobody can check that against what was sold because the commitment is
+not here. Contract changes are accumulating against a document the build cannot
+read. Until `docs/` holds the proposal and `BUILD-CONTRACT.md`, section 1.3 is
+unenforceable and every contract decision carries that risk. Keep recording them;
+flag each one as unverified against the proposal.
+
+---
+
+## 8. Amendment to ruling 2: ClamAV is available locally, and 011 is missing the only thing that makes it usable.
+
+The owner confirms ClamAV is installed on the build Mac. That is good for the demo,
+but it exposes a gap in the current plan that matters more than the install.
+
+**There is no database path for a scanner to report a verdict.** 009 line 141
+revokes `update on submission_document from portico_app` outright, by design, so
+that no staff user can flip `scan_status` from `infected` to `clean` unaudited.
+009's own header defers the audited transition to W2.2. The migration 011 contract,
+written 27 Nov, does not contain it: its scope is idempotency binding,
+`form_version`, upload metadata, `was_created` and the stale-intent sweep.
+
+So as the plan stands, W2.2 cannot deliver scanning at all. Every attachment stays
+`pending` permanently, by construction, and flow 3's staff download path can never
+be exercised because nothing can ever reach `clean`. "Awaiting virus scan" is not a
+placeholder in this state, it is the only reachable outcome.
+
+### 8.1 Add item 6 to the 011 contract
+
+A definer function, in 011 rather than a new 012, because W2 already owns 011 and
+attachment concerns belong together:
+
+- `set_document_scan_status(p_document_id uuid, p_status text, p_detail text default null)`.
+- Enforces `pending -> clean | infected | skipped` only. No transition out of a
+  terminal state, no `clean -> clean` re-assertion, no backward move. A rejected
+  transition raises.
+- Writes an audit row on every call, including rejected transitions.
+- Owned by `portico_definer`, `search_path = pg_catalog, public, pg_temp` pinned,
+  EXECUTE to `portico_app` only with `revoke ... from public`, per 008's rules which
+  011's contract already states.
+- Added to `db/tests/definer_008_test.sql` S1 (expected function list) and S5
+  (privilege matrix). 008's header requires this of every later definer function and
+  the suite fails until it is done.
+- Mutation gate zero survived and zero inert on it, as 011's rules already require.
+
+### 8.2 One scanner client, transport-configurable
+
+Do not write a local path and a container path. The client takes a clamd endpoint
+from configuration, TCP `host:port` by default with a unix socket option, and
+streams with `INSTREAM`. The same code then runs against local clamd on the build
+Mac for the demo and against the Compose sidecar from ruling 2 for the pilot. The
+sidecar is a deployment detail, not a second implementation.
+
+Align the attachment size cap with clamd's `StreamMaxLength` and treat the
+size-exceeded reply as a scan failure.
+
+### 8.3 Fail closed, and test it red
+
+This is the part that never merges on trust (charter section 6, authorization
+enforcement). If clamd is unreachable, times out, returns a size-exceeded reply, or
+returns anything that is not an explicit clean verdict, the document stays `pending`
+and staff download stays blocked. Absence of a verdict is never a clean verdict.
+
+Required tests, shown red first:
+
+- clamd unreachable: status stays `pending`, download returns 403, audit row written.
+- clamd returns `FOUND`: status becomes `infected`, download stays blocked.
+- size-exceeded: status stays `pending`, download blocked.
+- a second `set_document_scan_status` call on a terminal document raises.
+
+### 8.4 If the schedule tightens
+
+The cut is to ship with every document at `pending` and say so out loud in the demo.
+The cut is never to default an unscanned document to `clean`, and never to gate
+download on anything other than the database's own `scan_status`.
+
+### 8.5 Local setup is not yet proven
+
+Installed is not running. Homebrew's clamav ships sample configs only, has no
+signature database until `freshclam` runs, and clamd will not start without one.
+Before W2.2 depends on it, confirm `clamd` is running with a current database and an
+endpoint the app can reach. This is config, not spend.
+
+---
+
+## 9. CI run 2 triaged. One job of four is vacuous, and it is the one that matters.
+
+Evidence: `gh run view 45923693736`, run 2 on `70a9e91`.
+
+| Job | Time | What it actually did |
+| --- | --- | --- |
+| Harness, contrast, axe gate, seed (PGlite) | 38s | **88 passed, 1 skipped.** Real work. Matches the local figure exactly. |
+| API unit and integration tests (.NET, Testcontainers) | 1m7s | Ran. Test count not in the summary; see 9.3. |
+| Migrations, synthetic seed and isolation on PostgreSQL 16 | 33s | Reported success with no suite output in the summary; see 9.3. |
+| Demo flows (axe-gated) and role x endpoint matrix | 33s | **185 skipped, 0 executed, reported success.** |
+
+### 9.1 Correction to the earlier reading
+
+The 78-second total was not evidence of a fake run. Jobs run in parallel and the
+longest was 1m7s, so wall-clock elapsed was never a measure of total work done. The
+harness job's 88 passed in 13.8s is real and matches local. Three of the four jobs
+appear to have done genuine work. The earlier claim that the whole run was vacuous
+was wrong and is withdrawn.
+
+### 9.2 What is genuinely broken
+
+The `app` job. It skipped all 185 specs, executed nothing, and reported success.
+That job carries the authz matrix and every one of the six demo flows. It is the
+single job whose green would mean the product works, and its green means nothing.
+
+Root cause is exactly line 167 as predicted: `vars.PORTICO_WEB_SERVER_CMD` is unset,
+so `PORTICO_STRICT_SURFACES` resolves empty, so every missing surface skips rather
+than failing.
+
+But the fix is not simply to turn strict on, and this is the part the earlier ruling
+had wrong. **CI serves no app at all.** `PORTICO_BASE_URL` and
+`PORTICO_WEB_SERVER_CMD` are both unset, so with strict on, all 185 would fail on
+"no surface" rather than on the handful that are genuinely unbuilt. The 185 is not a
+skip ledger. W2's local strict run over HTTPS produced 11 failures against a served
+app, and 11 is the shape a real ledger takes.
+
+Two changes, in this order:
+
+1. **Move the condition from `env` to the job, so a missing server cannot green.**
+   Put `if: vars.PORTICO_WEB_SERVER_CMD != ''` on the `app` job itself. With no
+   server configured the job does not run, and ruling 4's aggregate `gate` sees a
+   non-success and reports red. A job that did not run must look like a job that did
+   not run. The current shape reports success for the same condition, which is the
+   defect.
+   This makes the aggregate gate red until CI can serve the app. That is correct and
+   it costs nothing, because protection is deliberately not enabled yet.
+2. **Then make CI serve the app** (Kestrel against the existing `postgres` service
+   in the same job), set the repository variables, drop the condition entirely, and
+   run strict unconditionally with ruling 5's ledger measured under app-served
+   conditions. Only at that point does the `app` job become a gate.
+
+Today's single legitimate ledger entry is the harness job's 1 skip, the colour-token
+spec waiting on the design file.
+
+### 9.3 Still unverified
+
+The `postgres16` job reported success in 33s and the summary shows no suite output.
+Its step prints `SUITE <name>: <passes>/<expected> ok` for each of nine suites, 468
+expected pass notices in total, so the log either confirms the DB layer is genuinely
+validated in CI or shows the suites never ran. 33s is plausible against a native
+Linux Postgres service, where the local equivalent runs through Docker Desktop's VM,
+so this is a question to answer rather than an accusation. Same for the .NET job's
+148 tests. Until both are confirmed, "CI green" is not claimable and PILOT-READINESS
+gap 10 is reworded, not closed.
+
+### 9.4 Two cheap fixes while in that file
+
+- Four actions are being forced onto Node 24 because they target the deprecated Node
+  20: `actions/checkout@v4`, `actions/setup-node@v4`, `actions/setup-dotnet@v4`,
+  `actions/upload-artifact@v4`. A warning now, a failure when the shim is removed.
+  Pin each to the current major that targets Node 24, verifying the version rather
+  than assuming it.
+- The `app` job uploads `app-report` under `if: always()`, so it uploaded a report
+  for a run that tested nothing. Make it failure-only and cut retention from 14 days
+  to 3. The repository is private as of tonight, so artifact storage now bills
+  against the 500 MB included allowance.
+
+---
+
+## 10. Section 9.3 resolved: CI genuinely validates the database and API layers.
+
+Job logs from run 2, `70a9e91`.
+
+`postgres16` ran all nine suites with exact counts and no `::error::` lines:
+isolation 10/10, security_003 20/20, hardening_005 12/12, auth_audit_006 7/7,
+staff_login_007 21/21, control_coverage 181/181, definer_008 105/105,
+write_split_009 77/77, export_job 35/35. That is 468 of 468 expected pass notices,
+in 5.3 seconds of wall clock, which is what a native Linux Postgres service does
+while the same work crawls through Docker Desktop's VM locally. The 33s job time was
+real, not a skipped step.
+
+`dotnet` reported `Failed: 0, Passed: 148, Skipped: 0, Total: 148` in 47s.
+
+**This is the first externally verified green in the project's history.** Every
+figure before tonight was produced on the build Mac. The database layer and the API
+layer now reproduce on a clean runner from a clean checkout, which is the property
+that local runs could never establish.
+
+### 10.1 Reword PILOT-READINESS gap 10
+
+It currently reads that there is no git remote so CI has never run, and that every
+green result is local. All three clauses are now false. Replace it with:
+
+> CI runs on every push to `main` and independently reproduces the database layer
+> (9 suites, 468/468) and the API layer (148/148) on a clean runner. The six demo
+> flows and the authz matrix are **not** exercised in CI: the `app` job serves no
+> application, so all 185 of its specs skip. Gap remains open until CI starts the app
+> and ruling 9's ledger applies. No longer an owner escalation.
+
+Keep it open, with the scope narrowed. Do not close it, and do not let "CI green"
+stand unqualified in a status block while the `app` job proves nothing.
+
+---
+
+## 11. Supervisor assessment, and where the pressure actually goes.
+
+The owner asked that the supervisor be "very hard on other agents" to protect 8 Dec.
+Reviewed cycles 3 to 9 and the review files. The instruction is answered, but not
+literally, because review strictness is not the constraint and tightening it would
+slow the build.
+
+### 11.1 The supervisor is performing. It is not the bottleneck.
+
+- Runs the cycle unprompted, writes status, dispatches without waiting. Cycles 8 and
+  9 landed with no owner input.
+- Caught two real product defects in W1.1b run 3 (empty password 500, a vacuous
+  `NewSubmission` helper), both fixed red-first. The .NET suite went 148 to 218.
+- Holds the right blockers: "the supervisor holds Q1-Q2 as blockers (audit
+  completeness is never merged on trust)" is section 6 applied correctly.
+- Refused a convenient workaround on its own: W2.1 item 12 "is REJECTED, because a
+  changed payload would silently create a second registration."
+- Mutation discipline is real: 73/79 with every survivor a cut feature, 0 inert.
+- Escalated gap 16 under section 1.2 exactly as required.
+- Pipelines ahead of need: W5 prerequisites and the 011 contract were written before
+  anyone asked.
+
+Reviewers are catching genuine defects on first pass. There is no leniency to fix.
+
+### 11.2 Three real weaknesses, with evidence.
+
+1. **Stale conditional verdicts.** `APPROVE-PENDING-DOCKER` appears on sme-qa in
+   both `W2.1-round2.md` and `W1.1b-round2.md`. Docker returned at 20:00 on 26 Nov.
+   A conditional approval that nobody converted is the same defect class as a job
+   that skips 185 specs and reports green: it looks like a verdict and is not one.
+2. **Round count is climbing on the critical path.** W2.1 is at round 3. W1.1b is
+   past round 2 with contract rulings issued after run 3. W2.2 round 1 was rejected
+   by all three reviewers. PILOT-READINESS costed the remaining work at about 20
+   slices with two rounds each, giving roughly 7 working days. At three rounds that
+   arithmetic does not close.
+3. **Its own escalation trigger has fired twice with no options presented.** Cycles 8
+   and 9 both read "LOW for flow 2 by 8 Dec unless W1.1b round 2 lands in one pass."
+   It did not land in one pass. Section 1.1 requires that a slice putting the date at
+   risk be reported "with the option set." The risk was reported accurately. The
+   option set was never produced.
+
+### 11.3 What "harder" means here, and what it does not.
+
+It does not mean more rejections. More rejections means more rounds, and rounds are
+the thing eating the date. Put the pressure where it removes rounds without lowering
+the bar:
+
+**(a) No stale conditional verdicts, from now.** Convert both outstanding
+`APPROVE-PENDING-DOCKER` verdicts to a real APPROVE or REJECT this cycle. A
+conditional verdict expires the moment its condition clears, and an expired verdict
+blocks the merge.
+
+**(b) Return unreviewed work unreviewed.** The recurring rejection classes are
+predictable and self-checkable, and they are consuming reviewer rounds that should
+be spent on semantics. From the review files, the repeat offenders are: tests that
+cannot fail or that prove the wrong thing (W2.1 round 1 section A, W2.1 round 2
+section Q), and incomplete input validation on the same families twice over
+(Unicode categories Cf/Zl/Zp/Cs, bidi controls U+202A-U+202E and U+2066-U+2069).
+A slice arriving without the section 5.2 self-check complete, including those two
+classes, is returned to the agent before any SME looks at it. That spends the
+agent's round instead of three reviewers' rounds. This is strictly harder on agents
+and strictly cheaper in schedule, which is the combination worth having.
+
+**(c) Round 3 is a dispatch defect, not an agent defect.** When a slice reaches a
+third round, the slice was cut too large or its contract was unclear. Re-cut it
+smaller and re-dispatch. Do not run a third review round on the same artefact. The
+supervisor owns slice size under section 1, so this is its own decision to make and
+its own error to own.
+
+**(d) Produce the flow 2 option set this cycle.** Required by section 1.1 and now
+two cycles overdue. At minimum: re-cut W1.1b into smaller slices; run W3 against a
+stubbed session contract so it stops waiting on W1.1b; cut flow 2's scope to what
+the proposal actually commits; move the date. State the cost of each and recommend
+one. The owner cannot choose from a risk statement with no options attached.
+
+**(e) The cut list is the valve, and it is untouched.** Section 1 grants authority
+over everything on the `SUPERVISOR-DIRECTIVE.md` cut list without asking. Twelve
+days out, 0 of 6 flows passing, and nothing has been cut. Either the cut list has
+nothing left worth cutting, in which case say so explicitly in the next status
+block, or it does, in which case use it now rather than at day ten.
+
+### 11.4 What is not changing.
+
+Section 6 stands in full. The five that never merge on trust stay non-negotiable,
+the mutation gate stays the arbiter of whether a wall is load-bearing, and "rounds
+are expected, two rounds on a hardening slice is the review working" remains true.
+None of the above is licence to merge weaker work faster.
+
+---
+
+## 12. Standing order: continuous operation, zero idle. Supersedes section 3's parallelism cap.
+
+Owner directive, 26 Nov: run the workstreams continuously, at their limit, without
+pause. Agents do not tire, so the only thing "non-stop" can mean is that no
+workstream is ever idle and no slice ever waits on something already decided. Two
+workstreams are idle right now and both have dispatchable work in front of them.
+
+### 12.1 Parallelism cap lifted
+
+Charter section 3 says three at a time, never six. That is replaced: **every
+workstream holding an unblocked slice runs concurrently.** The only remaining limit
+is the supervisor's own reproduction and review throughput, which it manages by
+reviewing in arrival order rather than batching cycles. Section 3's ordering table
+still governs which gate unblocks what; it no longer governs how many run.
+
+### 12.2 Pipelining is now required, not optional
+
+No agent waits on a verdict. The moment a slice goes to review, its workstream gets
+its next slice dispatched. An agent idle pending review is a dispatch failure.
+
+### 12.3 Dispatch now: W3 stops waiting on W1.1b
+
+W3 has been blocked on W1.1b for three cycles. It should not be. The session
+contract is already decided and written down: `W1.1b-round2.md` contract rulings 1
+to 5 pin `token_issue`'s return shape, which endpoints move to `AuthDb`, the
+per-role EXECUTE lists, and that `AuthDb` subclasses `RequestDb` on a second keyed
+data source resolving `session_validate` on its own connection.
+
+W3 starts now against that contract rather than against merged code: the business
+portal surfaces, the claim verify and complete screens, the endpoints shaped for
+`AuthDb`, and its own tests with session state stubbed. It rebases onto 010 when
+W1.1b merges.
+
+If the contract shifts under W3, the supervisor absorbs the integration cost. That
+cost is smaller than leaving the longest chain in the build, W1.1b to W3 to flow 2,
+idle for another three cycles. Flow 2 is the flow most likely to miss 8 Dec and this
+is the only lever on it that does not involve cutting scope.
+
+### 12.4 Dispatch now: W5 starts on its own prerequisites
+
+`W5-prerequisites.md` opens by saying W5 starts by turning its five findings into a
+migration contract. That task needs nothing from W3. Dispatch it now:
+
+- the migration contract for `export_request()`, the policy narrowing on
+  `export_job` in the shape 009 used for `submission`, audit rows on every state
+  change, tenant-scoped short-lived downloads, and the `staff_admin` role gate
+  enforced in the database;
+- rewrite `[P1]`, `[P2]` and `[P3]` in `export_job_test.sql` red first against the
+  current migration, deleting none of them, per that file's own instruction.
+
+Only the download surface needs an upstream workstream. The contract and the test
+rewrite are independent and are roughly a slice of work sitting untouched.
+
+### 12.5 Split W2.1 so W4.2 can merge
+
+W4.2 is built and its merge is gated on the W2.1 shell. W2.1 is at round 3,
+pre-merge. Merge the shell the moment the shell alone is mergeable, separately from
+the remainder of W2.1 if that is what it takes. Holding a built workstream behind an
+unrelated round is pure idle.
+
+### 12.6 No cycle ends without a Dispatched line
+
+Section 7 already says this. It is now a hard stop rather than guidance. A cycle
+that ends with any unblocked workstream undispatched is an incomplete cycle, and the
+supervisor restarts it rather than writing it up.
+
+Do not pause for owner input on anything outside the six section 1 escalations.
+Write the status, dispatch, keep going.
+
+### 12.7 What does not change, and will not
+
+Section 6 in full. The five that never merge on trust, the mutation gate as the only
+arbiter of whether a wall is load-bearing, red first with the red log committed.
+
+The pace increases by removing idle time and dependency stalls. It does not increase
+by lowering the evidence bar, and no reading of this ruling or of the owner's
+directive authorises that. A control waved through on 27 Nov that fails on 7 Dec
+costs more than the days it saved, because on 7 Dec there is no time left to fix it.
+Speed here comes from never waiting, not from trusting.

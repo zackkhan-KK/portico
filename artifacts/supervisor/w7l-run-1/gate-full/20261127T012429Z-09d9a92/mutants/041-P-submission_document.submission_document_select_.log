@@ -1,0 +1,2070 @@
+mutant 041  kind=P  target=submission_document.submission_document_select  cmd/name=SELECT
+mutation: alter policy submission_document_select on public.submission_document using (true)
+state before: SELECT|{public}|PERMISSIVE|((tenant_id = app_tenant()) AND ((app_actor_type() = 'staff'::text) OR ((app_actor_type() = 'business'::text) AND (submission_id IN ( SELECT s.id
+   FROM (submission s
+     JOIN business b ON ((b.id = s.business_id)))
+  WHERE (b.account_id = app_account()))))))|
+state after:  SELECT|{public}|PERMISSIVE|true|
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+9ee1a1fd-1de3-4962-8416-c5f6bf431db0
+staff
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+9a953a7a-ce9b-41d8-a005-5fefdf2212b1
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+9ee1a1fd-1de3-4962-8416-c5f6bf431db0
+business
+5a8de44b-e3fe-4ef5-aa6c-44e2fa4f502f
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+b7117ff7-5b18-4a6e-b04f-cbfc454d60fb
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ 554a857c-94fb-4a39-8506-1114476ab279
+
+ business
+
+ a7942a08-755d-48d3-bd74-160c28ca1f55
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ a86064cb-6db7-4634-b629-9daff5f71d96
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 059caad6-6812-43e3-93fb-fb74827d72b5
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 0fb6c0e0-0bb1-4484-8c16-4971ea958709
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 3488260c-81b8-482a-a31a-b74f69d92bed | 9471b2cd-c2c0-4b7e-a66b-066d94d415b8 | f0fb88eb-c2d4-488d-9456-560f9855bb70 | b7e60314-152b-4737-aa22-fdcf4ad13d8b
+(1 row)
+
+              set_config              
+--------------------------------------
+ 3488260c-81b8-482a-a31a-b74f69d92bed
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 01:40:24.960274+00
+(1 row)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite definer_008: ok, passes 105/105, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:79: NOTICE:  pass  [S1a] the security definer functions are exactly the thirteen expected; differences: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:86: NOTICE:  pass  [S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:95: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:101: NOTICE:  pass  [S2] portico_definer exists as NOLOGIN, not superuser, not bypassrls
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:112: NOTICE:  pass  [S3] every security definer function has search_path = pg_catalog, public, pg_temp; missing: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:121: NOTICE:  pass  [S4] portico_app is not a member of portico_definer
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:127: NOTICE:  pass  [S4b] portico_definer is a member of no role
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:132: NOTICE:  pass  [S4b] nobody but the owner can create objects in schema public
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:174: NOTICE:  pass  [S4c] the definer policies are exactly the 23 expected (table, name, command, kind); differences: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:201: NOTICE:  pass  [S5] table-level SELECT and INSERT match the matrix exactly; mismatches: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:213: NOTICE:  pass  [S5] no table-level UPDATE, and no DELETE, TRUNCATE, REFERENCES or TRIGGER anywhere; found on: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:222: NOTICE:  pass  [S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at; got: business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:230: NOTICE:  pass  [S5] SELECT on tenant is exactly (id, slug, name, branding); got: branding, id, name, slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:239: NOTICE:  pass  [S5] no UPDATE on staff_user credentials, and no SELECT or UPDATE on audit_event
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:249: NOTICE:  pass  [S6] mfa_last_used_step and both password_changed_at columns exist
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:256: NOTICE:  pass  [S7] begin_staff_login has lock_timeout=3s
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:262: NOTICE:  pass  [S8] TEMP on the database is revoked from public
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:274: NOTICE:  pass  [S10] portico_definer has an explicit EXECUTE grant on all six helper functions
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+INSERT 0 2
+INSERT 0 4
+INSERT 0 5
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ 1d452bd3-52ce-43d0-9688-e9252a6f68f4 | 534343e9-9cf3-448e-bb72-a2220fc75823
+(1 row)
+
+   set_config    |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+-----------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ s008-29a619570c | 6cd843b3-33ec-4b37-a963-f6147a372846 | 4e92371d-ca23-40fb-9c67-d99387b4c66e | e72e9ee7-73f4-4b70-8297-58babc2d96d5 | b6ef9bdb-9c2e-4308-90e0-d67e82c5ed57 | fe07e7c6-bbf5-41be-9282-35c9fa54674d | ad94d341-ece1-412a-84a7-7a62b8e58db6 | a1bca12d-5282-4dbf-9a37-0902938b0894 | 0238f3e8-d397-48dc-9959-09931600df7e | 6e703adf-11f7-4368-9ad9-c4f536e67e31 | 4b1c96b3-7cea-4c7b-9a07-a79fe3719d95 | 9700ba06-a6f2-437a-bdb0-9157d7216ff3
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:356: NOTICE:  pass  [S9] auth_token carries the num_nonnulls(staff_id, account_id) <= 1 check
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:376: NOTICE:  pass  [S9] a token with both actors is refused
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:376: NOTICE:  pass  [S9] a token with one actor, or none, is accepted
+DO
+              set_config              
+--------------------------------------
+ 6cd843b3-33ec-4b37-a963-f6147a372846
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:394: NOTICE:  pass  [F1] resolve_tenant returns the tenant for its slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:395: NOTICE:  pass  [F1] resolve_tenant returns nothing for an unknown slug
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ 6cd843b3-33ec-4b37-a963-f6147a372846
+(1 row)
+
+SET
+ set_config 
+------------
+ staff
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:409: NOTICE:  pass  [F1] portico_app with no actor cannot read tenant directly
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:411: NOTICE:  pass  [F1] control: the same read as a staff actor does see the tenant row
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:427: NOTICE:  pass  [F2] resolve_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:430: NOTICE:  pass  [F2] resolve_staff_login returns the staff row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:431: NOTICE:  pass  [F2] resolve_staff_login does not return another tenant's staff
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:433: NOTICE:  pass  [F2] portico_app with no actor cannot read staff_user directly (a staff actor sees its 3)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:442: NOTICE:  pass  [F3] resolve_business_login returns the account
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:444: NOTICE:  pass  [F3] resolve_session returns the session joined to its staff user
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:462: NOTICE:  pass  [F3x] public_submit refuses tenant B's form key with form_not_found
+DO
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:464: NOTICE:  pass  [F3x] resolve_session does not return tenant B's session
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:465: NOTICE:  pass  [F3x] resolve_business_login does not return tenant B's account
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:466: NOTICE:  pass  [F3x] get_active_form does not return tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:467: NOTICE:  pass  [F3x] list_active_forms does not list tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:469: NOTICE:  pass  [F3x] the refused cross-tenant submission created nothing
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:477: NOTICE:  pass  [F4] record_login_attempt returns the running failure count
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:480: NOTICE:  pass  [F4] record_login_attempt persisted both rows
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_auth_event 
+-------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:493: NOTICE:  pass  [F5] record_auth_event refuses an unlisted action with auth_action_not_allowed
+DO
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:502: NOTICE:  pass  [F5] record_auth_event wrote one system audit row with a hashed, lowercased email and no raw address
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:514: NOTICE:  pass  [F6] record_staff_login_failure locks the account and returns the persisted time
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+(9 rows)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:527: NOTICE:  pass  [F7] failed_logins 10 with only 9 window failures does not lock
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 01:40:25.395159+00
+(1 row)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:535: NOTICE:  pass  [F7] the tenth window failure, with failed_logins past 10, locks
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:544: NOTICE:  pass  [F7b] another tenant's staff row is untouched
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:556: NOTICE:  pass  [F8] begin_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+COMMIT
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:563: NOTICE:  pass  [F8] begin_staff_login holds an advisory lock for the transaction
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:564: NOTICE:  pass  [F8] the lock is released when the transaction ends
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:573: NOTICE:  pass  [F9] get_active_form returns the active form
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:574: NOTICE:  pass  [F9] list_active_forms lists it, and not tenant B's
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:579: NOTICE:  pass  [F9] issue_upload_intent persisted an unconsumed intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:606: NOTICE:  pass  [F10] public_submit created the business and the submission with a reference
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:609: NOTICE:  pass  [F10] a replayed idempotency key returns the same submission and creates no second one
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:611: NOTICE:  pass  [F10] a second submission matches the existing unclaimed business
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:615: NOTICE:  pass  [F10] public_submit attached the document and consumed the upload intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:619: NOTICE:  pass  [F10] public_submit wrote one audit row per created submission
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ f86c9c22-2ec0-48e4-9301-03b528be4e14 | c7b88589-542a-4b63-b9aa-de35256ec40e
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ b6ef9bdb-9c2e-4308-90e0-d67e82c5ed57
+(1 row)
+
+SET
+DO
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:649: NOTICE:  pass  [X1] a caller-supplied account can no longer be passed to claim_business (3-arg call: undefined_function)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:652: NOTICE:  pass  [X1] the business was NOT bound to the account the caller passed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:655: NOTICE:  pass  [X1] no audit row names the passed account as its actor
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a session with no actor
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a staff actor
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a business actor with no account in the session
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a session account of another tenant
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a session account that does not exist
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses an account whose email is not verified
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a suspended account
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a foreign tenant argument
+DO
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:703: NOTICE:  pass  [F11] none of the refusals consumed the token, claimed the business, or wrote an audit row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:725: NOTICE:  pass  [F11] the definer role cannot set account_id to another tenant's account
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:725: NOTICE:  pass  [F11] control: the definer role can set account_id to the tenant's own account
+DO
+RESET
+UPDATE 1
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ b6ef9bdb-9c2e-4308-90e0-d67e82c5ed57
+(1 row)
+
+SET
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:740: NOTICE:  pass  [F11] claim_business bound the session's own account and consumed the token
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:744: NOTICE:  pass  [F11] claim_business wrote the audit row with the session's account as the actor
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+INSERT 0 2
+              set_config              
+--------------------------------------
+ fe07e7c6-bbf5-41be-9282-35c9fa54674d
+(1 row)
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:771: NOTICE:  pass  [F11] claim_business refuses a business that is already claimed
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:771: NOTICE:  pass  [F11] claim_business refuses a consumed claim token
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:771: NOTICE:  pass  [F11] claim_business refuses another tenant's claim token
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:771: NOTICE:  pass  [F11] claim_business refuses a token whose business is not in the tenant
+DO
+RESET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:778: NOTICE:  pass  [F11] the first claimant keeps the business, and the other tenant's business is still unclaimed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:802: NOTICE:  pass  [A1] the definer reads tenant A and none of tenant B on all nine tables it can read
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:841: NOTICE:  pass  [A1] the definer cannot insert a tenant B row into business, and can insert a tenant A row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:841: NOTICE:  pass  [A1] the definer cannot insert a tenant B row into submission, and can insert a tenant A row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:841: NOTICE:  pass  [A1] the definer cannot insert a tenant B row into submission_document, and can insert a tenant A row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:841: NOTICE:  pass  [A1] the definer cannot insert a tenant B row into upload_intent, and can insert a tenant A row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:841: NOTICE:  pass  [A1] the definer cannot insert a tenant B row into login_attempt, and can insert a tenant A row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:841: NOTICE:  pass  [A1] the definer cannot insert a tenant B row into audit_event, and can insert a tenant A row
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:858: NOTICE:  pass  [A1] the definer reads only the session tenant from tenant, and all of them when none is set
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:876: NOTICE:  pass  [A1] the definer cannot insert a business bound to another tenant's account, and can bind its own
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:897: NOTICE:  pass  [A1] the definer updates tenant A rows in staff_user, and none of tenant B's
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:897: NOTICE:  pass  [A1] the definer updates tenant A rows in business, and none of tenant B's
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:897: NOTICE:  pass  [A1] the definer updates tenant A rows in claim_token, and none of tenant B's
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:897: NOTICE:  pass  [A1] the definer updates tenant A rows in upload_intent, and none of tenant B's
+DO
+UPDATE 3
+UPDATE 4
+UPDATE 3
+UPDATE 2
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:910: NOTICE:  pass  [A1] an unfiltered UPDATE of staff_user changed tenant A rows and left tenant B's alone
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:914: NOTICE:  pass  [A1] an unfiltered UPDATE of business changed tenant A rows and left tenant B's alone
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:918: NOTICE:  pass  [A1] an unfiltered UPDATE of claim_token changed tenant A rows and left tenant B's alone
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:922: NOTICE:  pass  [A1] an unfiltered UPDATE of upload_intent changed tenant A rows and left tenant B's alone
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:960: NOTICE:  pass  [A2] the definer role, a staff row under a staff session: refused
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:960: NOTICE:  pass  [A2] the definer role, a system row under a staff session: accepted
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:960: NOTICE:  pass  [A2] the definer role, a business row under no actor: refused
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:960: NOTICE:  pass  [A2] the definer role, a system row under no actor: accepted
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:960: NOTICE:  pass  [A2] the definer role, a business row naming another account: refused
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:960: NOTICE:  pass  [A2] the definer role, a staff row under a business session: refused
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:960: NOTICE:  pass  [A2] the definer role, a business row naming the session account: accepted
+DO
+RESET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:975: NOTICE:  pass  [D1] portico_definer cannot delete from staff_user
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:980: NOTICE:  pass  [D1] portico_definer cannot read audit_event
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:985: NOTICE:  pass  [D1] portico_definer cannot update business.legal_name
+DO
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/definer_008_test.sql:988: NOTICE:  pass  [D1] portico_definer sees only the session tenant's staff rows
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+DELETE 2
+---- suite control_coverage: fail, passes 49/181, psql exit 3  [psql:control_coverage_test.sql:375: ERROR:  FAIL [R2 submission_document] staff of tenant A sees none of tenant B's rows : expected 0, got 1]
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:41: NOTICE:  function cc_expect_refused(text,text) does not exist, skipping
+DROP FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+REVOKE
+REVOKE
+GRANT
+GRANT
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ bc4ebab7-1cd2-46c0-8dbc-d7f1b75184fb | a802fa72-3b0f-422b-960d-e3fc53d0c5cd | 15bb15e0-645c-4e92-8c12-10024d84c477 | 27c176ef-8000-427a-9a6e-c79b54723377 | 98e96d71-214a-41d2-b9aa-65821d31615e | 55301d2b-c022-4752-81f9-df1cfbe28837 | 9e868567-af09-4f07-9005-612f92a9c139 | 8a388d90-9cb8-4418-9779-cbab11b00914
+(1 row)
+
+                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              | set_config | set_config | set_config |                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |              set_config              |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+------------+------------+------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+--------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------
+ 4a39f899-abb9-4061-ae3e-50659035a577,cecd1a25-f30b-4ebf-b7de-3034d06b9781 | 4a39f899-abb9-4061-ae3e-50659035a577,cecd1a25-f30b-4ebf-b7de-3034d06b9781 | e208a9b3-443d-49cf-8f80-404f37c7c7cb | a1630f82-18bb-4bc2-a7a5-d7d5770da754,e999acd0-db02-4117-912a-b5bd7dea70af | a1630f82-18bb-4bc2-a7a5-d7d5770da754,e999acd0-db02-4117-912a-b5bd7dea70af | b75a1203-7dff-442b-90be-6318efba7fcb | 1,2        | 1,2        | 3          | 4533ad77-2936-4475-8ff8-bc6f9b1b3476,bbfffe88-9ea7-4497-be83-520b6fc98d15 | 4533ad77-2936-4475-8ff8-bc6f9b1b3476,bbfffe88-9ea7-4497-be83-520b6fc98d15 | af4b8ed0-7297-4f78-a051-12d15f187846 | 82140199-713e-41a7-98e9-8a9f2fa10ac6,b763aaf3-8707-44cb-b5e5-2371b8ceebd9 | b763aaf3-8707-44cb-b5e5-2371b8ceebd9 | a40e8af7-ff71-40cb-bee1-c4e2d6122104 | 31f89bec-16e8-4c18-bee9-8d2bdf0588d5,05f272b0-66ce-4f7d-b751-afa7682149b4 | 31f89bec-16e8-4c18-bee9-8d2bdf0588d5,05f272b0-66ce-4f7d-b751-afa7682149b4 | 81d7ccba-34cf-4119-95d3-8908d8b44709
+(1 row)
+
+DO
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 app_session] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 app_session] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 app_session] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 app_session] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 app_session] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 app_session] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 app_session] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 app_session] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 app_session] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 app_session] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 app_session] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 auth_token] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 auth_token] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 auth_token] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 auth_token] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 auth_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 auth_token] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 auth_token] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 auth_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 auth_token] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 auth_token] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 auth_token] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 auth_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 login_attempt] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 login_attempt] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 login_attempt] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 login_attempt] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 login_attempt] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 login_attempt] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 login_attempt] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 login_attempt] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 login_attempt] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 login_attempt] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 login_attempt] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 login_attempt] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 claim_token] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 claim_token] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 claim_token] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 claim_token] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 claim_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 claim_token] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 claim_token] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 claim_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 claim_token] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 claim_token] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 claim_token] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 claim_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 submission_document] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: ERROR:  FAIL [R2 submission_document] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+CONTEXT:  PL/pgSQL function cc_assert_eq(bigint,bigint,text) line 4 at RAISE
+SQL statement "SELECT cc_assert_eq(cc_seen(tbl, 'b'), 0, format('[R2 %s] staff of tenant A sees none of tenant B''s rows', tbl))"
+PL/pgSQL function inline_code_block line 13 at PERFORM
+---- suite write_split_009: fail, passes 8/77, psql exit 3  [psql:write_split_009_test.sql:189: ERROR:  FAIL [A9] business reads no one else's document : expected 0, got 3]
+DO
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 5
+INSERT 0 5
+INSERT 0 2
+INSERT 0 5
+INSERT 0 2
+INSERT 0 6
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |    set_config     
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+-------------------
+ 64ed18c3-3688-4b74-add8-c87389cf2b8e | c2842958-808e-47de-94fd-3294e90f9c76 | a682f6eb-6479-4807-a675-d5312dc9e617 | 6bd164b4-5aca-460e-9d9a-94253635c830 | bc39b5df-a455-4aea-94c5-9d7c8f5f4e60 | c81eb8c4-5007-401b-95d6-858ce91142ec | 743329cc-d66d-4810-850c-fe5db580eb4f | 6f024019-d2c1-403c-92e9-0a9c6543719a | c52a65e5-5e28-41fd-97b5-6aab099c9d70 | 1ac7e6d8-c83f-4be9-9d33-e47caf4aded7 | c8154d49-cf80-4add-85cc-410dd7ea5aed | 7131623b-38c0-4bc7-b1a6-28c72192360a | 177f96f7-ddfb-4710-bbaa-d2b29181f8f6 | c585a3a7-be9d-4837-8886-ee92b10d684a | 39b491d2-6404-47da-bd52-3ca8cf838c90 | a3687fdf-cef6-4ca7-80a4-0d0f817d78bd | ws-009-ff0de3c5b9
+(1 row)
+
+SET
+ ws_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/write_split_009_test.sql:179: NOTICE:  pass  [A1] staff of tenant A reads its four submissions
+ ws_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/write_split_009_test.sql:180: NOTICE:  pass  [A2] staff of tenant A reads no tenant B submission
+ ws_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/write_split_009_test.sql:181: NOTICE:  pass  [A3] staff of tenant A reads its five documents
+ ws_assert_eq 
+--------------
+ 
+(1 row)
+
+ ws_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/write_split_009_test.sql:183: NOTICE:  pass  [A4] staff of tenant B reads no tenant A submission
+ ws_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/write_split_009_test.sql:184: NOTICE:  pass  [A5] staff of tenant B reads its own submission
+ ws_assert_eq 
+--------------
+ 
+(1 row)
+
+ ws_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/write_split_009_test.sql:186: NOTICE:  pass  [A6] business reads its own submission
+ ws_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/write_split_009_test.sql:187: NOTICE:  pass  [A7] business reads no one else's submission
+ ws_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/write_split_009_test.sql:188: NOTICE:  pass  [A8] business reads its own document
+ ws_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/write_split_009_test.sql:189: ERROR:  FAIL [A9] business reads no one else's document : expected 0, got 3
+CONTEXT:  PL/pgSQL function ws_assert_eq(bigint,bigint,text) line 4 at RAISE
+---- suite export_job: ok, passes 35/35, psql exit 0
+DO
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+INSERT 0 2
+INSERT 0 3
+INSERT 0 1
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 54c2345d-2f8f-4c55-9373-7e0d33e951a8 | 764430f5-335c-4a5c-b661-85b337166f8d | 6e5b887a-1a48-4ccb-bc89-511d6c3b0285 | a9c9acce-ca0a-4b3e-b39d-04f9edc691bd
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:104: NOTICE:  pass  [F1] fixture: two tenant A jobs
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:105: NOTICE:  pass  [F2] fixture: one tenant B job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+SET
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:111: NOTICE:  pass  [R1] staff of tenant A sees both tenant A jobs
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:112: NOTICE:  pass  [R2] staff of tenant A sees no tenant B job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:113: NOTICE:  pass  [R3] an unfiltered read by tenant A staff returns exactly tenant A's jobs
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:115: NOTICE:  pass  [R4] staff of tenant B sees no tenant A job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:116: NOTICE:  pass  [R5] staff of tenant B sees exactly its own job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:118: NOTICE:  pass  [R6] a business actor sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:120: NOTICE:  pass  [R7] a business actor with no account sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:122: NOTICE:  pass  [R8] a business actor in tenant B holding a tenant A account id sees none
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:124: NOTICE:  pass  [R9] an anonymous (none) actor sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:126: NOTICE:  pass  [R10] staff with no tenant in the session sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:129: NOTICE:  pass  [R11] an empty actor type sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:131: NOTICE:  pass  [R12] the actor type 'STAFF' (wrong case) sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:133: NOTICE:  pass  [R13] an unknown actor type ('admin') sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:139: NOTICE:  pass  [W1] staff of tenant A can queue an export in its own tenant
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:141: NOTICE:  pass  [W2] staff of tenant A cannot queue an export for tenant B (42501, row-level security)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:144: NOTICE:  pass  [W3] staff of tenant B cannot queue an export for tenant A (42501, row-level security)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:147: NOTICE:  pass  [W4] a business actor cannot queue an export (42501, row-level security)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:150: NOTICE:  pass  [W5] an anonymous actor cannot queue an export (42501, row-level security)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:155: NOTICE:  pass  [P1] TODAY: a staff session whose user is a staff_viewer can queue an export (role gating is the API's, W5 API tests)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:157: NOTICE:  pass  [P2] TODAY: a tenant A export may name a tenant B staff user as requested_by (plain FK); the W5 migration flips this
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:160: NOTICE:  pass  [P3] TODAY: requested_by is a plain foreign key: a random uuid is refused with 23503 (this is what [P2] being green rests on)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:165: NOTICE:  pass  [W6] staff of tenant B's unconditioned UPDATE lands on exactly its own job (positive control)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:168: NOTICE:  pass  [W7] a business actor's unconditioned UPDATE changes no job
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:171: NOTICE:  pass  [W8] an anonymous actor's unconditioned UPDATE changes no job
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:174: NOTICE:  pass  [W9] staff of tenant A cannot re-home its jobs to tenant B (42501, row-level security)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:179: NOTICE:  pass  [W10] a business actor's unconditioned DELETE removes no job
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:182: NOTICE:  pass  [W11] an anonymous actor's unconditioned DELETE removes no job
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:187: NOTICE:  pass  [V1] tenant A's two original jobs are unchanged (no marker, not moved)
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:189: NOTICE:  pass  [V2] tenant B's own job carries the marker (the positive control landed)
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:191: NOTICE:  pass  [V3] tenant A has its two jobs plus the three staff queued ([W1], [P1], [P2]), and nothing else was added
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:193: NOTICE:  pass  [V4] tenant B still has exactly its one job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+SET
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:199: NOTICE:  pass  [W12] staff of tenant B's unconditioned DELETE removes exactly its own job
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+RESET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/export_job_test.sql:201: NOTICE:  pass  [V5] tenant A's jobs all survived tenant B's DELETE
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+---- confirming kill (1 of 3): re-running suite control_coverage on a fresh clone of the mutant
+---- suite control_coverage: fail, passes 49/181, psql exit 3  [psql:control_coverage_test.sql:375: ERROR:  FAIL [R2 submission_document] staff of tenant A sees none of tenant B's rows : expected 0, got 1]
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:41: NOTICE:  function cc_expect_refused(text,text) does not exist, skipping
+DROP FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+REVOKE
+REVOKE
+GRANT
+GRANT
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 7ee2ac1c-f385-45eb-8a86-12dcee0131e6 | c9cbfc30-40c2-42b7-a2ec-892b145cf863 | 19f02974-8dfa-45f6-bc90-2930af65f4cf | 9e0bf36e-0db3-4e39-9bd6-3aacd43043e5 | 90dc6fc1-da95-47f6-a557-2a8b65480ea1 | bbd4da41-94a1-4043-9881-ea6a6f4541d6 | e1364e65-8b14-46ec-99d6-9ac1e7e7c9fa | 1fe4103b-7825-42e2-bc8d-2bcc999dead6
+(1 row)
+
+                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              | set_config | set_config | set_config |                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |              set_config              |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+------------+------------+------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+--------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------
+ 99f429bf-2827-4054-baf2-cf3d7cfc14b9,19915172-6ee6-40de-b224-e296e3aa4662 | 99f429bf-2827-4054-baf2-cf3d7cfc14b9,19915172-6ee6-40de-b224-e296e3aa4662 | 08cf0492-22e9-4908-acbd-53da804f69fe | 086b5317-7376-4c1c-8490-f64a51e60b4c,8d9ad6f7-43fc-472e-8314-ea5d82fb23d5 | 086b5317-7376-4c1c-8490-f64a51e60b4c,8d9ad6f7-43fc-472e-8314-ea5d82fb23d5 | cefed1dc-d762-42c3-86d3-e1b44af2fdeb | 1,2        | 1,2        | 3          | 2434c385-5a0c-4cc2-b3ea-6c631a1c1a67,2a398482-76c5-48d9-aaf1-aba29b68feeb | 2434c385-5a0c-4cc2-b3ea-6c631a1c1a67,2a398482-76c5-48d9-aaf1-aba29b68feeb | ac147125-096d-4266-ad3a-5f6acd8e1009 | a323eeba-4a5d-4eac-a329-08d4c5648573,75f5376d-d93c-4db2-b51b-ae96730a4ab6 | 75f5376d-d93c-4db2-b51b-ae96730a4ab6 | 9b46d1fe-a1ff-4cf8-ba87-7c94c2f642a8 | a271a9f1-313b-48b0-bf0e-ee379d573b2f,8ca81d67-9363-4256-a5d0-ae7c7000029a | a271a9f1-313b-48b0-bf0e-ee379d573b2f,8ca81d67-9363-4256-a5d0-ae7c7000029a | c153d1e6-80f9-43bc-b728-5bba45207603
+(1 row)
+
+DO
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 app_session] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 app_session] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 app_session] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 app_session] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 app_session] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 app_session] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 app_session] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 app_session] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 app_session] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 app_session] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 app_session] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 auth_token] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 auth_token] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 auth_token] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 auth_token] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 auth_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 auth_token] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 auth_token] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 auth_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 auth_token] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 auth_token] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 auth_token] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 auth_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 login_attempt] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 login_attempt] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 login_attempt] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 login_attempt] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 login_attempt] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 login_attempt] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 login_attempt] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 login_attempt] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 login_attempt] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 login_attempt] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 login_attempt] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 login_attempt] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 claim_token] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 claim_token] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 claim_token] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 claim_token] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 claim_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 claim_token] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 claim_token] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 claim_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 claim_token] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 claim_token] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 claim_token] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 claim_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 submission_document] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: ERROR:  FAIL [R2 submission_document] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+CONTEXT:  PL/pgSQL function cc_assert_eq(bigint,bigint,text) line 4 at RAISE
+SQL statement "SELECT cc_assert_eq(cc_seen(tbl, 'b'), 0, format('[R2 %s] staff of tenant A sees none of tenant B''s rows', tbl))"
+PL/pgSQL function inline_code_block line 13 at PERFORM
+---- confirming kill (2 of 3): re-running suite control_coverage on a fresh clone of the mutant
+---- suite control_coverage: fail, passes 49/181, psql exit 3  [psql:control_coverage_test.sql:375: ERROR:  FAIL [R2 submission_document] staff of tenant A sees none of tenant B's rows : expected 0, got 1]
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:41: NOTICE:  function cc_expect_refused(text,text) does not exist, skipping
+DROP FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+REVOKE
+REVOKE
+GRANT
+GRANT
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ efcb80eb-8dba-45a1-8955-15420bf03306 | 708539e0-df4c-4757-9927-fe3879375cd0 | 42498b17-a45a-49d4-8723-c99cdfa23e8b | 008b1e97-39b7-4255-a1e1-872db349417f | b2c4686e-e439-4770-bbc2-adde6e9d1b87 | d5b6ac8d-1ac2-4a5b-88e0-f86dbdfe580b | 38d4b26d-1b9a-43ff-bd39-25fce6b04fc8 | 39ddd770-c0f0-42f5-bca2-847e7ee4f9b4
+(1 row)
+
+                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              | set_config | set_config | set_config |                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |              set_config              |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+------------+------------+------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+--------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------
+ bdd33f24-e6d2-4bba-9f35-40546e5a3277,8b9b5394-3cc5-4ca1-98e0-d65a52b0d4b1 | bdd33f24-e6d2-4bba-9f35-40546e5a3277,8b9b5394-3cc5-4ca1-98e0-d65a52b0d4b1 | 0222e58c-d400-4041-b97f-5eda0b6104c0 | 8368d150-9aef-4840-98aa-a3716c9d670f,b15e642c-694e-4f66-896f-1b566c006ed4 | 8368d150-9aef-4840-98aa-a3716c9d670f,b15e642c-694e-4f66-896f-1b566c006ed4 | 22b81c8d-eb85-4b02-91a8-fa9a1af23ffe | 1,2        | 1,2        | 3          | d7844eb5-9184-4781-bc94-a24aa5c634f4,63eb8d2f-83bc-4f8c-ab23-2f0e006934ac | d7844eb5-9184-4781-bc94-a24aa5c634f4,63eb8d2f-83bc-4f8c-ab23-2f0e006934ac | 08a95723-834e-43e0-be50-de3de7e43447 | 61e5454d-1245-4f75-a8ed-5b0fb390bda1,941805f0-9e4c-4404-ae83-6728816a956d | 941805f0-9e4c-4404-ae83-6728816a956d | 3db27d27-aec1-4ab3-aa72-f835cbf8cab3 | eaefbd16-ebda-4a12-a025-48c1dee9c96a,ac848138-b93d-46ba-bff3-6831c2f9c957 | eaefbd16-ebda-4a12-a025-48c1dee9c96a,ac848138-b93d-46ba-bff3-6831c2f9c957 | fb321ca3-b111-4887-b770-180e139c8488
+(1 row)
+
+DO
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 app_session] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 app_session] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 app_session] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 app_session] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 app_session] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 app_session] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 app_session] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 app_session] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 app_session] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 app_session] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 app_session] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 auth_token] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 auth_token] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 auth_token] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 auth_token] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 auth_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 auth_token] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 auth_token] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 auth_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 auth_token] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 auth_token] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 auth_token] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 auth_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 login_attempt] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 login_attempt] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 login_attempt] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 login_attempt] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 login_attempt] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 login_attempt] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 login_attempt] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 login_attempt] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 login_attempt] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 login_attempt] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 login_attempt] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 login_attempt] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 claim_token] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 claim_token] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 claim_token] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 claim_token] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 claim_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 claim_token] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 claim_token] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 claim_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 claim_token] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 claim_token] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 claim_token] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 claim_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 submission_document] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: ERROR:  FAIL [R2 submission_document] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+CONTEXT:  PL/pgSQL function cc_assert_eq(bigint,bigint,text) line 4 at RAISE
+SQL statement "SELECT cc_assert_eq(cc_seen(tbl, 'b'), 0, format('[R2 %s] staff of tenant A sees none of tenant B''s rows', tbl))"
+PL/pgSQL function inline_code_block line 13 at PERFORM
+---- confirming kill (3 of 3): re-running suite control_coverage on a fresh clone of the mutant
+---- suite control_coverage: fail, passes 49/181, psql exit 3  [psql:control_coverage_test.sql:375: ERROR:  FAIL [R2 submission_document] staff of tenant A sees none of tenant B's rows : expected 0, got 1]
+DO
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:41: NOTICE:  function cc_expect_refused(text,text) does not exist, skipping
+DROP FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+REVOKE
+REVOKE
+GRANT
+GRANT
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 8da743eb-4359-42ff-a633-5a381dd45c42 | d2b4fdc8-07cf-42a0-8f55-79097696d790 | 9389d418-3e81-4d98-9a56-a489a59b4926 | f74bd50e-5cfd-42c7-b515-52cb3da74bb2 | 2cd00a04-0b0b-4f07-be21-af6ede077834 | 94dddf9e-57b5-4b55-8696-84bde4d635d7 | 96be7fff-0137-4f04-86ca-c93fb1b40eee | f4f14497-3ff3-4347-a0d5-032256c831c2
+(1 row)
+
+                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              | set_config | set_config | set_config |                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |              set_config              |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+------------+------------+------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+--------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------
+ 854b89cd-1da9-4fe8-99a5-cdd63e52674c,3483c2e1-e55f-4002-931a-ee41e6963ed6 | 854b89cd-1da9-4fe8-99a5-cdd63e52674c,3483c2e1-e55f-4002-931a-ee41e6963ed6 | a631baca-2580-4519-ad62-27c38f40d69b | f748b784-1226-447b-a904-6d789be2e318,d92cd989-74bc-4713-956b-6f6f1ca6c9e5 | f748b784-1226-447b-a904-6d789be2e318,d92cd989-74bc-4713-956b-6f6f1ca6c9e5 | 059d72a8-aeb1-4fc2-a222-1723e4a8657e | 1,2        | 1,2        | 3          | 4645f6ee-d8aa-4008-86eb-e4d2f4934fba,25d2b421-04ed-4dfa-8860-52f38043ce7e | 4645f6ee-d8aa-4008-86eb-e4d2f4934fba,25d2b421-04ed-4dfa-8860-52f38043ce7e | 1874379d-4649-46db-b520-efd4ee18c785 | 3e09cdac-beeb-450e-b679-4454bdab1aae,e7b395f4-6026-4075-9aba-018ed3658b48 | e7b395f4-6026-4075-9aba-018ed3658b48 | 437371a4-828d-4c74-bb03-960140ac9394 | 73e2af0c-aa6a-4ec9-93a7-2701c4ffa620,78c8c5d0-0c27-4da4-b0fe-d23df34ad406 | 73e2af0c-aa6a-4ec9-93a7-2701c4ffa620,78c8c5d0-0c27-4da4-b0fe-d23df34ad406 | 9989b537-709e-42f1-bd68-261a0df6faf4
+(1 row)
+
+DO
+SET
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 app_session] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 app_session] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 app_session] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 app_session] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 app_session] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 app_session] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 app_session] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 app_session] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 app_session] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 app_session] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 app_session] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 auth_token] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 auth_token] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 auth_token] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 auth_token] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 auth_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 auth_token] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 auth_token] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 auth_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 auth_token] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 auth_token] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 auth_token] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 auth_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 login_attempt] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 login_attempt] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 login_attempt] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 login_attempt] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 login_attempt] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 login_attempt] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 login_attempt] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 login_attempt] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 login_attempt] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 login_attempt] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 login_attempt] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 login_attempt] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 claim_token] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 claim_token] staff of tenant A sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 claim_token] staff of tenant B sees none of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 claim_token] staff of tenant B sees its own row
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 claim_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 claim_token] business (account 1) sees none of the rows that are not its own
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 claim_token] business (account 1) sees none of tenant B's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 claim_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 claim_token] a business actor with no account sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 claim_token] an anonymous (none) actor sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 claim_token] staff with no tenant in the session sees nothing
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 claim_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 submission_document] staff of tenant A sees both tenant A rows
+psql:/var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/w7l-repro/db/tests/control_coverage_test.sql:375: ERROR:  FAIL [R2 submission_document] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+CONTEXT:  PL/pgSQL function cc_assert_eq(bigint,bigint,text) line 4 at RAISE
+SQL statement "SELECT cc_assert_eq(cc_seen(tbl, 'b'), 0, format('[R2 %s] staff of tenant A sees none of tenant B''s rows', tbl))"
+PL/pgSQL function inline_code_block line 13 at PERFORM
+RESULT: KILLED by suite control_coverage (reproduced 3 of 3 reruns): psql:control_coverage_test.sql:375: ERROR:  FAIL [R2 submission_document] staff of tenant A sees none of tenant B's rows : expected 0, got 1

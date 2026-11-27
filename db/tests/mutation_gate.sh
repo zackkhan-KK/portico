@@ -10,7 +10,10 @@
 #   db/tests/mutation_gate.sh [--only-policy <table>.<name>]... [--only-function <name>]...
 #                             [--only-table <table>]... [--jobs N] [--setup-file PATH]
 #                             [--migrations-dir DIR] [--out-root DIR] [--confirm-runs N]
-#                             [--require-full]
+#                             [--require-full] [--survivor-ledger FILE]
+#   --survivor-ledger FILE  (full runs only) the survivor set must EQUAL the committed ledger (JSON: survivors[] with id, reason, owner,
+#                     date; ids are the lines of survivors.txt). A survivor not listed fails; a listed survivor that is now killed (or
+#                     gone) fails, so the ledger only shrinks. Inert and infra mutants are never ledgered: they fail the run.
 #   --confirm-runs N  (default 3) a kill needs N reruns, each on a fresh clone of the mutant, that
 #                     all fail with the SAME assertion line as the first run; else INFRA.
 #   --require-full    exit 64 if any --only-* filter is given (use in CI).
@@ -139,6 +142,13 @@ suite_path() {
   elif [[ -n "${SETUP_DIR:-}" && -f "$SETUP_DIR/$1" ]]; then echo "$SETUP_DIR/$1"
   else echo "$2/$1"; fi
 }
+
+# Kill confirmation compares the assertion line of each rerun with the first run's. DECISION:
+#   uuids are normalised (a suite that seeds with gen_random_uuid() prints a different uuid every run
+#   although it is the same assertion), digits are NOT (counts such as "expected 0, got 1" are the
+#   behaviour being asserted; a changed number is a different observation, so the kill is unconfirmed),
+#   and so are timestamps, random values and any other text. A line that varies is INFRA, never KILLED.
+norm_line() { sed -E 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' <<< "$1"; }
 
 first_failure() {      # stdin: psql output -> first assertion failure (else first ERROR) line
   local all; all="$(grep -v 'NOTICE:  pass  ')"
@@ -270,7 +280,7 @@ worker() {
       while [[ $r -le $CONFIRM_RUNS ]]; do
         echo "---- confirming kill ($r of $CONFIRM_RUNS): re-running suite ${fail_names[$j]} on a fresh clone of the mutant" >>"$log"
         run_suite "$M" "m${idx}r$r" "${fail_entries[$j]}" "$log"
-        if [[ "$SR_STATE" != fail || "$SR_DETAIL" != "${fail_lines[$j]}" ]]; then
+        if [[ "$SR_STATE" != fail || "$(norm_line "$SR_DETAIL")" != "$(norm_line "${fail_lines[$j]}")" ]]; then
           ok=0
           unrep="${unrep}${unrep:+; }${fail_names[$j]} (rerun $r of $CONFIRM_RUNS: $SR_STATE ${SR_DETAIL:-passed}); first run: ${fail_lines[$j]}"
           break
@@ -303,6 +313,7 @@ ONLY_POLICIES=(); ONLY_FUNCTIONS=(); ONLY_TABLES=()
 JOBS=8
 CONFIRM_RUNS=3
 REQUIRE_FULL=0
+SURVIVOR_LEDGER=""
 SETUP_FILE="$ROOT/setup.sh"
 MIGRATIONS_DIR="$ROOT/db/migrations"
 OUT_ROOT="$ROOT/artifacts/mutation"
@@ -316,6 +327,7 @@ while [[ $# -gt 0 ]]; do
     --jobs)           need_value "$@"; JOBS="$2"; shift 2 ;;
     --confirm-runs)   need_value "$@"; CONFIRM_RUNS="$2"; shift 2 ;;
     --require-full)   REQUIRE_FULL=1; shift ;;
+    --survivor-ledger) need_value "$@"; SURVIVOR_LEDGER="$2"; shift 2 ;;
     --setup-file)     need_value "$@"; SETUP_FILE="$2"; shift 2 ;;
     --migrations-dir) need_value "$@"; MIGRATIONS_DIR="$2"; shift 2 ;;
     --out-root)       need_value "$@"; OUT_ROOT="$2"; shift 2 ;;
@@ -343,6 +355,11 @@ done
 TESTS_DIR="$ROOT/db/tests"
 FILTERED=0
 if [[ ${#ONLY_POLICIES[@]} -gt 0 || ${#ONLY_FUNCTIONS[@]} -gt 0 || ${#ONLY_TABLES[@]} -gt 0 ]]; then FILTERED=1; fi
+if [[ -n "$SURVIVOR_LEDGER" ]]; then
+  [[ -f "$SURVIVOR_LEDGER" ]] || { echo "survivor ledger not found: $SURVIVOR_LEDGER" >&2; exit 64; }
+  SURVIVOR_LEDGER="$(cd "$(dirname "$SURVIVOR_LEDGER")" && pwd)/$(basename "$SURVIVOR_LEDGER")"
+  if [[ $FILTERED -eq 1 ]]; then echo "--survivor-ledger describes the FULL survivor set; it cannot be combined with --only-* filters" >&2; exit 64; fi
+fi
 if [[ $REQUIRE_FULL -eq 1 && $FILTERED -eq 1 ]]; then
   echo "--require-full given together with --only-* filter(s): a filtered run does not cover every control. Use a full run." >&2
   exit 64
@@ -619,6 +636,24 @@ N_INERT=$((C_INERT_P + C_INERT_F + C_INERT_T)); N_ERR=$((C_INFRA_P + C_INFRA_F +
 rm -rf "$RUN_DIR/work" "$RUN_DIR/results"
 [[ -s "$RUN_DIR/errors.txt" ]] || rm -f "$RUN_DIR/errors.txt"
 
+# Survivor ledger (--survivor-ledger): compare the survivor set with the committed ledger, both ways. A malformed ledger is a gate error.
+: > "$RUN_DIR/ledger-diff.txt"
+if [[ -n "$SURVIVOR_LEDGER" ]]; then
+  perl -MJSON::PP -e '
+    my ($lf, $sf) = @ARGV; my %L; my $d;
+    { open my $fh, "<", $lf or die "cannot read the ledger $lf\n"; local $/; $d = eval { decode_json(<$fh>) }; die "the ledger is not valid JSON: $@" if $@; }
+    my $e = $d->{survivors}; die "the ledger has no survivors array\n" unless ref $e eq "ARRAY";
+    for my $x (@$e) {
+      for my $k (qw(id reason owner date)) { die "ledger entry without a $k: " . encode_json($x) . "\n" unless defined $x->{$k} && length $x->{$k}; }
+      die "ledger entry with a bad date (want YYYY-MM-DD): $x->{id}\n" unless $x->{date} =~ /^\d{4}-\d{2}-\d{2}$/;
+      die "duplicate ledger id: $x->{id}\n" if $L{ $x->{id} }++;
+    }
+    my %S; open my $s, "<", $sf or die "cannot read $sf\n"; while (<$s>) { chomp; $S{$_} = 1 if length; }
+    print "NEW SURVIVOR (not in the ledger): $_\n" for sort grep { !$L{$_} } keys %S;
+    print "LISTED BUT NOT A SURVIVOR (killed now, or the mutant no longer exists; remove it from the ledger): $_\n" for sort grep { !$S{$_} } keys %L;
+  ' "$SURVIVOR_LEDGER" "$RUN_DIR/survivors.txt" > "$RUN_DIR/ledger-diff.txt" || { echo "GATE ERROR: the survivor ledger $SURVIVOR_LEDGER is unusable" >&2; exit 3; }
+fi
+
 ELAPSED=$((SECONDS - START))
 {
   echo "# Mutation gate $RUN_ID"
@@ -665,9 +700,23 @@ echo
 echo "==> $COUNT mutants$SCOPE_NOTE: $N_KILLED killed, $N_SURV survived, $N_INERT inert, $N_ERR infra, ${ELAPSED}s"
 echo "    artifacts: $RUN_DIR"
 if [[ $N_ERR -gt 0 ]]; then echo "INFRA / GATE ERRORS (not counted as killed):" >&2; sed 's/^/  /' "$RUN_DIR/errors.txt" >&2; fi
-if [[ $N_SURV -gt 0 ]]; then echo "SURVIVORS ($N_SURV): no suite noticed these mutations:" >&2; sed 's/^/  /' "$RUN_DIR/survivors.txt" >&2; fi
 if [[ $N_INERT -gt 0 ]]; then echo "INERT ($N_INERT): the mutation changed nothing (control absent); not a pass:" >&2; sed 's/^/  /' "$RUN_DIR/inert.txt" >&2; fi
 [[ $N_ERR -gt 0 ]] && exit 3
+
+if [[ -n "$SURVIVOR_LEDGER" ]]; then
+  # Ledger mode: the survivor set must EQUAL the committed ledger, both ways. Inert and infra are never ledgered: they fail above.
+  if [[ $N_SURV -gt 0 ]]; then echo "SURVIVORS ($N_SURV), compared with $(basename "$SURVIVOR_LEDGER"):" >&2; sed 's/^/  /' "$RUN_DIR/survivors.txt" >&2; fi
+  [[ $N_INERT -gt 0 ]] && exit 1
+  if [[ -s "$RUN_DIR/ledger-diff.txt" ]]; then
+    echo "::error::the survivor set does not equal the ledger; every difference fails" >&2
+    sed 's/^/  /' "$RUN_DIR/ledger-diff.txt" >&2
+    exit 1
+  fi
+  echo "The survivor set equals the ledger exactly: $N_SURV accepted survivor(s), $N_KILLED killed, 0 inert, 0 infra$SCOPE_NOTE."
+  exit 0
+fi
+
+if [[ $N_SURV -gt 0 ]]; then echo "SURVIVORS ($N_SURV): no suite noticed these mutations:" >&2; sed 's/^/  /' "$RUN_DIR/survivors.txt" >&2; fi
 [[ $N_SURV -gt 0 || $N_INERT -gt 0 ]] && exit 1
 echo "All mutants killed$SCOPE_NOTE."
 exit 0

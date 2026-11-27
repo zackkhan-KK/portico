@@ -323,6 +323,9 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
         builder.UseSetting("DataProtection:AllowEphemeralKeys", "true");  // ditto: no key ring in a test host
         // Every factory writes its mail to its OWN directory, so a test reads exactly what its host sent.
         builder.UseSetting("Mail:OutboxPath", OutboxPath);
+        // The staff ceiling (60 a minute per member) is for real use. Hundreds of tests share a handful of staff
+        // accounts, so the test host raises it; StaffRateLimitTests sets explicit values, and clears it to prove the default.
+        builder.UseSetting("Limits:StaffRequestsPerMinute", "100000");
         foreach (var (key, value) in settings ?? new Dictionary<string, string>()) builder.UseSetting(key, value);
         builder.ConfigureTestServices(services =>
         {

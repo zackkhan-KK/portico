@@ -39,8 +39,8 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
 {
     private const int MaxEmailLength = 320;
     private const int MaxPasswordLength = 1024;
-    private const int MinNewPasswordLength = 12;
-    private const int MaxTokenLength = 256;
+    internal const int MinNewPasswordLength = 12;
+    internal const int MaxTokenLength = 256;
 
     public sealed record ClaimVerifyRequest(string? Token);
     public sealed record ClaimCompleteRequest(string? Token, string? Password);
@@ -49,7 +49,7 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
     public sealed record BusinessMe(AccountMe Account, IReadOnlyList<BusinessRef> Businesses);
 
     private sealed record AccountRow(Guid Id, string? PasswordHash, string Status, DateTime? EmailVerifiedAt, DateTime? LockedUntil);
-    private sealed record ClaimInfo(string LegalName, bool AccountExists);
+    internal sealed record ClaimInfo(string LegalName, bool AccountExists);
 
     public void Map(IEndpointRouteBuilder app)
     {
@@ -76,10 +76,18 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
         HttpRequest request, HttpContext ctx, AuthDb db, SessionContext session,
         IPasswordHasher hasher, DummyPasswordHash dummy, AuthRateLimiter limiter, CancellationToken ct)
     {
-        var audit = db.Audit;
         var body = await ApiBody.ReadAsync<StaffAuthEndpoints.LoginRequest>(request, ct);
-        var email = body?.Email?.Trim() ?? "";
-        var password = body?.Password ?? "";
+        return await LoginCoreAsync(body?.Email, body?.Password, ctx, db, session, hasher, dummy, limiter, ct);
+    }
+
+    /// <summary>The sign-in itself, for the JSON endpoint above and for the sign-in page (BusinessPageAuth below): one implementation.</summary>
+    internal static async Task<IResult> LoginCoreAsync(
+        string? rawEmail, string? rawPassword, HttpContext ctx, AuthDb db, SessionContext session,
+        IPasswordHasher hasher, DummyPasswordHash dummy, AuthRateLimiter limiter, CancellationToken ct)
+    {
+        var audit = db.Audit;
+        var email = rawEmail?.Trim() ?? "";
+        var password = rawPassword ?? "";
         // An EMPTY or blank password is not rejected here: it is a failed sign-in like any other (the hasher answers false for it, never throws),
         // so it is counted, audited and costs the same hash as a wrong one. Only a malformed email, or a password too long to hash, short-circuits.
         if (email.Length is 0 or > MaxEmailLength || password.Length > MaxPasswordLength)
@@ -249,9 +257,21 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
         HttpRequest request, HttpContext ctx, AuthDb db, SessionContext session,
         IPasswordHasher hasher, CancellationToken ct)
     {
-        var audit = db.Audit;
         var body = await ApiBody.ReadAsync<ClaimCompleteRequest>(request, ct);
-        if (body?.Token is not { Length: > 0 and <= MaxTokenLength } token)
+        return await ClaimCompleteCoreAsync(body?.Token, body?.Password, session.IsBusiness, ctx, db, session, hasher, ct);
+    }
+
+    /// <summary>
+    /// The claim itself, for the JSON endpoint above and the claim page. <paramref name="signedInBusiness"/> only chooses the route
+    /// (bind the signed-in account, or create one from the token): the DATABASE decides who the actor is, from the session cookie on
+    /// its own connection, so a wrong flag can only fail, never bind someone else.
+    /// </summary>
+    internal static async Task<IResult> ClaimCompleteCoreAsync(
+        string? rawToken, string? rawPassword, bool signedInBusiness, HttpContext ctx, AuthDb db, SessionContext session,
+        IPasswordHasher hasher, CancellationToken ct)
+    {
+        var audit = db.Audit;
+        if (rawToken is not { Length: > 0 and <= MaxTokenLength } token)
             return ApiBody.Invalid("token", "A claim token is required.");
         var tokenHash = TokenHash.Of(token);
 
@@ -260,14 +280,14 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
         if (info is null) return ClaimGone();
 
         // 2a. A signed-in business binds ITS OWN account. Nothing in the request names an account.
-        if (session.IsBusiness)
+        if (signedInBusiness)
             return await BindAsync(db, audit, session.TenantId, tokenHash, createdSession: false, ctx, ct);
 
         // 2b. Otherwise an account is created from the token, unless one already exists for that mailbox.
         if (info.AccountExists)
             return ApiErrors.Of(StatusCodes.Status401Unauthorized, "sign_in_required",
                 "An account already exists for this email address. Sign in, then open this link again.");
-        var password = body.Password ?? "";
+        var password = rawPassword ?? "";
         if (password.Length < MinNewPasswordLength || password.Length > MaxPasswordLength)
             return ApiBody.Invalid("password", $"Use at least {MinNewPasswordLength} characters.");
 
@@ -328,7 +348,7 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
     }
 
     /// <summary>The claim token's business name and whether an account exists, or null (and an audit row) when the token is gone.</summary>
-    private static async Task<ClaimInfo?> ReadClaimAsync(
+    internal static async Task<ClaimInfo?> ReadClaimAsync(
         AuthDb db, AuditWriter audit, Guid tenantId, string tokenHash, string stage, CancellationToken ct)
     {
         try
@@ -344,4 +364,60 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
             return null;
         }
     }
+}
+
+/// <summary>
+/// The sign-in and claim for the business PORTAL PAGES, which work with no script: a browser posts a form to the page, the page calls
+/// this, and this runs the very same code as the JSON endpoints (LoginCoreAsync, ClaimCompleteCoreAsync, ReadClaimAsync) on the
+/// portico_auth connection, in one transaction with one commit. It lives in this file because this file is, with the other sign-in
+/// endpoints, the only place that may name the auth connection (ArchitectureTests). It applies the same per-IP limit the middleware
+/// applies to /api/auth/*, because the pages are not under that prefix.
+/// </summary>
+public sealed class BusinessPageAuth(AuthDb db, SessionContext session, IPasswordHasher hasher, DummyPasswordHash dummy, AuthRateLimiter limiter)
+{
+    /// <summary>What happened, in the terms a page needs. <c>Code</c> and <c>Fields</c> are the API's own error code and field messages.</summary>
+    public sealed record Outcome(bool Ok, int Status, string? Code, string? Message, IReadOnlyDictionary<string, string>? Fields, int? RetryAfterSeconds);
+
+    public sealed record ClaimView(string LegalName, bool AccountExists);
+
+    /// <summary>The claim a token names, or null when the token is missing, unknown, expired or used (one answer for all four). Consumes nothing.</summary>
+    public async Task<(ClaimView? View, int? RetryAfterSeconds)> LookUpClaimAsync(HttpContext ctx, string? token, CancellationToken ct)
+    {
+        if (token is not { Length: > 0 and <= BusinessAuthEndpoints.MaxTokenLength }) return (null, null);
+        if (!limiter.TryAcquireIp(ctx.Connection.RemoteIpAddress?.ToString(), out var retry)) return (null, retry);
+        await db.OpenAsync(ctx, ct);
+        var info = await BusinessAuthEndpoints.ReadClaimAsync(db, db.Audit, session.TenantId, TokenHash.Of(token), "verify", ct);
+        await db.CommitAsync(ct);
+        return (info is null ? null : new ClaimView(info.LegalName, info.AccountExists), null);
+    }
+
+    public async Task<Outcome> SignInAsync(HttpContext ctx, string? email, string? password, CancellationToken ct)
+    {
+        if (!limiter.TryAcquireIp(ctx.Connection.RemoteIpAddress?.ToString(), out var retry)) return Limited(retry);
+        await db.OpenAsync(ctx, ct);
+        var result = await BusinessAuthEndpoints.LoginCoreAsync(email, password, ctx, db, session, hasher, dummy, limiter, ct);
+        await db.CommitAsync(ct);
+        return Read(result);
+    }
+
+    public async Task<Outcome> CompleteClaimAsync(HttpContext ctx, string? token, string? password, bool signedInBusiness, CancellationToken ct)
+    {
+        if (!limiter.TryAcquireIp(ctx.Connection.RemoteIpAddress?.ToString(), out var retry)) return Limited(retry);
+        await db.OpenAsync(ctx, ct);
+        var result = await BusinessAuthEndpoints.ClaimCompleteCoreAsync(token, password, signedInBusiness, ctx, db, session, hasher, ct);
+        await db.CommitAsync(ct);
+        return Read(result);
+    }
+
+    private static Outcome Limited(int retry) =>
+        new(false, StatusCodes.Status429TooManyRequests, "rate_limited", "Too many attempts. Wait a moment and try again.", null, retry);
+
+    private static Outcome Read(IResult result) => result switch
+    {
+        Microsoft.AspNetCore.Http.HttpResults.NoContent => new(true, StatusCodes.Status204NoContent, null, null, null, null),
+        Microsoft.AspNetCore.Http.HttpResults.JsonHttpResult<ApiErrors.ErrorBody> json when json.Value is { } body =>
+            new(false, json.StatusCode ?? StatusCodes.Status500InternalServerError, body.Error.Code, body.Error.Message, body.Error.Fields?.ToDictionary(kv => kv.Key, kv => kv.Value), null),
+        RateLimitedResult limited => Limited(limited.RetryAfterSeconds),
+        _ => new(false, StatusCodes.Status500InternalServerError, "internal_error", "Something went wrong. Nothing was changed.", null, null),
+    };
 }

@@ -1,0 +1,77 @@
+@page "/account/claim"
+@model Portico.Api.Pages.Account.ClaimModel
+@inject BusinessAssets Assets
+@{
+    ViewData["Title"] = Model.State == ClaimState.Gone ? "This link is no longer valid" : "Claim your business";
+    ViewData["Shell"] = Model.Shell;
+}
+<link rel="stylesheet" href="@Assets.CssUrl">
+@switch (Model.State)
+{
+    case ClaimState.Gone:
+        <h1>This link has expired or has already been used</h1>
+        <p>An invitation link works once, and only for a limited time. Ask the city to send you a new invitation, or <a href="/account/sign-in">sign in</a> if you already have an account.</p>
+        break;
+
+    case ClaimState.Busy:
+        <h1>Try again in a moment</h1>
+        <p>There have been a lot of attempts from this connection. Wait a moment, then open your link again.</p>
+        break;
+
+    default:
+        @if (Model.Error is not null)
+        {
+            <div id="error-summary" class="error-summary" role="alert" tabindex="-1">
+                <p>@Model.Error</p>
+                @if (Model.PasswordError is not null || Model.ConfirmError is not null)
+                {
+                    <ul>
+                        @if (Model.PasswordError is not null) { <li><a href="#password">@Model.PasswordError</a></li> }
+                        @if (Model.ConfirmError is not null) { <li><a href="#password-confirm">@Model.ConfirmError</a></li> }
+                    </ul>
+                }
+            </div>
+        }
+        <h1>Claim your business</h1>
+        <p class="lede">You have been invited to claim <strong>@Model.LegalName</strong> in your own account, so you can keep its details up to date.</p>
+
+        @if (Model.State == ClaimState.NewAccount)
+        {
+            <form method="post" action="/account/claim" class="card card--narrow stack" novalidate>
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="token" value="@Model.Token">
+                <p>Choose a password for your new account. Your email address is the one this invitation was sent to.</p>
+                <div class="field@(Model.PasswordError is not null ? " field--error" : "")">
+                    <label for="password">New password</label>
+                    <p class="hint" id="password-hint">At least 12 characters.</p>
+                    <input id="password" name="password" type="password" autocomplete="new-password" required aria-required="true"
+                           aria-describedby="password-hint@(Model.PasswordError is not null ? " password-error" : "")" aria-invalid="@(Model.PasswordError is not null ? "true" : null)">
+                    @if (Model.PasswordError is not null) { <p class="field-error" id="password-error">@Model.PasswordError</p> }
+                </div>
+                <div class="field@(Model.ConfirmError is not null ? " field--error" : "")">
+                    <label for="password-confirm">Confirm password</label>
+                    <input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" required aria-required="true"
+                           aria-describedby="@(Model.ConfirmError is not null ? "password-confirm-error" : null)" aria-invalid="@(Model.ConfirmError is not null ? "true" : null)">
+                    @if (Model.ConfirmError is not null) { <p class="field-error" id="password-confirm-error">@Model.ConfirmError</p> }
+                </div>
+                <button class="button" type="submit">Create account and claim</button>
+            </form>
+        }
+        else if (Model.State == ClaimState.SignInFirst)
+        {
+            <div class="card card--narrow stack">
+                <p>You already have an account with this email address. Sign in first, then open this link again to add the business to it.</p>
+                <p class="actions"><a class="button" href="@Model.SignInHref">Sign in</a></p>
+            </div>
+        }
+        else
+        {
+            <form method="post" action="/account/claim" class="card card--narrow stack">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="token" value="@Model.Token">
+                <p>You are signed in. This adds the business to your account.</p>
+                <button class="button" type="submit">Add this business to my account</button>
+            </form>
+        }
+        break;
+}

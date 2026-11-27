@@ -100,7 +100,11 @@ public sealed class StaffBusinessesTests(PorticoFixture fx)
         var names = await Names(await client.SendAsync(request));
 
         Assert.DoesNotContain("Delta Logistics", names);
-        Assert.Contains("Alpha Coffee LLC", names);
+        // "Alpha" is this tenant's, but not necessarily on the FIRST page: other test classes add businesses to the shared tenant (newest
+        // first), so what proves the point is that the tenant's own rows are all there and the other tenant's never are, across every page.
+        var everything = await AllNamesAsync(client, cookie);
+        Assert.Contains("Alpha Coffee LLC", everything);
+        Assert.DoesNotContain("Delta Logistics", everything);
     }
 
     [Fact]

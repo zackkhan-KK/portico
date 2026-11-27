@@ -1,7 +1,10 @@
 name: portico-tests
 
 on:
+  # Without a branch filter every PR branch runs twice (push and pull_request). Push is for main and tags only.
   push:
+    branches: [main]
+    tags: ['*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -12,7 +15,8 @@ on:
 
 concurrency:
   group: portico-tests-${{ github.ref }}
-  cancel-in-progress: true
+  # Back-to-back pushes to main must each get their own gate result, so only a superseded pull_request run is cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -27,8 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -40,7 +44,7 @@ jobs:
       #          seed generator. db: migrations + synthetic seed + isolation suite.
       - run: npx playwright test --project=harness --project=db
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: harness-report
           path: tests/playwright-report
@@ -54,13 +58,13 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
       - run: dotnet test Portico.slnx --logger "trx;LogFileName=api-tests.trx" --results-directory TestResults
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: api-test-results
           path: TestResults
@@ -84,8 +88,8 @@ jobs:
       PGPASSWORD: postgres
       PSQL: psql -v ON_ERROR_STOP=1 -q
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -124,6 +128,7 @@ jobs:
           run_suite sessions_010   sessions_010_test.sql   184
           run_suite control_coverage control_coverage_test.sql 187
           run_suite write_split_009 write_split_009_test.sql 77
+          run_suite export_job export_job_test.sql 35
           exit "$failed"
       - name: Rollback of 008 is executable and tested (down file, then the suite must fail on ownership)
         run: |
@@ -166,34 +171,169 @@ jobs:
 
   app:
     name: Demo flows (axe-gated) and role x endpoint matrix
+    # CI serves the app itself (owner ruling 9.2, step 2): Kestrel over HTTPS against this job's postgres service. There is no
+    # repository variable to forget and no job-level condition, so the job always runs and always serves. The expected-skip ledger
+    # (tests/expected-skips.json, ruling 5) replaces the old strict-mode clause: the skipped set must equal the ledger exactly.
     needs: harness
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # Set these as repository variables once the app can be started in CI.
-      PORTICO_BASE_URL: ${{ vars.PORTICO_BASE_URL }}
-      PORTICO_WEB_SERVER_CMD: ${{ vars.PORTICO_WEB_SERVER_CMD }}
-      PORTICO_MAILPIT_URL: ${{ vars.PORTICO_MAILPIT_URL }}
-      PORTICO_TEST_ACCOUNTS: ${{ vars.PORTICO_TEST_ACCOUNTS }}
-      DATABASE_URL: ${{ secrets.PORTICO_TEST_DATABASE_URL }}
-      # Release gate: on main and tags a missing surface fails instead of skipping.
-      PORTICO_STRICT_SURFACES: ${{ (inputs.strict || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && vars.PORTICO_WEB_SERVER_CMD != '' && '1' || '' }}
+      # Where the app is served and what it is served against. PGHOST/PGUSER/PGPASSWORD are the superuser the serve script uses to
+      # build the database; the app itself connects as portico_app. DATABASE_URL is the same database, read-only use by the specs.
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      APPDB: portico_ci_app
+      PORTICO_PORT: '7443'
+      PORTICO_BASE_URL: https://lakeforest.localhost:7443
+      # The certificate is self-signed. The switch only works against a loopback base URL (tests/lib/paths.ts refuses anything else).
+      PORTICO_IGNORE_HTTPS_ERRORS: '1'
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/portico_ci_app
+      # Ledger mode by default (surfaces that are not built yet skip, and the skipped set must equal the ledger). A manual run with
+      # strict=true turns every skip into a failure instead and does not check the ledger.
+      PORTICO_STRICT_SURFACES: ${{ inputs.strict && '1' || '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: tests/package-lock.json
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test --project=authz --project=e2e
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      # Node resolves names with the system resolver, which does not know *.localhost on a runner; Chromium does. Tenant is the first
+      # DNS label of the host, so the two tenants the served database holds (lakeforest from db/seed/001_lakeforest.sql, othercity from
+      # tests/fixtures/serve-othercity.sql, both loaded by bin/serve-app.sh) get their names here.
+      - name: Tenant hosts
+        run: echo "127.0.0.1 lakeforest.localhost othercity.localhost" | sudo tee -a /etc/hosts
+      # Built here, so a compile error fails THIS step with its own message instead of showing up as a start-up timeout below.
+      - name: Build the app
+        working-directory: .
+        run: dotnet build src/Portico.Api -c Release --nologo
+      - name: Serve the app (Kestrel over HTTPS, built from this checkout, against this job's postgres)
+        working-directory: .
+        run: |
+          nohup bin/serve-app.sh "$GITHUB_WORKSPACE" "$PORTICO_PORT" "$RUNNER_TEMP/app" > "$RUNNER_TEMP/app.log" 2>&1 &
+          pid=$!
+          # The tests read the mail the app writes to its file outbox (W1.1c, W3 contract): same directory as Mail:OutboxPath.
+          echo "PORTICO_OUTBOX_PATH=$RUNNER_TEMP/app/outbox" >> "$GITHUB_ENV"
+          # Ready = the app answers HTTP with anything below 500: 000 is "nothing listening yet" and 5xx is a broken start. (Main has no
+          # route that answers 2xx or 3xx yet; /api/staff/submissions answers 401, which is the app up and refusing an anonymous caller.)
+          for i in $(seq 1 240); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::the serve script exited before the app answered"
+              tail -60 "$RUNNER_TEMP/app.log"
+              exit 1
+            fi
+            code="$(curl -sk -o /dev/null -w '%{http_code}' "$PORTICO_BASE_URL/api/staff/submissions" || true)"
+            if [ "${code:-000}" != "000" ] && [ "${code:-000}" -lt 500 ]; then echo "the app answers $code after ${i}s"; exit 0; fi
+            sleep 1
+          done
+          echo "::error::the app did not answer within 240 s (last status ${code:-none})"
+          tail -60 "$RUNNER_TEMP/app.log"
+          exit 1
+      # The accounts the specs sign in with (W4.2's tests/E2eProvision). NO switch: this step always runs, because a run with no
+      # accounts skips every staff and business spec and the ledger would pin them as skipped for good. It writes the accounts into the
+      # database bin/serve-app.sh just made (APPDB), which that script marked as a throwaway ('portico:e2e-throwaway'): the provisioner
+      # refuses any database without the marker, and no variable can stand in for it. --keys is the app's own key ring (the TOTP
+      # secrets are protected with it), which serve-app.sh keeps in <work dir>/keys. Run from the repository root, not tests/.
+      - name: Provision test accounts
+        working-directory: .
+        run: |
+          PORTICO_E2E_DB="Host=$PGHOST;Port=5432;Database=$APPDB;Username=$PGUSER;Password=$PGPASSWORD" \
+            dotnet run --project tests/E2eProvision -- --keys "$RUNNER_TEMP/app/keys" --port "$PORTICO_PORT" --out "$RUNNER_TEMP/accounts.json"
+          echo "PORTICO_TEST_ACCOUNTS=$RUNNER_TEMP/accounts.json" >> "$GITHUB_ENV"
+      - name: Authz matrix and demo flows (ledger mode; strict when run manually with strict=true)
+        run: npx playwright test --project=authz --project=e2e
+      # The skipped set must equal tests/expected-skips.json exactly, both ways. Runs after a failed run too, so both reports show. There
+      # is no file-exists condition: a missing results.json is a failure (the check exits 64), never a silent pass.
+      - name: Expected-skip ledger
+        if: (success() || failure()) && !inputs.strict
+        run: npm run -s skips:check -- test-results/results.json
       - name: Which specs are waiting on which workstream
+        continue-on-error: true
         if: always()
         run: npm run -s waiting -- test-results/results.json >> "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        uses: actions/upload-artifact@v4
+      # Failure only, 3 days: a report for a run that tested nothing is storage spent for nothing, and the repository is private
+      # (artifact storage bills against the included allowance).
+      - if: failure()
+        uses: actions/upload-artifact@v7
         with:
           name: app-report
           path: tests/playwright-report
-          retention-days: 14
+          retention-days: 3
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-log
+          path: ${{ runner.temp }}/app.log
+          retention-days: 3
+
+  # Every RLS policy, security-definer function and RLS table is neutered one at a time on its own database, and every registered
+  # suite must notice (docs/NOTES.md, section on the mutation gate). --require-full: a filtered run cannot stand in for this one.
+  # db/tests/mutation-survivors.json lists the accepted survivors (cut features, NOTES section 6) and the survivor set must EQUAL it: a new
+  # survivor fails, a listed one that is now killed fails, so the list only shrinks. An inert mutant exits 1, infra 3, a red control 2.
+  mutation:
+    name: Mutation gate (full run, --require-full)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: .
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v7
+      # The kill confirmation compares assertion lines after norm_line: a uuid-only difference confirms, a digit difference does not.
+      - name: Gate self-test (norm_line)
+        run: db/tests/mutation_gate_selftest.sh
+      - name: Mutation gate
+        run: db/tests/mutation_gate.sh --require-full --survivor-ledger db/tests/mutation-survivors.json --out-root "$RUNNER_TEMP/mutation"
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutation-gate
+          path: ${{ runner.temp }}/mutation
+          retention-days: 3
+
+  # The single required check (owner ruling 4). Required status checks are per job and the workflow name cannot be
+  # required, so this job aggregates. `if: always()` with an explicit result check is deliberate: without it a skipped
+  # or cancelled dependency leaves the gate skipped, and a skipped required check is reported as neutral, not failing.
+  gate:
+    name: gate
+    if: always()
+    needs: [harness, dotnet, postgres16, app, mutation]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Every required job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "needs: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = "success" ] || { echo "::error::a required job reported $r"; exit 1; }
+          done

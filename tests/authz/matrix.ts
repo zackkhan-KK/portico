@@ -33,6 +33,14 @@ export type MatrixRow = {
   body?: unknown;
   expect: Record<Role, Expectation>;
   why?: string;
+  /** Send the body as multipart/form-data (a server-rendered page's form POST) instead of JSON. */
+  multipart?: Record<string, string>;
+  /** The error body is an HTML page, not the JSON error envelope. Internals must still not leak. */
+  html?: boolean;
+  /** Further probes on the same route: label, body, expected status for the anonymous caller (same envelope rules). */
+  also?: { label: string; multipart: Record<string, string>; expect: number }[];
+  /** Roles whose cells are unproven in CI until W4.2's account provisioner lands (they need PORTICO_TEST_ACCOUNTS). */
+  unproven?: Role[];
 };
 
 const all = (e: Expectation) => Object.fromEntries(ROLES.map((r) => [r, e])) as Record<Role, Expectation>;
@@ -47,9 +55,29 @@ const staff = (viewer: Expectation, reviewer: Expectation, admin: Expectation) =
 export const MATRIX: Record<string, MatrixRow> = {
   // ---- public: open to every audience ----
   'GET /api/public/forms/{key}': { params: { key: { literal: 'commercial_registration' } }, expect: all(200) },
-  'POST /api/public/uploads': {
-    body: { filename: 'authz-probe.pdf', content_type: 'application/pdf', byte_size: 1024 },
-    expect: all('allow'),
+  // Replaces the presigned `POST /api/public/uploads` (dropped by supervisor ruling): attachments are multipart parts of
+  // the form POST itself. This row sends a bare multipart POST with no antiforgery token. EVERY audience gets 400: the
+  // route is open (no session is needed), but a POST without the token the page issued is refused before any form
+  // logic runs, whoever you are, and creates nothing. Real submissions are covered by the e2e specs (F1, F4).
+  // The refusal is an HTML page, not the JSON envelope. Unverified against the proposal (owner ruling 7).
+  'POST /register/{key}': {
+    params: { key: { literal: 'commercial_registration' } },
+    multipart: { 'f.legal_name': 'authz probe, not a registration' },
+    html: true,
+    expect: all(400),
+    why: 'route exists and refuses a bare POST: no antiforgery token, so every caller is refused and nothing is created',
+    // A COMPLETE, otherwise valid body still gets 400 without the token: the refusal is the token check, not the field validation.
+    also: [{
+      label: 'a complete valid body with no token',
+      multipart: {
+        'f.legal_name': 'authz probe complete body', 'f.business_type': 'Retail', 'f.address_line1': '1 Probe Way', 'f.city': 'Lake Forest',
+        'f.state': 'CA', 'f.postal_code': '92630', 'f.contact_name': 'Authz Probe', 'f.contact_email': 'authz-probe@portico-e2e.example',
+        form_version: '1', idempotency_key: 'authz-probe-complete-body-0001',
+      },
+      expect: 400,
+    }],
+    // Only the anonymous cell is proven. The other seven are UNPROVEN IN CI until W4.2's account provisioner lands (they need a signed-in session).
+    unproven: ROLES.filter((r) => r !== 'anonymous'),
   },
   'POST /api/public/submissions': { body: {}, expect: all(400), why: 'empty body: open route, validation rejects, nothing created' },
 
@@ -71,7 +99,8 @@ export const MATRIX: Record<string, MatrixRow> = {
   'PATCH /api/business/records/{id}': {
     params: { id: 'ownedBusinessId' },
     body: { website: 'https://authz-probe.example' },
-    expect: business(200, 404),
+    expect: business(428, 404),
+    why: 'the record is looked up before If-Match is checked, so a record that is not yours is 404 and the owner, who sends no If-Match here, hears 428. The change itself is proven with an If-Match in BusinessRecordsTests and the F5 flow',
   },
   'GET /api/business/submissions': { expect: business(200, 200) },
 
@@ -94,6 +123,12 @@ export const MATRIX: Record<string, MatrixRow> = {
     expect: staff(403, 'allow', 'allow'),
     why: 'role gate runs before If-Match: viewer is 403; reviewer and admin pass authorisation. The harness sends no If-Match, so the handler answers 428, and a second decision on one fixture would be 409 anyway, so an exact 200 cannot hold for both roles',
   },
+  'GET /api/staff/submissions/{id}/documents/{documentId}/download': {
+    params: { id: 'submissionId', documentId: { literal: '00000000-0000-4000-8000-000000000000' } },
+    expect: staff(404, 404, 404),
+    why: 'a document id that does not exist is 404 for every staff role; the scan gate and the audit row are proven in the .NET tests',
+  },
+  'GET /api/staff/forms': { expect: staff(200, 200, 200) },
   'GET /api/staff/businesses': { expect: staff(200, 200, 200) },
   'GET /api/staff/businesses/{id}': { params: { id: 'anyBusinessId' }, expect: staff(200, 200, 200) },
   'POST /api/staff/exports': { body: { scope: 'businesses', format: 'csv' }, expect: staff(403, 403, 202) },
