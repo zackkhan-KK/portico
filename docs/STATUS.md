@@ -277,3 +277,28 @@ Blocked:        W1.1b merge on the owner · 011 → W2.2 on W1.1b · W3 on W1.1b
 Confidence:     LOW for flow 2 by 8 Dec unless the merge unblocks today; medium for flows 1, 3, 4, 6 by 2 Dec
 Dispatched:     W1.1c (hasher burst 500s, outbox doc) · W1.1d retention as migration 012 (after 011) · reviews: none running
 ```
+
+```
+Cycle:          27 Nov, cycle 13
+Gate:           w6/ci-gate (with flows-contract) — PASS. Reproduced at d4b703e: 9 suites exact, migrate-twice 9/9,
+                dotnet 450/450, harness 116 passed / 213 skipped / 0 failed; ledger-mode gate exit 0 (survivors equal the ledger).
+                W2.2 + 011: all four reviews APPROVE (011 pending the 990 rebase); round-3 pre-merge list out.
+                W1.1c: security + QA APPROVE; evidence and medium fixes in progress; merges after W1.1b.
+                W4.2 round 2: security + frontend APPROVE, accessibility REJECT (narrow, 2 items), QA pending.
+Merged:         851fdee w6/ci-gate + w6/flows-contract (CI gate job, served app, skip/pass ledger, survivor ledger,
+                mutation job, flows renumbered to the charter, F1 tenant/idempotency/antiforgery, F6 screen-reader spec)
+Open:           Implementation (4/4): W1 (W1.1c fixes → W5 export) · W2 (W2.2/011 round 3, 990 rebase prepared) ·
+                W4 (W3.1 business portal + export UI) · W6 (F-list follow-up, CI env, gate-grants)
+At risk:        **ESCALATION §1.4 (money): GitHub Actions refuses every job — "recent account payments have failed or your
+                spending limit needs to be increased". CI has not run since the repo went private. Owner: Settings → Billing.**
+                **Owner action: approve or run the W1.1b merge** (`git -C /private/tmp/w1.1b-run3 merge main`). It blocks
+                W1.1b → 011 → W2.2 → flow 1, plus W1.1c, the W4 rebase, W3 → flow 2, and W5 → flow 5.
+                Owner: enable code-owner review in branch protection (ruling 4). Gap 17 and gap 14 unchanged.
+                Scope (unverified against the proposal): the home-occupancy registration letter is not built; F4 asserts
+                through the reviewer decision only (tests/OPEN-ISSUES.md item 11).
+Build:          main 5b43588 green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     0 of 6 passing end to end. Flows 1/4/6 public form on main; 1 needs W2.2; 3 needs W4.2; 2 needs W1.1b+W3;
+                5 needs W5
+Confidence:     LOW for 8 Dec on flows 2 and 5 while the W1.1b merge is blocked; medium for 1, 3, 4, 6
+```
