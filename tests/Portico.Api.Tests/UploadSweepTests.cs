@@ -147,12 +147,13 @@ public sealed class UploadSweepTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task The_sweep_is_registered_as_an_hourly_hosted_service_with_a_delayed_first_run()
+    public async Task The_sweep_runs_inside_the_scan_worker_hourly_with_a_delayed_first_run()
     {
-        var hosted = fx.Factory.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<UploadSweepService>().ToList();
+        var hosted = fx.Factory.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<Portico.Api.Features.Scanning.ScanWorker>().ToList();
 
         Assert.Single(hosted);
-        Assert.Equal(TimeSpan.FromHours(1), UploadSweepService.Interval);
-        Assert.True(UploadSweepService.FirstRunDelay >= TimeSpan.FromMinutes(1));       // never at startup, never in a request
+        Assert.Equal(TimeSpan.FromHours(1), Portico.Api.Features.Scanning.ScanWorker.SweepInterval);
+        Assert.True(Portico.Api.Features.Scanning.ScanWorker.SweepFirstRunDelay >= TimeSpan.FromMinutes(1));       // never at startup, never in a request
+        await Task.CompletedTask;
     }
 }

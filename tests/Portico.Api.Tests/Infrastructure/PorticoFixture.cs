@@ -26,6 +26,7 @@ public sealed class PorticoFixture : IAsyncLifetime
 {
     public const string AppPassword = "portico_app_test_pw";
     public const string AuthPassword = "portico_auth_test_pw";   // a DIFFERENT login from portico_app, as in production
+    public const string ScannerPassword = "portico_scanner_test_pw";   // and a third: the scan and sweep worker
     public const string StaffPassword = "correct horse battery staple 1";
 
     private readonly PostgreSqlContainer _pg = new PostgreSqlBuilder("postgres:16-alpine")
@@ -45,6 +46,13 @@ public sealed class PorticoFixture : IAsyncLifetime
     {
         Username = "portico_auth",
         Password = AuthPassword,
+    }.ConnectionString;
+
+    /// <summary>The scan and sweep login (portico_scanner), same database. Only the background worker runs on it.</summary>
+    public string ScannerConnectionString => new NpgsqlConnectionStringBuilder(PrivilegedConnectionString)
+    {
+        Username = "portico_scanner",
+        Password = ScannerPassword,
     }.ConnectionString;
 
     public PorticoApiFactory Factory { get; private set; } = null!;
@@ -87,6 +95,7 @@ public sealed class PorticoFixture : IAsyncLifetime
 
             await db.ExecuteAsync($"alter role portico_app login password '{AppPassword}'");
             await db.ExecuteAsync($"alter role portico_auth login password '{AuthPassword}'");
+            await db.ExecuteAsync($"alter role portico_scanner login password '{ScannerPassword}'");
             await db.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(root, "db", "seed", "000_test_fixture.sql")));
 
             // A third tenant with enough rows to exercise the server-side limit cap and cursor walk.
@@ -282,6 +291,11 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
         builder.UseSetting("ConnectionStrings:Auth", string.IsNullOrWhiteSpace(appConnectionString)
             ? ""
             : new NpgsqlConnectionStringBuilder(appConnectionString) { Username = "portico_auth", Password = PorticoFixture.AuthPassword, Options = null }.ConnectionString);
+        // The scan and sweep login: same server and database, as portico_scanner. The WORKER is off in the Testing environment (Scanner:Worker:Enabled
+        // defaults to false there); tests drive ScanRunner and UploadSweep directly, so a background pass can never race an assertion.
+        builder.UseSetting("ConnectionStrings:Scanner", string.IsNullOrWhiteSpace(appConnectionString)
+            ? ""
+            : new NpgsqlConnectionStringBuilder(appConnectionString) { Username = "portico_scanner", Password = PorticoFixture.ScannerPassword, Options = null }.ConnectionString);
         // The sign-in rate limiter is OFF for the test host (the burst tests send 30 parallel attempts from
         // one address); a test that is about the limiter turns it back on through `settings`. The switch is
         // honoured only in Development and Testing: AuthRateLimiter refuses to start with it off elsewhere.

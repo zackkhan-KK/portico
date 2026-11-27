@@ -83,7 +83,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
     /// </summary>
     /// <summary>
     /// For a REFUSED but healthy request (a replay, a conflict, a stale version): the transaction is fine, so the request's
-    /// own unconsumed intents are removed THROUGH delete_unconsumed_upload_keys, which re-checks consumed_at is null and
+    /// own unconsumed intents are removed THROUGH delete_own_unconsumed_upload_keys, which re-checks consumed_at is null and
     /// returns the keys it really removed. Files are deleted only for those keys: a key that turned out to be consumed (it
     /// belongs to a document) is never touched, whatever the submit result said.
     /// </summary>
@@ -93,9 +93,10 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
         {
             if (stored.Keys.Count > 0)
             {
-                // A negative age makes the request's own just-issued intents eligible; they are named explicitly, so only they are.
+                // The request path's OWN delete: it removes only intents this transaction inserted, whatever it is asked to remove (the sweep's
+                // delete belongs to portico_scanner, which the request path is not).
                 var removed = (await db.QueryAsync<string>(
-                    "select storage_key from delete_unconsumed_upload_keys(@tenant, @keys::text[], interval '-2 days')",
+                    "select storage_key from delete_own_unconsumed_upload_keys(@tenant, @keys::text[])",
                     new { tenant = session.TenantId, keys = stored.Keys.ToArray() }, CancellationToken.None)).ToList();
                 foreach (var key in removed)
                     try { await store.DeleteAsync(session.TenantId, key); }

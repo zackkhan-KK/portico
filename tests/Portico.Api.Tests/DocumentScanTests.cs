@@ -20,6 +20,13 @@ public sealed class DocumentScanTests(PorticoFixture fx)
 {
     private static readonly byte[] PdfBytes = AttachmentUnitTests.PdfBytes();
 
+    private ScanSignal Signal => fx.Factory.Services.GetRequiredService<ScanSignal>();
+
+    private ScanRunner Runner => fx.Factory.Services.GetRequiredService<ScanRunner>();
+
+    /// <summary>The worker's pass over this ONE document (the same code the hosted worker runs; the test host does not run the loop).</summary>
+    private Task<ScanPass> ScanAsync(Guid id) => Runner.RunOnceAsync(default, new ScanScope(Document: id));
+
     private IAttachmentStore Store => fx.Factory.Services.GetRequiredService<IAttachmentStore>();
     private ClamdEndpointProvider Clamd => fx.Factory.Services.GetRequiredService<ClamdEndpointProvider>();
 
@@ -89,6 +96,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await NewDocumentAsync();
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
 
+        await ScanAsync(id);
         var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
         var body = await response.Content.ReadAsStringAsync();
 
@@ -108,6 +116,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await NewDocumentAsync();
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
 
+        await ScanAsync(id);
         var first = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
         var connectionsAfterFirst = clamd.Connections;
         var second = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
@@ -127,6 +136,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await NewDocumentAsync();
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
 
+        await ScanAsync(id);
         var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
@@ -142,10 +152,14 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await NewDocumentAsync();
         var (client, cookie) = await StaffAsync(fx.LakeReviewer);
 
+        var wakesBefore = Signal.Wakes;
         var first = await SendAsync(client, cookie, HttpMethod.Post, $"/api/staff/documents/{id}/scan");
+        Assert.Equal("pending", await StatusAsync(id));                         // the request did NOT scan: it asked the worker to
+        await ScanAsync(id);                                                    // the worker's pass
         var second = await SendAsync(client, cookie, HttpMethod.Post, $"/api/staff/documents/{id}/scan");
 
-        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+        Assert.Equal(wakesBefore + 1, Signal.Wakes);
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
         Assert.Contains("scan_already_decided", await second.Content.ReadAsStringAsync());
         Assert.Equal("clean", await StatusAsync(id));
@@ -162,6 +176,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await NewDocumentAsync(filename: "<script>alert(1)</script>.pdf");
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
 
+        await ScanAsync(id);
         var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
         var bytes = await response.Content.ReadAsByteArrayAsync();
 
@@ -219,6 +234,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
         var before = Directory.GetFiles(Store.Root, "*", SearchOption.AllDirectories).Length;
 
+        await ScanAsync(id);
         var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
         var disposition = string.Join(" ", response.Content.Headers.GetValues("Content-Disposition"));
 
@@ -267,6 +283,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await NewDocumentAsync(writeFile: false);
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
 
+        await ScanAsync(id);
         var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
 
         Assert.NotEqual(HttpStatusCode.OK, response.StatusCode);
@@ -293,6 +310,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await NewDocumentAsync();
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
 
+        await ScanAsync(id);
         var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
@@ -324,6 +342,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await NewDocumentAsync(content: [.. PdfBytes, .. "tampered"u8.ToArray()]);
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
 
+        await ScanAsync(id);
         var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
@@ -339,6 +358,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await NewDocumentAsync(checksum: "");
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
 
+        await ScanAsync(id);
         var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
@@ -354,6 +374,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await NewDocumentAsync();
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
 
+        await ScanAsync(id);
         var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -361,20 +382,22 @@ public sealed class DocumentScanTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task Concurrent_first_downloads_of_one_pending_file_all_succeed_and_it_is_decided_once()
+    public async Task Two_workers_that_reach_one_pending_file_together_decide_it_once_and_the_loser_is_not_an_error()
     {
-        // A second request that loses the race meets a document that is no longer pending: the database says rejected_terminal, which the
-        // endpoint must read as "someone else decided", re-read, and serve; never a 500.
+        // Two worker instances (a rolling deploy, a second node) scan the same document at the same moment. The database decides once: the row is
+        // locked, pending -> terminal only. The loser's verdict is refused as rejected_terminal, which the worker reads as "decided elsewhere".
         using var clamd = new FakeClamd { ReplyText = "stream: OK", ReplyDelay = TimeSpan.FromMilliseconds(400) };
         UseClamd(clamd.Endpoint);
         var id = await NewDocumentAsync();
-        var (client, cookie) = await StaffAsync(fx.LakeViewer);
 
-        var responses = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download")));
+        var passes = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => Task.Run(() => ScanAsync(id))));
 
-        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
         Assert.Equal("clean", await StatusAsync(id));
-        Assert.Equal(1, (await AuditAsync(id)).Count(a => a.Action == "document.scan_status_set"));
+        Assert.Equal(1, passes.Sum(p => p.Clean));                                  // one worker's verdict applied ...
+        Assert.Equal(1, passes.Sum(p => p.LostRace));                               // ... the other found it already decided
+        var audit = await AuditAsync(id);
+        Assert.Equal(1, audit.Count(a => a.Action == "document.scan_status_set"));
+        Assert.Equal(1, audit.Count(a => a.Action == "document.scan_status_rejected" && a.Outcome == "rejected_terminal"));
     }
 
     // ---- W2.2 round 3, database 9: a scan that keeps failing is audited once, then given up on ----------------------------------------------------------------
@@ -390,6 +413,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
 
         for (var i = 0; i < 4; i++)
         {
+            await ScanAsync(id);                                                     // four passes of the worker (and four requests for the file)
             var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
             Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         }
@@ -411,7 +435,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         {
             for (var attempt = 1; attempt <= 5; attempt++)
             {
-                await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+                await ScanAsync(id);
                 clock = clock.AddMinutes(2);                                      // past the pause between attempts
             }
 

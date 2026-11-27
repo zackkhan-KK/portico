@@ -1,0 +1,181 @@
+// One pass of the scan worker: every tenant's pending documents get a verdict, recorded by set_document_scan_status on the
+// portico_scanner connection. Nothing on a request ever scans (the request path cannot record a verdict: 990 pins the function to
+// portico_scanner, and the function checks session_user itself).
+//
+// The rules, in the order they bite:
+//   * FAIL CLOSED. Only "clamd said OK AND the SHA-256 of the bytes it was sent equals the checksum stored at upload" is clean. A clamd that
+//     is down, slow, cut off or confused, a file that is missing, and a file that is not the file that was uploaded are all NO verdict:
+//     the document stays pending (audited as scan_failed, with the reason) and is never released.
+//   * Bounded. At most BatchPerTenant documents per tenant and MaxPerPass in all, per pass; a pass that left work behind says so
+//     (MoreWaiting) and the worker comes straight back for it.
+//   * Patient. A failed document is not tried again for ScanFailureLedger.Pause (so one outage is one audit row a minute, not one per
+//     pass) and is given up on as 'skipped' (not checked, still never released) after ScanFailureLedger.GiveUpAfter failures.
+//   * Idempotent and race-safe. Two workers (a second instance, a rolling deploy) may reach the same document: the database decides
+//     once (row lock, pending -> terminal only), and the loser's 'rejected_terminal' is the normal sign that someone else got there first.
+//   * Cancellation-safe. Cancelling mid-stream records nothing and leaves the document pending; a verdict is one short transaction
+//     that either commits whole or not at all.
+using Dapper;
+using Portico.Api.Features.Public.Attachments;
+using Portico.Api.Infrastructure.Db;
+
+namespace Portico.Api.Features.Scanning;
+
+public sealed record PendingDocument(Guid Id, string StorageKey, long ByteSize, string Checksum);
+
+/// <summary>Narrows a pass to one tenant and/or one document (an operator's one-off, and the tests); nothing narrows the hosted worker's.</summary>
+public sealed record ScanScope(Guid? Tenant = null, Guid? Document = null);
+
+/// <summary>What one pass did. MoreWaiting means a bound was reached with documents still pending.</summary>
+public sealed record ScanPass(int Examined, int Clean, int Infected, int Failed, int Skipped, int LostRace, bool MoreWaiting);
+
+public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, ClamdClient clamd, ScanFailureLedger ledger, IConfiguration config, ILogger<ScanRunner> log)
+{
+    public const int DefaultBatchPerTenant = 20;
+    public const int DefaultMaxPerPass = 100;
+
+    private int BatchPerTenant => Math.Max(1, config.GetValue("Scanner:Worker:BatchPerTenant", DefaultBatchPerTenant));
+    private int MaxPerPass => Math.Max(1, config.GetValue("Scanner:Worker:MaxPerPass", DefaultMaxPerPass));
+
+    /// <param name="scope">Scan only this tenant and/or document (the same code path, for a test or an operator's one-off); null scans whatever is pending.</param>
+    public async Task<ScanPass> RunOnceAsync(CancellationToken ct, ScanScope? scope = null)
+    {
+        int examined = 0, clean = 0, infected = 0, failed = 0, skipped = 0, lost = 0;
+        var more = false;
+
+        foreach (var tenant in (await ListTenantsAsync(ct)).Where(t => scope?.Tenant is null || t == scope.Tenant))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (examined >= MaxPerPass) { more = true; break; }
+
+            List<PendingDocument> pending;
+            try { pending = await ListPendingAsync(tenant, ct); }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                log.LogError(e, "Could not list the pending documents of tenant {Tenant}; the next pass retries", tenant);
+                continue;
+            }
+
+            var eligible = pending.Where(d => (scope?.Document is null || d.Id == scope.Document) && ledger.MayAttempt(d.Id)).ToList();      // a document that failed a moment ago waits its turn
+            var take = Math.Min(BatchPerTenant, MaxPerPass - examined);
+            if (eligible.Count > take) more = true;
+            foreach (var doc in eligible.Take(take))
+            {
+                ct.ThrowIfCancellationRequested();
+                examined++;
+                try
+                {
+                    switch (await ScanOneAsync(tenant, doc, ct))
+                    {
+                        case Outcome.Clean: clean++; break;
+                        case Outcome.Infected: infected++; break;
+                        case Outcome.Failed: failed++; break;
+                        case Outcome.Skipped: skipped++; break;
+                        case Outcome.LostRace: lost++; break;
+                    }
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // The verdict could not be recorded (the database was unreachable, say): the document stays pending, and the pass goes on.
+                    failed++;
+                    log.LogError(e, "Could not scan or record the verdict for document {Document}; it stays pending", doc.Id);
+                }
+            }
+        }
+        return new ScanPass(examined, clean, infected, failed, skipped, lost, more);
+    }
+
+    private enum Outcome { Clean, Infected, Failed, Skipped, LostRace }
+
+    private async Task<Outcome> ScanOneAsync(Guid tenant, PendingDocument doc, CancellationToken ct)
+    {
+        var result = await ScanFileAsync(tenant, doc, ct);
+
+        switch (result.Verdict)
+        {
+            case ScanVerdict.Clean:
+                return await RecordAsync(tenant, doc, "clean", result.Detail, Outcome.Clean, ct);
+            case ScanVerdict.Infected:
+                return await RecordAsync(tenant, doc, "infected", result.Detail, Outcome.Infected, ct);
+            default:
+                log.LogWarning("Scan of document {Document} failed closed: {Detail}", doc.Id, result.Detail);
+                var asked = await SetAsync(tenant, doc.Id, "scan_failed", result.Detail, ct);
+                if (asked != "scan_failed") return Settle(doc, asked);                   // somebody else decided it meanwhile
+                if (ledger.RecordFailure(doc.Id) >= ScanFailureLedger.GiveUpAfter)
+                {
+                    // Several attempts spread over time and none could scan it: stop asking. 'skipped' means not checked, so still never released.
+                    var gaveUp = await SetAsync(tenant, doc.Id, "skipped",
+                        $"scan_unavailable: gave up after {ScanFailureLedger.GiveUpAfter} failed attempts; last: {result.Detail}", ct);
+                    ledger.Forget(doc.Id);
+                    return gaveUp == "applied" ? Outcome.Skipped : Settle(doc, gaveUp);
+                }
+                return Outcome.Failed;
+        }
+    }
+
+    /// <summary>Streams the file to clamd, hashing exactly the bytes sent, and compares with the checksum stored at upload.</summary>
+    private async Task<ScanResult> ScanFileAsync(Guid tenant, PendingDocument doc, CancellationToken ct)
+    {
+        var path = store.PathFor(tenant, doc.StorageKey);
+        if (!File.Exists(path)) return new ScanResult(ScanVerdict.Failed, "file_missing: the stored file is not on disk");
+
+        ScanResult result;
+        string sha256;
+        await using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
+        await using (var hashing = new HashingReadStream(file))
+        {
+            result = await clamd.ScanAsync(hashing, ct);
+            sha256 = hashing.Hex();
+        }
+
+        // What clamd cleared and what was stored at upload are compared on the same bytes: a file swapped or altered on disk after upload is
+        // never cleared by a scan of something else. A document with no stored checksum cannot be shown to be the uploaded file either.
+        if (result.Verdict == ScanVerdict.Clean && !string.Equals(sha256, doc.Checksum, StringComparison.OrdinalIgnoreCase))
+            return new ScanResult(ScanVerdict.Failed, doc.Checksum.Length == 0
+                ? "checksum_mismatch: no checksum was stored for this file, so what was scanned cannot be shown to be what was uploaded"
+                : "checksum_mismatch: the file on disk is not the file that was stored at upload");
+        return result;
+    }
+
+    private async Task<Outcome> RecordAsync(Guid tenant, PendingDocument doc, string status, string detail, Outcome applied, CancellationToken ct)
+    {
+        var outcome = await SetAsync(tenant, doc.Id, status, detail, ct);
+        if (outcome == "applied") { ledger.Forget(doc.Id); return applied; }
+        return Settle(doc, outcome);
+    }
+
+    /// <summary>The database refused the verdict: another worker got there first (terminal), or the document is gone. Neither is an error.</summary>
+    private Outcome Settle(PendingDocument doc, string outcome)
+    {
+        ledger.Forget(doc.Id);
+        if (outcome is "rejected_terminal" or "not_found") { log.LogInformation("Document {Document} was already decided ({Outcome})", doc.Id, outcome); return Outcome.LostRace; }
+        throw new InvalidOperationException($"set_document_scan_status refused the verdict for {doc.Id}: {outcome}");
+    }
+
+    private async Task<string> SetAsync(Guid tenant, Guid id, string status, string detail, CancellationToken ct)
+    {
+        await using var session = await db.OpenForTenantAsync(tenant, ct);
+        var row = await session.QuerySingleOrDefaultAsync<Verdict>(
+            "select outcome as \"Outcome\", status as \"Status\" from set_document_scan_status(@id, @status, @detail)", new { id, status, detail }, ct);
+        await session.CommitAsync(ct);                  // the audit row and the verdict land together, or not at all
+        return row?.Outcome ?? "no_result";
+    }
+
+    private async Task<List<Guid>> ListTenantsAsync(CancellationToken ct)
+    {
+        await using var session = await db.OpenAsync(ct);
+        var ids = (await session.QueryAsync<Guid>("select tenant_id from list_tenant_ids()", null, ct)).ToList();
+        await session.CommitAsync(ct);
+        return ids;
+    }
+
+    private async Task<List<PendingDocument>> ListPendingAsync(Guid tenant, CancellationToken ct)
+    {
+        await using var session = await db.OpenForTenantAsync(tenant, ct);
+        var docs = (await session.QueryAsync<PendingDocument>(
+            "select id, storage_key, byte_size, checksum from list_pending_documents(@tenant)", new { tenant }, ct)).ToList();
+        await session.CommitAsync(ct);
+        return docs;
+    }
+
+    private sealed record Verdict(string Outcome, string Status);
+}

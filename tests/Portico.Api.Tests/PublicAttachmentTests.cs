@@ -399,7 +399,7 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task A_refused_request_removes_its_intents_THROUGH_delete_unconsumed_upload_keys_not_the_savepoint_fallback()
+    public async Task A_refused_request_removes_its_intents_THROUGH_delete_own_unconsumed_upload_keys_not_the_savepoint_fallback()
     {
         // The end state of the function path and of the savepoint fallback is the same (intent rows gone, files gone), so the
         // state alone cannot tell them apart. What only the function path does is DELETE the rows: the fallback rolls the INSERTS
@@ -431,7 +431,7 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
             await using var check = await fx.OpenPrivilegedAsync();
             var deletes = (await check.QueryAsync<string>("select statement from zz_intent_delete_log where tenant_id = @tenant", new { tenant })).ToList();
             Assert.Single(deletes);                                                  // the replay's one intent
-            Assert.Contains("delete_unconsumed_upload_keys", deletes[0]);            // removed by that function, not by a rollback
+            Assert.Contains("delete_own_unconsumed_upload_keys", deletes[0]);        // removed by the request path's OWN function (portico_app cannot run the sweep's), not by a rollback
             Assert.Equal(unconsumedBefore, await UnconsumedIntentsAsync(tenant));
         }
         finally

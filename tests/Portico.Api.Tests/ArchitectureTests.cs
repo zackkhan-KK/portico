@@ -166,4 +166,33 @@ public sealed partial class ArchitectureTests
         })
             Assert.Contains($"function {fn}(", migrations);
     }
+
+    // The scan and sweep connection (portico_scanner): only the worker side may name it. No endpoint, page or request service ever holds it, so a
+    // compromised request cannot record a verdict; and the verdict function is called by exactly one file.
+    [GeneratedRegex(@"\b(ScannerDb|ScannerDbFactory|ScannerDataSource)\b")]
+    private static partial Regex ScannerConnection();
+
+    [Fact]
+    public void Only_the_worker_side_names_the_scanner_connection()
+    {
+        var allowed = Portico.Api.Infrastructure.Db.ScannerDb.MayName;
+        var offenders = Sources()
+            .Where(f => !allowed.Contains(Path.GetFileName(f)) && ScannerConnection().IsMatch(File.ReadAllText(f)))
+            .Select(Path.GetFileName).Order().ToList();
+
+        Assert.True(offenders.Count == 0, "These files name the scanner connection but may not: " + string.Join(", ", offenders));
+        // ... and the list itself is the worker, its work, and the guard that checks the connection: it cannot quietly grow.
+        Assert.Equal(["DbRoleGuard.cs", "ScanRunner.cs", "ScanWorker.cs", "ScannerDb.cs", "UploadSweep.cs"], allowed.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public void The_scan_verdict_function_is_called_by_the_scan_runner_and_by_nothing_else()
+    {
+        // Code, not comments: a file may talk about the function (the request path's does, to say it cannot call it).
+        var callers = Sources()
+            .Where(f => File.ReadAllLines(f).Any(l => !l.TrimStart().StartsWith("//") && l.Contains("set_document_scan_status")))
+            .Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(["ScanRunner.cs"], callers);
+    }
 }

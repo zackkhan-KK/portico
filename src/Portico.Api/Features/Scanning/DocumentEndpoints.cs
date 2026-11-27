@@ -1,6 +1,9 @@
 // Staff access to an uploaded file. The rule is one line: a file is served only when its scan_status is 'clean'.
-//   GET  /api/staff/documents/{id}/download   min staff_viewer   scans a pending file first; 403 unless clean
-//   POST /api/staff/documents/{id}/scan       min staff_reviewer 409 scan_already_decided for a terminal document
+//   GET  /api/staff/documents/{id}/download   min staff_viewer   403 unless clean; a pending file wakes the scan worker
+//   POST /api/staff/documents/{id}/scan       min staff_reviewer 202 for a pending file (the worker is woken), 409 scan_already_decided for a terminal one
+//
+// The request path never scans and never records a verdict: the scan worker does, on its own database login (ScanWorker, ScanRunner). Asking
+// for a pending file only wakes it.
 //
 // Fail closed: pending, infected and skipped are all 403 `document_not_released`, and the message says which kind of
 // "no" it is in plain words (it never leaks the scanner's detail, which is in the audit row). A served file is an
@@ -33,27 +36,14 @@ public sealed class DocumentEndpoints : IEndpointModule
         var doc = await scans.FindAsync(documentId, ct);
         if (doc is null) return NotFound();
 
-        if (doc.ScanStatus == "pending")
-        {
-            try
-            {
-                if (await scans.ScanAsync(doc, ct) == ScanAttempt.FileMissing)
-                    return ApiErrors.Of(StatusCodes.Status404NotFound, "file_missing", "The file for this document is not available.");
-            }
-            catch (ScanTransitionException)
-            {
-                // Another request decided this document between our read and our write (the database refused a second verdict).
-                // That is not an error: read what it decided and answer by that.
-            }
-            doc = (await scans.FindAsync(documentId, ct))!;
-        }
+        if (doc.ScanStatus == "pending") scans.RequestScan();       // the worker will look; this request does not wait for it
 
         if (doc.ScanStatus != "clean")
             return ApiErrors.Of(StatusCodes.Status403Forbidden, "document_not_released", doc.ScanStatus switch
             {
                 "infected" => "This file was flagged as unsafe and cannot be opened.",
                 "skipped" => "This file was not checked and cannot be opened.",
-                _ => "This file could not be checked for viruses yet, so it cannot be opened. Try again later.",
+                _ => "This file has not been checked for viruses yet, so it cannot be opened. It is being checked; try again in a minute.",
             });
 
         var path = scans.PathFor(doc);
@@ -74,18 +64,11 @@ public sealed class DocumentEndpoints : IEndpointModule
         var doc = await scans.FindAsync(documentId, ct);
         if (doc is null) return NotFound();
 
-        try
-        {
-            var attempt = await scans.ScanAsync(doc, ct);
-            var status = (await scans.FindAsync(documentId, ct))!.ScanStatus;
-            return attempt == ScanAttempt.FileMissing
-                ? ApiErrors.Of(StatusCodes.Status404NotFound, "file_missing", "The file for this document is not available.")
-                : Results.Ok(new { status, scanned = attempt == ScanAttempt.Applied });
-        }
-        catch (ScanTransitionException)
-        {
+        if (doc.ScanStatus != "pending")
             return ApiErrors.Of(StatusCodes.Status409Conflict, "scan_already_decided", "This file has already been checked and its result cannot change.");
-        }
+
+        scans.RequestScan();
+        return Results.Accepted(value: new { status = doc.ScanStatus, queued = true });
     }
 
     private static IResult NotFound() => ApiErrors.Of(StatusCodes.Status404NotFound, "not_found", "No such document.");

@@ -27,6 +27,7 @@ var services = builder.Services;
 // Database: the request connection is portico_app. The guard refuses to boot on anything that bypasses RLS.
 services.AddPorticoDataSource();
 services.AddPorticoAuthDataSource();   // the second login: portico_auth (sign-in and claim only)
+services.AddPorticoScannerDataSource(); // the third login: portico_scanner (scan verdicts and the sweep; only the background worker holds it)
 services.AddHostedService<DbRoleGuard>();
 services.AddScoped<RequestDb>();
 services.AddScoped<SessionContext>();

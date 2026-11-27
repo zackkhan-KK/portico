@@ -8,17 +8,16 @@
 // between the two leaves an unreferenced file (harmless, and found next hour by _staging age or left for a later sweep),
 // never a row pointing at nothing.
 //
-// It runs outside any request, so it does what the session-context middleware does by hand: no tenant in the session to
-// list the tenants (list_tenant_ids), then a transaction per tenant with that tenant set and no actor. portico_app only.
-using Microsoft.Extensions.Hosting;
-using Npgsql;
-using Dapper;
+// It runs outside any request, on the portico_scanner connection (the sweep functions are pinned to that role in 990, and the request
+// path cannot run them): no tenant in the session to list the tenants (list_tenant_ids), then a transaction per tenant with that tenant set
+// and no actor. The ScanWorker calls it every hour.
+using Portico.Api.Infrastructure.Db;
 
 namespace Portico.Api.Features.Public.Attachments;
 
 public sealed record SweepResult(int IntentsDeleted, int FilesDeleted, int StagingDeleted, int OrphanFilesDeleted = 0);
 
-public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore store, ILogger<UploadSweep> log)
+public sealed class UploadSweep(ScannerDbFactory db, IAttachmentStore store, ILogger<UploadSweep> log)
 {
     /// <summary>0: an intent is swept once its expires_at has passed (its 24 hour life), never merely because it is old.</summary>
     public static readonly TimeSpan IntentAge = TimeSpan.Zero;
@@ -111,65 +110,33 @@ public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore st
 
     private async Task<HashSet<string>> KnownKeysAsync(Guid tenant, string[] keys, CancellationToken ct)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(ct);
-        await using var tx = await conn.BeginTransactionAsync(ct);
-        await conn.ExecuteAsync(
-            "select set_config('app.tenant_id', @tenant, true), set_config('app.actor_type', '', true), set_config('app.account_id', '', true)",
-            new { tenant = tenant.ToString() }, tx);
-        var known = (await conn.QueryAsync<string>("select storage_key from known_storage_keys(@tenant, @keys::text[])", new { tenant, keys }, tx)).ToHashSet(StringComparer.Ordinal);
-        await tx.CommitAsync(ct);
+        await using var session = await db.OpenForTenantAsync(tenant, ct);
+        var known = (await session.QueryAsync<string>("select storage_key from known_storage_keys(@tenant, @keys::text[])", new { tenant, keys }, ct)).ToHashSet(StringComparer.Ordinal);
+        await session.CommitAsync(ct);
         return known;
     }
 
     private async Task<List<Guid>> ListTenantsAsync(CancellationToken ct)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(ct);
-        await using var tx = await conn.BeginTransactionAsync(ct);
         // With NO tenant in the session the definer's tenant policy admits every row: this is the one place that is needed.
-        var ids = (await conn.QueryAsync<Guid>("select tenant_id from list_tenant_ids()", transaction: tx)).ToList();
-        await tx.CommitAsync(ct);
+        await using var session = await db.OpenAsync(ct);
+        var ids = (await session.QueryAsync<Guid>("select tenant_id from list_tenant_ids()", null, ct)).ToList();
+        await session.CommitAsync(ct);
         return ids;
     }
 
     private async Task<(int Listed, List<string> Deleted)> DeleteRowsAsync(Guid tenant, CancellationToken ct)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(ct);
-        await using var tx = await conn.BeginTransactionAsync(ct);
-        await conn.ExecuteAsync(
-            "select set_config('app.tenant_id', @tenant, true), set_config('app.actor_type', '', true), set_config('app.account_id', '', true)",
-            new { tenant = tenant.ToString() }, tx);
+        await using var session = await db.OpenForTenantAsync(tenant, ct);
 
         var age = IntentAge;
-        var listed = (await conn.QueryAsync<string>(
-            "select storage_key from list_unconsumed_upload_keys(@tenant, @age)", new { tenant, age }, tx)).ToList();
-        if (listed.Count == 0) { await tx.CommitAsync(ct); return (0, []); }
+        var listed = (await session.QueryAsync<string>(
+            "select storage_key from list_unconsumed_upload_keys(@tenant, @age)", new { tenant, age }, ct)).ToList();
+        if (listed.Count == 0) { await session.CommitAsync(ct); return (0, []); }
 
-        var deleted = (await conn.QueryAsync<string>(
-            "select storage_key from delete_unconsumed_upload_keys(@tenant, @keys::text[], @age)", new { tenant, keys = listed.ToArray(), age }, tx)).ToList();
-        await tx.CommitAsync(ct);                // the rows are gone for good before any file is touched
+        var deleted = (await session.QueryAsync<string>(
+            "select storage_key from delete_unconsumed_upload_keys(@tenant, @keys::text[], @age)", new { tenant, keys = listed.ToArray(), age }, ct)).ToList();
+        await session.CommitAsync(ct);           // the rows are gone for good before any file is touched
         return (listed.Count, deleted);
-    }
-}
-
-/// <summary>Runs the sweep every hour. The first run is delayed so it never competes with start-up or a test.</summary>
-public sealed class UploadSweepService(UploadSweep sweep, ILogger<UploadSweepService> log) : BackgroundService
-{
-    public static readonly TimeSpan Interval = TimeSpan.FromHours(1);
-    public static readonly TimeSpan FirstRunDelay = TimeSpan.FromMinutes(5);
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        try
-        {
-            await Task.Delay(FirstRunDelay, stoppingToken);
-            using var timer = new PeriodicTimer(Interval);
-            do
-            {
-                try { await sweep.RunOnceAsync(stoppingToken); }
-                catch (Exception e) when (e is not OperationCanceledException) { log.LogError(e, "Upload sweep run failed"); }
-            }
-            while (await timer.WaitForNextTickAsync(stoppingToken));
-        }
-        catch (OperationCanceledException) { /* shutting down */ }
     }
 }
