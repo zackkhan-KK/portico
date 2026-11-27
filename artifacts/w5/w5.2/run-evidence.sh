@@ -40,6 +40,11 @@ for stage in "$@"; do
     dotnet-exports) run dotnet-exports dotnet test tests/Portico.Api.Tests -nologo --filter "FullyQualifiedName~Export" || rc=1 ;;
     suite)   DB=w52_suite run suite ./setup.sh || rc=1 ;;
     suite013)      TS="$(date +%s)"; (cd "${TREE:-.}" && run suite013 "$SELF/run-013-suite.sh" "w52_s013_$TS") || rc=1 ;;
+    mutants013)    TS="$(date +%s)"; run mutants013 db/tests/export_013_mutants.sh "w52_m13_$TS" "$OUT/mutants013-patches" || rc=1 ;;
+    mutants012)    TS="$(date +%s)"; run mutants012 db/tests/export_012_mutants.sh "w52_m12_$TS" "$OUT/mutants012-patches" || rc=1 ;;
+    deficient012)  TS="$(date +%s)"; run deficient012 db/tests/rollback_012_deficient_check.sh "w52_d12_$TS" || rc=1 ;;
+    regcheck)      run regcheck bin/check-registration.sh || rc=1 ;;
+    app-mutants)   run app-mutants "$SELF/run-app-mutants.sh" || rc=1 ;;
     dotnet-worker) run dotnet-worker dotnet test tests/Portico.Api.Tests -nologo --filter "FullyQualifiedName~ExportWorkerTests|FullyQualifiedName~ExportCsvTests" || rc=1 ;;
     checks013)     TS="$(date +%s)"
                    run checks013 bash -c "psql -X -q -c 'create database w52_c013_$TS' postgres && db/tests/export_worker_013_check.sh w52_c013_$TS && psql -X -q -c 'create database w52_r013_$TS' postgres && db/tests/rollback_013_check.sh w52_r013_$TS" || rc=1 ;;
