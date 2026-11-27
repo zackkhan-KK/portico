@@ -1,0 +1,34 @@
+192e4dd020b602722989891d9d5f67dd2ddb4358
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~RoleMembershipGuardTests"
+mutant: W2.7: the membership check no longer flags a CREATEROLE role
+files: src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs b/src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
+index 9d1f8a50..31b3496c 100644
+--- a/src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
++++ b/src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
+@@ -33,7 +33,7 @@ public sealed class DbRoleGuard(
+     /// of this list because each has a refusal of its own, with its own words (ScannerRoleGuard.AssertRoleCannotAsync); membership of a role that has one is not left out.
+     /// </summary>
+     internal const string PrivilegedRole =
+-        "(r.rolsuper or r.rolbypassrls or ((r.rolcreaterole or r.rolcreatedb or r.rolreplication) and r.rolname <> 'portico_scanner') or r.rolname ~ '^pg_')";
++        "(r.rolsuper or r.rolbypassrls or ((false or r.rolcreatedb or r.rolreplication) and r.rolname <> 'portico_scanner') or r.rolname ~ '^pg_')";
+ 
+     /// <summary>Tables the request-path role may only read (every write is a definer function, executed by portico_auth).</summary>
+     internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account", "staff_user"];
+
+--- result ---
+  Failed Portico.Api.Tests.RoleMembershipGuardTests.The_scanner_process_refuses_a_scanner_login_that_is_a_member_of_such_a_role(what: "createrole", attribute: "createrole", builtin: null) [103 ms]
+  Failed Portico.Api.Tests.RoleMembershipGuardTests.The_web_process_refuses_an_App_login_that_is_a_member_of_such_a_role_whether_or_not_it_runs_as_portico_app(what: "createrole", attribute: "createrole", builtin: null) [205 ms]
+  Failed Portico.Api.Tests.RoleMembershipGuardTests.The_web_process_refuses_to_start_when_the_scanner_role_is_a_member_of_such_a_role(what: "createrole", attribute: "createrole", builtin: null) [177 ms]
+Failed!  - Failed:     3, Passed:    16, Skipped:     0, Total:    19, Duration: 3 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 3
+  Failed Portico.Api.Tests.RoleMembershipGuardTests.The_scanner_process_refuses_a_scanner_login_that_is_a_member_of_such_a_role(what: "createrole", attribute: "createrole", builtin: null) [103 ms]
+  Failed Portico.Api.Tests.RoleMembershipGuardTests.The_web_process_refuses_an_App_login_that_is_a_member_of_such_a_role_whether_or_not_it_runs_as_portico_app(what: "createrole", attribute: "createrole"
+  Failed Portico.Api.Tests.RoleMembershipGuardTests.The_web_process_refuses_to_start_when_the_scanner_role_is_a_member_of_such_a_role(what: "createrole", attribute: "createrole", builtin: null) [177 ms]
+
+verdict: KILLED
+tree after the restore: clean

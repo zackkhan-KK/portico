@@ -1,30 +1,34 @@
-305e8cc5ad13ee5efb0f4669f49cc58d026a4052
+192e4dd020b602722989891d9d5f67dd2ddb4358
 git status --porcelain (untracked files included, the output directory excluded): clean
 command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~EncryptedPdfTests"
-mutant: gap 21f: a key split across two 64 KB reads is missed
+mutant: gap 21f: a name split across two 64 KB reads is missed
 files: src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
 
 --- patch ---
 diff --git a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
-index 7fd798af..20a053f4 100644
+index 91f6a613..602c86eb 100644
 --- a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
 +++ b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
-@@ -63,7 +63,7 @@ public static class FileSniffer
-                     if (IsNameEnd(span[after])) return true;
-                     start += found + 1;
-                 }
--                carried = Math.Min(span.Length, key.Length);
+@@ -55,7 +55,7 @@ public static class FileSniffer
+             {
+                 var span = new ReadOnlySpan<byte>(buffer, 0, carried + read);
+                 if (HasEncryptName(span, atEnd: false)) return true;
+-                carried = Math.Min(span.Length, CarriedBytes);
 +                carried = 0;
                  span[^carried..].CopyTo(buffer);
              }
-             return false;
+             return HasEncryptName(new ReadOnlySpan<byte>(buffer, 0, carried), atEnd: true);     // what was held back: the file is over, so a name there is complete
 
 --- result ---
-  Failed Portico.Api.Tests.EncryptedPdfTests.The_Encrypt_entry_is_found_wherever_it_falls_in_a_large_file_including_across_a_64_KB_read_boundary [1 ms]
-Failed!  - Failed:     1, Passed:     6, Skipped:     0, Total:     7, Duration: 209 ms - Portico.Api.Tests.dll (net10.0)
+  Failed Portico.Api.Tests.EncryptedPdfTests.An_escaped_spelling_of_the_Encrypt_name_is_found_too(tail: "/Encrypt") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.An_escaped_Encrypt_name_is_found_wherever_it_falls_including_across_a_64_KB_read_boundary [1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.The_Encrypt_entry_is_found_wherever_it_falls_in_a_large_file_including_across_a_64_KB_read_boundary [2 ms]
+Failed!  - Failed:     3, Passed:    25, Skipped:     0, Total:    28, Duration: 322 ms - Portico.Api.Tests.dll (net10.0)
 
-failing tests named: 1
-  Failed Portico.Api.Tests.EncryptedPdfTests.The_Encrypt_entry_is_found_wherever_it_falls_in_a_large_file_including_across_a_64_KB_read_boundary [1 ms]
+failing tests named: 3
+  Failed Portico.Api.Tests.EncryptedPdfTests.An_escaped_spelling_of_the_Encrypt_name_is_found_too(tail: "/Encrypt") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.An_escaped_Encrypt_name_is_found_wherever_it_falls_including_across_a_64_KB_read_boundary [1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.The_Encrypt_entry_is_found_wherever_it_falls_in_a_large_file_including_across_a_64_KB_read_boundary [2 ms]
 
 verdict: KILLED
 tree after the restore: clean

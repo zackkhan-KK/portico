@@ -1,4 +1,4 @@
-305e8cc5ad13ee5efb0f4669f49cc58d026a4052
+192e4dd020b602722989891d9d5f67dd2ddb4358
 git status --porcelain (untracked files included, the output directory excluded): clean
 command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~EncryptedPdfTests"
 mutant: gap 21f: /EncryptMetadata is taken for /Encrypt (the name is not read whole)
@@ -6,24 +6,36 @@ files: src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
 
 --- patch ---
 diff --git a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
-index 7fd798af..a2c96d2d 100644
+index 91f6a613..80342ce9 100644
 --- a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
 +++ b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
-@@ -60,7 +60,7 @@ public static class FileSniffer
-                     if (found < 0) break;
-                     var after = start + found + key.Length;
-                     if (after >= span.Length) break;            // the byte that decides is in the next block
--                    if (IsNameEnd(span[after])) return true;
-+                    return true;
-                     start += found + 1;
+@@ -106,7 +106,7 @@ public static class FileSniffer
                  }
-                 carried = Math.Min(span.Length, key.Length);
+                 // not two hex digits: a '#' that is not an escape is just a character of the name (which then is not "Encrypt")
+             }
+-            if (matched >= EncryptName.Length || decoded != EncryptName[matched]) return false;
++            if (matched >= EncryptName.Length) return true; if (decoded != EncryptName[matched]) return false;
+             matched++;
+             i += used;
+         }
 
 --- result ---
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/Encrypt#20 5 0 R") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/#45ncrypt#4d") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/Encr#79ptMetadata false") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/Encrypt#4Detadata false") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/Encryp#74s 5 0 R") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/Encrypts 5 0 R") [< 1 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.A_PDF_that_is_not_encrypted_is_still_accepted_even_when_it_mentions_a_longer_key_that_starts_the_same_way [< 1 ms]
-Failed!  - Failed:     1, Passed:     6, Skipped:     0, Total:     7, Duration: 236 ms - Portico.Api.Tests.dll (net10.0)
+Failed!  - Failed:     7, Passed:    21, Skipped:     0, Total:    28, Duration: 311 ms - Portico.Api.Tests.dll (net10.0)
 
-failing tests named: 1
+failing tests named: 7
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/Encrypt#20 5 0 R") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/#45ncrypt#4d") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/Encr#79ptMetadata false") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/Encrypt#4Detadata false") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/Encryp#74s 5 0 R") [< 1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(tail: "/Encrypts 5 0 R") [< 1 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.A_PDF_that_is_not_encrypted_is_still_accepted_even_when_it_mentions_a_longer_key_that_starts_the_same_way [< 1 ms]
 
 verdict: KILLED

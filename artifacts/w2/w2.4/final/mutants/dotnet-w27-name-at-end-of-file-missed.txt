@@ -1,0 +1,30 @@
+192e4dd020b602722989891d9d5f67dd2ddb4358
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~EncryptedPdfTests"
+mutant: W2.7: /Encrypt as the very last bytes of the file (no byte after it) is missed
+files: src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+index 91f6a613..8cb78e77 100644
+--- a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
++++ b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+@@ -58,7 +58,7 @@ public static class FileSniffer
+                 carried = Math.Min(span.Length, CarriedBytes);
+                 span[^carried..].CopyTo(buffer);
+             }
+-            return HasEncryptName(new ReadOnlySpan<byte>(buffer, 0, carried), atEnd: true);     // what was held back: the file is over, so a name there is complete
++            return false;     // what was held back: the file is over, so a name there is complete
+         }
+         catch (Exception e) when (e is IOException or NotSupportedException or ObjectDisposedException) { return false; }
+         finally { s.Position = origin; }
+
+--- result ---
+  Failed Portico.Api.Tests.EncryptedPdfTests.An_escaped_spelling_of_the_Encrypt_name_is_found_too(tail: "/Encrypt") [< 1 ms]
+Failed!  - Failed:     1, Passed:    27, Skipped:     0, Total:    28, Duration: 230 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.EncryptedPdfTests.An_escaped_spelling_of_the_Encrypt_name_is_found_too(tail: "/Encrypt") [< 1 ms]
+
+verdict: KILLED
+tree after the restore: clean

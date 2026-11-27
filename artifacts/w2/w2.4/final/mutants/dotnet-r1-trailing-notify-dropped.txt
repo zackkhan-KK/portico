@@ -1,4 +1,4 @@
-305e8cc5ad13ee5efb0f4669f49cc58d026a4052
+192e4dd020b602722989891d9d5f67dd2ddb4358
 git status --porcelain (untracked files included, the output directory excluded): clean
 command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerWakePathTests"
 mutant: 21c round 1: a wake inside the gap is dropped (the old behaviour)
@@ -6,23 +6,23 @@ files: src/Portico.Api/Features/Scanning/ScanWake.cs
 
 --- patch ---
 diff --git a/src/Portico.Api/Features/Scanning/ScanWake.cs b/src/Portico.Api/Features/Scanning/ScanWake.cs
-index 6360620d..71f80221 100644
+index d48785ba..64ca7925 100644
 --- a/src/Portico.Api/Features/Scanning/ScanWake.cs
 +++ b/src/Portico.Api/Features/Scanning/ScanWake.cs
-@@ -47,7 +47,7 @@ public sealed class PgNotifyScanWake(NpgsqlDataSource app, ILogger<PgNotifyScanW
-             var since = DateTime.UtcNow - _lastSentUtc;
-             if (since >= MinGap) _lastSentUtc = DateTime.UtcNow;                     // send now
+@@ -49,7 +49,7 @@ public sealed class PgNotifyScanWake(NpgsqlDataSource app, ILogger<PgNotifyScanW
+             var since = _everSent ? Stopwatch.GetElapsedTime(_lastSentAt) : TimeSpan.MaxValue;
+             if (since >= MinGap) { _everSent = true; _lastSentAt = Stopwatch.GetTimestamp(); }   // send now
              else if (_trailingScheduled) return;                                     // the one at the end of the gap already covers this ask
 -            else { _trailingScheduled = true; wait = MinGap - since; }
 +            else return;   // MUTANT: a wake inside the gap is dropped
          }
          if (wait is null) _ = Task.Run(SendAsync);
-         else _ = Task.Run(async () => { await Task.Delay(wait.Value); lock (_gate) { _trailingScheduled = false; _lastSentUtc = DateTime.UtcNow; } await SendAsync(); });
+         else _ = Task.Run(async () => { await Task.Delay(wait.Value); lock (_gate) { _trailingScheduled = false; _lastSentAt = Stopwatch.GetTimestamp(); } await SendAsync(); });
 
 --- result ---
   Failed Portico.Api.Tests.ScannerWakePathTests.A_burst_of_wakes_is_one_NOTIFY_now_and_one_more_at_the_end_of_the_gap_and_a_later_wake_gets_its_own [1 s]
   Failed Portico.Api.Tests.ScannerWakePathTests.A_wake_a_moment_after_another_is_not_lost_it_goes_out_when_the_gap_ends [1 s]
-Failed!  - Failed:     2, Passed:    19, Skipped:     0, Total:    21, Duration: 19 s - Portico.Api.Tests.dll (net10.0)
+Failed!  - Failed:     2, Passed:    19, Skipped:     0, Total:    21, Duration: 18 s - Portico.Api.Tests.dll (net10.0)
 
 failing tests named: 2
   Failed Portico.Api.Tests.ScannerWakePathTests.A_burst_of_wakes_is_one_NOTIFY_now_and_one_more_at_the_end_of_the_gap_and_a_later_wake_gets_its_own [1 s]
