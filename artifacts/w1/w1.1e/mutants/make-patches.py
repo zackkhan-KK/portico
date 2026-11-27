@@ -82,7 +82,7 @@ M = [
     ('trust-x-forwarded-for-from-anyone', CAP, sub('if (entries.Count == 0) return app;', 'if (entries.Count == 0) return app.UseForwardedHeaders(new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor, ForwardLimit = 1, RequireHeaderSymmetry = false, KnownIPNetworks = { new System.Net.IPNetwork(IPAddress.Any, 0), new System.Net.IPNetwork(IPAddress.IPv6Any, 0) } });   // MUTANT: believe everyone'),
      'An_untrusted_X_Forwarded_For_is_ignored'),
     ('broad-cidr-accepted', CAP, sub('return length < floor', 'return length < 0   // MUTANT: no floor\n            '), 'A_public_range_broader_than_slash_16_or_slash_48_is_refused'),
-    ('ipv4-mapped-space-not-checked', CAP, sub('var mapped = Bytes("::ffff:0:0");', 'var mapped = Bytes("fd00::");   // MUTANT: the IPv4-mapped space is not recognised'), 'A_range_that_is_far_too_broad_is_refused'),
+    ('ipv4-mapped-space-not-checked', CAP, sub('var mapped = Bytes("::ffff:0:0");', 'var mapped = Bytes("fd00::");   // MUTANT: the IPv4-mapped space is not recognised'), 'The_broadest_allowed_ranges_and_single_addresses_are_accepted'),
     ('cap-behind-the-body-guard', PROGRAM, cap_order, 'The_cap_runs_after_the_exception_handler'),
     # ---- round 2 ----
     ('register-default-follows-perclient', CAP, sub('p.Equals("/register", StringComparison.OrdinalIgnoreCase) ? DefaultRegisterPerClient : perClient', 'p.Equals("/register", StringComparison.OrdinalIgnoreCase) ? perClient * 2 : perClient   /* MUTANT */'),
@@ -110,7 +110,7 @@ M = [
     ('named-pipe-allowed', CAP, sub('public bool CanBind(EndPoint endpoint) => endpoint is not IPEndPoint;', 'public bool CanBind(EndPoint endpoint) => endpoint is not IPEndPoint && endpoint is not NamedPipeEndPoint;   // MUTANT'), 'A_named_pipe_is_refused'),
     ('pool-check-excludes-the-pool', CAP, sub('if (n >= pool && !allowAbovePool)', 'if (n > pool && !allowAbovePool)   // MUTANT: a limit EQUAL to the pool is allowed'), 'A_limit_AT_or_above_the_app_pool_refuses_to_start'),
     ('global-limit-not-pool-checked', CAP, sub('global[key] = Checked(child.Value,', 'global[key] = PositiveInt(child.Value,   /* MUTANT */'), 'A_limit_AT_or_above_the_app_pool_refuses_to_start'),
-    ('global-limit-prefix-unchecked', CAP, nth('if (!prefixes.Any(p => Under(key, p)))', 'if (false)   // MUTANT', 1), 'A_global_limit_must_name_a_path_under_a_capped_prefix'),
+    ('global-limit-prefix-unchecked', CAP, nth('if (!prefixes.Any(p => Under(key, p)))', 'if (false)   // MUTANT', 2), 'A_global_limit_must_name_a_path_under_a_capped_prefix'),
     ('shed-request-takes-a-client-slot', CAP, sub('            clientFull = count >= limit;\n            if (!clientFull)\n            {\n', '            clientFull = count >= limit;\n            if (!clientFull)\n            {\n                _inFlight[key] = count + 1;   // MUTANT: taken before the shed check and never given back for a shed request\n'), 'A_shed_request_takes_no_client_slot'),
     ('global-checked-before-the-client', CAP, sub('            clientFull = count >= limit;\n', '            clientFull = count >= limit && !(global is { } gg && _globalInFlight.GetValueOrDefault(gg.Prefix) >= gg.Limit);   // MUTANT: the global ceiling answers first\n'), 'The_per_client_check_runs_first'),
     ('reserved-first-octet-allowed', CAP, sub('if (Overlaps(bytes, length, Bytes("::"), 8) &&', 'if (false &&   /* MUTANT */'), 'Everything_in_the_reserved_first_octet_except_loopback_is_refused'),
