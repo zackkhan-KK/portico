@@ -21,6 +21,9 @@ using System.Text.RegularExpressions;
 
 namespace Portico.Api.Infrastructure.Export;
 
+/// <summary>The files of exports/&lt;tenant&gt;/. <paramref name="Refused"/> is true when exports/ or the tenant directory is a link: that is NOT an empty directory, and a caller must not act on it as if it were.</summary>
+public sealed record ExportListing(bool Refused, IReadOnlyList<string> Names);
+
 public interface IExportStore
 {
     /// <summary>The file for <paramref name="key"/> opened for reading, or null if the key is malformed, belongs to another tenant, passes through a link, or the file is not there.</summary>
@@ -30,7 +33,7 @@ public interface IExportStore
     IExportFileWriter BeginWrite(Guid tenant, Guid job, int attempt);
 
     /// <summary>The names of the files in exports/&lt;tenant&gt;/ (this directory only; none when it is absent or is a link). Links are listed by name so the caller can see, and refuse, them.</summary>
-    IReadOnlyList<string> ListFiles(Guid tenant);
+    ExportListing ListFiles(Guid tenant);
 
     /// <summary>Deletes ONE file of exports/&lt;tenant&gt;/ named exactly &lt;job&gt;.zip or &lt;job&gt;.&lt;attempt&gt;.zip.part. True when a regular file was removed; false when it was absent or refused (a bad name, a link, a directory that is a link). Nothing outside exports/&lt;tenant&gt;/ is ever touched.</summary>
     bool Delete(Guid tenant, string name);
@@ -102,17 +105,18 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
         return new Writer(stream, part, final, directory, ExportFiles.KeyFor(tenant, job));
     }
 
-    public IReadOnlyList<string> ListFiles(Guid tenant)
+    public ExportListing ListFiles(Guid tenant)
     {
-        var directory = TenantDirectory(tenant);
-        if (directory is null) return [];
-        return [.. new DirectoryInfo(directory).EnumerateFileSystemInfos().Where(i => i is FileInfo || (i.LinkTarget is not null && i is not DirectoryInfo)).Select(i => i.Name)];
+        var (state, directory) = TenantDirectory(tenant);
+        if (state == DirectoryState.Refused) return new ExportListing(true, []);
+        if (directory is null) return new ExportListing(false, []);                     // absent: nothing was ever written there
+        return new ExportListing(false, [.. new DirectoryInfo(directory).EnumerateFileSystemInfos().Where(i => i is FileInfo || (i.LinkTarget is not null && i is not DirectoryInfo)).Select(i => i.Name)]);
     }
 
     public bool Delete(Guid tenant, string name)
     {
         if (!DeletablePattern().IsMatch(name)) return false;   // exactly <job>.zip or <job>.<attempt>.zip.part: no separator, no "..", no newline (\z)
-        var directory = TenantDirectory(tenant);
+        var (_, directory) = TenantDirectory(tenant);
         if (directory is null) return false;
         var file = new FileInfo(Path.Combine(directory, name));
         if (!file.Exists && file.LinkTarget is null) return false;
@@ -124,13 +128,19 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
         return true;
     }
 
-    /// <summary>exports/&lt;tenant&gt; under the root, or null when it is absent or itself (or its parent) a link: nothing is listed or deleted through a link.</summary>
-    private string? TenantDirectory(Guid tenant)
+    private enum DirectoryState { Ok, Absent, Refused }
+
+    /// <summary>exports/&lt;tenant&gt; under the root: Ok with its path, Absent (nothing was ever written there), or Refused when exports/ or the tenant directory is a link (even a broken one):
+    /// nothing is listed or deleted through a link, and a refusal is NOT an empty directory.</summary>
+    private (DirectoryState State, string? Path) TenantDirectory(Guid tenant)
     {
         var exports = new DirectoryInfo(Path.Combine(_root, "exports"));
+        if (exports.LinkTarget is not null) return (DirectoryState.Refused, null);
+        if (!exports.Exists) return (DirectoryState.Absent, null);
         var directory = new DirectoryInfo(Path.Combine(_root, "exports", tenant.ToString("D")));
-        if (!exports.Exists || exports.LinkTarget is not null || !directory.Exists || directory.LinkTarget is not null) return null;
-        return directory.FullName;
+        if (directory.LinkTarget is not null) return (DirectoryState.Refused, null);
+        if (!directory.Exists) return (DirectoryState.Absent, null);
+        return (DirectoryState.Ok, directory.FullName);
     }
 
     [GeneratedRegex(@"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.zip|\.[0-9]{1,9}\.zip\.part)\z")]

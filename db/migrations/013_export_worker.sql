@@ -53,20 +53,28 @@
 -- definer_update, both tenant_id = app_tenant() AND app_actor_type() = 'none': they are the WORKER's alone (the scanner connection sets no actor), so a
 -- session that carries a staff or business actor gets nothing from them. The request path's rights on export_job are not touched.
 --
--- RETENTION (W5.3, PILOT-READINESS gap 26). A finished export is a file of the whole book of one tenant, downloadable for an hour: it must not outlive that. Three functions,
+-- RETENTION (W5.3, PILOT-READINESS gap 26). A finished export is a file of the whole book of one tenant, downloadable for an hour: it must not outlive that. Four functions,
 -- scanner-only like the rest, give the sweep in the scanner process (ExportPurger) its questions; the files themselves are deleted by the process, never by the database:
---   export_purge_candidates(tenant, limit)   the jobs whose ZIP may go: complete and completed over an hour ago (the download window, the same hour export_download_open
---                                            enforces: nothing a user can still download is ever a candidate); failed and created over an hour ago (a worker that was cut
---                                            off may have left a file); running with the attempts used up and a lease that ran out over 15 minutes ago (the grace for a stalled
---                                            worker); in every case purged_at is null. A queued job and a running job with a live or recent lease are never candidates.
---   export_purge_mark(tenant, job, deleted) the database re-decides (a job that is not a candidate is refused, export_not_purgeable), sets purged_at, and, when the sweep really
---                                            deleted a file, writes ONE export.purged audit row (system actor, the status only, never a key). Idempotent: a second mark answers
---                                            already_purged and writes nothing. A candidate with no file (deleted = false) is marked without an audit row: nothing was purged.
+--   export_purge_tenants()                  the tenants that have a candidate (a walk like export_tenants_with_work, over the partial index below): the sweep lists the
+--                                            directory of no other tenant.
+--   export_purge_candidates(tenant, limit, after)  the jobs whose ZIP may go, in id order after the cursor (a keyset page: a candidate the sweep had to refuse cannot hold back the ones
+--                                            after it): complete and completed over an hour ago (the download window, the same hour export_download_open enforces: nothing a user can
+--                                            still download is ever a candidate), or failed and created over an hour ago (a worker that was cut off may have left a file); in both
+--                                            cases purged_at is null. A RUNNING job is never a candidate, however stalled: its worker may still revive, rename its file into place and
+--                                            complete, and a file deleted and marked before that would then never be purged or audited. export_claim already turns a running job whose
+--                                            attempts are used up into a failed one (attempts_exhausted), and the failed arm covers it from there.
+--   export_purge_mark(tenant, job, deleted) the database re-decides (a job that is not a candidate is refused, export_not_purgeable), sets purged_at, and writes ONE audit row for a
+--                                            complete job (system actor, the status only, never a key): export.purged when the sweep really deleted a file, export.purge_file_absent when
+--                                            there was none (so no purged complete job is without an audit row). Idempotent: a second mark answers already_purged and writes nothing.
+--                                            A failed job with no file to delete is marked without an audit row: nothing was purged.
 --   export_part_purgeable(tenant, names)    which of the <job>.<attempt>.zip.part names the sweep found may be deleted: exactly that shape, a job of THIS tenant, and not the
 --                                            running attempt of a job whose lease is live or ran out less than 15 minutes ago. A name of any other shape, or of a job this tenant
 --                                            does not have, is never returned: the sweep deletes only what the database names.
 -- The download of a purged export is the download of an expired one: complete jobs are purged only once they are past the window, so export_download_open already answers
 -- 22023 export_expired (the API's 410) before and after the file is gone; purged_at is the sweep's own bookkeeping and is not read on the request path.
+-- THE CONSTANTS. The 1 hour window (012's export_download_open; here c_window in candidates and mark), the 15 minute grace (012's export_request c_abandon_after; here c_grace in
+-- export_part_purgeable) and the attempt limit (c_max_attempts in export_claim ONLY: the retention functions do not restate it) are each written where they are used;
+-- db/tests/export_retention_013_test.sql [K1]-[K3] read them out of the function texts and fail if they drift apart.
 --
 -- THE PAGE INDEXES. On a database that already holds data, create the two indexes below CONCURRENTLY by hand BEFORE applying this file (a plain CREATE INDEX blocks writes to business and
 -- submission while it builds; this file runs in a transaction, where CONCURRENTLY is not allowed):
@@ -118,6 +126,9 @@ end $r$;
 -- The page cursor's index (see the header): a page is an index range scan.
 create index if not exists business_tenant_id_idx on business (tenant_id, id);
 create index if not exists submission_tenant_id_idx on submission (tenant_id, id);
+-- The retention sweep reads the rows not yet purged, per tenant, oldest first: a partial index keeps that read the size of the unpurged rows however many exports a tenant has made
+-- (on a populated database create it CONCURRENTLY by hand first, as the header says for the two above).
+create index if not exists export_job_unpurged_idx on export_job (tenant_id, created_at) where purged_at is null;
 
 -- The key is bound to the row (see the header). NOT VALID here, validated in its own transaction at the end of the file.
 do $r$
@@ -345,29 +356,30 @@ begin
 end $fn$;
 
 -- ---------------------------------------------------------------------------
--- 6b. Retention (see the header): the three questions of the sweep
+-- 6b. Retention (see the header): the four questions of the sweep
 -- ---------------------------------------------------------------------------
-create or replace function export_purge_candidates(p_tenant uuid, p_limit integer default 200)
+-- Round 1 of W5.3 had candidates(uuid, integer): a new argument list makes a SECOND function, so the old one is dropped first.
+drop function if exists export_purge_candidates(uuid, integer);
+
+create or replace function export_purge_candidates(p_tenant uuid, p_limit integer default 200, p_after uuid default null)
 returns table (job_id uuid, status text)
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $fn$
 #variable_conflict use_column
 declare
-  c_window   constant interval := interval '1 hour';       -- the download window (export_download_open's hour): the purge starts where the download ends
-  c_grace    constant interval := interval '15 minutes';   -- a stalled worker may still resume inside this
-  c_attempts constant integer  := 3;                       -- export_claim's attempt limit
+  c_window constant interval := interval '1 hour';   -- the download window (export_download_open's hour): the purge starts where the download ends
 begin
   if not pg_has_role(session_user, 'portico_scanner', 'member') then
     raise exception 'scanner_only' using errcode = '42501';
   end if;
   perform assert_session_tenant(p_tenant);
+  p_after := coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid);   -- no cursor = before every id
   return query
     select j.id, j.status
     from export_job j
-    where j.tenant_id = p_tenant and j.purged_at is null
+    where j.tenant_id = p_tenant and j.purged_at is null and j.id > p_after
       and ((j.status = 'complete' and j.completed_at < now() - c_window)
-        or (j.status = 'failed'   and j.created_at   < now() - c_window)
-        or (j.status = 'running'  and j.attempts >= c_attempts and j.lease_until < now() - c_grace))
-    order by j.created_at, j.id
+        or (j.status = 'failed'   and j.created_at   < now() - c_window))
+    order by j.id
     limit least(greatest(coalesce(p_limit, 200), 1), 1000);
 end $fn$;
 
@@ -376,9 +388,7 @@ returns text
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
 #variable_conflict use_column
 declare
-  c_window   constant interval := interval '1 hour';
-  c_grace    constant interval := interval '15 minutes';
-  c_attempts constant integer  := 3;
+  c_window constant interval := interval '1 hour';
   v_job record;
 begin
   if not pg_has_role(session_user, 'portico_scanner', 'member') then
@@ -388,8 +398,7 @@ begin
 
   select j.status, j.purged_at,
          ((j.status = 'complete' and j.completed_at < now() - c_window)
-       or (j.status = 'failed'   and j.created_at   < now() - c_window)
-       or (j.status = 'running'  and j.attempts >= c_attempts and j.lease_until < now() - c_grace)) as purgeable
+       or (j.status = 'failed'   and j.created_at   < now() - c_window)) as purgeable
     into v_job
   from export_job j where j.id = p_job and j.tenant_id = p_tenant for update;
   if not found then
@@ -406,6 +415,10 @@ begin
   if p_deleted then
     insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
     values (p_tenant, 'system', 'export.purged', 'export_job', p_job, jsonb_build_object('status', v_job.status));
+  elsif v_job.status = 'complete' then
+    -- a complete job HAD a file once: say that it was already gone, so no purged complete job is without an audit row
+    insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
+    values (p_tenant, 'system', 'export.purge_file_absent', 'export_job', p_job, jsonb_build_object('status', v_job.status));
   end if;
   return 'purged';
 end $fn$;
@@ -427,16 +440,47 @@ begin
   return query
     select n.name
     from unnest(coalesce(p_names, array[]::text[])) as n(name)
-    where n.name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[0-9]{1,9}\.zip\.part$'
-      and exists (select 1 from export_job j where j.tenant_id = p_tenant and j.id = substr(n.name, 1, 36)::uuid)
-      and not exists (select 1 from export_job j
-                      where j.tenant_id = p_tenant and j.id = substr(n.name, 1, 36)::uuid and j.status = 'running'
-                        and j.attempts <= split_part(n.name, '.', 2)::integer
-                        and coalesce(j.lease_until, j.created_at) > now() - c_grace);
+    -- THE CASTS ARE BEHIND THE NAME TEST. Postgres may evaluate the conditions of a WHERE in any order, so a bare  name ~ ... and substr(name, 1, 36)::uuid = ...  can raise on a name
+    -- that the test would have refused; a CASE is evaluated in order. A name that is not <uuid>.<attempt>.zip.part never reaches substr(...)::uuid or split_part(...)::integer.
+    where case when n.name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[0-9]{1,9}\.zip\.part$'
+               then exists (select 1 from export_job j where j.tenant_id = p_tenant and j.id = substr(n.name, 1, 36)::uuid)
+                and not exists (select 1 from export_job j
+                                where j.tenant_id = p_tenant and j.id = substr(n.name, 1, 36)::uuid and j.status = 'running'
+                                  and j.attempts <= split_part(n.name, '.', 2)::integer
+                                  and coalesce(j.lease_until, j.created_at) > now() - c_grace)
+               else false end;
+end $fn$;
+
+create or replace function export_purge_tenants()
+returns table (tenant_id uuid)
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+#variable_conflict use_column
+declare
+  c_window constant interval := interval '1 hour';
+  v_prev text := coalesce(current_setting('app.tenant_id', true), '');
+  v_ids uuid[];
+  v_t uuid;
+begin
+  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+    raise exception 'scanner_only' using errcode = '42501';
+  end if;
+  select coalesce(array_agg(t.id order by t.id), '{}') into v_ids from tenant t;
+  foreach v_t in array v_ids loop
+    perform set_config('app.tenant_id', v_t::text, true);
+    -- the same two arms as export_purge_candidates, over the partial index (tenant_id, created_at) where purged_at is null
+    if exists (select 1 from export_job j
+               where j.tenant_id = v_t and j.purged_at is null
+                 and ((j.status = 'complete' and j.completed_at < now() - c_window)
+                   or (j.status = 'failed'   and j.created_at   < now() - c_window))) then
+      tenant_id := v_t;
+      return next;
+    end if;
+  end loop;
+  perform set_config('app.tenant_id', v_prev, true);
 end $fn$;
 
 -- ---------------------------------------------------------------------------
--- 7. Owners: portico_definer owns, PUBLIC executes nothing. WHO executes is decided in 990 (portico_scanner, all ten).
+-- 7. Owners: portico_definer owns, PUBLIC executes nothing. WHO executes is decided in 990 (portico_scanner, all eleven).
 -- ---------------------------------------------------------------------------
 do $r$
 declare f regprocedure;
@@ -449,9 +493,10 @@ begin
     'export_submissions_page(uuid, uuid, integer, uuid, integer)'::regprocedure,
     'export_complete(uuid, uuid, integer, text, bigint)'::regprocedure,
     'export_fail(uuid, uuid, integer, text)'::regprocedure,
-    'export_purge_candidates(uuid, integer)'::regprocedure,
+    'export_purge_candidates(uuid, integer, uuid)'::regprocedure,
     'export_purge_mark(uuid, uuid, boolean)'::regprocedure,
-    'export_part_purgeable(uuid, text[])'::regprocedure
+    'export_part_purgeable(uuid, text[])'::regprocedure,
+    'export_purge_tenants()'::regprocedure
   ] loop
     execute format('alter function %s owner to portico_definer', f);
     execute format('alter function %s set search_path = pg_catalog, public, pg_temp', f);

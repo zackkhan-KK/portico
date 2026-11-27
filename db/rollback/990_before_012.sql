@@ -1,4 +1,4 @@
--- 990 AS IT WAS BEFORE 012: the same file without ANY export pin (012's two request-side pins and 013's ten worker and retention pins). db/rollback/012_down.sql removes 012's functions and
+-- 990 AS IT WAS BEFORE 012: the same file without ANY export pin (012's two request-side pins and 013's eleven worker and retention pins). db/rollback/012_down.sql removes 012's functions and
 -- pin rows; applying THIS file afterwards re-pins the rest (the current 990 raises for a pinned function that no longer exists). Same pattern as W2's
 -- 990_before_011.sql. rollback_012_check.sh asserts it equals the current 990 minus the export pin lines (a mechanical diff).
 -- Portico 990: the ONLY place the per-role EXECUTE lists are pinned and applied. Runs last (lexical order), on every
@@ -23,11 +23,11 @@
 -- WHO MAY EXECUTE WHAT
 --   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout, and the one
 --                 cleanup it may run, delete_own_unconsumed_upload_keys (only intents the calling transaction inserted, at most 20), and record_upload_refusal (the audit row of a refused upload).
---   portico_scanner  the scan, sweep and EXPORT WORKER (ConnectionStrings:Scanner), which never serves a request, and exactly SEVENTEEN functions:
+--   portico_scanner  the scan, sweep and EXPORT WORKER (ConnectionStrings:Scanner), which never serves a request, and exactly EIGHTEEN functions:
 --                 the seven of 011: set_document_scan_status (which also checks session_user), list_pending_documents, list_tenant_ids, list_tenants_with_pending,
 --                 list_unconsumed_upload_keys, delete_unconsumed_upload_keys (the sweep's delete) and known_storage_keys; the seven of 013, the export worker:
---                 export_tenants_with_work, export_claim, export_renew_lease, export_businesses_page, export_submissions_page, export_complete, export_fail; and the three of
---                 013's retention sweep: export_purge_candidates, export_purge_mark, export_part_purgeable. The request path cannot record a verdict, list the queue, run the
+--                 export_tenants_with_work, export_claim, export_renew_lease, export_businesses_page, export_submissions_page, export_complete, export_fail; and the four of
+--                 013's retention sweep: export_purge_candidates, export_purge_mark, export_part_purgeable, export_purge_tenants. The request path cannot record a verdict, list the queue, run the
 --                 sweep, claim, read or complete an export job, or ask which export files may be deleted.
 --   portico_auth  sign-in and claim: the ONLY role that can execute session_create and token_issue, and the lockout,
 --                 account-creating and enumeration-capable functions (see 010's header for why).
