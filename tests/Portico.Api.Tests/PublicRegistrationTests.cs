@@ -297,7 +297,8 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         // Each bad field says what is wrong, in text, tied to its control.
         var tag = Regex.Match(html, """<input[^>]*id="field-contact_name"[^>]*>""").Value;
         Assert.Contains("aria-invalid=\"true\"", tag);
-        Assert.Matches(""""aria-describedby="[^"]*field-contact_name-error[^"]*"""", tag);
+        // Whole-token match, closing quote included: field-contact_name-error, not field-contact_name-error-2.
+        Assert.Matches(""""aria-describedby="(?:[^"]* )?field-contact_name-error(?: [^"]*)?"""", tag);
         Assert.Matches("""<[a-z]+[^>]*id="field-contact_name-error"[^>]*>""", html);
 
         // What the visitor typed survives, and the key is unchanged so a retry is still one submission.

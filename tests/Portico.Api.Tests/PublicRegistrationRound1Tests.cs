@@ -55,14 +55,17 @@ public sealed class PublicRegistrationRound1Tests(PorticoFixture fx)
 
         var page = await RenderedForm.GetAsync(client, $"/register/{key}");
         var json = await client.GetAsync($"/api/public/forms/{key}");
-        var post = await new RenderedForm(HttpStatusCode.OK, "", "", "x", RandomKey(), "1")
-            .PostAsync(client, $"/register/{key}", new Dictionary<string, string> { ["legal_name"] = "Never Stored Ltd" });
+        // A REAL cookie and token from a working form (the broken one cannot render), so antiforgery passes and
+        // the 503 is what answers. With a made-up token the POST would be refused 400 first and prove nothing.
+        var working = await RenderedForm.GetAsync(client, Commercial);
+        Assert.False(string.IsNullOrEmpty(working.Token));
+        var post = await working.PostAsync(client, $"/register/{key}", new Dictionary<string, string> { ["legal_name"] = "Never Stored Ltd" });
         var jsonPost = await client.PostAsJsonAsync("/api/public/submissions",
             new { form = key, version = 1, data = new { legal_name = "Never Stored Ltd" } });
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, page.Status);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, json.StatusCode);
-        Assert.NotEqual(HttpStatusCode.OK, post.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, post.StatusCode);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, jsonPost.StatusCode);
         Assert.Equal(0, await SubmissionsNamedAsync("Never Stored Ltd"));
     }
@@ -302,7 +305,8 @@ public sealed class PublicRegistrationRound1Tests(PorticoFixture fx)
         var (client, _) = await ClientAsync();
         var name = $"Many Fields LLC {Guid.NewGuid():N}";
         var page = await RenderedForm.GetAsync(client, Commercial);
-        var many = Enumerable.Range(0, 1200).ToDictionary(i => $"f.many_{i}", _ => "x");
+        // About 300: over our limit of 256 but UNDER the framework default of 1024, so only our setting can refuse it.
+        var many = Enumerable.Range(0, 300).ToDictionary(i => $"f.many_{i}", _ => "x");
 
         var response = await page.PostAsync(client, Commercial, PublicForms.ValidCommercial(name), raw: many);
 
