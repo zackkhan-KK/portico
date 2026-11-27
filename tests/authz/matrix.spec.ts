@@ -33,6 +33,22 @@ function resolvePath(path: string, row: MatrixRow, placeholderOk = false): strin
 const send = (ctx: APIRequestContext, method: string, url: string, row: MatrixRow) =>
   ctx.fetch(url, { method, data: row.multipart ? undefined : row.body, multipart: row.multipart, failOnStatusCode: false, maxRedirects: 0 });
 
+/** Whether the business sign-in route exists, asked once per worker with a request that cannot sign anyone in. */
+let businessLoginProbe: Promise<boolean> | undefined;
+function businessLoginExists(playwright: { request: { newContext(o: object): Promise<APIRequestContext> } }, baseURL: string): Promise<boolean> {
+  return (businessLoginProbe ??= (async () => {
+    const anon = await playwright.request.newContext({ baseURL, ignoreHTTPSErrors: ignoreTls() });
+    try {
+      const status = (await anon.post('/api/auth/business/login', { data: { email: 'probe@authz.example', password: 'wrong' }, failOnStatusCode: false })).status();
+      return classifyApiProbe({ status }).present;
+    } catch {
+      return false;
+    } finally {
+      await anon.dispose();
+    }
+  })());
+}
+
 for (const op of loadOperations()) {
   test.describe(op.key, () => {
     const row = MATRIX[op.key];
@@ -54,7 +70,7 @@ for (const op of loadOperations()) {
 
     for (const role of ROLES) {
       const expected = row?.expect[role as Role];
-      test(`${role} -> ${expected === 'allow' ? 'allowed' : expected}`, async ({ as }) => {
+      test(`${role} -> ${expected === 'allow' ? 'allowed' : expected}`, async ({ as, playwright, baseURL }) => {
         test.info().annotations.push({ type: 'waits-on', description: `API: ${op.key}` });
         if (row!.unproven?.includes(role as Role)) test.info().annotations.push({ type: 'unproven', description: 'needs PORTICO_TEST_ACCOUNTS: nothing provisions the test accounts yet' });
         const gate = (msg: string) => {
@@ -63,6 +79,10 @@ for (const op of loadOperations()) {
         };
         if (!probe!.present) gate(`waiting on API: ${op.key} - ${probe!.detail}`);
         if (role !== 'anonymous' && !loadAccounts()) gate('waiting on Platform/DevOps: env:accounts - PORTICO_TEST_ACCOUNTS not set');
+        // A business actor signs in through POST /api/auth/business/login. With accounts provisioned but that route not built yet, the
+        // row cannot be proven either way: it waits on that route (named, so the ledger can say what it waits on), it does not fail.
+        if ((role === 'business_owner' || role === 'business_other') && !(await businessLoginExists(playwright, baseURL!)))
+          gate('waiting on API: POST /api/auth/business/login - route answers 404');
 
         const ctx = await as(role);
         const res = await send(ctx, op.method, resolvePath(op.path, row!, role === 'anonymous'), row!);
