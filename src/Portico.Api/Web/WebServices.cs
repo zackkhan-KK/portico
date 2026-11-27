@@ -7,6 +7,7 @@
 // pipeline is untouched.
 using Portico.Api.Features.Public;
 using Portico.Api.Features.Public.Attachments;
+using Portico.Api.Features.Scanning;
 using Portico.Api.Infrastructure;
 
 namespace Portico.Api.Web;
@@ -47,6 +48,20 @@ public static class WebServices
         });
         services.AddHostedService<AttachmentStoreGuard>();
         services.AddScoped<AttachmentService>();
+
+        // The scanner. Scanner:Clamd:Endpoint is tcp://host:port (the default, so the same setting works against a local
+        // clamd and the Compose sidecar) or unix:///path. Its StreamMaxLength must equal AttachmentRules.HardMaxBytes. A
+        // malformed endpoint stops the host at startup; an UNREACHABLE one is not an error here, it is a failed scan.
+        services.AddSingleton(sp =>
+        {
+            var config = sp.GetRequiredService<IConfiguration>();
+            var endpoint = config["Scanner:Clamd:Endpoint"] ?? "tcp://127.0.0.1:3310";
+            var seconds = double.TryParse(config["Scanner:Clamd:TimeoutSeconds"], out var s) && s > 0 ? s : 30;
+            return new ClamdEndpointProvider(ClamdEndpoint.Parse(endpoint, TimeSpan.FromSeconds(seconds), AttachmentRules.HardMaxBytes));
+        });
+        services.AddSingleton<ClamdClient>();
+        services.AddScoped<DocumentScanService>();
+        services.AddSingleton<IEndpointModule, DocumentEndpoints>();
 
         services.AddSingleton<IEndpointModule, PublicFormsEndpoints>();
         services.AddSingleton<IEndpointModule, WebEndpoints>();

@@ -32,7 +32,9 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var t = tenant ?? fx.LakeForestId;
         var key = $"{Guid.NewGuid()}/{Guid.NewGuid()}";
         await using var db = await fx.OpenPrivilegedAsync();
-        var form = await db.ExecuteScalarAsync<Guid>("select id from form_definition where tenant_id = @t limit 1", new { t });
+        // Any form row satisfies the foreign key. Lake Forest's fixture form is used for every tenant, so this never depends on
+        // whether ANOTHER tenant happens to own a form (it must not: shared tenants are not assumed empty or populated).
+        var form = await db.ExecuteScalarAsync<Guid>("select id from form_definition where tenant_id = @lake limit 1", new { lake = fx.LakeForestId });
         var submission = await db.ExecuteScalarAsync<Guid>(
             "insert into submission (tenant_id, form_definition_id, form_version, data) values (@t, @form, 1, '{}') returning id", new { t, form });
         var id = await db.ExecuteScalarAsync<Guid>(
