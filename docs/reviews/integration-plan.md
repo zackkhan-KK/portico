@@ -25,7 +25,17 @@ Each step regenerates the skip ledger, and the diff is reviewed.
    - `Connection: close` on the 413;
    - `Http:BodyLimits:/api/public/submissions=262144`.
    - Take main's `EmptyPasswordTests.cs`? No: take W1.1c's whole file, which is a superset.
-3. **W1.1e** (gap 18; w1.1e 2b960c5, QA APPROVE, security pending). At the merge:
+3. **W1.1e** (gap 18; w1.1e 2b960c5, QA and security APPROVE). Before or with step 4 (W2), as a W1.1e round 2, required by security:
+   - the `/register` default drops from `2 × PerClient` to a fixed 4, with the upload POST prefix at 2 via `Limits`;
+   - a global in-flight ceiling on uploads (about 16, shed with 503);
+   - limits above the App pool size refuse to start unless `Http:Concurrency:AllowAbovePool=true`;
+   - a startup route enumeration refuses an uncapped route outside a reviewed list, or `Prefixes` may only add to the defaults;
+   - CIDR guard: refuse 2001::/32, 2002::/16, 64:ff9b::/96, 64:ff9b:1::/48 and public ranges broader than /16 (IPv4) or /48 (IPv6) outside private, CGNAT, loopback, link-local and ULA space;
+   - `ConfigureEndpointDefaults` refuses any non-IP endpoint, including code-configured `ListenUnixSocket`;
+   - a Production startup warning when `TrustedProxies` is empty;
+   - a `//api/x` Kestrel test.
+
+   At the merge:
    - The IPv6-loopback precondition gets an explicit `PORTICO_ALLOW_NO_IPV6=1` opt-out, which turns it into a ledgered skip. The README names the CI image and confirms it has `::1`.
    - The "opens no database connection" check clears the pools first (`NpgsqlConnection.ClearAllPools()`) or counts through a data-source wrapper.
    - `run-evidence.sh` gets `set -o pipefail`, so a failed build stops the run.
