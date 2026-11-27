@@ -13,7 +13,7 @@ using Portico.Api.Infrastructure.Http;
 
 namespace Portico.Api.Web;
 
-public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartupFilter
+public sealed class PublicIntakePipeline(IConfiguration configuration, ILogger<PublicIntakePipeline> log) : IStartupFilter
 {
     /// <summary>The longest a request's whole BODY may take to arrive. Intake:BodyDeadlineSeconds overrides it (the e2e run uses a short one).</summary>
     public const int DefaultBodyDeadlineSeconds = 300;
@@ -21,6 +21,7 @@ public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartu
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
     {
         var deadline = TimeSpan.FromSeconds(Math.Max(1, configuration.GetValue("Intake:BodyDeadlineSeconds", DefaultBodyDeadlineSeconds)));
+        log.LogInformation("Intake:BodyDeadlineSeconds={Seconds}", (int)deadline.TotalSeconds);     // the form bin/count-probe.sh reads
         app.UseRequestTimeouts();
         // Before anything reads a body: the server's own cap on EVERY request, chunked or not. Only [RequestSizeLimit] on the form page raises it.
         app.Use((context, nextMiddleware) => { LimitEveryBody(context); return nextMiddleware(); });

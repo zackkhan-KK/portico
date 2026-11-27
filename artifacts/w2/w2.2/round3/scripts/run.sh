@@ -21,6 +21,11 @@ export PORTICO_BODY_DEADLINE_SECONDS="${PORTICO_BODY_DEADLINE_SECONDS:-20}"
 export PORTICO_SCANNER_PASSWORD="${PORTICO_SCANNER_PASSWORD:-portico_scanner_run_pw}"
 LOG="$WORK/serve.log"
 
+# the second login: sign-in (portico_auth, migration 010). W6's serve-app.sh sets only the app's; the app refuses to start without ConnectionStrings:Auth.
+export PORTICO_AUTH_PASSWORD="${PORTICO_AUTH_PASSWORD:-portico_auth_run_pw}"
+psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_auth login password '$PORTICO_AUTH_PASSWORD'" \
+  || { echo "portico_auth does not exist yet in this cluster: apply the migrations once (setup.sh)" >&2; exit 1; }
+export ConnectionStrings__Auth="Host=${PGHOST};Port=${PGPORT:-5432};Database=$APPDB;Username=portico_auth;Password=$PORTICO_AUTH_PASSWORD"
 # the third login: the scan worker. The role is created by migration 011; its password is environment provisioning, like the app's.
 psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_scanner login password '$PORTICO_SCANNER_PASSWORD'" \
   || { echo "portico_scanner does not exist yet in this cluster: apply the migrations once (setup.sh) or add the alter role to serve-app.sh after its migrations" >&2; exit 1; }

@@ -103,9 +103,15 @@ public static class WebServices
 }
 
 /// <summary>Resolves the attachment store at startup so a bad or missing root fails the deploy.</summary>
-public sealed class AttachmentStoreGuard(IAttachmentStore store, IpHashSecret secret) : IHostedService
+public sealed class AttachmentStoreGuard(IAttachmentStore store, IpHashSecret secret, ILogger<AttachmentStoreGuard> log) : IHostedService
 {
-    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;   // resolving the store ran its checks
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        // Resolving the store ran its checks. The root is logged in the form bin/count-probe.sh reads, so the e2e specs' count of files is checked
+        // against the directory the app really stores into.
+        log.LogInformation("Attachments:RootPath={Root}", store.Root);
+        return Task.CompletedTask;
+    }
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     public string Root => store.Root;          // resolving the store and the secret in the constructor ran their checks
     public bool HasSecret => secret.Value.Length >= IpHasher.MinSecretLength;
