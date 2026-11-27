@@ -42,7 +42,7 @@ SUITES=(
   "staff_login_007|staff_login_007_test.sql|21|"
   "definer_008|definer_008_test.sql|105|"
   "control_coverage|control_coverage_test.sql|181|"
-  "write_split_009|write_split_009_test.sql|77|"
+  "write_split_009|write_split_009_test.sql|78|"
   "export_job|export_job_test.sql|35|"
   "grant_exec_proof|grant_exec_proof_test.sql|1|"
 )

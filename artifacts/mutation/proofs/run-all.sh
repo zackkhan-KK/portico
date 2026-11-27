@@ -79,8 +79,8 @@ if want o; then
   O=$P/o-grants; OF=$O/fixture
   check o-exec-survivor $O/exec-survivor $O/exec-survivor 1 'SURVIVORS \(1\)' -- $G --only-grant 'resolve_tenant(text) to public' --out-root $O/exec-survivor
   KILLED='suite=grant_exec_proof' check o-exec-killed $O/exec-killed $O/exec-killed 0 'All mutants killed' -- $G --setup-file $OF/setup-o-exec.sh --only-grant 'resolve_tenant(text) to public' --out-root $O/exec-killed
-  check o-trigger-survivor $O/trigger-survivor $O/trigger-survivor 1 'SURVIVORS \(1\)' -- $G --only-grant 'business_touch on business' --out-root $O/trigger-survivor
-  KILLED='suite=trigger_proof' check o-trigger-killed $O/trigger-killed $O/trigger-killed 0 'All mutants killed' -- $G --setup-file $OF/setup-o-trigger.sh --only-grant 'business_touch on business' --out-root $O/trigger-killed
+  check o-trigger-survivor $O/trigger-survivor $O/trigger-survivor 1 'SURVIVORS \(1\)' -- $G --setup-file $OF/setup-o-trigger-before.sh --only-grant 'business_touch on business' --out-root $O/trigger-survivor
+  KILLED='suite=write_split_009' check o-trigger-killed $O/trigger-killed $O/trigger-killed 0 'All mutants killed' -- $G --only-grant 'business_touch on business' --out-root $O/trigger-killed
   KILLED='suite=security_003' check o-table-killed $O/w-killed $O/w-killed 0 'All mutants killed' -- $G --only-grant 'update on audit_event to portico_app' --only-grant 'delete on business to portico_app' --out-root $O/w-killed
   KILLED='suite=isolation' check o-role-killed $O/r-killed $O/r-killed 0 'All mutants killed' -- $G --only-grant portico_app --only-grant portico_definer --out-root $O/r-killed
   OUTF=roles-after-r.txt check o-role-restored $O/r-killed $O/none 0 'ROLES CLEAN' -- $O/roles-clean.sh

@@ -368,6 +368,14 @@ select ws_assert_true((select data = '{"k":"original"}'::jsonb and business_id =
                            from submission where id = :'s1'::uuid),
                       '[V13] the decision columns changed and the data columns did not');
 
+-- business.updated_at is maintained by the business_touch trigger (001_schema.sql), so no application path can forget it.
+-- Write a row, wait, update it, and the timestamp must have advanced. With the trigger dropped it stays at its insert-time default.
+select updated_at as u0 from business where id = :'b1'::uuid \gset
+do $w$ begin perform pg_sleep(0.05); end $w$;
+update business set legal_name = legal_name || ' (touched)' where id = :'b1'::uuid;
+select ws_assert_true((select updated_at > :'u0'::timestamptz from business where id = :'b1'::uuid),
+                      '[V14] updating a business advances updated_at (business_touch trigger)');
+
 -- ---------------------------------------------------------------- cleanup (superuser)
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');
 drop function ws_run(text);

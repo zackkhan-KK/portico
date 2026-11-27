@@ -1,14 +1,14 @@
-# Mutation gate 20261127T051527Z-18fec5b
+# Mutation gate 20261127T052009Z-b586a5d
 
 | | |
 |---|---|
-| git SHA | 18fec5b |
+| git SHA | b586a5d |
 | gate sha256 | 6b7e9155af64594a7bffbc2dca19a90088d020c1bedd35c79af38925289c7bfb |
-| working tree (db/, setup.sh, gate) | DIRTY:  M db/tests/mutation_gate.sh; |
+| working tree (db/, setup.sh, gate) | DIRTY:  M db/tests/write_split_009_test.sql; M setup.sh; |
 | postgres | PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit |
 | migration superuser | postgres |
 | migrations | <repo>/db/migrations |
-| wall-clock | 71s |
+| wall-clock | 82s |
 | suites (from setup.sh) | 9 |
 | control | 8 parallel copies, all green |
 | scope | full |
@@ -18,8 +18,8 @@
 |---|---|---|---|---|
 | enumerated in public | 48 | 13 | 18 | 79 |
 | mutated | 48 | 13 | 18 | 79 |
-| killed | 45 | 13 | 15 | 88 |
-| survived | 3 | 0 | 3 | 18 |
+| killed | 45 | 13 | 15 | 89 |
+| survived | 3 | 0 | 3 | 17 |
 | inert (control absent) | 0 | 0 | 0 | 0 |
 | infra / gate errors | 0 | 0 | 0 | 0 |
 
@@ -27,8 +27,8 @@
 |---|---|---|---|---|
 | enumerated | 13 | 11 | 2 | 1 |
 | mutated | 13 | 11 | 2 | 1 |
-| killed | 2 | 11 | 2 | 0 |
-| survived | 11 | 0 | 0 | 1 |
+| killed | 2 | 11 | 2 | 1 |
+| survived | 11 | 0 | 0 | 0 |
 | inert | 0 | 0 | 0 | 0 |
 | infra | 0 | 0 | 0 | 0 |
 
@@ -59,7 +59,6 @@ Out of scope (not mutated): column grants, default privileges, role attributes o
 - grant-execute resolve_session(uuid,text) to public
 - grant-execute resolve_staff_login(uuid,citext) to public
 - grant-execute resolve_tenant(text) to public
-- drop-trigger business_touch on business
 
 ## Inert (the mutation changed nothing: control absent, nothing to test)
 
