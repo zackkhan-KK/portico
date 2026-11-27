@@ -81,7 +81,13 @@ export const MATRIX: Record<string, MatrixRow> = {
 
   // ---- staff: min role per contract ----
   'GET /api/staff/submissions': { expect: staff(200, 200, 200) },
-  'PATCH /api/staff/submissions/{id}': { params: { id: 'submissionId' }, body: { status: 'in_review' }, expect: staff(403, 200, 200) },
+  'GET /api/staff/submissions/{id}': { params: { id: 'submissionId' }, expect: staff(200, 200, 200) },
+  'PATCH /api/staff/submissions/{id}': {
+    params: { id: 'submissionId' },
+    body: { status: 'in_review' },
+    expect: staff(403, 'allow', 'allow'),
+    why: 'role gate runs before If-Match: viewer is 403; reviewer and admin pass authorisation. The harness sends no If-Match, so the handler answers 428, and a second decision on one fixture would be 409 anyway, so an exact 200 cannot hold for both roles',
+  },
   'GET /api/staff/businesses': { expect: staff(200, 200, 200) },
   'GET /api/staff/businesses/{id}': { params: { id: 'anyBusinessId' }, expect: staff(200, 200, 200) },
   'POST /api/staff/exports': { body: { scope: 'businesses', format: 'csv' }, expect: staff(403, 403, 202) },
