@@ -302,3 +302,23 @@ Demo flows:     0 of 6 passing end to end. Flows 1/4/6 public form on main; 1 ne
                 5 needs W5
 Confidence:     LOW for 8 Dec on flows 2 and 5 while the W1.1b merge is blocked; medium for 1, 3, 4, 6
 ```
+
+```
+Cycle:          27 Nov, cycle 14
+Gate:           w6/f4-staff-half — PASS. Reproduced at 2ec99cd: setup twice, 9 suites exact, migrate-twice 9/9, dotnet 450/450,
+                harness 116/213/0; served app (HTTPS, ledger mode) 40 passed / 173 skipped / 0 failed, skips:check exit 0.
+                W4.2 round 2: QA REJECT narrow (F4 locator, which 2ec99cd fixes on main; strict-run README with every red row
+                owned; mutant logs at the final SHA with failure text). Accessibility REJECT narrow (2 items). One round-3 list out.
+Merged:         ae68111 w6/f4-staff-half (F4 staff half scoped to the details region; registration-letter step dropped)
+Open:           Implementation (4/4): W1 (W1.1c fixes) · W2 (W2.2/011 round 3) · W4 (W4.2 round 3: merge main, ledger
+                re-pin, README, contrast, timer, mutants) · W6 (follow-up items 1-6 on w6/followup-1; gate-grants waits on W1.1b)
+                Ruling: W4.2 no longer waits on W1.1b; W1 drops StaffLogoutEndpoints at its own merge.
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** — still blocks W1.1b → 011 → W2.2 → flow 1,
+                W1.1c, W3 → flow 2, W5 → flow 5, and the gate-grants re-baseline.
+                Owner: code-owner review (ruling 4); gap 17 written acceptance; proposal into the repo; letter scope (item 11).
+Build:          main ae68111 green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     0 of 6 passing end to end. F4 staff half proven green against W4.2 (3 passed); flow 3 and flow 4 land with W4.2
+Confidence:     LOW for 8 Dec on flows 2 and 5 while the W1.1b merge is blocked; medium for 1, 3, 4, 6
+```
