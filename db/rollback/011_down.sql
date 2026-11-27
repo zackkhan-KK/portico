@@ -186,6 +186,13 @@ revoke delete on upload_intent from portico_definer;
 revoke update (scan_status) on submission_document from portico_definer;
 revoke select on submission_document from portico_definer;
 
+-- 3b. The scan_status triggers, their function, the checksum check on documents and the sweep index.
+drop trigger if exists submission_document_scan_guard_ins on submission_document;
+drop trigger if exists submission_document_scan_guard_upd on submission_document;
+drop function if exists submission_document_scan_guard();
+alter table submission_document drop constraint if exists submission_document_checksum_check;
+drop index if exists upload_intent_sweep_idx;
+
 -- 4. The columns (and with them their check constraints).
 alter table submission    drop column if exists payload_hash;
 alter table upload_intent drop column if exists filename;

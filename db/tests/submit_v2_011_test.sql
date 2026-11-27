@@ -134,9 +134,13 @@ select s011_like(s011_run($q$select * from public_submit(current_setting('t11.ta
 select s011_like(s011_run($q$select * from public_submit(current_setting('t11.ta')::uuid, 'f2', '{"q":1}'::jsonb, '{"legal_name":"Idem One"}'::jsonb, null, 'idem-key-one-0123456789', null, 1, repeat('a', 64))$q$),
   'err=22023: idempotency_conflict%', '[B5] the same key against a DIFFERENT form raises idempotency_conflict even with the same hash');
 select s011_like(s011_run($q$select * from public_submit(current_setting('t11.ta')::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"Idem One"}'::jsonb, null, 'idem-key-one-0123456789', null, 3, null)$q$),
-  'ok', '[B6] a caller that makes no payload claim (null hash) gets the original back, not a conflict');
+  'err=22023: idempotency_conflict%', '[B6] a caller that sends NO hash against a stored hash is a conflict: it cannot get the reference by leaving the claim out');
 select s011_like(s011_run($q$select * from public_submit(current_setting('t11.ta')::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"Idem One"}'::jsonb, null, 'idem-key-one-0123456789', null, 99, repeat('a', 64))$q$),
-  'ok', '[B7] an identical replay made after the form moved on (version 99) still returns the original');
+  'ok', '[B7] a replay with the same hash but a different version argument still returns the original (the version is part of the hash the application computes, so a real bump arrives as a different hash and is a conflict)');
+-- A row from before 011 (or one made by a caller that sent no hash) has a null hash: it is accepted, and documented.
+select reference as ref_legacy from public_submit(:'ta'::uuid, 'f1', '{"q":5}'::jsonb, '{"legal_name":"Legacy Hash"}'::jsonb, null, 'legacy-null-hash-key-0123456', null, 3, null) \gset
+select reference as ref_legacy2 from public_submit(:'ta'::uuid, 'f1', '{"q":5}'::jsonb, '{"legal_name":"Legacy Hash"}'::jsonb, null, 'legacy-null-hash-key-0123456', null, 3, repeat('9', 64)) \gset
+select s011_text(:'ref_legacy2', :'ref_legacy', '[B7b] a stored NULL hash (a pre-011 row) is accepted on a replay that presents one: it is the one documented gap');
 
 reset role;
 select s011_eq((select count(*) from submission where tenant_id = :'ta'::uuid and idempotency_key = 'idem-key-one-0123456789'), 1,
@@ -204,24 +208,24 @@ select storage_key as e_other from issue_upload_intent(:'tb'::uuid, 'application
 select set_config('app.tenant_id', :'ta', false);
 select submission_id as sid_e from public_submit(:'ta'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"Sweep E"}'::jsonb, array[:'e_cons']::text[], 'sweep-key-0123456789abcdef', null, 3, repeat('2', 64)) \gset
 reset role;
-update upload_intent set created_at = now() - interval '3 hours' where storage_key in (:'e_old', :'e_cons', :'e_other');
+update upload_intent set created_at = now() - interval '3 days', expires_at = now() - interval '2 days' where storage_key in (:'e_old', :'e_cons', :'e_other');
 set role portico_app;
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 
-select s011_true(:'e_old' in (select storage_key from list_unconsumed_upload_keys(:'ta'::uuid, interval '1 hour')),
-  '[E1] the sweep lists an unconsumed intent older than the interval');
-select s011_true(:'e_new' not in (select storage_key from list_unconsumed_upload_keys(:'ta'::uuid, interval '1 hour')),
-  '[E2] it does not list a recent one');
-select s011_true(:'e_cons' not in (select storage_key from list_unconsumed_upload_keys(:'ta'::uuid, interval '1 hour')),
+select s011_true(:'e_old' in (select storage_key from list_unconsumed_upload_keys(:'ta'::uuid, interval '0')),
+  '[E1] the sweep lists an unconsumed intent whose expires_at has passed');
+select s011_true(:'e_new' not in (select storage_key from list_unconsumed_upload_keys(:'ta'::uuid, interval '0')),
+  '[E2] it does not list one that has not expired yet');
+select s011_true(:'e_cons' not in (select storage_key from list_unconsumed_upload_keys(:'ta'::uuid, interval '0')),
   '[E3] it does not list a consumed one, however old');
-select s011_true(:'e_other' not in (select storage_key from list_unconsumed_upload_keys(:'ta'::uuid, interval '1 hour')),
+select s011_true(:'e_other' not in (select storage_key from list_unconsumed_upload_keys(:'ta'::uuid, interval '0')),
   '[E4] it does not list another tenant''s intent');
-select s011_like(s011_run($q$select * from list_unconsumed_upload_keys(current_setting('t11.tb')::uuid, interval '1 hour')$q$),
+select s011_like(s011_run($q$select * from list_unconsumed_upload_keys(current_setting('t11.tb')::uuid, interval '0')$q$),
   'err=42501: tenant_mismatch%', '[E5] asking for another tenant''s keys is refused outright');
 
-select s011_like(s011_run($q$select * from delete_unconsumed_upload_keys(current_setting('t11.ta')::uuid, array[]::text[], interval '1 hour')$q$),
+select s011_like(s011_run($q$select * from delete_unconsumed_upload_keys(current_setting('t11.ta')::uuid, array[]::text[], interval '0')$q$),
   'ok', '[E6] deleting an empty list is a no-op, not an error');
-select count(*) as e_deleted from delete_unconsumed_upload_keys(:'ta'::uuid, array[:'e_old', :'e_new', :'e_cons', :'e_other']::text[], interval '1 hour') \gset
+select count(*) as e_deleted from delete_unconsumed_upload_keys(:'ta'::uuid, array[:'e_old', :'e_new', :'e_cons', :'e_other']::text[], interval '0') \gset
 select s011_eq(:'e_deleted'::bigint, 1, '[E7] of four named keys only the unconsumed, old, own-tenant one is deleted (and reported)');
 reset role;
 select s011_eq((select count(*) from upload_intent where storage_key = :'e_old'), 0, '[E8] the old intent row is gone');
@@ -343,27 +347,139 @@ insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, exp
 values (:'ta'::uuid, 'h-intent-a-' || :'slug', 'application/pdf', 10, now() + interval '1 day'),
        (:'tb'::uuid, 'h-intent-b-' || :'slug', 'application/pdf', 10, now() + interval '1 day');
 
+-- Two tenants of their own, whose documents are ALL pending: an unfiltered UPDATE with a CONSTANT (no column is read, so the
+-- table's SELECT policy is not consulted and the UPDATE policy's own tenant wall is all that stands between the statement and
+-- every tenant's rows) is then legal for every row, and the terminal-state trigger has nothing to object to.
+reset role;
+insert into tenant (slug, name) values (:'slug' || '-hc', 'Tenant HC'), (:'slug' || '-hd', 'Tenant HD');
+select (select id::text from tenant where slug = :'slug' || '-hc') as thc, (select id::text from tenant where slug = :'slug' || '-hd') as thd \gset
+insert into form_definition (tenant_id, key, version, title, is_active, schema) values
+  (:'thc', 'f1', 1, 'HC', true, '{"sections":[]}'), (:'thd', 'f1', 1, 'HD', true, '{"sections":[]}');
+set role portico_app;
+select set_config('app.tenant_id', :'thc', false), set_config('app.actor_type', '', false);
+select storage_key as hc_k from issue_upload_intent(:'thc'::uuid, 'application/pdf', 10, 'iph') \gset
+select submission_id as sid_hc from public_submit(:'thc'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"HC Doc"}'::jsonb, array[:'hc_k']::text[], 'hc-key-0123456789abcdefgh', null, 1, repeat('7', 64)) \gset
+select set_config('app.tenant_id', :'thd', false);
+select storage_key as hd_k from issue_upload_intent(:'thd'::uuid, 'application/pdf', 10, 'iph') \gset
+select submission_id as sid_hd from public_submit(:'thd'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"HD Doc"}'::jsonb, array[:'hd_k']::text[], 'hd-key-0123456789abcdefgh', null, 1, repeat('8', 64)) \gset
+reset role;
+
+select set_config('app.tenant_id', :'thc', false), set_config('app.actor_type', '', false);
+set role portico_definer;
+select s011_true((select count(*) from submission_document where tenant_id = :'thc'::uuid) > 0
+                 and (select count(*) from submission_document where tenant_id = :'thd'::uuid) = 0,
+  '[H1] as the definer with tenant HC in the session, submission_document shows HC''s rows and not one of HD''s');
+select s011_eq((select count(*) from submission_document), (select count(*) from submission_document where tenant_id = :'thc'::uuid),
+  '[H1] and an unfiltered read of it returns only HC''s rows');
+
+select s011_like(s011_run($q$update submission_document set scan_status = 'skipped'$q$), 'ok',
+  '[H2] the unfiltered UPDATE runs: every row it can reach is pending (a wider wall would reach other tenants'' settled rows and be stopped by the terminal-state trigger, which this reports as a failure)');
+reset role;
+select s011_true((select count(*) > 0 and bool_and(scan_status = 'skipped') from submission_document where tenant_id = :'thc'::uuid),
+  '[H2] an unfiltered UPDATE of submission_document by the definer changed tenant HC''s documents');
+select s011_true((select count(*) > 0 and bool_and(scan_status = 'pending') from submission_document where tenant_id = :'thd'::uuid),
+  '[H2] and left tenant HD''s documents pending');
+
+-- upload_intent: tenant A and B again (the sweep probe).
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 set role portico_definer;
-select s011_true((select count(*) from submission_document where tenant_id = :'ta'::uuid) > 0
-                 and (select count(*) from submission_document where tenant_id = :'tb'::uuid) = 0,
-  '[H1] as the definer with tenant A in the session, submission_document shows tenant A rows and not one tenant B row');
-select s011_eq((select count(*) from submission_document), (select count(*) from submission_document where tenant_id = :'ta'::uuid),
-  '[H1] and an unfiltered read of it returns only tenant A''s rows');
-
-update submission_document set scan_status = 'skipped';
 delete from upload_intent;
 reset role;
-select s011_true((select count(*) from submission_document where tenant_id = :'ta'::uuid) > 0
-                 and (select bool_and(scan_status = 'skipped') from submission_document where tenant_id = :'ta'::uuid),
-  '[H2] an unfiltered UPDATE of submission_document by the definer changed tenant A''s documents');
-select s011_true((select count(*) from submission_document where tenant_id = :'tb'::uuid) > 0
-                 and (select bool_and(scan_status = 'pending') from submission_document where tenant_id = :'tb'::uuid),
-  '[H2] and left tenant B''s documents pending');
 select s011_eq((select count(*) from upload_intent where tenant_id = :'ta'::uuid), 0,
   '[H3] an unfiltered DELETE of upload_intent by the definer removed tenant A''s intents');
 select s011_true((select count(*) from upload_intent where tenant_id = :'tb'::uuid) > 0,
   '[H3] and left every one of tenant B''s');
+
+-- ===========================================================================
+-- [I] Replay cleanup goes through the sweep function, which re-checks consumed_at (review item 2)
+-- ===========================================================================
+reset role;
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+set role portico_app;
+select storage_key as i_own from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
+select submission_id as sid_i from public_submit(:'ta'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"Replay I"}'::jsonb, array[:'i_own']::text[], 'replay-i-key-0123456789abc', null, 3, repeat('6', 64)) \gset
+select storage_key as i_replay from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
+select count(*) as i_deleted from delete_unconsumed_upload_keys(:'ta'::uuid, array[:'i_own', :'i_replay']::text[], interval '-1 day') \gset
+select s011_eq(:'i_deleted'::bigint, 1, '[I1] named with the original''s CONSUMED key, a replay''s cleanup deletes only its own unconsumed intent and reports only that');
+reset role;
+select s011_eq((select count(*) from upload_intent where storage_key = :'i_own' and consumed_at is not null), 1, '[I2] the original''s consumed intent is intact');
+select s011_eq((select count(*) from submission_document where storage_key = :'i_own'), 1, '[I2] and so is its document row');
+set role portico_app;
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+
+-- Fixture documents for [J] and [K]: one in each state, made as the privileged role (which the trigger allows).
+reset role;
+insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum, scan_status) values
+  (:'ta'::uuid, :'sid_d'::uuid, 'inf.pdf',  'application/pdf', 1, 'j-inf-'  || :'slug', repeat('b', 64), 'infected'),
+  (:'ta'::uuid, :'sid_d'::uuid, 'cln.pdf',  'application/pdf', 1, 'j-cln-'  || :'slug', repeat('b', 64), 'clean'),
+  (:'ta'::uuid, :'sid_d'::uuid, 'pnd.pdf',  'application/pdf', 1, 'j-pnd-'  || :'slug', repeat('b', 64), 'pending'),
+  (:'ta'::uuid, :'sid_d'::uuid, 'fld.pdf',  'application/pdf', 1, 'j-fld-'  || :'slug', repeat('b', 64), 'pending');
+select set_config('t11.d_infected', (select id::text from submission_document where storage_key = 'j-inf-' || :'slug'), false),
+       set_config('t11.d_clean',    (select id::text from submission_document where storage_key = 'j-cln-' || :'slug'), false),
+       set_config('t11.d_pending',  (select id::text from submission_document where storage_key = 'j-pnd-' || :'slug'), false);
+select id::text as d_failed from submission_document where storage_key = 'j-fld-' || :'slug' \gset
+
+-- ===========================================================================
+-- [J] A document is born pending and its scan_status only ever moves pending -> verdict (review items 3, 4)
+-- ===========================================================================
+reset role;
+select set_config('app.actor_type', 'staff', false);
+set role portico_app;
+select s011_like(s011_run(format($q$insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum, scan_status)
+                                    values (%L, %L, 'born.pdf', 'application/pdf', 1, %L, '', 'clean')$q$, :'ta', :'sid_ha', 'born-clean-' || :'slug')),
+  'err=42501: scan_status_must_start_pending%', '[J1] a STAFF session cannot insert a document that is already clean');
+select s011_like(s011_run(format($q$insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum)
+                                    values (%L, %L, 'born2.pdf', 'application/pdf', 1, %L, '')$q$, :'ta', :'sid_ha', 'born-pending-' || :'slug')),
+  'ok', '[J2] the same insert as pending is allowed (control)');
+reset role;
+select set_config('app.actor_type', '', false);
+select s011_eq((select count(*) from submission_document where storage_key = 'born-clean-' || :'slug'), 0, '[J3] and nothing was born clean');
+
+select s011_like(s011_run($q$update submission_document set scan_status = 'clean' where id = current_setting('t11.d_infected')::uuid$q$),
+  'err=P0001: scan_status_transition_refused%', '[J4] even the migration role cannot move infected -> clean: the schema enforces the terminal state');
+select s011_like(s011_run($q$update submission_document set scan_status = 'pending' where id = current_setting('t11.d_clean')::uuid$q$),
+  'err=P0001: scan_status_transition_refused%', '[J5] nor clean -> pending');
+select s011_like(s011_run($q$update submission_document set scan_status = 'clean' where id = current_setting('t11.d_clean')::uuid$q$),
+  'ok', '[J6] clean -> clean is not a change: allowed, and changes nothing (the function refuses it before this)');
+select s011_like(s011_run($q$update submission_document set scan_status = 'clean' where id = current_setting('t11.d_pending')::uuid$q$),
+  'ok', '[J7] pending -> clean is the one legal move');
+
+-- ===========================================================================
+-- [K] The verdict function: status length, scan_failed, and intents locked in key order (review items 8, 9)
+-- ===========================================================================
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+set role portico_app;
+select outcome as k_out from set_document_scan_status(:'d1'::uuid, repeat('x', 500)) \gset
+select s011_text(:'k_out', 'rejected_invalid_status', '[K1] a 500 character status is refused like any unknown one');
+reset role;
+select s011_true((select max(length(after->>'requested')) from audit_event where entity_id = :'d1'::uuid and after->>'requested' like 'xxxx%') <= 32,
+  '[K1] and the audit row stores at most 32 characters of it');
+set role portico_app;
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+select outcome as k_out, status as k_status from set_document_scan_status(:'d_failed'::uuid, 'scan_failed', 'unreachable: connection refused') \gset
+select s011_text(:'k_out', 'scan_failed', '[K2] scan_failed is its own outcome (unreachable, timeout, size exceeded), not a misuse of pending');
+select s011_text(:'k_status', 'pending', '[K2] and the document stays pending');
+reset role;
+select s011_eq((select count(*) from audit_event where entity_id = :'d_failed'::uuid and action = 'document.scan_failed'), 1, '[K3] with an audit row of its own kind');
+select s011_text((select after->>'detail' from audit_event where entity_id = :'d_failed'::uuid and action = 'document.scan_failed'), 'unreachable: connection refused', '[K3] carrying the reason');
+select s011_text((select scan_status from submission_document where id = :'d_failed'::uuid), 'pending', '[K3] the row is still pending');
+set role portico_app;
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+select outcome as k_out from set_document_scan_status(:'d1'::uuid, 'scan_failed', 'late failure') \gset
+select s011_text(:'k_out', 'rejected_terminal', '[K4] a scan_failed report about a document that already has a verdict is refused: nothing leaves a terminal state');
+reset role;
+
+-- ===========================================================================
+-- [L] Constraints (review item 10)
+-- ===========================================================================
+select s011_true((select bool_and(convalidated) from pg_constraint where conname in ('submission_payload_hash_check', 'upload_intent_checksum_check', 'upload_intent_filename_check', 'submission_document_checksum_check')),
+  '[L1] the four checks are validated, not left NOT VALID');
+select s011_like(s011_run(format($q$insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum)
+                                    values (%L, %L, 'sum.pdf', 'application/pdf', 1, %L, 'forged')$q$, :'ta', :'sid_ha', 'bad-sum-' || :'slug')),
+  'err=23514%', '[L2] a document checksum must be empty or 64 lowercase hex characters');
+select s011_like(s011_run(format($q$insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum)
+                                    values (%L, %L, 'sum.pdf', 'application/pdf', 1, %L, %L)$q$, :'ta', :'sid_ha', 'ok-sum-' || :'slug', repeat('a', 64))),
+  'ok', '[L2] and a real SHA-256 is accepted (control)');
 
 -- Cleanup.
 delete from tenant where slug like 's011-%';
