@@ -411,20 +411,29 @@
       var old = $('forms-alert');
       if (old) old.remove();
       return api('/api/staff/forms').then(function (r) {
-        if (r.status === 401) { endSession(); return; }
+        var failed = false;
+        if (r.status === 401) { endSession(); return false; }
         if (r.status === 200 && r.data && Array.isArray(r.data.items)) {
           forms = r.data.items;
         } else {
           // Not an empty filter: say the list of forms is missing, and offer to fetch it again. The list itself still works.
           var retry = h('button', { class: 'button button--secondary', type: 'button' }, 'Try again');
-          retry.addEventListener('click', function () { loadForms(); });
-          var alert = h('div', { class: 'error-summary', id: 'forms-alert', role: 'alert' },
+          retry.addEventListener('click', function () {
+            // The button the reader pressed is removed when the alert goes: put focus on the filter that now exists (or the status filter).
+            loadForms().then(function (failedAgain) {
+              var again = $('forms-alert');
+              if (failedAgain && again) again.focus(); else (formField.hidden ? statusSelect : formSelect).focus();
+            });
+          });
+          failed = true;
+          var alert = h('div', { class: 'error-summary', id: 'forms-alert', role: 'alert', tabindex: '-1' },
             h('p', null, "We couldn't load the list of forms, so you can't filter by form yet."),
             h('div', { class: 'actions' }, retry));
           filters.insertBefore(alert, filters.firstChild);
         }
         if (formFilter && !formByKey(formFilter) && forms.length) formFilter = '';   // a form this organisation does not have
         buildFilters();
+        return failed;
       });
     }
 
@@ -678,14 +687,30 @@
     // to leave an unsent decision, the way back to where they were is history.go(-delta): the stack is left exactly as it was.
     // (pushState would add an entry and cut the forward one off; replaceState would overwrite the entry they just left, so the
     // NEXT Back would skip past the list.)
-    var issued = 0;      // the highest n handed out
-    var here = 0;        // the n of the entry the reader is on
+    // The numbers are only names. The DISTANCE between two entries is read from `trail`, the console's entries in the order the browser
+    // holds them (a push cuts off the forward entries, exactly as the browser does), so the distance stays right when the names are not
+    // consecutive (back, then a new push; a reload between). The trail lives in sessionStorage, so it survives a reload of the tab.
+    var TRAIL_KEY = 'portico.staff.trail';
+    var trail = (function () {
+      try { var saved = JSON.parse(sessionStorage.getItem(TRAIL_KEY) || 'null'); if (Array.isArray(saved)) return saved.filter(function (n) { return typeof n === 'number'; }); } catch (e) { /* no storage: a fresh trail */ }
+      return [];
+    })();
+    var counter = trail.reduce(function (a, b) { return Math.max(a, b); }, 0);
     var restoring = false;
+    var here = history.state && typeof history.state.n === 'number' && trail.indexOf(history.state.n) >= 0 ? history.state.n : -1;
+    if (here < 0) { counter += 1; here = counter; trail = [here]; }
+    saveTrail();
     history.replaceState({ id: selectedId, n: here }, '', location.pathname + location.search);
 
+    function saveTrail() { try { sessionStorage.setItem(TRAIL_KEY, JSON.stringify(trail)); } catch (e) { /* not kept */ } }
+
     function go(push, id, url) {
-      if (push) { issued += 1; here = issued; history.pushState({ id: id, n: here }, '', url); }
-      else history.replaceState({ id: id, n: here }, '', url);
+      if (push) {
+        trail = trail.slice(0, trail.indexOf(here) + 1);
+        counter += 1; here = counter; trail.push(here);
+        saveTrail();
+        history.pushState({ id: id, n: here }, '', url);
+      } else history.replaceState({ id: id, n: here }, '', url);
     }
 
     window.addEventListener('beforeunload', function (e) {
@@ -746,12 +771,12 @@
       var arrived = history.state && typeof history.state.n === 'number' ? history.state.n : -1;   // an entry from before the console
       // Declined: stay where you were, by undoing the move. No entry is added, none is overwritten.
       if (!confirmLeave('go back')) {
-        var delta = arrived - here;
-        if (delta !== 0) { restoring = true; history.go(-delta); }
+        var delta = trail.indexOf(arrived) - trail.indexOf(here);
+        if (trail.indexOf(arrived) >= 0 && delta !== 0) { restoring = true; history.go(-delta); }
         else history.replaceState({ id: selectedId, n: here }, '', pathFor(selectedId));
         return;
       }
-      here = arrived;
+      if (trail.indexOf(arrived) >= 0) here = arrived;
       var id = idFromPath();
       params = new URLSearchParams(location.search);
       var wantedStatus = isStatus(params.get('status')) ? params.get('status') : '';
