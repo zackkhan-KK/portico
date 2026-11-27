@@ -1,7 +1,7 @@
 -- Portico 011 DOWN. Executable, idempotent, run as a superuser (like 011 itself).
 --
 -- Puts public_submit and issue_upload_intent back to their pre-011 shapes (the seven- and four-argument
--- forms, three columns back, no payload binding, no version check), removes the four functions 011 added, takes
+-- forms, three columns back, no payload binding, no version check), removes the five functions 011 added, takes
 -- back the privileges and policies it gave portico_definer, and DROPS the columns it added.
 --
 -- What it deliberately does NOT do: it keeps the functions owned by portico_definer with search_path pinned. 008 is
@@ -210,6 +210,7 @@ drop trigger if exists submission_document_scan_guard_upd on submission_document
 drop function if exists submission_document_scan_guard();
 alter table submission_document drop constraint if exists submission_document_checksum_check;
 drop index if exists upload_intent_sweep_idx;
+create index if not exists upload_intent_expiry_idx on upload_intent (expires_at) where consumed_at is null;   -- 003's, which 011 dropped
 
 -- 4. The columns (and with them their check constraints).
 alter table submission    drop column if exists payload_hash;

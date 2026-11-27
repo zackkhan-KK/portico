@@ -633,11 +633,82 @@ select s011_eq((select count(*) from known_storage_keys(:'tb'::uuid, array[:'i_o
   '[M9] another tenant asking about the first tenant''s key learns nothing');
 select s011_like(s011_run(format('select 1 from known_storage_keys(%L::uuid, array[''x''])', :'ta')), 'err=%',
   '[M9] and asking as tenant A while the session is tenant B is refused');
+-- The function's own tenant filter, proved ALONE: make every SELECT-capable definer policy on the two tables permissive (so the policy wall is gone) inside a
+-- transaction that is rolled back, and ask again. Without the function's `tenant_id = p_tenant` this would show tenant A's key to tenant B's session.
+begin;
+:to_priv
+do $p$
+declare r record;
+begin
+  for r in select tablename, policyname from pg_policies
+           where schemaname = 'public' and tablename in ('upload_intent', 'submission_document') and 'portico_definer' = any (roles) and cmd in ('SELECT', 'ALL') loop
+    execute format('alter policy %I on %I using (true)', r.policyname, r.tablename);
+  end loop;
+end $p$;
+select s011_eq((select count(*) from pg_policies where tablename in ('upload_intent', 'submission_document') and 'portico_definer' = any (roles) and cmd in ('SELECT', 'ALL') and qual = 'true'),
+               (select count(*) from pg_policies where tablename in ('upload_intent', 'submission_document') and 'portico_definer' = any (roles) and cmd in ('SELECT', 'ALL')),
+  '[M9b] (control) every SELECT policy of the definer on these tables is now permissive inside this transaction');
+:to_priv
+select set_config('app.tenant_id', :'tb', false), set_config('app.actor_type', '', false);
+:to_scanner
+select s011_eq((select count(*) from known_storage_keys(:'tb'::uuid, array[:'i_own']::text[])), 0,
+  '[M9b] with the policy wall gone, tenant B still learns nothing about tenant A''s key: the function''s own tenant filter holds on its own');
+rollback;
+select s011_eq((select count(*) from pg_policies where tablename in ('upload_intent', 'submission_document') and 'portico_definer' = any (roles) and qual = 'true' and cmd in ('SELECT', 'ALL')), 0,
+  '[M9b] and the rollback put the policies back');
 :to_priv
 select s011_true((select has_function_privilege('portico_scanner', 'known_storage_keys(uuid, text[])', 'execute')
                   and not has_function_privilege('portico_app', 'known_storage_keys(uuid, text[])', 'execute')
                   and not has_function_privilege('public', 'known_storage_keys(uuid, text[])', 'execute')),
   '[M10] known_storage_keys is executable by portico_scanner only');
+
+-- ===========================================================================
+-- [N] Round 3: bytes are counted over the whole 24 hour life; a submission carries at most 20 files; the old expiry index is gone
+-- ===========================================================================
+reset role;
+insert into tenant (slug, name) values (:'slug' || '-q5', 'Quota 5');
+select (select id::text from tenant where slug = :'slug' || '-q5') as tq5 \gset
+-- 19 x 10 MiB for one source, all created HOURS ago (outside the one-hour COUNT window) but still unswept: they still hold 190 MiB of disk.
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, expires_at)
+select :'tq5'::uuid, 'mq5-' || g || '-' || :'slug', 'application/pdf', 10485760, 'old-ip', now() + interval '12 hours' from generate_series(1, 19) g;
+select set_config('app.tenant_id', :'tq5', false), set_config('app.actor_type', '', false);
+set role portico_app;
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10485760, %L)', :'tq5', 'old-ip')), 'ok',
+  '[N1] 190 MiB held by intents hours old plus one more 10 MiB reaches exactly 200 MiB: allowed');
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'tq5', 'old-ip')), 'err=54000%',
+  '[N1] and one byte more is refused: the byte cap counts the intents'' whole 24 hour life, not only the last hour');
+select s011_like(s011_run(format('select 1 from public_submit(%L::uuid, ''f1'', ''{"q":1}''::jsonb, ''{"legal_name":"Too Many"}''::jsonb, array(select ''k'' || g from generate_series(1, 21) g), ''toomany-key-0123456789abcde'', null, 3, null)', :'tq5')),
+  'err=22023: too_many_files%', '[N2] a submission naming 21 files is refused before anything is read or locked');
+reset role;
+select s011_true(to_regclass('upload_intent_expiry_idx') is null, '[N3] the unused 003 expiry index is gone (upload_intent_sweep_idx serves the one query that reads by expiry)');
+select s011_true(to_regclass('upload_intent_sweep_idx') is not null, '[N3] and the sweep index is there');
+select s011_true((select bool_and(convalidated) from pg_constraint where conname in ('submission_payload_hash_check', 'upload_intent_checksum_check', 'upload_intent_filename_check', 'submission_document_checksum_check')),
+  '[N4] all four CHECKs were validated (the NOT VALID and VALIDATE steps ran in separate transactions)');
+
+-- ===========================================================================
+-- [O] Round 3 amendment (docs/reviews/W2.2-round3.md item 1): the scanner-only functions refuse what only a bug or a hostile caller would send.
+-- ===========================================================================
+:to_priv
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+:to_scanner
+select s011_text(s011_run(format('select 1 from list_unconsumed_upload_keys(%L::uuid, interval ''0'')', :'ta')), 'ok',
+  '[O1] (control) the sweep list with an interval of zero is allowed');
+select s011_like(s011_run(format('select 1 from list_unconsumed_upload_keys(%L::uuid, interval ''-1 hour'')', :'ta')), 'err=22023: invalid_interval%',
+  '[O1] a NEGATIVE interval is refused by the list (it would list rows that have not expired)');
+select s011_like(s011_run(format('select 1 from delete_unconsumed_upload_keys(%L::uuid, array[''x''], interval ''-1 hour'')', :'ta')), 'err=22023: invalid_interval%',
+  '[O2] a NEGATIVE interval is refused by the sweep delete (it would remove rows that have not expired)');
+select s011_text(s011_run(format('select 1 from delete_unconsumed_upload_keys(%L::uuid, array(select ''k'' || g from generate_series(1, 1000) g), interval ''0'')', :'ta')), 'ok',
+  '[O3] (control) a list of exactly 1000 keys is accepted by the sweep delete');
+select s011_like(s011_run(format('select 1 from delete_unconsumed_upload_keys(%L::uuid, array(select ''k'' || g from generate_series(1, 1001) g), interval ''0'')', :'ta')), 'err=22023: too_many_keys%',
+  '[O3] 1001 keys are refused by the sweep delete');
+select s011_like(s011_run(format('select 1 from known_storage_keys(%L::uuid, array(select ''k'' || g from generate_series(1, 1001) g))', :'ta')), 'err=22023: too_many_keys%',
+  '[O4] 1001 keys are refused by known_storage_keys');
+select s011_text(s011_run(format('select 1 from known_storage_keys(%L::uuid, array(select ''k'' || g from generate_series(1, 1000) g))', :'ta')), 'ok',
+  '[O4] (control) exactly 1000 are accepted');
+:to_app
+select s011_like(s011_run(format('select 1 from delete_own_unconsumed_upload_keys(%L::uuid, array(select ''k'' || g from generate_series(1, 21) g))', :'ta')), 'err=22023: too_many_keys%',
+  '[O5] the request path''s own delete takes at most 20 keys (a submission names at most 20 files)');
+:to_priv
 
 -- Cleanup.
 delete from tenant where slug like 's011-%';
