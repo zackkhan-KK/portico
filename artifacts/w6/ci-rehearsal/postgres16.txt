@@ -1,14 +1,15 @@
-49c06a0404957bcf88ac4ccc40b79425b25cea0d
+dde5e8e9a1879a923d351131d5af195a6dfebdf7
 ci-rehearsal: job postgres16 (Migrations, synthetic seed and isolation on PostgreSQL 16); event pull_request; workflow .github/workflows/portico-tests.yml at HEAD; image portico-ci-base:w6-sdk300; job container limited to 2 cpus, 7g memory
 service: postgres:16 (portico-w6ci-postgres16-pg), reached on localhost:5432 from the job container (shared network namespace), ::1 enabled
+caches: WARM (npm, NuGet and Playwright volumes carried over from earlier runs)
 Ubuntu 24.04.4 LTS, aarch64, TZ=UTC
 node v24.22.3, npm 11.19.1, dotnet 10.0.300, psql (PostgreSQL) 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1), bash 5.2.21(1)-release, user runner (uid 1001)
 ::1 on lo: 1
 job timeout: 15 min
 
 ### [1] actions/checkout@v7
-uses actions/checkout@v7: a fresh checkout of 49c06a0 (the tracked files of HEAD in a new git repository)
--> exit 0, 20 s
+uses actions/checkout@v7: a fresh checkout of dde5e8e (the tracked files of HEAD in a new git repository)
+-> exit 0, 32 s
 
 ### [2] actions/setup-node@v7
 uses actions/setup-node@v7: node 24 -> v24.22.3
@@ -16,7 +17,7 @@ uses actions/setup-node@v7: node 24 -> v24.22.3
 
 ### [3] npm ci
 
-added 10 packages, and audited 11 packages in 1s
+added 10 packages, and audited 11 packages in 986ms
 
 1 package is looking for funding
   run `npm fund` for details
@@ -25,12 +26,17 @@ found 0 vulnerabilities
 
 -> exit 0, 1 s
 
-### [4] Registration guard (every db suite, Playwright spec and .NET test project is wired into CI)
+### [4] Mark this job's postgres service as a throwaway
+marked localhost:5432 as a throwaway cluster
+
+-> exit 0, 0 s
+
+### [5] Registration guard (every db suite, Playwright spec and .NET test project is wired into CI)
 registration ok: every db suite, Playwright spec and .NET test project is wired into what CI runs
 
 -> exit 0, 1 s
 
-### [5] DB suites, each on its own database built from migrations (fails the job on any FAIL or count mismatch)
+### [6] DB suites, each on its own database built from migrations (fails the job on any FAIL or count mismatch)
 ... (2694 earlier lines in the full output)
  ej_assert_eq 
 --------------
@@ -46,17 +52,17 @@ SUITE export_job: 35/35 ok
 
 -> exit 0, 6 s
 
-### [6] Rollback of 008 is executable and tested (down file, then the suite must fail on ownership)
+### [7] Rollback of 008 is executable and tested (down file, then the suite must fail on ownership)
 rollback_008: down is idempotent, the suite fails on ownership [S1b] after it, nothing left depending on the role, search_path still pinned, 008 re-applies (105 passes)
 
--> exit 0, 1 s
+-> exit 0, 2 s
 
-### [7] Rollback of 009 is executable and tested (down file, then the suite must fail on [B1])
+### [8] Rollback of 009 is executable and tested (down file, then the suite must fail on [B1])
 rollback_009: down is idempotent, the suite fails on [B1] after it, the 002 policies and grants are back, 008's policies untouched, 009 re-applies (77 passes)
 
 -> exit 0, 1 s
 
-### [8] Migrations and Lake Forest seed
+### [9] Migrations and Lake Forest seed
 ... (34 earlier lines in the full output)
 psql:../db/migrations/009_business_write_split.sql:84: NOTICE:  policy "submission_insert_staff_only" for relation "submission" does not exist, skipping
 psql:../db/migrations/009_business_write_split.sql:88: NOTICE:  policy "submission_update_staff_only" for relation "submission" does not exist, skipping
@@ -72,20 +78,20 @@ psql:../db/migrations/009_business_write_split.sql:138: NOTICE:  policy "submiss
 
 -> exit 0, 1 s
 
-### [9] Generate the synthetic dataset
+### [10] Generate the synthetic dataset
 
 > seed:lakeforest
 > node --experimental-strip-types seed/generate-lakeforest.ts --out /home/runner/work/_temp/synthetic.sql
 
 wrote /home/runner/work/_temp/synthetic.sql: 8000 businesses, 3339 submissions, 602 documents on 300 submissions
 
--> exit 0, 0 s
+-> exit 0, 1 s
 
-### [10] Load twice and reconcile counts
+### [11] Load twice and reconcile counts
 ... (10 earlier lines in the full output)
               set_config              
 --------------------------------------
- ba2fd63b-eab6-467f-a5e3-c437648311b4
+ 582acfef-e1dd-4b57-8144-b6e174159492
 (1 row)
 
  set_config 
@@ -97,4 +103,4 @@ wrote /home/runner/work/_temp/synthetic.sql: 8000 businesses, 3339 submissions, 
 
 -> exit 0, 1 s
 
-JOB postgres16: success (40 s of the workflow's 15 min limit)
+JOB postgres16: success (52 s of the workflow's 15 min limit)
