@@ -40,6 +40,21 @@ public sealed class StaffLogoutTests(PorticoFixture fx)
         Assert.Equal(before + 1, await db.ExecuteScalarAsync<int>("select count(*) from audit_event where action = 'auth.logout' and tenant_id = @t", new { t = fx.LakeForestId }));
     }
 
+    [Fact]
+    public async Task Sign_out_with_a_prefetch_header_is_not_refused_because_a_write_is_never_speculative()
+    {
+        // W1.2 refuses a prefetch READ; a sign-out is a write, so the origin half it uses must not refuse on Sec-Purpose (a refusal here would be a different bug).
+        var client = fx.ClientFor("lakeforest");
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+        var request = new HttpRequestMessage(HttpMethod.Post, Path);
+        request.Headers.Add("Cookie", cookie);
+        request.Headers.Add("Sec-Purpose", "prefetch");
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+    }
+
     [Theory]
     [InlineData("Sec-Fetch-Site", "cross-site")]
     [InlineData("Sec-Fetch-Site", "same-site")]
