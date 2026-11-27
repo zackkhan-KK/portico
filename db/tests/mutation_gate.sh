@@ -8,7 +8,7 @@
 #
 # Usage:
 #   db/tests/mutation_gate.sh [--only-policy <table>.<name>]... [--only-function <name>]...
-#                             [--only-table <table>]... [--jobs N] [--setup-file PATH]
+#                             [--only-table <table>]... [--only-grant <label>]... [--jobs N] [--setup-file PATH]
 #                             [--migrations-dir DIR] [--out-root DIR] [--confirm-runs N]
 #                             [--require-full] [--survivor-ledger FILE]
 #   --survivor-ledger FILE  (full runs only) the survivor set must EQUAL the committed ledger (JSON: survivors[] with id, reason, owner,
@@ -69,8 +69,19 @@
 # with no flag is skipped). Matching is exact (fixed string), validated before the template is
 # built and again against the enumeration. --only-function matches the name or full signature.
 #
-# NOT mutated (out of scope): table and column grants, function EXECUTE grants, default
-# privileges, role attributes (NOBYPASSRLS etc.), views, triggers, check constraints.
+# Grant classes (each mutant is KILLED by a suite, SURVIVES, or is INFRA; they are enumerated from the catalog, so a grant that is already
+# in place is never a mutant):
+#   E  a function that is in a per-role EXECUTE list (not executable by PUBLIC, executable by a pinned role: portico_app, portico_auth,
+#      portico_scanner, whichever exist) is granted to PUBLIC, and to each other pinned role that lacks it
+#   W  a table on which portico_app lacks insert, update or delete (the revoke list) is granted that privilege to portico_app
+#   R  a portico role (portico_app, portico_auth, portico_definer, portico_scanner) gains BYPASSRLS. Role attributes are CLUSTER-WIDE:
+#      these run one at a time after the parallel phase, are reverted as each finishes, and every original flag is restored on exit (and
+#      on INT, TERM and HUP). Never point the gate at a cluster that is not a throwaway.
+#   D  each user trigger on a public table is dropped
+# --only-grant <label> selects one (labels are in inventory-grants.tsv of a run directory).
+#
+# NOT mutated (out of scope): column grants, default privileges, other role attributes, table grants to roles other than portico_app,
+# views, check constraints.
 #
 # Output: <out-root>/<UTC timestamp>-<short sha>/ (default artifacts/mutation):
 #   survivors.txt inert.txt killed.txt errors.txt control.log SUMMARY.md mutants/<n>-<label>.log
@@ -225,7 +236,7 @@ worker() {
   log="$RUN_DIR/mutants/${idx}-${kind}-${safe}.log"
   M="${PREFIX}_m${idx}"
   local res="$RUN_DIR/results/${idx}.res"
-  finish() { printf '%s\n' "$1$US$kind$US$label$US$cmd$US$2$US$3" > "$res"; drop_db "$M"; }
+  finish() { printf '%s\n' "$1$US$kind$US$label$US$cmd$US$2$US$3" > "$res"; [[ -n "${R_REVERT:-}" ]] && q -d "$ADMIN_DB" -c "alter role \"$R_REVERT\" nobypassrls" >/dev/null 2>&1; drop_db "$M"; }
 
   { echo "mutant $idx  kind=$kind  target=$label  cmd/name=$cmd"; echo "mutation: $sql"; } > "$log"
   if ! clone_db "$TPL" "$M" >>"$log" 2>&1; then
@@ -244,12 +255,21 @@ worker() {
        expected="$(q -d "$M" -v sig="$label" <<< "select current_user || '|' || (select string_agg(c, ',' order by c) from (select c from unnest(coalesce(proconfig, '{}'::text[])) c where c not like 'search_path=%' union all select 'search_path=public') s) from pg_proc where oid = to_regprocedure(:'sig')")" ;;
     T) stq="select relrowsecurity::int::text || '|' || relforcerowsecurity::int::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = :'t'"
        t="$label" ;;
+    E) g1="${label% to *}"; g2="${label##* to }"      # signature, grantee
+       stq="select coalesce(has_function_privilege(:'g2', to_regprocedure(:'g1'), 'execute'), false)::text" ;;
+    W) g1="${label%% on *}"; g3="${label#* on }"; g2="${g3% to *}"; g3="${g3##* to }"      # privilege, table, role
+       stq="select has_table_privilege(:'g3', ('public.' || quote_ident(:'g2'))::regclass, :'g1')::text" ;;
+    R) g1="$label"
+       stq="select rolbypassrls::text from pg_roles where rolname = :'g1'" ;;
+    D) g1="${label%% on *}"; g2="${label##* on }"      # trigger, table
+       stq="select count(*)::text from pg_trigger t join pg_class c on c.oid = t.tgrelid where t.tgname = :'g1' and c.relname = :'g2' and not t.tgisinternal" ;;
   esac
-  pre="$(q -d "$M" -v t="${t:-}" -v p="${p:-}" -v sig="$label" <<< "$stq")"
+  pre="$(q -d "$M" -v t="${t:-}" -v p="${p:-}" -v sig="$label" -v g1="${g1:-}" -v g2="${g2:-}" -v g3="${g3:-}" <<< "$stq")"
   if ! q -d "$M" -c "$sql" >>"$log" 2>&1; then
     echo "INFRA: mutation failed to apply" >>"$log"; finish INFRA "" "mutation failed to apply"; return 0
   fi
-  post="$(q -d "$M" -v t="${t:-}" -v p="${p:-}" -v sig="$label" <<< "$stq")"
+  [[ $kind == R && "$pre" == false ]] && R_REVERT="$g1"     # finish() reverts it; the main script also restores every role on exit
+  post="$(q -d "$M" -v t="${t:-}" -v p="${p:-}" -v sig="$label" -v g1="${g1:-}" -v g2="${g2:-}" -v g3="${g3:-}" <<< "$stq")"
   if [[ "$post" != "$expected" ]]; then
     echo "INFRA: post-mutation state '$post' != expected '$expected'" >>"$log"
     finish INFRA "" "post-mutation state '$post' != expected '$expected'"; return 0
@@ -309,7 +329,7 @@ esac
 
 # ---------------------------------------------------------------- main
 
-ONLY_POLICIES=(); ONLY_FUNCTIONS=(); ONLY_TABLES=()
+ONLY_POLICIES=(); ONLY_FUNCTIONS=(); ONLY_TABLES=(); ONLY_GRANTS=()
 JOBS=8
 CONFIRM_RUNS=3
 REQUIRE_FULL=0
@@ -324,6 +344,7 @@ while [[ $# -gt 0 ]]; do
     --only-policy)    need_value "$@"; ONLY_POLICIES+=("$2"); shift 2 ;;
     --only-function)  need_value "$@"; ONLY_FUNCTIONS+=("$2"); shift 2 ;;
     --only-table)     need_value "$@"; ONLY_TABLES+=("$2"); shift 2 ;;
+    --only-grant)     need_value "$@"; ONLY_GRANTS+=("$2"); shift 2 ;;
     --jobs)           need_value "$@"; JOBS="$2"; shift 2 ;;
     --confirm-runs)   need_value "$@"; CONFIRM_RUNS="$2"; shift 2 ;;
     --require-full)   REQUIRE_FULL=1; shift ;;
@@ -354,7 +375,7 @@ for x in ${ONLY_TABLES[@]+"${ONLY_TABLES[@]}"}; do
 done
 TESTS_DIR="$ROOT/db/tests"
 FILTERED=0
-if [[ ${#ONLY_POLICIES[@]} -gt 0 || ${#ONLY_FUNCTIONS[@]} -gt 0 || ${#ONLY_TABLES[@]} -gt 0 ]]; then FILTERED=1; fi
+if [[ ${#ONLY_POLICIES[@]} -gt 0 || ${#ONLY_FUNCTIONS[@]} -gt 0 || ${#ONLY_TABLES[@]} -gt 0 || ${#ONLY_GRANTS[@]} -gt 0 ]]; then FILTERED=1; fi
 if [[ -n "$SURVIVOR_LEDGER" ]]; then
   [[ -f "$SURVIVOR_LEDGER" ]] || { echo "survivor ledger not found: $SURVIVOR_LEDGER" >&2; exit 64; }
   SURVIVOR_LEDGER="$(cd "$(dirname "$SURVIVOR_LEDGER")" && pwd)/$(basename "$SURVIVOR_LEDGER")"
@@ -386,12 +407,21 @@ sweep() {   # drop every database of THIS run, anchored on the exact prefix
     drop_db "$d"
   done
 }
+# Class R changes role attributes for the WHOLE cluster. The original BYPASSRLS flags are recorded after the template is built, and put back here and after the R phase.
+restore_roles() {
+  [[ -s "$RUN_DIR/roles-original.txt" ]] || return 0
+  local r b
+  while IFS='|' read -r r b; do
+    if [[ "$b" == f ]]; then q -d "$ADMIN_DB" -c "alter role \"$r\" nobypassrls" >/dev/null 2>&1; fi
+  done < "$RUN_DIR/roles-original.txt"
+}
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM HUP
   if [[ -n "$XPID" ]]; then
     kill -TERM -- "-$XPID" 2>/dev/null; sleep 1; kill -KILL -- "-$XPID" 2>/dev/null
   fi
+  restore_roles   # after the workers are gone, so none can flip a role again behind it
   sweep; sleep 1; sweep
   exit $rc
 }
@@ -450,6 +480,7 @@ for f in "$MIGRATIONS_DIR"/*.sql; do
   fi
 done
 
+q -d "$ADMIN_DB" -c "select rolname || '|' || rolbypassrls::text from pg_roles where rolname in ('portico_app','portico_auth','portico_definer','portico_scanner') order by 1" | sed 's/|true$/|t/; s/|false$/|f/' > "$RUN_DIR/roles-original.txt"
 # ---- coverage guard: anything outside public is not covered by this gate
 NONPUBLIC="$(q -d "$TPL" -c "
   select 'policy ' || schemaname || '.' || tablename || '.' || policyname from pg_policies where schemaname <> 'public'
@@ -516,7 +547,41 @@ q -d "$TPL" -F "$US" -c "
       '0|0'
     from pg_class c join pg_namespace n on n.oid = c.relnamespace
     where n.nspname = 'public' and c.relkind in ('r','p') and (c.relrowsecurity or c.relforcerowsecurity)
-  ) m order by case k when 'P' then 1 when 'F' then 2 else 3 end, l" > "$ALL"
+    union all
+    -- class E: a function in a per-role EXECUTE list (not executable by PUBLIC, executable by a pinned role) is made executable by PUBLIC,
+    -- and by each OTHER pinned role that lacks it. label is signature, to, grantee
+    select 'E', f.sig || ' to ' || t.grantee, 'execute',
+      format('grant execute on function %s to %s', f.sig, t.gident), 'true'
+    from (select p.oid, p.oid::regprocedure::text sig from pg_proc p
+          where p.pronamespace = 'public'::regnamespace and p.prokind = 'f'
+            and not has_function_privilege('public', p.oid, 'execute')
+            and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')
+            and exists (select 1 from pg_roles r where r.rolname in ('portico_app','portico_auth','portico_scanner') and has_function_privilege(r.rolname, p.oid, 'execute'))) f
+    cross join lateral (
+      select 'public' grantee, 'public' gident
+      union all
+      select r.rolname, quote_ident(r.rolname) from pg_roles r
+      where r.rolname in ('portico_app','portico_auth','portico_scanner') and not has_function_privilege(r.rolname, f.oid, 'execute')) t
+    union all
+    -- class W: a table where portico_app lacks insert, update or delete (the revoke list) is granted that privilege. label is priv, on, table, to portico_app
+    select 'W', p.priv || ' on ' || c.relname || ' to portico_app', p.priv,
+      format('grant %s on table public.%I to portico_app', p.priv, c.relname), 'true'
+    from pg_class c cross join unnest(array['insert','update','delete']) p(priv)
+    where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and not has_table_privilege('portico_app', c.oid, p.priv)
+    union all
+    -- class R: a portico role gains BYPASSRLS. Role attributes are CLUSTER-WIDE, so these run alone, after the parallel phase. label is the role name
+    select 'R', r.rolname, '', format('alter role %I bypassrls', r.rolname), 'true'
+    from pg_roles r where r.rolname in ('portico_app','portico_auth','portico_definer','portico_scanner')
+    union all
+    -- class D: each user trigger on a public table is dropped. label is trigger, on, table
+    select 'D', t.tgname || ' on ' || c.relname, 'drop',
+      format('drop trigger %I on public.%I', t.tgname, c.relname), '0'
+    from pg_trigger t join pg_class c on c.oid = t.tgrelid
+    where not t.tgisinternal and c.relnamespace = 'public'::regnamespace
+  ) m order by case k when 'P' then 1 when 'F' then 2 when 'T' then 3 when 'E' then 4 when 'W' then 5 when 'R' then 6 else 7 end, l" > "$ALL"
+awk -F "$US" '$1 ~ /^[EWRD]$/ {print $1 "\t" $2 "\t" $4}' "$ALL" | { printf 'class\tlabel\tsql\n'; cat; } > "$RUN_DIR/inventory-grants.tsv"
+N_GR_ALL=$(( $(wc -l < "$RUN_DIR/inventory-grants.tsv") - 1 ))
+echo "    enumerated $N_GR_ALL grant-class mutants (E execute, W table write, R role bypassrls, D trigger drop)"
 
 for x in ${ONLY_POLICIES[@]+"${ONLY_POLICIES[@]}"}; do
   X="$x" awk -F "$US" '$1=="P" && $2==ENVIRON["X"]{f=1} END{exit !f}' "$ALL" \
@@ -529,6 +594,10 @@ done
 for x in ${ONLY_TABLES[@]+"${ONLY_TABLES[@]}"}; do
   X="$x" awk -F "$US" '$1=="T" && $2==ENVIRON["X"]{f=1} END{exit !f}' "$ALL" \
     || { echo "--only-table $x matches no RLS table in public" >&2; exit 64; }
+done
+for x in ${ONLY_GRANTS[@]+"${ONLY_GRANTS[@]}"}; do
+  X="$x" awk -F "$US" '$1 ~ /^[EWRD]$/ && $2==ENVIRON["X"]{f=1} END{exit !f}' "$ALL" \
+    || { echo "--only-grant '$x' matches no grant-class mutant (exact label, see inventory-grants.tsv in a run directory)" >&2; exit 64; }
 done
 
 # ---- CONTROL FIRST, under the same concurrency the mutants will run at
@@ -586,13 +655,15 @@ keep_line() {   # <kind> <label> <name-field>
     P) for x in ${ONLY_POLICIES[@]+"${ONLY_POLICIES[@]}"}; do [[ "$x" == "$2" ]] && return 0; done ;;
     F) for x in ${ONLY_FUNCTIONS[@]+"${ONLY_FUNCTIONS[@]}"}; do [[ "$x" == "$3" || "$x" == "$2" ]] && return 0; done ;;
     T) for x in ${ONLY_TABLES[@]+"${ONLY_TABLES[@]}"}; do [[ "$x" == "$2" ]] && return 0; done ;;
+    E|W|R|D) for x in ${ONLY_GRANTS[@]+"${ONLY_GRANTS[@]}"}; do [[ "$x" == "$2" ]] && return 0; done ;;
   esac
   return 1
 }
 
-COUNT=0; M_P=0; M_F=0; M_T=0
+COUNT=0; M_P=0; M_F=0; M_T=0; M_E=0; M_W=0; M_R=0; M_D=0
 SPECS=()
 : > "$RUN_DIR/work/worker-list"
+: > "$RUN_DIR/work/worker-list-serial"
 while IFS="$US" read -r kind label cmd sql expected; do
   [[ -z "$kind" ]] && continue
   keep_line "$kind" "$label" "$cmd" || continue
@@ -600,7 +671,9 @@ while IFS="$US" read -r kind label cmd sql expected; do
   idx="$(printf '%03d' "$COUNT")"
   printf '%s\n' "$idx$US$kind$US$label$US$cmd$US$sql$US$expected" > "$RUN_DIR/work/$idx.spec"
   SPECS+=("$RUN_DIR/work/$idx.spec")
-  printf '%s\0' "$RUN_DIR/work/$idx.spec" >> "$RUN_DIR/work/worker-list"
+  # class R changes a CLUSTER-WIDE role attribute, so it must not overlap any other mutant: it gets its own serial phase.
+  if [[ $kind == R ]]; then printf '%s\0' "$RUN_DIR/work/$idx.spec" >> "$RUN_DIR/work/worker-list-serial"
+  else printf '%s\0' "$RUN_DIR/work/$idx.spec" >> "$RUN_DIR/work/worker-list"; fi
   eval "M_$kind=\$((M_$kind + 1))"
 done < "$ALL"
 [[ $COUNT -gt 0 ]] || { echo "nothing to mutate" >&2; exit 64; }
@@ -608,17 +681,24 @@ done < "$ALL"
 N_ALL=$((N_POL_ALL + N_FN_ALL + N_TB_ALL))
 SCOPE_NOTE=""
 [[ $FILTERED -eq 1 ]] && SCOPE_NOTE=" (filtered scope: $COUNT of $N_ALL mutants)"
-echo "==> mutating: $M_P policies, $M_F functions, $M_T RLS tables (of $N_POL_ALL / $N_FN_ALL / $N_TB_ALL enumerated), $JOBS in parallel$SCOPE_NOTE"
+echo "==> mutating: $M_P policies, $M_F functions, $M_T RLS tables, $((M_E + M_W + M_R + M_D)) grant/trigger mutants (E $M_E, W $M_W, R $M_R, D $M_D) (of $N_POL_ALL / $N_FN_ALL / $N_TB_ALL / $N_GR_ALL enumerated), $JOBS in parallel$SCOPE_NOTE"
 run_parallel __worker "$RUN_DIR/work/worker-list"
+if [[ -s "$RUN_DIR/work/worker-list-serial" ]]; then
+  echo "==> class R (role attributes are cluster-wide): $M_R mutants, one at a time"
+  JOBS_SAVED=$JOBS; JOBS=1
+  run_parallel __worker "$RUN_DIR/work/worker-list-serial"
+  JOBS=$JOBS_SAVED
+  restore_roles
+fi
 drop_db "$TPL"   # the template is no longer needed
 
 # ---- aggregate
 : > "$RUN_DIR/survivors.txt"; : > "$RUN_DIR/killed.txt"; : > "$RUN_DIR/inert.txt"; : > "$RUN_DIR/errors.txt"
-for st in KILLED SURVIVED INERT INFRA; do for kd in P F T; do eval "C_${st}_${kd}=0"; done; done
+for st in KILLED SURVIVED INERT INFRA; do for kd in P F T E W R D; do eval "C_${st}_${kd}=0"; done; done
 for spec in "${SPECS[@]}"; do
   idx="$(basename "$spec" .spec)"
   IFS=$US read -r _i kind label cmd _s _e < "$spec"
-  case "$kind" in P) what="policy $label $cmd" ;; F) what="function $label" ;; T) what="rls-table $label" ;; esac
+  case "$kind" in P) what="policy $label $cmd" ;; F) what="function $label" ;; T) what="rls-table $label" ;; E) what="grant-execute $label" ;; W) what="grant-table $label" ;; R) what="role-bypassrls $label" ;; D) what="drop-trigger $label" ;; esac
   res="$RUN_DIR/results/$idx.res"
   state=""; suite=""; line=""
   if [[ -f "$res" ]]; then IFS=$US read -r state _k _l _c suite line < "$res"; fi
@@ -631,8 +711,8 @@ for spec in "${SPECS[@]}"; do
     INFRA)    printf '%s | %s\n' "$what" "${line:-no result recorded (worker crashed)}" >> "$RUN_DIR/errors.txt" ;;
   esac
 done
-N_KILLED=$((C_KILLED_P + C_KILLED_F + C_KILLED_T)); N_SURV=$((C_SURVIVED_P + C_SURVIVED_F + C_SURVIVED_T))
-N_INERT=$((C_INERT_P + C_INERT_F + C_INERT_T)); N_ERR=$((C_INFRA_P + C_INFRA_F + C_INFRA_T))
+sumk() { local s=0 k; for k in P F T E W R D; do s=$((s + $(eval "echo \$C_$1_$k"))); done; echo $s; }
+N_KILLED=$(sumk KILLED); N_SURV=$(sumk SURVIVED); N_INERT=$(sumk INERT); N_ERR=$(sumk INFRA)
 rm -rf "$RUN_DIR/work" "$RUN_DIR/results"
 [[ -s "$RUN_DIR/errors.txt" ]] || rm -f "$RUN_DIR/errors.txt"
 
@@ -675,11 +755,20 @@ ELAPSED=$((SECONDS - START))
   echo "| | policies | functions | RLS tables | total |"
   echo "|---|---|---|---|---|"
   echo "| enumerated in public | $N_POL_ALL | $N_FN_ALL | $N_TB_ALL | $((N_POL_ALL + N_FN_ALL + N_TB_ALL)) |"
-  echo "| mutated | $M_P | $M_F | $M_T | $COUNT |"
+  echo "| mutated | $M_P | $M_F | $M_T | $((M_P + M_F + M_T)) |"
   echo "| killed | $C_KILLED_P | $C_KILLED_F | $C_KILLED_T | $N_KILLED |"
   echo "| survived | $C_SURVIVED_P | $C_SURVIVED_F | $C_SURVIVED_T | $N_SURV |"
   echo "| inert (control absent) | $C_INERT_P | $C_INERT_F | $C_INERT_T | $N_INERT |"
   echo "| infra / gate errors | $C_INFRA_P | $C_INFRA_F | $C_INFRA_T | $N_ERR |"
+  echo
+  echo "| grant-class mutants | E execute | W table write | R role bypassrls | D trigger drop |"
+  echo "|---|---|---|---|---|"
+  echo "| enumerated | $(awk -F '\t' 'NR>1 && $1=="E"' "$RUN_DIR/inventory-grants.tsv" | wc -l | tr -d ' ') | $(awk -F '\t' 'NR>1 && $1=="W"' "$RUN_DIR/inventory-grants.tsv" | wc -l | tr -d ' ') | $(awk -F '\t' 'NR>1 && $1=="R"' "$RUN_DIR/inventory-grants.tsv" | wc -l | tr -d ' ') | $(awk -F '\t' 'NR>1 && $1=="D"' "$RUN_DIR/inventory-grants.tsv" | wc -l | tr -d ' ') |"
+  echo "| mutated | $M_E | $M_W | $M_R | $M_D |"
+  echo "| killed | $C_KILLED_E | $C_KILLED_W | $C_KILLED_R | $C_KILLED_D |"
+  echo "| survived | $C_SURVIVED_E | $C_SURVIVED_W | $C_SURVIVED_R | $C_SURVIVED_D |"
+  echo "| inert | $C_INERT_E | $C_INERT_W | $C_INERT_R | $C_INERT_D |"
+  echo "| infra | $C_INFRA_E | $C_INFRA_W | $C_INFRA_R | $C_INFRA_D |"
   echo
   echo "Database-level statements re-applied after each clone: $([[ -s "$DBGRANTS_FILE" ]] && echo "see dbgrants.sql" || echo "none found in migrations")."
   [[ -n "$DBG_WARN" ]] && echo "$DBG_WARN"
@@ -687,7 +776,7 @@ ELAPSED=$((SECONDS - START))
   echo
   echo "Flakes: a suite that flakes independently of the mutation is caught by the parallel control. A flake that fires only on the mutant cannot be told apart from a real kill by sampling; $CONFIRM_RUNS confirmation rerun(s) only make a false kill improbable (about p^$((CONFIRM_RUNS + 1)) for a flake that fires with probability p). Zero is not claimed."
   echo
-  echo "Out of scope (not mutated): table and column grants, function EXECUTE grants, default privileges, role attributes (e.g. NOBYPASSRLS), views, triggers, constraints."
+  echo "Out of scope (not mutated): column grants, default privileges, role attributes other than BYPASSRLS, table grants to roles other than portico_app, views, check constraints. Function EXECUTE grants, portico_app table write grants, BYPASSRLS and triggers are the grant classes above."
   echo
   echo "## Survivors (a suite-green mutant: untested control)"; echo
   if [[ -s "$RUN_DIR/survivors.txt" ]]; then sed 's/^/- /' "$RUN_DIR/survivors.txt"; else echo "none"; fi
