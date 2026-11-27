@@ -145,6 +145,40 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
         Assert.Empty(Staged());
     }
 
+    // ---- what a browser really sends ----------------------------------------------------------------
+
+    [Fact]
+    public async Task A_form_posted_with_no_file_chosen_succeeds_though_the_browser_sends_an_empty_file_part()
+    {
+        // Found by a real Chromium run, not by these tests: with nothing chosen the browser still sends
+        // `name="f.documents"; filename=""`, and ASP.NET hands that to the handler as an empty form VALUE.
+        var (client, tenant) = await ClientAsync();
+        var name = $"No Files Chosen LLC {Guid.NewGuid():N}";
+        var page = await RenderedForm.GetAsync(client, Commercial);
+        var docsBefore = await DocumentsAsync(tenant);
+
+        var response = await page.PostMultipartAsync(client, Commercial, PublicForms.ValidCommercial(name),
+            [new UploadPart(Field, "", [], "application/octet-stream")]);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(1, await SubmissionsNamedAsync(name));
+        Assert.Equal(docsBefore, await DocumentsAsync(tenant));
+    }
+
+    [Fact]
+    public async Task A_non_empty_text_value_under_a_file_fields_name_is_still_refused()
+    {
+        var (client, _) = await ClientAsync();
+        var name = $"Text In File Field LLC {Guid.NewGuid():N}";
+        var page = await RenderedForm.GetAsync(client, Commercial);
+
+        var response = await page.PostAsync(client, Commercial, PublicForms.ValidCommercial(name),
+            raw: new Dictionary<string, string> { ["f.documents"] = "00000000-0000-4000-8000-000000000000/11111111-1111-4111-8111-111111111111" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(0, await SubmissionsNamedAsync(name));
+    }
+
     // ---- refusals: nothing stored ----------------------------------------------------------------
 
     private async Task AssertRefusedAsync(HttpResponseMessage response, string name, Guid tenant, long docsBefore, int filesBefore, string expectInSummary)

@@ -130,7 +130,14 @@ public sealed record RenderedForm(HttpStatusCode Status, string Html, string Coo
         {
             var part = new ByteArrayContent(f.Bytes);
             part.Headers.ContentType = new(f.ContentType);
-            content.Add(part, f.Field, f.FileName);
+            if (f.FileName.Length == 0)
+            {
+                // Exactly what a browser sends for a file input with nothing chosen: a part with filename="" and no
+                // bytes. MultipartFormDataContent.Add refuses an empty file name, so the header is written by hand.
+                part.Headers.ContentDisposition = new("form-data") { Name = $"\"{f.Field}\"", FileName = "\"\"" };
+                content.Add(part);
+            }
+            else content.Add(part, f.Field, f.FileName);
         }
         using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
         if (Cookie.Length > 0) request.Headers.Add("Cookie", Cookie);

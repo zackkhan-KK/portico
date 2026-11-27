@@ -107,7 +107,17 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
                 errors.Add(new FieldError(null, FormValidator.UnknownFieldMessage(name)));
                 continue;
             }
-            foreach (var value in posted[name]) pairs.Add(new(name[FieldPrefix.Length..], value));
+            var fieldKey = name[FieldPrefix.Length..];
+            var isFileField = form.Schema.Find(fieldKey) is { IsFile: true };
+            foreach (var value in posted[name])
+            {
+                // With NO file chosen a browser still sends a part for the file input, with filename="" and no
+                // bytes. ASP.NET Core does not call that a file; it arrives here as an empty form VALUE. That is
+                // "nothing chosen", not a field to reject. Any non-empty value under a file field's name is still
+                // refused (the validator treats it as unknown): files come as file parts, never as text.
+                if (isFileField && string.IsNullOrEmpty(value)) continue;
+                pairs.Add(new(fieldKey, value));
+            }
         }
 
         var outcome = FormValidator.Validate(form.Schema, pairs);
