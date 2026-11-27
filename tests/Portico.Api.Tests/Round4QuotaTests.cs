@@ -86,6 +86,19 @@ public sealed class Round4QuotaTests(PorticoFixture fx)
         return new LockHolder(conn, tx);
     }
 
+    /// <summary>Waits until at least this many sessions are blocked on an advisory lock (the requests are waiting for the tenant's quota lock): a CONDITION, not a sleep.</summary>
+    private async Task WaitForLockWaitersAsync(int waiters, int seconds = 20)
+    {
+        var until = DateTime.UtcNow.AddSeconds(seconds);
+        await using var db = await fx.OpenPrivilegedAsync();
+        while (DateTime.UtcNow < until)
+        {
+            if (await db.ExecuteScalarAsync<long>("select count(*) from pg_locks where locktype = 'advisory' and not granted") >= waiters) return;
+            await Task.Delay(20);
+        }
+        Assert.Fail($"fewer than {waiters} requests were waiting for the tenant lock after {seconds} s");
+    }
+
     private sealed class LockHolder(NpgsqlConnection conn, NpgsqlTransaction tx) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync() { await tx.RollbackAsync(); await conn.DisposeAsync(); }
@@ -106,8 +119,8 @@ public sealed class Round4QuotaTests(PorticoFixture fx)
             var clock = Stopwatch.StartNew();
             var posts = visitors.Select(v => Task.Run(() => PostAsync(v, 5))).ToList();
 
-            // While every one of them is waiting for the lock, a staff member asks for something else.
-            await Task.Delay(500);
+            // While every one of them is waiting for the lock (observed in pg_locks, not assumed after a sleep), a staff member asks for something else.
+            await WaitForLockWaitersAsync(visitors.Count);
             var staff = fx.ClientFor("lakeforest");
             var cookie = await StaffLogin.SignInAsync(staff, fx.LakeViewer);
             var staffClock = Stopwatch.StartNew();
@@ -143,7 +156,7 @@ public sealed class Round4QuotaTests(PorticoFixture fx)
         await using (await HoldTenantLockAsync(tenant))
         {
             var post = Task.Run(() => PostAsync(client, 5));
-            await Task.Delay(1200);                                                          // inside the 3 second wait for the lock
+            await WaitForLockWaitersAsync(1);                                                // it is waiting for the lock: its first intent has been asked for
             stagedWhileWaiting = Directory.GetFiles(stagingDir).Count(f => !already.Contains(f));
             Assert.Equal((HttpStatusCode)429, (await post).StatusCode);
         }

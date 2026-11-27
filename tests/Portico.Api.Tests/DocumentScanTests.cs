@@ -386,11 +386,18 @@ public sealed class DocumentScanTests(PorticoFixture fx)
     {
         // Two worker instances (a rolling deploy, a second node) scan the same document at the same moment. The database decides once: the row is
         // locked, pending -> terminal only. The loser's verdict is refused as rejected_terminal, which the worker reads as "decided elsewhere".
-        using var clamd = new FakeClamd { ReplyText = "stream: OK", ReplyDelay = TimeSpan.FromMilliseconds(400) };
+        // A LATCH decides when the scans overlap: the daemon answers neither until BOTH have sent their whole file, so the two verdicts really are in flight together.
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var clamd = new FakeClamd { ReplyText = "stream: OK", ReplyGate = gate };
         UseClamd(clamd.Endpoint);
         var id = await NewDocumentAsync();
 
-        var passes = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => Task.Run(() => ScanAsync(id))));
+        var running = Enumerable.Range(0, 2).Select(_ => Task.Run(() => ScanAsync(id))).ToList();
+        var until = DateTime.UtcNow.AddSeconds(30);
+        while (Volatile.Read(ref clamd.AtGate) < 2 && DateTime.UtcNow < until) await Task.Delay(10);
+        Assert.Equal(2, Volatile.Read(ref clamd.AtGate));
+        gate.SetResult();
+        var passes = await Task.WhenAll(running);
 
         Assert.Equal("clean", await StatusAsync(id));
         Assert.Equal(1, passes.Sum(p => p.Clean));                                  // one worker's verdict applied ...

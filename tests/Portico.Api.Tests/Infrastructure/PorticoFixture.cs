@@ -206,8 +206,19 @@ public sealed class PorticoFixture : IAsyncLifetime
             "select id from form_definition where tenant_id = @tenantId and key = @key and is_active order by version desc limit 1", new { tenantId, key });
     }
 
+    /// <summary>The most connections the collection may hold open at its end: 3/4 of max_connections. Hosts that tests derive and never dispose hold idle pooled connections; a count that
+    /// creeps up is the 53300 that broke the suite twice, caught here as a number before it is a failure somewhere else.</summary>
+    public const int MaxOpenConnections = 300;
+
     public async Task DisposeAsync()
     {
+        if (Factory is not null)
+        {
+            await using var db = await OpenPrivilegedAsync();
+            var open = await db.ExecuteScalarAsync<long>("select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()");
+            if (open > MaxOpenConnections)
+                throw new InvalidOperationException($"The collection ended with {open} open connections (limit {MaxOpenConnections} of 400): a test is leaking hosts or data sources.");
+        }
         if (Factory is not null) await Factory.DisposeAsync();
         await _pg.DisposeAsync();
     }

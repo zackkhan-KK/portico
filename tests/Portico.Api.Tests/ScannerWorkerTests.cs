@@ -529,11 +529,13 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
         using var clamd = new FakeClamd { ReplyText = "stream: OK" };
         var id = await NewDocumentAsync();
         string status;
-        using (var host = new PorticoApiFactory(fx.AppConnectionString, new Dictionary<string, string>
+        TimeSpan disposeTook;
+        var host = new PorticoApiFactory(fx.AppConnectionString, new Dictionary<string, string>
         {
             ["Scanner:Worker:Enabled"] = "true", ["Scanner:Worker:IntervalSeconds"] = "1", ["Scanner:Clamd:Endpoint"] = clamd.Endpoint,
             ["Attachments:RootPath"] = Store.Root,
-        }))
+        });
+        try
         {
             var client = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false });
             var cookie = await StaffLogin.SignInAsync(client, fx.LakeViewer);
@@ -543,8 +545,15 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
 
             var deadline = DateTime.UtcNow.AddSeconds(30);
             do { await Task.Delay(250); status = await StatusAsync(id); } while (status == "pending" && DateTime.UtcNow < deadline);
-        }                                                                              // disposing the host cancels the worker: it must stop, not hang
+        }
+        finally
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            host.Dispose();                                                                // disposing the host cancels the worker: it must stop, not hang
+            disposeTook = clock.Elapsed;
+        }
 
         Assert.Equal("clean", status);
+        Assert.True(disposeTook < TimeSpan.FromSeconds(15), $"the host took {disposeTook.TotalSeconds:N1} s to stop with the worker running");
     }
 }
