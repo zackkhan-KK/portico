@@ -1,38 +1,51 @@
 #!/usr/bin/env bash
-# Runs proof steps against one of the three source trees the deployment is proved on. Each tree is `git archive <ref>` plus this checkout's deploy/ (make-tree.sh),
-# and every log names its tree (the label is read from the tree, never typed). Nothing is deployed; the stack is local, under its own Compose project.
-#   deploy/proof/run-tier.sh <t0|t1|t2> <step>...
-#   t0  main                  the app as main has it (one login, no attachments, no 010)
-#   t1  w2.2-attachments      attachments, the clamd sidecar and the scan-on-download path
+# Runs proof steps against one of the source trees the deployment is proved on. Each tree is `git archive <ref>` plus this checkout's deploy/ (make-tree.sh), and every log names its
+# tree (the label, with the archive's sha256, is read from the tree, never typed). Trees are built for testing only: nothing is merged, rebased or checked out. Nothing is deployed;
+# the stack is local, under its own Compose project.
+#   deploy/proof/run-tier.sh <t0|t1|t2|t3|t4> <step>...
+#   t0  main                  the app as main has it (one login, no attachments, no 010, no proxy handling)
+#   t1  w2.2-attachments      attachments, the clamd sidecar and the scan-on-download path (the scanner runs inside the web process)
 #   t2  w1.1c                 W1.1b's 010/990 (portico_auth), Public:BaseUrlTemplate, Mail:OutboxPath
-# Steps are prove.sh's: up migrate-twice provision ledger refuse clamd-down backup-restore specs restored-download down. `refuse` is given the tier's own list of
-# configuration keys. Env: PROOF_TREES (where trees are made, default $TMPDIR/portico-trees), PROOF_PROJECT (default portico-w6proof), PORT, DBPORT.
+#   t3  w1.1e                 Http:TrustedProxies (the per-client key follows X-Forwarded-For from a trusted proxy only)
+#   t4  w2.4-scanner          the dedicated scanner process (--role scanner): run with the scanner overlay
+# Steps are prove.sh's. `refuse` is given the tier's own list of configuration keys, and the keys the tier is PINNED as not using, which must NOT refuse.
+# The exit code is 0 only when every step's own verdict line says PASS. Env: PROOF_TREES (where trees are made, default $TMPDIR/portico-trees), PROOF_PROJECT (default portico-w6proof),
+# PORT (the proxy's HTTPS port), APPPORT, HTTPPORT, DBPORT. The tree cache is keyed on the ref's sha AND this checkout's HEAD (the deploy/ files inside it).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-tier="${1:?t0|t1|t2}"; shift
+tier="${1:?t0|t1|t2|t3|t4}"; shift
+scanner=""
 case "$tier" in
-  t0) ref=main; keys="ConnectionStrings:App DataProtection:KeysPath" ;;
-  t1) ref=w2.2-attachments; keys="Attachments:RootPath Attachments:IpHashKey Scanner:Clamd:Endpoint Intake:BodyDeadlineSeconds ConnectionStrings:App DataProtection:KeysPath" ;;
-  t2) ref=w1.1c; keys="Public:BaseUrlTemplate Mail:OutboxPath ConnectionStrings:Auth ConnectionStrings:App DataProtection:KeysPath" ;;
+  t0) ref=main; keys="ConnectionStrings:App DataProtection:KeysPath"
+      pins="Attachments:RootPath Attachments:IpHashKey Scanner:Clamd:Endpoint Intake:BodyDeadlineSeconds Public:BaseUrlTemplate Mail:OutboxPath ConnectionStrings:Auth ConnectionStrings:Scanner" ;;
+  t1) ref=w2.2-attachments; keys="Attachments:RootPath Attachments:IpHashKey Scanner:Clamd:Endpoint Intake:BodyDeadlineSeconds ConnectionStrings:App DataProtection:KeysPath"
+      pins="Public:BaseUrlTemplate Mail:OutboxPath ConnectionStrings:Auth ConnectionStrings:Scanner" ;;
+  t2) ref=w1.1c; keys="Public:BaseUrlTemplate Mail:OutboxPath ConnectionStrings:Auth ConnectionStrings:App DataProtection:KeysPath"
+      pins="Attachments:RootPath Attachments:IpHashKey Scanner:Clamd:Endpoint Intake:BodyDeadlineSeconds ConnectionStrings:Scanner" ;;
+  t3) ref=w1.1e; keys="ConnectionStrings:App DataProtection:KeysPath"; pins="" ;;
+  t4) ref=w2.4-scanner; scanner=1; keys="ConnectionStrings:App DataProtection:KeysPath"; pins="" ;;
   *) echo "unknown tier $tier" >&2; exit 64 ;;
 esac
 TREES="${PROOF_TREES:-${TMPDIR:-/tmp}/portico-trees}"
-sha="$(git -C "$ROOT" rev-parse "$ref")"; tree="$TREES/$tier-${sha:0:7}"
+sha="$(git -C "$ROOT" rev-parse "$ref")"; head="$(git -C "$ROOT" rev-parse HEAD)"; tree="$TREES/$tier-${sha:0:7}-d${head:0:7}"
 [[ -d "$tree" ]] || "$ROOT/deploy/proof/make-tree.sh" "$ref" "$tree" > /dev/null || exit 1
-export PROOF_PROJECT="${PROOF_PROJECT:-portico-w6proof}" PROOF_DIR="${PROOF_DIR_BASE:-${TMPDIR:-/tmp}/portico-proof}/$tier" PROOF_TAG="$tier" PROOF_SRC="$tree"
-export PROOF_PORT="${PORT:-7870}" PROOF_DBPORT="${DBPORT:-55876}"
+export PROOF_PROJECT="${PROOF_PROJECT:-portico-w6proof}" PROOF_DIR="${PROOF_DIR_BASE:-${TMPDIR:-/tmp}/portico-proof}/$tier" PROOF_TAG="$tier" PROOF_SRC="$tree" PROOF_MANIFEST="$tier-backup-restore"
+export PROOF_PORT="${PORT:-7870}" PROOF_APPPORT="${APPPORT:-7871}" PROOF_HTTPPORT="${HTTPPORT:-7872}" PROOF_DBPORT="${DBPORT:-55876}"
+[[ -n "$scanner" ]] && export PROOF_SCANNER=1
 # The staff accounts the clamd-down, restored-download and specs steps sign in with are made by main's provisioner (tests/E2eProvision), whatever tree is served.
-msha="$(git -C "$ROOT" rev-parse main)"; ptree="$TREES/t0-${msha:0:7}"
+msha="$(git -C "$ROOT" rev-parse main)"; ptree="$TREES/t0-${msha:0:7}-d${head:0:7}"
 [[ -d "$ptree" ]] || "$ROOT/deploy/proof/make-tree.sh" main "$ptree" > /dev/null || exit 1
 export PROOF_PROVISIONER_SRC="$ptree"
 cd "$ROOT" || exit 1
 rc=0
 for s in "$@"; do
   case "$s" in
-    refuse) PROOF_LOG="$tier-refuse" deploy/proof/prove.sh refuse $keys ;;
-    refuse-no-init) PROOF_NO_INIT=1 PROOF_LOG="$tier-refuse-red-no-init" deploy/proof/prove.sh refuse "${keys%% *}" ;;   # the red record for `init: true`
+    refuse) PROOF_NONREFUSING="$pins" PROOF_LOG="$tier-refuse" deploy/proof/prove.sh refuse $keys $pins ;;
+    refuse-no-init) PROOF_NO_INIT=1 PROOF_NONREFUSING="" PROOF_LOG="$tier-refuse-red-no-init" deploy/proof/prove.sh refuse "${keys%% *}" ;;   # the red record for `init: true`
     *) PROOF_LOG="$tier-$s" deploy/proof/prove.sh "$s" ;;
-  esac | tail -8
-  [[ ${PIPESTATUS[0]} -eq 0 ]] || rc=1
+  esac | tail -12
+  # refuse-no-init is a RED record: the app without `init` must NOT refuse (it hangs), so its own verdict is FAIL and the step is right when it exits non-zero.
+  if [[ "$s" == refuse-no-init ]]; then [[ ${PIPESTATUS[0]} -ne 0 ]] || { echo "refuse-no-init: the red record did NOT reproduce (the app refused without init)"; rc=1; }
+  else [[ ${PIPESTATUS[0]} -eq 0 ]] || rc=1; fi
 done
 exit $rc
