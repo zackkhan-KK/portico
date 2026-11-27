@@ -80,7 +80,11 @@ services.AddSingleton<IClaimMailer, FileOutboxClaimMailer>();
 
 var app = builder.Build();
 
-app.UseExceptionHandler(e => e.Run(ctx => ApiErrors.Internal().ExecuteAsync(ctx)));
+app.UseExceptionHandler(e => e.Run(ctx =>
+{
+    var error = ctx.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
+    return (ApiErrors.IsOutOfConnections(error) ? ApiErrors.TemporarilyUnavailable(ctx) : ApiErrors.Internal()).ExecuteAsync(ctx);
+}));
 app.UseMiddleware<AuthRateLimitMiddleware>();
 app.UseMiddleware<SessionContextMiddleware>();
 

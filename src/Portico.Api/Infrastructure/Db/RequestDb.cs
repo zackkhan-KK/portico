@@ -131,6 +131,19 @@ public class RequestDb : IAsyncDisposable
     }
 
     /// <summary>
+    /// Commits and GIVES THE CONNECTION BACK to the pool, for a request that is done with this connection but will
+    /// run on. A committed transaction on a connection that stays checked out still costs a server connection slot
+    /// for the rest of the request: during a sign-in's password check that doubled the slots in use, and under a
+    /// burst the server ran out (53300). Nothing can be queried afterwards; the unit-of-work commit becomes a no-op.
+    /// </summary>
+    public async Task CommitAndReleaseAsync(CancellationToken ct = default)
+    {
+        await CommitAsync(ct);
+        if (_transaction is not null) { await _transaction.DisposeAsync(); _transaction = null; }
+        if (_connection is not null) { await _connection.DisposeAsync(); _connection = null; }
+    }
+
+    /// <summary>
     /// Ends the request transaction by rolling it back, and marks it complete so the unit-of-work
     /// filter's CommitAsync becomes a no-op. For a handler that has decided to discard everything
     /// it wrote and still return a normal response (an aborted transaction cannot be continued,

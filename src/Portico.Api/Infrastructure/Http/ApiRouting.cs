@@ -75,8 +75,9 @@ public static class ApiRouting
             // cookie, and session_validate may have touched app_session.last_seen_at, a ROW LOCK held until commit.
             // AuthDb validates the same cookie on its own connection and would wait on that lock for the whole
             // command timeout. So the app transaction ends here, before AuthDb begins, and an auth endpoint never
-            // uses it again (ArchitectureTests: it resolves only AuthDb).
-            await ctx.HttpContext.RequestServices.GetRequiredService<RequestDb>().CommitAsync(ctx.HttpContext.RequestAborted);
+            // uses it again (ArchitectureTests: it resolves only AuthDb). Its connection goes back to the pool too: a
+            // sign-in that held it through the password check used two server connection slots where it needs one.
+            await ctx.HttpContext.RequestServices.GetRequiredService<RequestDb>().CommitAndReleaseAsync(ctx.HttpContext.RequestAborted);
 
             var db = ctx.HttpContext.RequestServices.GetRequiredService<AuthDb>();
             await db.OpenAsync(ctx.HttpContext, ctx.HttpContext.RequestAborted);

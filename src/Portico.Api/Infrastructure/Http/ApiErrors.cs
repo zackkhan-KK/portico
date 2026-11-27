@@ -26,4 +26,24 @@ public static class ApiErrors
 
     public static IResult Internal() =>
         Of(StatusCodes.Status500InternalServerError, "internal_error", "Something went wrong. Nothing was saved.");
+
+    /// <summary>
+    /// No database connection was available: the server refused one (SQLSTATE 53300, too_many_connections) or this host's
+    /// own pool had none free for its whole wait. Nothing ran, so the caller may simply try again.
+    /// </summary>
+    public static bool IsOutOfConnections(Exception? error)
+    {
+        for (var e = error; e is not null; e = e.InnerException)
+        {
+            if (e is Npgsql.PostgresException { SqlState: "53300" }) return true;
+            if (e is Npgsql.NpgsqlException && e.Message.StartsWith("The connection pool has been exhausted", StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    public static IResult TemporarilyUnavailable(HttpContext ctx)
+    {
+        ctx.Response.Headers.RetryAfter = "2";
+        return Of(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", "Busy right now. Nothing was saved. Try again in a moment.");
+    }
 }

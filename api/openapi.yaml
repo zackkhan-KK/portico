@@ -18,7 +18,9 @@ info:
     `claim_account_not_eligible` for an account that is not active and verified; SQLSTATE 22023
     (invalid_parameter_value) is 410 `claim_token_invalid` for every token problem (unknown, expired, used, wrong
     tenant, business already claimed), so a caller cannot tell them apart; SQLSTATE 55P03 (lock_timeout) and 57014
-    (query_canceled) on the sign-in lock are the ordinary sign-in 401; anything else is a 500 `internal_error`.
+    (query_canceled) on the sign-in lock are the ordinary sign-in 401; running out of database connections (SQLSTATE 53300,
+    or this host's own connection pool exhausted) is a 503 `temporarily_unavailable` with `Retry-After`, nothing saved;
+    anything else is a 500 `internal_error`.
 
     Codes on the staff sign-in. /login: 401 `invalid_credentials` (unknown, wrong password, wrong tenant, suspended,
     locked, or waited more than 3 s behind another attempt), 403 `mfa_enrollment_required` (only after the correct
@@ -499,6 +501,7 @@ components:
                 - tenant_not_found
                 - not_found
                 - internal_error
+                - temporarily_unavailable
                 - invalid_body
                 - unknown_field
                 - unknown_parameter
