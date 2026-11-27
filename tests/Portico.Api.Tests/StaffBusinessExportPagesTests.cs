@@ -273,4 +273,52 @@ public sealed class StaffBusinessExportPagesTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.TooManyRequests, third.Status);                            // the ceiling the API routes have, on the page that writes the same row
         Assert.Equal(2, await Reads());
     }
+
+    // ---- W3.2 round 2, before-merge item 3: a link from an email or chat is refused with words, not a blank page -------------------------------
+
+    [Theory]
+    [InlineData("Sec-Fetch-Site", "cross-site")]
+    [InlineData("Sec-Fetch-Site", "same-site")]                                           // a sibling tenant's page
+    [InlineData("Origin", "https://othercity.portico.test")]
+    public async Task A_staff_business_link_opened_from_another_site_says_so_and_points_to_the_console_with_no_record_read_and_no_audit_row(string header, string value)
+    {
+        var business = await BusinessAsync("Foreign Link LLC", BusinessLogin.NewEmail("fl"));
+        using var client = Client(true, out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, await NewStaffAsync("staff_reviewer"));
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/staff/businesses/{business}");
+        request.Headers.Add("Cookie", cookie);
+        request.Headers.Add(header, value);
+        var response = await client.SendAsync(request);
+        var html = await response.Content.ReadAsStringAsync();
+        var words = System.Web.HttpUtility.HtmlDecode(Regex.Replace(Regex.Replace(html, @"<(script|style)\b.*?</\1>", "", RegexOptions.Singleline), "<[^>]+>", " "));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);                          // still a refusal ...
+        Assert.Matches(@"<title>[^<]+</title>", html);                                        // ... that has a title,
+        Assert.Matches(@"<h1[^>]*>[^<]+</h1>", html);                                         // a heading,
+        Assert.Contains("This link was opened from another site, so it was not followed. Open the console and go to the record from the list.",
+            Regex.Replace(words, @"\s+", " "));                                               // a plain sentence,
+        Assert.Matches(@"<a [^>]*href=""/staff/submissions""", html);                         // and the way on
+        Assert.DoesNotContain("Foreign Link LLC", html);                                      // nothing of the record
+        await using var db = await fx.OpenPrivilegedAsync();
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>("select count(*) from audit_event where action = 'business.read' and entity_id = @business", new { business }));
+    }
+
+    [Fact]
+    public async Task The_foreign_link_page_is_the_same_for_a_visitor_who_is_not_signed_in_and_reveals_nothing()
+    {
+        var business = await BusinessAsync("Signed Out Link LLC", BusinessLogin.NewEmail("so"));
+        using var client = Client(true, out var factory);
+        await using var _ = factory;
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/staff/businesses/{business}");
+        request.Headers.Add("Sec-Fetch-Site", "cross-site");
+        var response = await client.SendAsync(request);
+        var html = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Contains("This link was opened from another site", html);
+        Assert.DoesNotContain("Signed Out Link LLC", html);
+    }
 }
