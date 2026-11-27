@@ -76,6 +76,45 @@ public sealed class BodyDeadlineTests
         Assert.Contains("Nothing was saved", html);
     }
 
+    // ---- round 4, security 4: HTTP/2 can carry a body with neither Content-Length nor Transfer-Encoding ----------------------------------------------------------------
+
+    [Theory]
+    [InlineData("POST")]
+    [InlineData("PUT")]
+    [InlineData("PATCH")]
+    [InlineData("DELETE")]
+    public async Task A_body_with_no_declared_length_and_no_transfer_encoding_is_still_under_the_deadline_for_every_method_but_the_safe_ones(string method)
+    {
+        // An HTTP/2 request carries its body in DATA frames: nothing in its headers announces one. The wrapper cannot wait for a header that is never sent.
+        var context = Context(new Stalled());
+        context.Request.Method = method;
+        context.Request.ContentLength = null;
+        Assert.False(context.Request.Headers.ContainsKey("Transfer-Encoding"));
+
+        var started = DateTime.UtcNow;
+        await PublicIntakePipeline.AnswerTooLargeAsync(context, ReadAndSwallow(context), bodyDeadline: TimeSpan.FromMilliseconds(150));
+
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(5), "the stalled read was ended by the deadline, not left to run");
+        Assert.Equal(StatusCodes.Status408RequestTimeout, context.Response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("HEAD")]
+    [InlineData("OPTIONS")]
+    public async Task A_safe_method_with_no_declared_body_is_not_wrapped_and_is_never_held_to_a_deadline(string method)
+    {
+        var context = Context(new Stalled());
+        context.Request.Method = method;
+        context.Request.ContentLength = null;
+        var original = context.Request.Body;
+        var sawBody = (Stream?)null;
+
+        await PublicIntakePipeline.AnswerTooLargeAsync(context, () => { sawBody = context.Request.Body; return Task.CompletedTask; }, bodyDeadline: TimeSpan.FromMilliseconds(150));
+
+        Assert.Same(original, sawBody);                                              // the handler got the request's own body stream, untouched
+    }
+
     [Fact]
     public async Task An_API_body_past_the_deadline_gets_the_API_error()
     {
