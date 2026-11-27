@@ -321,9 +321,9 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
         builder.UseSetting("RateLimit:Auth:Enabled", "false");
         builder.UseSetting("RateLimit:Auth:AllowDisable", "true");        // needed IN ADDITION to the Testing environment
         builder.UseSetting("DataProtection:AllowEphemeralKeys", "true");  // ditto: no key ring in a test host
-        foreach (var (key, value) in settings ?? new Dictionary<string, string>()) builder.UseSetting(key, value);
         // Every factory writes its mail to its OWN directory, so a test reads exactly what its host sent.
         builder.UseSetting("Mail:OutboxPath", OutboxPath);
+        foreach (var (key, value) in settings ?? new Dictionary<string, string>()) builder.UseSetting(key, value);
         builder.ConfigureTestServices(services =>
         {
             ExtraServices?.Invoke(services);
