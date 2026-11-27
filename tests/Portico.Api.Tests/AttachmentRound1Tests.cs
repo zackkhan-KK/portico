@@ -303,6 +303,8 @@ public sealed class AttachmentRound1Tests : IDisposable
         if (root is not null) builder.Configuration["Attachments:RootPath"] = root;
         if (ipSecret is not null) builder.Configuration["Attachments:IpHashKey"] = ipSecret;
         builder.Services.AddDataProtection();
+        // The hosted sweep needs a data source to be CONSTRUCTED; this one never connects (its first run is minutes away).
+        builder.Services.AddSingleton(Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Database=none"));
         builder.Services.AddPorticoWeb();
         return builder.Build();
     }

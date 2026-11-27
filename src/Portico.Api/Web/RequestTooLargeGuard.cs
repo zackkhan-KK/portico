@@ -22,13 +22,19 @@ namespace Portico.Api.Web;
 [AttributeUsage(AttributeTargets.Class)]
 public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, IAuthorizationFilter, IOrderedFilter
 {
+    /// <summary>A form with no files never needs more than this. Only multipart (files) may be larger.</summary>
+    public const long NonMultipartLimit = 256 * 1024;
+
     public int Order => 950;
     public long LimitBytes { get; } = limitBytes;
 
     public void OnAuthorization(AuthorizationFilterContext context)
     {
-        var length = context.HttpContext.Request.ContentLength;
-        if (length is not { } declared || declared <= LimitBytes) return;
+        var request = context.HttpContext.Request;
+        var length = request.ContentLength;
+        var multipart = request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) == true;
+        var limit = multipart ? LimitBytes : Math.Min(LimitBytes, NonMultipartLimit);
+        if (length is not { } declared || declared <= limit) return;
 
         var assets = context.HttpContext.RequestServices.GetRequiredService<SiteAssets>();
         context.HttpContext.Response.Headers.CacheControl = "no-store";
@@ -36,7 +42,7 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
         {
             StatusCode = StatusCodes.Status413PayloadTooLarge,
             ContentType = "text/html; charset=utf-8",
-            Content = Page(assets.CssUrl, Describe(LimitBytes)),
+            Content = Page(assets.CssUrl, Describe(limit)),
         };
     }
 
@@ -46,7 +52,7 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
             ? $"{bytes / 1_048_576} MB"
             : $"{Math.Max(1, bytes / 1024)} KB";
 
-    private static string Page(string cssUrl, string limit) => $"""
+    public static string Page(string cssUrl, string limit) => $"""
         <!DOCTYPE html>
         <html lang="en">
         <head>

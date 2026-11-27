@@ -40,6 +40,6 @@ public static class FileNames
 
         var ext = Path.GetExtension(name);
         if (ext.Length is 0 or > 10) ext = "";
-        return name[..(MaxLength - ext.Length)] + ext;
+        return FormValidator.CutKeepingPairs(name, MaxLength - ext.Length) + ext;
     }
 }

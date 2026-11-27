@@ -40,6 +40,14 @@ public static partial class FormValidator
     /// A name cut for echoing back. It is never cut INSIDE a surrogate pair: a lone surrogate is not valid
     /// Unicode, and putting one in a response made the JSON writer throw (a 500 an anonymous caller could trigger).
     /// </summary>
+    /// <summary>The first `length` UTF-16 units of the text, one fewer if that would end between the halves of a pair.</summary>
+    public static string CutKeepingPairs(string text, int length)
+    {
+        if (text.Length <= length) return text;
+        var cut = char.IsHighSurrogate(text[length - 1]) ? length - 1 : length;
+        return text[..cut];
+    }
+
     public static string Clip(string name)
     {
         if (name.Length <= MaxEchoedNameLength) return name;

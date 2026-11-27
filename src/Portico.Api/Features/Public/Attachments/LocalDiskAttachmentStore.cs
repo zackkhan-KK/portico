@@ -51,7 +51,13 @@ public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
         if (Root.Equals(content, StringComparison.Ordinal) || Root.StartsWith(content + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             throw new InvalidOperationException("Attachments:RootPath must be outside the application's content root, so a file can never be served by the web server.");
 
+        // On Unix the root must be private to the process's user: created 0700 here, and one that already exists must BE 0700
+        // (group or other access to uploaded files is a startup failure, never a warning).
+        var existed = Directory.Exists(Root);
         MakeDir(Root);
+        if (!OperatingSystem.IsWindows() && existed && File.GetUnixFileMode(Root) != DirMode)
+            throw new InvalidOperationException(
+                $"Attachments:RootPath '{Root}' must have mode 0700 (owner only), but it is {Convert.ToString((int)File.GetUnixFileMode(Root), 8)}. Run: chmod 700 '{Root}'");
         MakeDir(Path.Combine(Root, StagingDir));
     }
 

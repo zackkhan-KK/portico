@@ -23,7 +23,19 @@ public static class WebServices
 
         // An explicit ceiling on form fields, far above any real form and far below the default 1024, so a
         // junk-field flood is refused before it is parsed. Raise it deliberately if a schema ever needs more.
-        services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o => o.ValueCountLimit = FormValueCountLimit);
+        services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o =>
+        {
+            o.ValueCountLimit = FormValueCountLimit;
+            o.ValueLengthLimit = 64 * 1024;                  // no form value (a name, an address) is anywhere near this
+            o.MultipartHeadersCountLimit = 16;
+            o.MultipartHeadersLengthLimit = 8 * 1024;
+            o.MultipartBoundaryLengthLimit = 128;
+            o.MultipartBodyLengthLimit = Portico.Api.Pages.Register.FormModel.PostLimitBytes;
+        });
+
+        // A body trickled in a byte at a time cannot hold a worker for more than five minutes (see PublicIntakePipeline).
+        services.AddRequestTimeouts(o => o.DefaultPolicy = new Microsoft.AspNetCore.Http.Timeouts.RequestTimeoutPolicy { Timeout = TimeSpan.FromMinutes(5) });
+        services.AddTransient<Microsoft.AspNetCore.Hosting.IStartupFilter, PublicIntakePipeline>();
 
         services.AddSingleton(_ => DesignTokens.LoadEmbedded());
         services.AddSingleton<SiteAssets>();
@@ -45,6 +57,21 @@ public static class WebServices
                 root = Path.Combine(Path.GetTempPath(), "portico-attachments");
             }
             return new LocalDiskAttachmentStore(root, env.ContentRootPath);
+        });
+        // The key the stored hash of an uploader's address is made with. Required outside Development and Testing; there a random
+        // per-process key stands in (nothing persisted can then be linked to an address across restarts, which is fine for dev).
+        services.AddSingleton(sp =>
+        {
+            var config = sp.GetRequiredService<IConfiguration>();
+            var env = sp.GetRequiredService<IHostEnvironment>();
+            var key = config["Attachments:IpHashKey"];
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                if (!env.IsDevelopment() && !env.IsEnvironment("Testing"))
+                    throw new InvalidOperationException("Attachments:IpHashKey must be configured outside Development.");
+                key = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+            }
+            return new IpHashSecret(key);
         });
         services.AddHostedService<AttachmentStoreGuard>();
         services.AddScoped<AttachmentService>();
@@ -72,11 +99,12 @@ public static class WebServices
 }
 
 /// <summary>Resolves the attachment store at startup so a bad or missing root fails the deploy.</summary>
-public sealed class AttachmentStoreGuard(IAttachmentStore store) : IHostedService
+public sealed class AttachmentStoreGuard(IAttachmentStore store, IpHashSecret secret) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;   // resolving the store ran its checks
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-    public string Root => store.Root;
+    public string Root => store.Root;          // resolving the store and the secret in the constructor ran their checks
+    public bool HasSecret => secret.Value.Length >= IpHasher.MinSecretLength;
 }
 
 /// <summary>Razor Pages, plus the stylesheet and script the shell links to.</summary>

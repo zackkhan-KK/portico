@@ -23,13 +23,13 @@ public sealed record StoredAttachments(IReadOnlyList<string> Keys, IReadOnlyList
     public string[]? KeysOrNull => Keys.Count == 0 ? null : [.. Keys];
 }
 
-public sealed class AttachmentService(RequestDb db, SessionContext session, IAttachmentStore store, ILogger<AttachmentService> log)
+public sealed class AttachmentService(RequestDb db, SessionContext session, IAttachmentStore store, IpHashSecret ipSecret, ILogger<AttachmentService> log)
 {
     public async Task<StoredAttachments> StoreAsync(IReadOnlyList<AcceptedFile> files, string? clientIp, CancellationToken ct)
     {
         if (files.Count == 0) return StoredAttachments.None;
 
-        var ipHash = clientIp is null ? null : Hash(session.TenantId + "|" + clientIp);
+        var ipHash = clientIp is null ? null : IpHasher.Hash(ipSecret.Value, session.TenantId, clientIp);
         var keys = new List<string>();
         var checksums = new List<string>();
         // One savepoint around everything this request does for its attachments (the intents it issues), so a refusal
@@ -103,5 +103,4 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
         _tracked = null;
     }
 
-    private static string Hash(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
 }
