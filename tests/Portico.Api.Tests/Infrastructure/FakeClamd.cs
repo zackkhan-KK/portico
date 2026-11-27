@@ -35,6 +35,10 @@ public sealed class FakeClamd : IDisposable
     public long PayloadBytes;
     /// <summary>The bytes of the last stream that arrived whole (up to the terminator): what the daemon was actually asked to scan.</summary>
     public volatile byte[]? LastPayload;
+    /// <summary>When set, the answer is chosen from the bytes of THIS stream (so a test can answer the canaries one way and ordinary documents another, or change its mind between passes); ReplyText otherwise.</summary>
+    public volatile Func<byte[], string>? ReplyFor;
+    /// <summary>Every payload that arrived whole, in order of arrival (a test reads what the daemon was asked to scan).</summary>
+    public System.Collections.Concurrent.ConcurrentQueue<byte[]> Payloads { get; } = new();
     public int Chunks;
     public bool SawTerminator;
     public int MaxChunk;
@@ -78,11 +82,12 @@ public sealed class FakeClamd : IDisposable
             long received = 0;
             var len = new byte[4];
             var payload = new MemoryStream();
+            byte[] thisPayload = [];
             while (true)
             {
                 if (!await ReadExactly(stream, len)) return;
                 var size = (len[0] << 24) | (len[1] << 16) | (len[2] << 8) | len[3];
-                if (size == 0) { SawTerminator = true; LastPayload = payload.ToArray(); break; }
+                if (size == 0) { SawTerminator = true; thisPayload = payload.ToArray(); LastPayload = thisPayload; Payloads.Enqueue(thisPayload); break; }
                 var chunk = new byte[size];
                 if (!await ReadExactly(stream, chunk)) return;
                 payload.Write(chunk);
@@ -100,7 +105,7 @@ public sealed class FakeClamd : IDisposable
             {
                 case Mode.Reply:
                     if (ReplyDelay > TimeSpan.Zero) await Task.Delay(ReplyDelay, _stop.Token);
-                    await stream.WriteAsync(Encoding.ASCII.GetBytes(ReplyText + "\0"), _stop.Token);
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes((ReplyFor is { } reply ? reply(thisPayload) : ReplyText) + "\0"), _stop.Token);
                     break;
                 case Mode.Hang:
                     await Task.Delay(Timeout.Infinite, _stop.Token);

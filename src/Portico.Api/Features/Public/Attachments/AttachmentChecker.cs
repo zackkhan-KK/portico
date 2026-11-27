@@ -67,8 +67,9 @@ public sealed record AttachmentRules(int MaxFiles, long MaxBytes, IReadOnlyList<
 
 public static class AttachmentChecker
 {
-    public static AttachmentCheck Check(FormField field, IReadOnlyList<IncomingFile> files)
+    public static AttachmentCheck Check(FormField field, IReadOnlyList<IncomingFile> files, Microsoft.Extensions.Logging.ILogger? log = null)
     {
+        _ = log;
         var rules = AttachmentRules.For(field);
         var errors = new List<FieldError>();
 

@@ -43,6 +43,13 @@ public static class ZipCentralDirectory
         return TryReadEntryCount(stream, out count);
     }
 
+    /// <summary>W2.9 red stub: does not read the flags yet.</summary>
+    public static bool TryReadEntryCount(Stream s, out int count, out bool anyEncrypted)
+    {
+        anyEncrypted = false;
+        return TryReadEntryCount(s, out count);
+    }
+
     /// <summary>The same, for a seekable stream: reads the tail (at most 64 KB plus the record), then the directory (at most 2 MB). Restores the position.</summary>
     public static bool TryReadEntryCount(Stream s, out int count)
     {

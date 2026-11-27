@@ -140,6 +140,7 @@ public static class ScannerServices
         });
         services.AddSingleton<ClamdClient>();
         services.AddSingleton<ScanSignal>();
+        services.AddSingleton<ScanCanaryGate>();
         services.AddSingleton<ScanRunner>();
         services.AddSingleton<UploadSweep>();
         services.AddHostedService<ScanWorker>();

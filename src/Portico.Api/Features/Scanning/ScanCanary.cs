@@ -13,6 +13,15 @@ namespace Portico.Api.Features.Scanning;
 
 public static class ScanCanary
 {
+    /// <summary>W2.9 red stub.</summary>
+    public static byte[] EncryptedZip() => [];
+
+    /// <summary>W2.9 red stub: the old, loose test.</summary>
+    public static bool AnswersEncryptedPdf(ScanResult r) => r.Verdict == ScanVerdict.Infected && r.Detail.Contains("Encrypted", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>W2.9 red stub.</summary>
+    public static bool AnswersEncryptedZip(ScanResult r) => false;
+
     /// <summary>The canary: the same bytes on every call.</summary>
     public static byte[] EncryptedPdf()
     {

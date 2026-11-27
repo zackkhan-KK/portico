@@ -183,8 +183,19 @@ public sealed class EncryptedPdfTests(PorticoFixture fx)
         Assert.True(FileSniffer.IsEncryptedPdf(stream));
     }
 
+    private sealed class ListLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Lines.Add((logLevel, formatter(state, exception) + (exception is null ? "" : " | exception: " + exception.Message)));
+    }
+
+    private const string UnreadableMessage = "We could not read this file. Try attaching it again.";
+
     [Fact]
-    public void Through_the_checker_a_PDF_whose_second_read_fails_is_refused_with_the_same_message_not_accepted()
+    public void Through_the_checker_a_PDF_whose_second_read_fails_is_refused_as_unreadable_not_as_password_protected_and_not_accepted()
     {
         var bytes = AttachmentUnitTests.PdfBytes();
         var opens = 0;                                                      // the type sniff opens the file first (a healthy read), the encryption check opens it again (a failing one)
@@ -193,7 +204,52 @@ public sealed class EncryptedPdfTests(PorticoFixture fx)
         var check = AttachmentChecker.Check(FileField(), [new IncomingFile("doc.pdf", bytes.Length, Open)]);
 
         Assert.Empty(check.Accepted);
-        Assert.Contains(Message, Assert.Single(check.Errors).Message);
+        var error = Assert.Single(check.Errors);
+        Assert.Equal("proof", error.FieldKey);
+        Assert.Contains(UnreadableMessage, error.Message);
+        Assert.DoesNotContain("password", error.Message);                  // the visitor is not told something false about a file that was never read
+    }
+
+    [Fact]
+    public void An_unreadable_file_is_logged_as_a_warning_that_names_no_file_and_carries_no_exception_text()
+    {
+        var bytes = AttachmentUnitTests.PdfBytes();
+        var opens = 0;
+        Stream Open() => ++opens == 1 ? new MemoryStream(bytes) : new FailingStream(bytes, () => new IOException("C:\\uploads\\jane-doe-tax-return.tmp is locked"));
+        var log = new ListLogger();
+
+        AttachmentChecker.Check(FileField(), [new IncomingFile("jane-doe-tax-return.pdf", bytes.Length, Open)], log);
+
+        var line = Assert.Single(log.Lines);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, line.Level);
+        Assert.DoesNotContain("jane", line.Message);                       // no file name
+        Assert.DoesNotContain("tax", line.Message);
+        Assert.DoesNotContain("locked", line.Message);                     // no exception message (it can carry a path)
+        Assert.Contains("proof", line.Message);                            // the field, which is the form's own key and no one's data
+        Assert.Contains("IOException", line.Message);                      // the kind of failure
+    }
+
+    [Fact]
+    public void A_readable_file_logs_nothing_whether_or_not_it_is_encrypted()
+    {
+        var log = new ListLogger();
+
+        AttachmentChecker.Check(FileField(), [new IncomingFile("a.pdf", 10, () => new MemoryStream(Encrypted()))], log);
+        AttachmentChecker.Check(FileField(), [new IncomingFile("b.pdf", 10, () => new MemoryStream(AttachmentUnitTests.PdfBytes()))], log);
+
+        Assert.Empty(log.Lines);
+    }
+
+    [Fact]
+    public void CheckPdfEncryption_tells_a_password_from_a_read_failure_from_neither()
+    {
+        using var plain = new MemoryStream(AttachmentUnitTests.PdfBytes());
+        using var encrypted = new MemoryStream(Encrypted());
+        using var failing = new FailingStream(AttachmentUnitTests.PdfBytes(), () => new IOException("the disk went away"));
+
+        Assert.Equal(FileSniffer.PdfEncryption.None, FileSniffer.CheckPdfEncryption(plain));
+        Assert.Equal(FileSniffer.PdfEncryption.Encrypted, FileSniffer.CheckPdfEncryption(encrypted));
+        Assert.Equal(FileSniffer.PdfEncryption.Unreadable, FileSniffer.CheckPdfEncryption(failing));
     }
 
     [Fact]

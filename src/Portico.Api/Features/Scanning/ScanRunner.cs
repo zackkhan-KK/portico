@@ -29,8 +29,9 @@ public sealed record ScanScope(Guid? Tenant = null, Guid? Document = null, IRead
 /// <summary>What one pass did. MoreWaiting means a bound was reached with documents still pending.</summary>
 public sealed record ScanPass(int Examined, int Clean, int Infected, int Failed, int Skipped, int LostRace, bool MoreWaiting);
 
-public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, ClamdClient clamd, ScanFailureLedger ledger, IConfiguration config, ILogger<ScanRunner> log)
+public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, ClamdClient clamd, ScanFailureLedger ledger, IConfiguration config, ILogger<ScanRunner> log, ScanCanaryGate? gate = null)
 {
+    private readonly ScanCanaryGate? _gate = gate;
     public const int DefaultBatchPerTenant = 20;
     public const int DefaultMaxPerPass = 100;
 

@@ -75,6 +75,15 @@ public static class FileSniffer
     private static bool IsReadFailure(Exception e) =>
         e is IOException or NotSupportedException or ObjectDisposedException or UnauthorizedAccessException or InvalidOperationException or ArgumentException;
 
+    /// <summary>W2.9 red stub: what the check found.</summary>
+    public enum PdfEncryption { None, Encrypted, Unreadable }
+
+    /// <summary>W2.9 red stub: does not tell a read failure from a password yet.</summary>
+    public static PdfEncryption CheckPdfEncryption(Stream s) => IsEncryptedPdf(s) ? PdfEncryption.Encrypted : PdfEncryption.None;
+
+    /// <summary>W2.9 red stub.</summary>
+    public static bool HasEncryptedZipEntry(Stream s) => false;
+
     /// <summary>The most raw bytes /Encrypt can take when every letter is escaped: '/' + 7 x "#xx" + the byte that ends it (23), rounded up. A block keeps this many from its tail.</summary>
     private const int CarriedBytes = 32;
 
