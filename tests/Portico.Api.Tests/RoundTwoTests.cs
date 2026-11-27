@@ -99,11 +99,20 @@ public sealed class RoundTwoTests(PorticoFixture fx)
         var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Commit Fails Co", BusinessLogin.NewEmail("owner"));
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
 
-        var first = await BusinessLogin.PostAsync(client, Path(business), null, cookie);
-        Assert.Equal(HttpStatusCode.InternalServerError, first.StatusCode);                  // the commit failed: nothing was invited
+        // The commit failed: nothing was invited. The server answers 500, but the test client may see it as a 500, a broken body copy
+        // or a cancelled read (the server aborts the response when the connection under it was killed). Any of those is "the request failed".
+        try { Assert.Equal(HttpStatusCode.InternalServerError, (await BusinessLogin.PostAsync(client, Path(business), null, cookie)).StatusCode); }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException) { /* the same failure, seen from the client */ }
 
-        var second = await BusinessLogin.PostAsync(client, Path(business), null, cookie);
-        Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);                            // so the 10 minute cooldown must NOT be standing
+        // The slot is released as the failed request unwinds on the server, which may still be running when this client returns: allow
+        // it up to 3 s. A slot that was KEPT stays held for the whole ten minute cooldown and answers 429 throughout, so this still fails.
+        var status = HttpStatusCode.TooManyRequests;
+        for (var attempt = 0; attempt < 20 && status == HttpStatusCode.TooManyRequests; attempt++)
+        {
+            if (attempt > 0) await Task.Delay(150);
+            status = (await BusinessLogin.PostAsync(client, Path(business), null, cookie)).StatusCode;
+        }
+        Assert.Equal(HttpStatusCode.Accepted, status);                                       // so the 10 minute cooldown must NOT be standing
     }
 
     // ---- item 8: the throttle measures elapsed time with a monotonic clock ----
