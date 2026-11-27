@@ -1,0 +1,87 @@
+// Gap 21f (supervisor decision, 27 Nov): a password-protected PDF is refused, failing closed (ClamAV cannot scan inside it, so it could never be released), and the applicant
+// is told so plainly ON THE FILE FIELD, with what to do. Nothing of it is stored: no row, no intent, no file.
+using System.Net;
+using System.Text;
+using Dapper;
+using Microsoft.Extensions.DependencyInjection;
+using Portico.Api.Features.Public;
+using Portico.Api.Features.Public.Attachments;
+using Portico.Api.Tests.Infrastructure;
+
+namespace Portico.Api.Tests;
+
+[Collection(PorticoCollection.Name)]
+public sealed class EncryptedPdfTests(PorticoFixture fx)
+{
+    private const string Message = "This PDF is password-protected. Upload a copy without a password.";
+
+    /// <summary>The shape of a standard-security-handler PDF where it matters here: an /Encrypt entry in the trailer (the file is otherwise well formed).</summary>
+    private static byte[] Encrypted(string trailerTail = "/Encrypt 5 0 R /ID [<00><00>]") =>
+        Encoding.ASCII.GetBytes($"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n5 0 obj\n<< /Filter /Standard /V 4 /R 4 /O (x) /U (y) /P -1 >>\nendobj\ntrailer\n<< /Root 1 0 R {trailerTail} >>\n%%EOF\n");
+
+    private static FormField FileField() =>
+        FormSchema.Parse("""{"sections":[{"title":"You","fields":[{"key":"proof","label":"Proof","type":"file_multi","required":false,"accept":["application/pdf"],"max_files":5,"max_bytes":1048576}]}]}""").Find("proof")!;
+
+    private static AttachmentCheck Check(params byte[][] files) =>
+        AttachmentChecker.Check(FileField(), [.. files.Select((b, i) => new IncomingFile($"doc{i}.pdf", b.Length, () => new MemoryStream(b)))]);
+
+    [Fact]
+    public void An_encrypted_PDF_is_refused_on_the_file_field_with_the_plain_message_and_nothing_is_accepted()
+    {
+        var check = Check(Encrypted());
+
+        Assert.Empty(check.Accepted);
+        var error = Assert.Single(check.Errors);
+        Assert.Equal("proof", error.FieldKey);
+        Assert.Contains(Message, error.Message);
+        Assert.Contains("doc0.pdf", error.Message);                        // which file
+    }
+
+    [Theory]
+    [InlineData("/Encrypt<< /Filter /Standard >>")]
+    [InlineData("/Encrypt\n5 0 R")]
+    [InlineData("/Encrypt[5 0 R]")]
+    public void The_Encrypt_entry_is_found_however_it_is_followed(string tail) =>
+        Assert.Contains(Message, Assert.Single(Check(Encrypted(tail)).Errors).Message);
+
+    [Fact]
+    public void A_PDF_that_is_not_encrypted_is_still_accepted_even_when_it_mentions_a_longer_key_that_starts_the_same_way()
+    {
+        var plain = AttachmentUnitTests.PdfBytes();
+        var lookalike = Encoding.ASCII.GetBytes("%PDF-1.7\n1 0 obj\n<< /Type /Catalog /EncryptMetadata false >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+
+        Assert.Single(Check(plain).Accepted);
+        Assert.Single(Check(lookalike).Accepted);                          // /EncryptMetadata alone is not encryption
+    }
+
+    [Fact]
+    public async Task Through_the_public_form_an_encrypted_PDF_is_a_400_with_the_message_on_the_file_field_and_nothing_is_stored()
+    {
+        var slug = $"enc-{Guid.NewGuid():N}"[..14];
+        Guid tenant;
+        await using (var db = await fx.OpenPrivilegedAsync())
+        {
+            tenant = await db.ExecuteScalarAsync<Guid>("insert into tenant (slug, name) values (@slug, 'Town of Locks') returning id", new { slug });
+            await db.ExecuteAsync("insert into form_definition (tenant_id, key, version, title, is_active, schema) values (@tenant, 'docs', 1, 'Docs', true, @schema::jsonb)", new
+            {
+                tenant,
+                schema = """{"sections":[{"title":"You","fields":[{"key":"legal_name","label":"Your name","type":"text","required":true,"maps_to":"business.legal_name"},{"key":"proof","label":"Proof","type":"file_multi","required":false,"accept":["application/pdf"],"max_files":5,"max_bytes":1048576}]}]}""",
+            });
+        }
+        var client = fx.ClientFor(slug);
+        client.DefaultRequestHeaders.Add("X-Test-Remote-Ip", "198.51.100.99");
+        var page = await RenderedForm.GetAsync(client, "/register/docs");
+
+        var response = await page.PostMultipartAsync(client, "/register/docs", new Dictionary<string, string> { ["legal_name"] = "Locked Out" }, [new UploadPart("f.proof", "secret.pdf", Encrypted())]);
+        var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains(Message, html);
+        Assert.Contains("field-proof-error", html);                        // on the file field itself, not only in the summary
+        await using var admin = await fx.OpenPrivilegedAsync();
+        Assert.Equal(0, await admin.ExecuteScalarAsync<long>("select count(*) from submission where tenant_id = @tenant", new { tenant }));
+        Assert.Equal(0, await admin.ExecuteScalarAsync<long>("select count(*) from submission_document where tenant_id = @tenant", new { tenant }));
+        Assert.Equal(0, await admin.ExecuteScalarAsync<long>("select count(*) from upload_intent where tenant_id = @tenant", new { tenant }));
+        Assert.Empty(fx.Factory.Services.GetRequiredService<IAttachmentStore>().EnumerateTenantFiles(tenant));
+    }
+}
