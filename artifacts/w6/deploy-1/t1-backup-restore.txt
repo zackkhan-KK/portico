@@ -1,0 +1,206 @@
+46c642675e8b16b04e37ad6a98173ae18d3ddac1
+step: backup-restore; source tree: git archive w2.2-attachments (e97029f1e39436d72df62d17657d3aac32301987, archive sha256 75b71d2cbe09dc87a18f3abe54a08786a436347709663076cebe766582b75a28), with deploy/ and tests/fixtures/serve-othercity.sql from 46c642675e8b16b04e37ad6a98173ae18d3ddac1; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-27T19:22:00Z
+
+### PROOF SETUP: plant the exports-root marker the W5.4 export store writes (this build has no export store; the marker is a file in the attachments volume like any other)
+drwxr-xr-x 2 10001 10001 4096 Nov 27 19:22 .
+drwx------ 5 10001 10001 4096 Nov 27 19:22 ..
+-rw-r--r-- 1 10001 10001    0 Nov 27 19:22 .portico-exports-root
+
+### backup of the running stack (age: data.tar.age for one holder, keyring.tar.age for another)
+==> database (one snapshot: the dump, the schema checksum and the row counts)
+==> volumes (tar to a pipe: the files are written by this user, never by a root container)
+==> manifest
+==> encrypt (age): data.tar.age and keyring.tar.age
+backup written to <tmp> (encrypted; the keys to open it are not on this VM)
+-rw-------@ 1 zackkhan  staff  164072 Nov 27 14:22 data.tar.age
+-rw-------@ 1 zackkhan  staff   10440 Nov 27 14:22 keyring.tar.age
+sha256 of what leaves the VM (keep a copy here and compare it where the files arrive):
+1671057d7999be86ca4be4e88b024f0c6a542ce2de4a1ceacc43c2e5eb1256fb  data.tar.age
+d279d526ca33269780783abaf627ac69ed9332c06bbaf3eaebc5eb7c6bbb66b4  keyring.tar.age
+backup exit code: 0
+
+### what is in the output directory: two files, mode 600, directory mode 700, and nothing else
+-rw-------@ 164072 data.tar.age
+-rw-------@ 10440 keyring.tar.age
+directory mode: 700
+
+### the manifest (committed as t1-backup-restore-manifest.txt): the row counts and the attachment checksums, in full
+portico backup
+taken (UTC): 2026-11-27T19:22:02Z
+project: portico-w6proof; database: portico
+exports root marker (exports/.portico-exports-root, W5.4) in attachments.tgz: yes
+schema md5: d67d15da1d0e3ae280c920208ef4e2c7
+postgres: 16.15 (Debian 16.15-1.pgdg13+2)
+## row counts (public tables, exact, at the dump's snapshot)
+app_session 0
+audit_event 24
+auth_token 0
+business 5
+business_account 2
+claim_token 0
+contact_segment 0
+export_job 0
+form_definition 5
+login_attempt 14
+outreach_message 0
+outreach_recipient 0
+staff_user 4
+submission 3
+submission_document 2
+submission_note 0
+tenant 3
+upload_intent 2
+## attachments (sha256 of every file in attachments.tgz, read from the archive)
+14f582eebf1011735f7f44b35ea88bc42fbd9080205bc4bff784c6956a887c9c  ./82f6abf6-31fa-4520-aaa7-eeab7bea8fc4/937808a6-bd14-4323-894f-93ee6d8a4d05/bbabff40-6c93-449e-ab21-afc8a02dcd96
+14f582eebf1011735f7f44b35ea88bc42fbd9080205bc4bff784c6956a887c9c  ./82f6abf6-31fa-4520-aaa7-eeab7bea8fc4/ca186730-7f61-45df-aeae-98b9babbdf2b/794336e7-ada9-4330-ad4e-c3b54580d282
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  ./exports/.portico-exports-root
+
+### unreadable without the key
+occurrences of 'PGDMP' in the .age files: 0
+occurrences of 'lakeforest' in the .age files: 0
+occurrences of 'legal_name' in the .age files: 0
+occurrences of '%PDF-' in the .age files: 0
+identity 'wrong' cannot open data.tar.age: refused
+identity 'wrong' cannot open keyring.tar.age: refused
+identity 'keyring' cannot open data.tar.age: refused
+identity 'data' cannot open keyring.tar.age: refused
+the data identity opens data.tar.age: yes
+SHA256SUMS is inside the encryption: 1 copy in data.tar.age, none beside it (0 outside)
+
+### a tampered archive is refused before anything is touched (one byte of data.tar.age flipped)
+==> decrypt
+restore: data.tar.age did not decrypt (age: error: failed to decrypt and authenticate payload chunk, file may be corrupted or tampered with); nothing was changed
+restore exit code: 1
+TAMPER: refused (exit 1, the stack was not touched: it is still up: healthy)
+
+BACKUP SECURITY: PASS (unreadable without the key, the two holders cannot read each other's file, SHA256SUMS inside, a changed byte refused)
+
+### RED: three doctored backups (the manifest says something else, SHA256SUMS made to match, re-encrypted). Each is restored into a FRESH stack and must be refused with DIFFER
+
+-- doctored: rows
+schema md5 d67d15da1d0e3ae280c920208ef4e2c7: same (straight after pg_restore, before migrate)
+row counts (straight after pg_restore, before migrate), manifest | restored:
+  app_session                                         1 | 0            <- DIFFER
+row counts DIFFER (straight after pg_restore, before migrate)
+RESTORE FAILED VERIFICATION: the restored database does not match the backup's manifest; stopped before the migration job and the app (volumes untouched)
+restore exit code: 1
+refused, with DIFFER
+
+-- doctored: md5
+schema md5 DIFFERS (straight after pg_restore, before migrate): backup 00000000000000000000000000000000, restored d67d15da1d0e3ae280c920208ef4e2c7
+row counts (straight after pg_restore, before migrate), manifest | restored:
+row counts: 18 tables, all equal (straight after pg_restore, before migrate)
+RESTORE FAILED VERIFICATION: the restored database does not match the backup's manifest; stopped before the migration job and the app (volumes untouched)
+restore exit code: 1
+refused, with DIFFER
+
+-- doctored: att
+schema md5 d67d15da1d0e3ae280c920208ef4e2c7: same (straight after pg_restore, before migrate)
+row counts (straight after pg_restore, before migrate), manifest | restored:
+row counts: 18 tables, all equal (straight after pg_restore, before migrate)
+attachments DIFFER:
+RESTORE FAILED VERIFICATION
+restore exit code: 1
+refused, with DIFFER
+
+RESTORE RED: PASS (all three doctored backups exit non-zero and say DIFFER; the rows and schema ones stop before the migration job)
+
+### GREEN: the real backup, restored into a fresh stack
+volumes left in this project: 0
+==> decrypt
+==> checksums (SHA256SUMS was inside the encryption)
+db.dump: OK
+globals.sql: OK
+attachments.tgz: OK
+keys.tgz: OK
+outbox.tgz: OK
+manifest.txt: OK
+==> database service
+ Network portico-w6proof_dbnet Creating 
+ Network portico-w6proof_proofdb Creating 
+ Volume portico-w6proof_pgdata Creating 
+ Volume portico-w6proof_pgdata Created 
+ Network portico-w6proof_dbnet Created 
+ Network portico-w6proof_proofdb Created 
+ Container portico-w6proof-db-1 Creating 
+ Container portico-w6proof-db-1 Created 
+ Container portico-w6proof-db-1 Starting 
+ Container portico-w6proof-db-1 Started 
+ Container portico-w6proof-db-1 Waiting 
+ Container portico-w6proof-db-1 Healthy 
+==> roles (attributes only; passwords come from deploy/.env in the migrate step)
+==> database
+==> verify BEFORE the migration job runs (schema and rows exactly as restored)
+schema md5 d67d15da1d0e3ae280c920208ef4e2c7: same (straight after pg_restore, before migrate)
+row counts (straight after pg_restore, before migrate), manifest | restored:
+  app_session                                         0 | 0            
+  audit_event                                        24 | 24           
+  auth_token                                          0 | 0            
+  business                                            5 | 5            
+  business_account                                    2 | 2            
+  claim_token                                         0 | 0            
+  contact_segment                                     0 | 0            
+  export_job                                          0 | 0            
+  form_definition                                     5 | 5            
+  login_attempt                                      14 | 14           
+  outreach_message                                    0 | 0            
+  outreach_recipient                                  0 | 0            
+  staff_user                                          4 | 4            
+  submission                                          3 | 3            
+  submission_document                                 2 | 2            
+  submission_note                                     0 | 0            
+  tenant                                              3 | 3            
+  upload_intent                                       2 | 2            
+row counts: 18 tables, all equal (straight after pg_restore, before migrate)
+==> volumes
+==> migrate (idempotent) and app
+ Container portico-w6proof-db-1 Running 
+ Container portico-w6proof-clamd-1 Starting 
+ Container portico-w6proof-db-1 Waiting 
+ Container portico-w6proof-db-1 Healthy 
+ Container portico-w6proof-migrate-1 Starting 
+ Container portico-w6proof-clamd-1 Started 
+ Container portico-w6proof-clamd-1 Waiting 
+ Container portico-w6proof-migrate-1 Started 
+ Container portico-w6proof-migrate-1 Waiting 
+ Container portico-w6proof-migrate-1 Exited 
+ Container portico-w6proof-clamd-1 Healthy 
+ Container portico-w6proof-app-1 Starting 
+ Container portico-w6proof-app-1 Started 
+ Container portico-w6proof-db-1 Waiting 
+ Container portico-w6proof-migrate-1 Waiting 
+ Container portico-w6proof-clamd-1 Waiting 
+ Container portico-w6proof-app-1 Waiting 
+ Container portico-w6proof-migrate-1 Exited 
+ Container portico-w6proof-db-1 Healthy 
+ Container portico-w6proof-clamd-1 Healthy 
+ Container portico-w6proof-app-1 Healthy 
+==> verify after the migration job and the app are up
+schema md5 d67d15da1d0e3ae280c920208ef4e2c7: same (after migrate)
+row counts (after migrate), manifest | restored:
+  app_session                                         0 | 0            
+  audit_event                                        24 | 24           
+  auth_token                                          0 | 0            
+  business                                            5 | 5            
+  business_account                                    2 | 2            
+  claim_token                                         0 | 0            
+  contact_segment                                     0 | 0            
+  export_job                                          0 | 0            
+  form_definition                                     5 | 5            
+  login_attempt                                      14 | 14           
+  outreach_message                                    0 | 0            
+  outreach_recipient                                  0 | 0            
+  staff_user                                          4 | 4            
+  submission                                          3 | 3            
+  submission_document                                 2 | 2            
+  submission_note                                     0 | 0            
+  tenant                                              3 | 3            
+  upload_intent                                       2 | 2            
+row counts: 18 tables, all equal (after migrate)
+attachments: 3 files, every checksum equal
+exports root marker: present in the backup and present after the restore
+keys volume owner and mode: 10001:10001 700
+app container health: healthy
+RESTORE VERIFIED
+restore exit code: 0
+RESTORE: PASS (verified, and the exports-root marker came back)

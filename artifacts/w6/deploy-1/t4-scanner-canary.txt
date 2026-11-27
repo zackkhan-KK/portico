@@ -1,0 +1,23 @@
+6bcf381a239a71f1beaa8ec6e06578706b3e78e6
+step: scanner-canary; source tree: git archive w2.4-scanner (b602d5ce453ea0acc01326ed69b0557f5627f233, archive sha256 8cdd90f6e52ae582dd9efe5d278c027405e7a728944fb770ef79cb3848e5f63b), with deploy/ and tests/fixtures/serve-othercity.sql from 6bcf381a239a71f1beaa8ec6e06578706b3e78e6; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-27T20:15:55Z
+
+compose: depends_on clamd: service_healthy ; restart: unless-stopped
+clamd.conf settings the scanner relies on: ScanPDF yes;ScanArchive yes;AlertEncrypted yes;
+
+### GREEN: the stack as deployed (AlertEncrypted yes)
+scanner: status=running exit=0 restarts=0 health=healthy
+      Scan pass 5 finished: 0 examined, 0 clean, 0 infected, 0 not scanned, 0 given up, 0 decided elsewhere
+      Scan pass 6 finished: 0 examined, 0 clean, 0 infected, 0 not scanned, 0 given up, 0 decided elsewhere
+      Scan pass 7 finished: 0 examined, 0 clean, 0 infected, 0 not scanned, 0 given up, 0 decided elsewhere
+
+### RED: clamd recreated with AlertEncrypted no; the scanner recreated against it
+clamd: healthy, with: AlertEncrypted no;
+scanner: status=restarting exit=1 restarts=4 health=unhealthy
+Refusing to start the scanner: the PDF canary failed: clamd did not call a password-protected PDF a Heuristics.Encrypted.PDF (it said: stream: OK). clamd must run with AlertEncrypted yes and ScanPDF yes in clamd.conf. Without it clamd answers OK for a file it 
+      System.InvalidOperationException: Refusing to start the scanner: the PDF canary failed: clamd did not call a password-protected PDF a Heuristics.Encrypted.PDF (it said: stream: OK). clamd must run with AlertEncrypted yes and ScanPDF yes in clamd.conf. Wi
+Refusing to start the scanner: the PDF canary failed: clamd did not call a password-protected PDF a Heuristics.Encrypted.PDF (it said: stream: OK). clamd must run with AlertEncrypted yes and ScanPDF yes in clamd.conf. Without it clamd answers OK for a file it 
+
+### GREEN again: the real clamd.conf back, the scanner recreated
+scanner: status=running exit=0 restarts=0 health=healthy
+
+SCANNER CANARY: PASS (starts with AlertEncrypted yes; exits 1 with it off and says why; starts again once it is back)

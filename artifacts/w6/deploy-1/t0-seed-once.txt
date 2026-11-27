@@ -1,0 +1,36 @@
+46c642675e8b16b04e37ad6a98173ae18d3ddac1
+step: seed-once; source tree: git archive main (14fc49c8985c9f008532760343779d2134aaa944, archive sha256 515fdc6a8bf5b9edd57a442c9613615459578147a5910512d61c550f7fca6ba2), with deploy/ and tests/fixtures/serve-othercity.sql from 46c642675e8b16b04e37ad6a98173ae18d3ddac1; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-27T19:07:33Z
+
+### the stack is up and its database is populated
+tenants=2 form_definitions=4
+the mutant of deploy/migrate.sh: the guard condition made always true
+
+### RED: the guard removed, the migration job run against the populated database
+==> seed (one transaction)
+psql:/seed/001_lakeforest.sql:9: ERROR:  duplicate key value violates unique constraint "tenant_slug_key"
+DETAIL:  Key (slug)=(lakeforest) already exists.
+exit=3
+RED: without the guard the seed collides with the existing tenant (exit 3)
+
+### GREEN: the real script against the same populated database
+==> seed skipped: the database already has tenants
+migrate ok: 9 migration files, schema md5 bed8417c074178a896d5bb4765a0195d
+exit=0
+tenants=2 form_definitions=4
+GREEN: the seed was skipped and nothing changed
+
+### a seed that fails half way leaves nothing behind (a scratch database in the same server: portico_seedtest)
+==> seed (one transaction)
+psql:/seed/seed-broken.sql:3: ERROR:  division by zero
+exit=3 (a failing seed must fail the job)
+tenants left behind: 0
+-- the same database, the seed fixed:
+==> seed (one transaction)
+migrate ok: 9 migration files, schema md5 bed8417c074178a896d5bb4765a0195d
+tenants: lakeforest
+-- and once more (a re-run):
+==> seed skipped: the database already has tenants
+migrate ok: 9 migration files, schema md5 bed8417c074178a896d5bb4765a0195d
+tenants: lakeforest
+
+SEED ONCE: PASS

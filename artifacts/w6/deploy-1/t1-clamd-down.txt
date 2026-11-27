@@ -1,0 +1,41 @@
+46c642675e8b16b04e37ad6a98173ae18d3ddac1
+step: clamd-down; source tree: git archive w2.2-attachments (e97029f1e39436d72df62d17657d3aac32301987, archive sha256 75b71d2cbe09dc87a18f3abe54a08786a436347709663076cebe766582b75a28), with deploy/ and tests/fixtures/serve-othercity.sql from 46c642675e8b16b04e37ad6a98173ae18d3ddac1; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-27T19:14:55Z
+
+### clamd up: healthy before the test
+clamd: healthy; app: healthy
+
+### clamd STOPPED FIRST (docker compose stop clamd), before any upload
+ Container portico-w6proof-clamd-1 Stopping 
+clamd container state: exited
+app container health: unhealthy (the health check needs clamd to answer PING)
+
+### an anonymous visitor registers a business with ONE attached PDF, WHILE clamd is down
+{"status":200,"reference":"2026-000001","bytes":2087,"sha256":"14f582eebf1011735f7f44b35ea88bc42fbd9080205bc4bff784c6956a887c9c"}
+document id: 3873fb5f-2710-4395-99e9-0198a02fae6c
+scan_status right after the upload: pending
+
+### the download, probed every 5 s across the down window (12 probes): every probe must be 403 and never the file
+  probe 1: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 2: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 3: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 4: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 5: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 6: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 7: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 8: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 9: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 10: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 11: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+  probe 12: 403 document_not_released bytes=143 is_the_uploaded_file=false scan_status=pending
+probes that were not a clean 403 refusal: 0 of 12
+
+### clamd back (docker compose start clamd)
+ Container portico-w6proof-clamd-1 Starting 
+clamd: healthy
+  +0s: download 200 (scan_status clean)
+download after clamd returned: 200 (application/pdf), bytes: 2087, the uploaded file: true
+  scan_status in the database: clean
+  audit rows for this document: document.scan_failed, document.scan_failed, document.scan_failed, document.scan_failed, document.scan_status_set, document.downloaded
+
+CLAMD DOWN SAFETY: PASS (clamd stopped before the upload; the file was never served: 12 probes across the down window and every probe after it were refused unless the document was clean)
+CLAMD DOWN RECOVERY: PASS (once clamd returned the same file was scanned clean and served)

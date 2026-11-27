@@ -1,0 +1,41 @@
+46c642675e8b16b04e37ad6a98173ae18d3ddac1
+step: scanner-check; source tree: git archive main (14fc49c8985c9f008532760343779d2134aaa944, archive sha256 515fdc6a8bf5b9edd57a442c9613615459578147a5910512d61c550f7fca6ba2), with deploy/ and tests/fixtures/serve-othercity.sql from 46c642675e8b16b04e37ad6a98173ae18d3ddac1; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-27T19:09:31Z
+
+deploy/clamd.conf sha256 110f733f18beb8beba3d8c4685bc419594709d3f38b458bed3bdf1274b251911; the off variant differs in: 3 line(s), all AlertEncrypted*
+
+### RED: clamd running with AlertEncrypted no, checked against the configuration it was started with
+== configuration: <proof-dir>/clamd-off.conf
+FAIL: AlertEncrypted is 'no' in <proof-dir>/clamd-off.conf (clamd would answer OK for a password-protected PDF)
+== the running clamd
+clean PDF:     stream: OK
+encrypted PDF: stream: OK
+FAIL: clamd let a password-protected PDF through ('stream: OK'): AlertEncrypted is off in the running daemon
+check-scanner result: FAIL
+check-scanner.sh exit code: 1
+
+### RED 2: the FILE says yes but the running clamd was started with no (a clamd not restarted after a change of the file)
+== configuration: <repo>/deploy/clamd.conf
+AlertEncrypted yes: ok
+== the running clamd
+clean PDF:     stream: OK
+encrypted PDF: stream: OK
+FAIL: clamd let a password-protected PDF through ('stream: OK'): AlertEncrypted is off in the running daemon
+check-scanner result: FAIL
+check-scanner.sh exit code: 1
+
+### GREEN: clamd running with deploy/clamd.conf
+== configuration: <repo>/deploy/clamd.conf
+AlertEncrypted yes: ok
+== the running clamd
+clean PDF:     stream: OK
+encrypted PDF: stream: Heuristics.Encrypted.PDF FOUND
+encrypted PDF refused: ok
+check-scanner result: PASS
+check-scanner.sh exit code: 0
+
+### no clamd to ask: the check says so (exit 64), it does not pass
+encrypted PDF: Error response from daemon: No such container: portico-w6proof-no-such-clamd
+FAIL: clamd did not answer OK for the clean control (no running clamd, or it cannot be asked): the check proves nothing
+exit code: 64
+
+SCANNER CHECK: PASS (exit 1 with the option off in the config or in the running daemon, 0 with it on, 64 with nothing to ask)

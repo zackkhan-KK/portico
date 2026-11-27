@@ -1,0 +1,42 @@
+46c642675e8b16b04e37ad6a98173ae18d3ddac1
+step: proxy-config; source tree: git archive main (14fc49c8985c9f008532760343779d2134aaa944, archive sha256 515fdc6a8bf5b9edd57a442c9613615459578147a5910512d61c550f7fca6ba2), with deploy/ and tests/fixtures/serve-othercity.sql from 46c642675e8b16b04e37ad6a98173ae18d3ddac1; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-27T19:09:17Z
+
+Caddyfile sha256 17b6b94c022f1357ffb19745d10fc3660047c668e99f21c75657f91a83d85149; image caddy:2@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+
+### port 80 redirects, permanently, to https
+301 https://lakeforest.localhost/some/path?q=1
+redirect: ok
+
+### HSTS on every HTTPS response
+HTTP/2 200 
+strict-transport-security: max-age=31536000; includeSubDomains
+HSTS: ok
+
+### TLS 1.2 and up (TLS 1.0 and 1.1 refused, 1.2 and 1.3 accepted)
+TLS 1.0: 000 curl exit 35
+TLS 1.0: refused (the handshake failed)
+TLS 1.1: 000 curl exit 35
+TLS 1.1: refused (the handshake failed)
+TLS 1.2 (the client is held to exactly that version): 200
+TLS 1.2: accepted
+TLS 1.3 (the client is held to exactly that version): 200
+TLS 1.3: accepted
+
+### the proxy OVERWRITES forwarded headers (the echo backend prints what it received; the client sent invented values)
+backend received: xff=172.26.0.4 proto=https host=lakeforest.localhost fwd=
+a fresh client's own address (the client above is another container on the same subnet): 172.26.0.4
+spoofed X-Forwarded-For: gone
+forwarded headers: one address, https, the real host, no Forwarded header
+
+### the body cap: 1 MiB passes, 57 MiB (past 56 MiB) is refused 413
+1 MiB body: 200
+57 MiB body: 413
+body cap: ok
+
+### the config as Caddy loaded it: body timeout equals INTAKE_BODY_DEADLINE_SECONDS (20 s)
+read timeout (Caddyfile read_body) as loaded: 20 s; header timeout 10 s
+read timeout 20 s = INTAKE_BODY_DEADLINE_SECONDS 20: ok
+TLS policies as loaded (min-max): tls1.2-tls1.3 default-default
+TLS policy: 1.2 to 1.3: ok
+
+PROXY CONFIG: PASS

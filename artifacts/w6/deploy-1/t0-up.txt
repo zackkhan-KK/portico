@@ -1,0 +1,100 @@
+46c642675e8b16b04e37ad6a98173ae18d3ddac1
+step: up; source tree: git archive main (14fc49c8985c9f008532760343779d2134aaa944, archive sha256 515fdc6a8bf5b9edd57a442c9613615459578147a5910512d61c550f7fca6ba2), with deploy/ and tests/fixtures/serve-othercity.sql from 46c642675e8b16b04e37ad6a98173ae18d3ddac1; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-27T19:05:41Z
+
+### from clean: down -v, then up -d --build --wait
+ Network portico-w6proof_edge Removed 
+ Network portico-w6proof_proofdb Removed 
+ Network portico-w6proof_scannet Removed 
+ Container portico-w6proof-app-1 Healthy 
+ Container portico-w6proof-app-1 Started 
+ Container portico-w6proof-clamd-1 Healthy 
+ Container portico-w6proof-clamd-1 Started 
+ Container portico-w6proof-db-1 Healthy 
+ Container portico-w6proof-db-1 Started 
+ Container portico-w6proof-migrate-1 Exited 
+ Container portico-w6proof-migrate-1 Started 
+
+### services
+SERVICE   STATE     <no value>   <no value>
+app       running   healthy      0
+clamd     running   healthy      0
+db        running   healthy      0
+migrate   exited                 0
+
+### migrate
+==> waiting for db:5432
+==> database portico
+==> migrations (name order)
+    001_schema.sql
+    002_rls.sql
+    003_fixes.sql
+    004_public_functions.sql
+    005_hardening.sql
+    006_auth_audit.sql
+    007_staff_login_result.sql
+    008_definer_hardening.sql
+    009_business_write_split.sql
+==> seed (one transaction)
+    001_lakeforest.sql
+    serve-othercity.sql
+==> role passwords (environment provisioning, not schema: the migrations create the roles NOLOGIN)
+    portico_auth: no such role in this build; its password variable is ignored
+    portico_scanner: no such role in this build; its password variable is ignored
+    login enabled for: portico_app
+migrate ok: 9 migration files, schema md5 bed8417c074178a896d5bb4765a0195d
+
+### app container hardening
+user=10001:10001 read_only=true cap_drop=[ALL] security_opt=[no-new-privileges:true] init=true health=healthy
+HostConfig.Init on the RUNNING app container: true
+uid=10001(portico) gid=10001(portico) groups=10001(portico)
+-- write to the image:
+touch: cannot touch '/app/x': Read-only file system
+-- write to /tmp:
+ok
+-- run from /tmp (noexec):
+sh: 1: /tmp/t: Permission denied
+refused
+-- volumes:
+drwx------ 2 portico portico 4096 Nov 27 06:47 /data/attachments
+drwx------ 2 portico portico 4096 Nov 27 19:06 /data/keys
+drwx------ 2 portico portico 4096 Nov 27 06:47 /data/outbox
+/data/attachments writable
+/data/keys writable
+/data/outbox writable
+-- root fs:
+overlay / (ro,relatime,lowerdir=/var/lib
+-- /tmp mount:
+(rw,nosuid,nodev,noexec,relatime,size=65536k)
+
+### the other services, as running
+db: caps_dropped=[ALL] caps_added=[CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETGID CAP_SETUID] nnp=[no-new-privileges:true] mem=2147483648 pids=1024 oom_score_adj=-500 log=json-file map[max-file:5 max-size:10m]
+clamd: caps_dropped=[ALL] caps_added=[CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETGID CAP_SETUID] nnp=[no-new-privileges:true] mem=3221225472 pids=256 oom_score_adj=500 log=json-file map[max-file:5 max-size:10m]
+migrate: caps_dropped=[ALL] caps_added=[] nnp=[no-new-privileges:true] mem=268435456 pids=128 oom_score_adj=0 log=json-file map[max-file:5 max-size:10m]
+app: mem=1073741824 pids=512 oom_score_adj=0 log=json-file map[max-file:5 max-size:10m] networks=portico-w6proof_dbnet portico-w6proof_edge portico-w6proof_scannet 
+db networks: portico-w6proof_dbnet portico-w6proof_proofdb ; dbnet internal: true
+edge subnet: 172.28.0.0/24 gateway 172.28.0.1
+
+### the health check sends a tenant Host and needs clamd
+healthcheck.sh exit: 0
+PORTICO_HEALTH_HOST=lakeforest.portico.localhost
+
+### the base compose file publishes the database? (it must not)
+app      ports: ["7871->8080"]
+clamd    ports: []
+db       ports: []
+migrate  ports: []
+
+### volumes and images of this project
+portico-w6proof_attachments
+portico-w6proof_clamav
+portico-w6proof_keys
+portico-w6proof_outbox
+portico-w6proof_pgdata
+portico-migrate:t0 657MB
+portico-app:t0 383MB
+
+Connection to 127.0.0.1 port 55876 [tcp/*] succeeded!
+Connection to 127.0.0.1 port 7870 [tcp/*] succeeded!
+proxy container: none; proxy HTTPS port 7870: open; published database port 55876: open
+topology: DIRECT TLS (this tree cannot sit behind a TLS proxy yet: gap 24); the proxy is not part of it
+UP: PASS (every service is up, the proxy answers on its port, and the running app has HostConfig.Init=true)

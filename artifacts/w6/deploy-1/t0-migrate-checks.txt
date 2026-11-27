@@ -1,0 +1,24 @@
+46c642675e8b16b04e37ad6a98173ae18d3ddac1
+step: migrate-checks; source tree: git archive main (14fc49c8985c9f008532760343779d2134aaa944, archive sha256 515fdc6a8bf5b9edd57a442c9613615459578147a5910512d61c550f7fca6ba2), with deploy/ and tests/fixtures/serve-othercity.sql from 46c642675e8b16b04e37ad6a98173ae18d3ddac1; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-27T19:07:20Z
+
+### PGPASSWORD (the superuser) is held to the role rules
+-- placeholder superuser password: exit 1; migrate: the password for the postgres superuser (PGPASSWORD) is still the placeholder from .env.example
+-- short superuser password: exit 1; migrate: the password for the postgres superuser (PGPASSWORD) is shorter than 16 characters
+-- superuser password equal to the app role's: exit 1; migrate: two logins share a password (portico_app repeats an earlier one: the superuser, the request role and the sign-in role must each have their own)
+
+### the same checks on the role passwords
+-- placeholder app password: exit 1; migrate: the password for portico_app is still the placeholder from .env.example
+-- app password equal to the superuser's: exit 1; migrate: two logins share a password (portico_app repeats an earlier one: the superuser, the request role and the sign-in role must each have their own)
+
+### the real configuration still migrates
+-- real passwords: exit 0; migrate ok: 9 migration files, schema md5 bed8417c074178a896d5bb4765a0195d
+
+### RED: the script as reviewed in round 1 (w6/deploy-1) put the role password on psql's command line, and did not look at PGPASSWORD
+old script, non-comment lines with 'psql ... -v pw=': 1; lines that check PGPASSWORD for a placeholder or length: 1 (only the required-variable test)
+
+### the role passwords are not on any command line
+ Container portico-w6proof-migrate-run-90001aea6f71 Creating 
+ Container portico-w6proof-migrate-run-90001aea6f71 Created 
+  printf '\\getenv pw %s\nalter role %s login password :'"'"'pw'"'"';\n' "$var" "$role" | psql_ -d "$PGDATABASE"
+
+MIGRATE CHECKS: PASS

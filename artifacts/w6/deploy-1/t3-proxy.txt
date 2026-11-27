@@ -1,0 +1,28 @@
+46c642675e8b16b04e37ad6a98173ae18d3ddac1
+step: proxy; source tree: git archive w1.1e (041f368f43d8632bfaeb0ca713899f2e31d80c13, archive sha256 febbda1d3127937dc3319d0a10954bc2696a822758b8ff000f685bc482f1ee36), with deploy/ and tests/fixtures/serve-othercity.sql from 46c642675e8b16b04e37ad6a98173ae18d3ddac1; w1.1e has no design/ (its csproj does not use it): an empty one added; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-27T19:59:59Z
+
+trusted proxy setting on the running app: Http__TrustedProxies__1=172.28.0.250 Http__TrustedProxies__0=172.28.0.1 
+edge network: 172.28.0.0/24 gateway 172.28.0.1
+
+### RED: the trusted proxy is NOT the gateway (172.28.0.77): X-Forwarded-For must be ignored, so A and B share the one key (the gateway)
+app Http__TrustedProxies: Http__TrustedProxies__1=172.28.0.250 Http__TrustedProxies__0=172.28.0.77 
+70 requests claiming to be A (203.0.113.10):   60 404   10 429 
+1 request claiming to be B (203.0.113.20):    1 429 
+RED holds: B was refused too (X-Forwarded-For ignored: one shared key)
+
+### GREEN: the trusted proxy is the gateway (172.28.0.1), as compose.yaml sets it: the key follows X-Forwarded-For through the published port
+app Http__TrustedProxies: Http__TrustedProxies__0=172.28.0.1 Http__TrustedProxies__1=172.28.0.250 
+70 requests as A (203.0.113.10):   60 404   10 429 
+1 request as B (203.0.113.20):    1 404 
+GREEN holds: A is limited, B is served (the key follows X-Forwarded-For from the gateway)
+
+### THROUGH THE PROXY (the reference Caddyfile at 172.28.0.250): two client containers on the edge network; a spoofed X-Forwarded-For must change nothing
+client A, 70 requests, each claiming to be client B (172.28.0.3):      60 404      10 429 
+client B, 1 request, honest: 404
+PROXY KEY holds: A exhausted ITS OWN budget despite claiming to be B; B was served (the proxy overwrote the header, the app trusted the proxy)
+
+### a body that does not arrive within the deadline is cut by the proxy: one byte, then nothing, through the proxy (INTAKE_BODY_DEADLINE_SECONDS=20)
+slow body: HTTP/1.1 408 Request Timeout after 20.0s (wall 20 s)
+slow body cut after about 20 s, near the 20 s deadline: ok
+
+PROXY: PASS
