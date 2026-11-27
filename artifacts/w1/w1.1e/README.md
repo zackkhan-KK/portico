@@ -142,3 +142,25 @@ END of the log: `# skips: none` means the tests that need `::1` really ran.
   `POST /api/public/submissions` and `/api/staff/documents/{id}/...`); if W2's upload prefix differs, `Limits` and `GlobalLimits` take its name, and the
   route-table test will say if one is uncapped.
 * HTTP/2 over TLS and HTTP/3 remain untested (round 1 limit, unchanged).
+
+---
+
+# W1.1e.1 (the one blocker of the round 2 closure; small and nothing else)
+
+`e1-red-focused.log` (HEAD 8fba581, 7 of 152 red), then `e1-green-focused.log`, `e1-full-forward.log`, `e1-full-reverse.log`, `e1-mutants.log` (34 mutants) and
+`e1-mutants-lock-removed-x5.log`, made by the committed scripts at the HEAD on their first line.
+
+The blocker: deleting `KestrelTcpOnly.Apply(o)` or the `TrustedProxiesAdvisory` registration from `Program.cs` left every test green, and on net10
+`ConfigureEndpointDefaults` replaces the previous default instead of chaining to it, so a later call, or a `ListenUnixSocket` made before the guard, was not refused.
+
+* The refusal is now `TcpOnlyListenerFactory`, an `IConnectionListenerFactory` registered in `Program.cs` (`AddTcpOnlyListeners`): Kestrel asks every registered
+  factory whether it `CanBind` an endpoint (the latest registration first), and this one takes everything that is not an IP endpoint and refuses to bind it.
+  Nothing the options do afterwards can remove a registration, so "wrap the previous default" is not needed: there is no default to replace. `KestrelTcpOnly` is gone.
+* Pinned by the real host: `fx.Factory.Services` must contain the factory and the proxy advisory; a text pin fails any source file that calls
+  `ConfigureEndpointDefaults`. A code-configured Unix socket, `ListenHandle` (which also covers systemd-activated sockets), a named pipe, and a socket asked for
+  BEFORE a later `ConfigureEndpointDefaults` are all refused on real Kestrel.
+* Mutants with named killers: both `Program.cs` registrations deleted, a second `ConfigureEndpointDefaults` added, and the factory letting a handle, a pipe, or
+  anything through.
+
+Everything else in the round 2 closure list (items 2 to 7) is NOT in this diff: it is parked, already built and verified, on the branch `w1.1e.2-prepared`
+(HEAD 29a0917), to be dispatched as W1.1e.2 after W1.1e lands.
