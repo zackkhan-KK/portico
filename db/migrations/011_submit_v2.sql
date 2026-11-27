@@ -134,6 +134,9 @@ drop index if exists upload_intent_expiry_idx;
 -- The sweep and its list read by expiry, per tenant, over unconsumed rows only.
 create index if not exists upload_intent_sweep_idx on upload_intent (tenant_id, expires_at) where consumed_at is null;
 
+-- The quota reads the tenant's uploads of the last 24 hours (all of them, consumed or not), newest first.
+create index if not exists upload_intent_quota_idx on upload_intent (tenant_id, created_at);
+
 -- ---------------------------------------------------------------------------
 -- scan_status: born pending, and only ever pending -> a verdict (review items 3 and 4).
 -- Plain (SECURITY INVOKER) trigger functions. The terminal-state trigger fires for EVERY role, the migration role included.
@@ -205,7 +208,9 @@ create or replace function issue_upload_intent(
   p_tenant uuid, p_declared_type text, p_max_bytes bigint, p_ip_hash text,
   p_filename text default null, p_sha256 text default null)
 returns table (storage_key text, expires_at timestamptz)
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp
+  set lock_timeout = '3s'      -- the 008 pattern: a request waits for the tenant lock at most 3 seconds (55P03), never for ever
+as $fn$
 declare
   v_key text;
   v_n bigint;
@@ -228,31 +233,36 @@ begin
     raise exception 'checksum_invalid' using errcode = '22023';
   end if;
 
-  -- QUOTA (W2.2 round 2, security 3): a cap on what one source can have outstanding.
---   * COUNTS are over UNCONSUMED intents of the last hour (an intent lives 24 hours, so "created in the last hour" is expires_at more than 23
---     hours away), so a visitor whose submissions succeed never feels it: success consumes the intents, and a refused request removes its own.
---   * BYTES are over the intents' whole 24 hour life (every unconsumed, unexpired one): the disk an abandoned upload holds is held until the sweep
---     removes it, however old, so the cap on it must count that long. Disk sizing: at the tenant cap, a tenant can hold 5 GiB of unswept uploads.
---   Per source (ip_hash, when the caller knows it): 50 intents and 200 MiB. Per tenant, whoever it is: 2000 intents and 5 GiB.
---   THE RACE: two requests that both count 49 and both insert would make 51. A per-tenant transaction advisory lock serialises the count and the
---   insert (the counts below cannot be read by a concurrent request until this transaction ends). Held only for the quota's few index reads and
---   one insert, released at commit or rollback; a concurrent test (tests/Portico.Api.Tests/QuotaRaceTests.cs) proves exactly one of N wins the last slot.
---   This is the database's backstop. The request rate limiter in front of it (W1.1b) and a concurrency cap on POST /register are required before
---   public exposure (docs/PILOT-READINESS.md).
+  -- QUOTA (W2.2 round 2, security 3; round 4, security 2 and 3). What it counts is COMMITTED UPLOADS: every upload_intent row of the source (or the
+  -- tenant) created inside the window, consumed or not. A real submission issues its intents and consumes them in ONE transaction, so rows that
+  -- are still unconsumed after commit are only the rare crashed request; counting only those (rounds 2 and 3) counted nothing a visitor produces.
+  --   * COUNTS are over the last HOUR (created_at). Per source (ip_hash, when the caller knows it): 50 uploads. Per tenant, whoever it is: 2000.
+  --   * BYTES are over the last 24 HOURS (created_at; the same life an unswept intent has). Per source: 200 MiB. Per tenant: 5 GiB.
+  --   So disk growth is bounded to about 5 GiB per tenant per 24 hours and 200 MiB per source per 24 hours; it is NOT a bound on what a tenant holds
+  --   in total (consumed documents stay until a retention policy removes them), and it is a backstop, not a rate limiter (docs/PILOT-READINESS.md).
+  --   A refused or abandoned request leaves nothing behind (the savepoint rolls its intents away, or delete_own_unconsumed_upload_keys removes them),
+  --   so only uploads that were really accepted use up the quota.
+  --   THE RACE: two requests that both count 49 and both insert would make 51. A per-tenant transaction advisory lock serialises the count and the
+  --   insert. The lock is released at COMMIT or ROLLBACK of the request's transaction, which is AFTER this function returns: it is held through the
+  --   request's remaining intents, the file renames, public_submit and the commit. So the application stages every file BEFORE the first intent, and
+  --   this function waits for the lock at most 3 seconds (lock_timeout above; 55P03, answered to the visitor as "try again later") instead of
+  --   queueing behind the others without limit. A concurrent test (QuotaRaceTests) proves exactly one of N wins the last slot.
+  --   This is the database's backstop. The request rate limiter in front of it (W1.1b) and a concurrency cap on POST /register are required before
+  --   public exposure (docs/PILOT-READINESS.md).
   perform pg_advisory_xact_lock(hashtextextended('portico.upload_quota:' || p_tenant::text, 0));
   if p_ip_hash is not null then
-    select count(*) filter (where u.expires_at > now() + interval '23 hours'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
+    select count(*) filter (where u.created_at > now() - interval '1 hour'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
     from upload_intent u
-    where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at > now() and u.ip_hash = p_ip_hash;
+    where u.tenant_id = p_tenant and u.ip_hash = p_ip_hash and u.created_at > now() - interval '24 hours';
     if v_n >= 50 or v_bytes + p_max_bytes > 209715200 then
       -- 54000 (program_limit_exceeded), NOT an SQLSTATE of class 53: Npgsql reads class 53 as transient and ends the transaction, which would take the
       -- caller's savepoint rollback with it. The application matches this SQLSTATE AND this message, so another 54000 is never mistaken for it.
       raise exception 'upload_quota_exceeded' using errcode = '54000';
     end if;
   end if;
-  select count(*) filter (where u.expires_at > now() + interval '23 hours'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
+  select count(*) filter (where u.created_at > now() - interval '1 hour'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
   from upload_intent u
-  where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at > now();
+  where u.tenant_id = p_tenant and u.created_at > now() - interval '24 hours';
   if v_n >= 2000 or v_bytes + p_max_bytes > 5368709120 then
     raise exception 'upload_quota_exceeded' using errcode = '54000';   -- see the comment above: 54000, matched with the message
   end if;

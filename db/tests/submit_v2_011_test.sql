@@ -567,10 +567,12 @@ select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''
   '[M3] a caller that does not know the source (null ip_hash) is held to the tenant cap only');
 reset role;
 update upload_intent set consumed_at = now() where storage_key = 'mq1-1-' || :'slug';
-update upload_intent set created_at = now() - interval '2 hours', expires_at = now() + interval '22 hours' where storage_key in ('mq1-2-' || :'slug', 'mq1-3-' || :'slug');
 set role portico_app;
 select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'err=54000:%',
   '[M4] a CONSUMED intent still counts (round 4: a consumed intent is a committed upload, and committed uploads are what the caps are about)');
+reset role;
+update upload_intent set created_at = now() - interval '2 hours', expires_at = now() + interval '22 hours' where storage_key in ('mq1-2-' || :'slug', 'mq1-3-' || :'slug');
+set role portico_app;
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'ok',
   '[M4] an intent created more than an hour ago no longer counts toward the count: one slot is free');
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'ok',
