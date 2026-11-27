@@ -89,6 +89,9 @@ web process reads `/proc/<scanner pid>/environ` and logs in as `portico_scanner`
 - run them as **separate containers** (the scanner gets `ConnectionStrings__Scanner`,
   `Scanner__Clamd__Endpoint`, and the shared `Attachments__RootPath` volume; the web service gets
   none of the first two), or, on one host, as **distinct uids with `hidepid=2`** on `/proc`;
+- mount the attachments volume **read-write into the scanner too**. The scanner is not a read-only reader: its hourly sweep deletes the files of expired upload intents, the leftovers
+  in `_staging` and the files nothing in the database names, and its start-up check creates (and removes) a small probe file to prove who owns what it writes. On a read-only mount it
+  refuses to start, saying so (`Attachments:RootPath '...' must be writable by this process`). (A read-only scanner would be possible only if the sweep moved elsewhere; it has not.)
 - deliver the scanner credential to the scanner service only (never to the web service's
   environment, its compose file, or its secrets);
 - the scanner takes no argument but `--role scanner`: a credential on argv is readable by
@@ -129,6 +132,10 @@ A password-protected PDF can never be released: nothing can look inside it. Two 
      clamd connection failure (a restart shows as one, and so does a recovery). Until they pass again scanning is **paused**: documents are not sent to clamd, they stay pending, the audit
      row is `scan_failed` with `scan_paused: <why>` (one a minute per document), and the scanner logs `Scanning is PAUSED ... <why>` at Warning. When clamd answers correctly again
      scanning resumes by itself. Alert on that log line, and on the absence of `Scan pass N finished`.
+   - **An outage strands nothing, however long.** What is the document's own fault (a checksum that does not match its file, a size clamd refuses, a missing file, a file that times
+     out while others scan fine) spends attempts, waits longer each time and can end in `skipped`. What is the infrastructure's fault (clamd unreachable, reset or silent, a timeout when
+     nothing else got through, the canaries failing) spends NOTHING: the document stays `pending`, is looked at again after a flat minute, and at once when clamd passes the canaries again
+     (proved against a real clamd stopped for ten scans: `artifacts/w2/w2.4/final/real-clamd-restart.txt`). So `skipped` and every other terminal state come only from the file itself.
    - The hosted services start in a fixed order, pinned by a test: this check, then the database role guard, then the worker, then the wake listener.
 
    **Encrypted parts of a Word document need no further setting.** `AlertEncrypted` is the umbrella for `AlertEncryptedArchive` (zip, 7zip, rar) and `AlertEncryptedDoc` (pdf); proved

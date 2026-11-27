@@ -107,7 +107,20 @@ public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
         var probe = Path.Combine(Root, ".probe-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant());
         try
         {
-            using (new FileStream(probe, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite })) { }
+            try
+            {
+                using (_createProbe is null
+                    ? new FileStream(probe, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite })
+                    : _createProbe(probe)) { }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The WEB process writes here on every upload, and the SCANNER process deletes here (its hourly sweep removes the files of expired upload intents, the leftovers in
+                // _staging and the files nothing in the database names), so neither can run on a read-only mount. Say so, rather than the operating system's bare error.
+                throw new InvalidOperationException(
+                    $"Attachments:RootPath '{Root}' must be writable by this process (it could not create a file there: {e.GetType().Name}). The web process stores every upload there and the scanner's " +
+                    "hourly sweep deletes expired and unreferenced files from it, so a read-only mount (or a directory this user cannot write to) is not supported for either. Mount it read-write.", e);
+            }
             var owner = ownerOf(probe);
             if (owner != me)
                 throw new InvalidOperationException($"Attachments:RootPath '{Root}': a probe file this process created there is owned by user {owner}, not by user {me} (the process). The storage is not private to this process.");

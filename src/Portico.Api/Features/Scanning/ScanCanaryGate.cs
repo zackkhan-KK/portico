@@ -21,7 +21,8 @@ public sealed class ScanCanaryGate(ClamdClient clamd, IConfiguration config, IHo
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private volatile bool _dirty;
-    private bool _everChecked, _passing;
+    private bool _everChecked, _passing, _failedOnce;
+    private volatile bool _recovered;
     private long _checkedAt;
     private string _reason = "the canaries have not been run yet";
 
@@ -32,6 +33,9 @@ public sealed class ScanCanaryGate(ClamdClient clamd, IConfiguration config, IHo
 
     /// <summary>Why scanning is paused (the last failed answer), or "" while it is not.</summary>
     public string Reason => _passing ? "" : _reason;
+
+    /// <summary>True once after the canaries pass again following a pause (never for the first pass). The runner uses it to lift the infrastructure pauses (ScanFailureLedger).</summary>
+    public bool ConsumeRecovered() => _recovered && !(_recovered = false);        // one scan loop reads it; a stray double read would only lift the pauses twice
 
     /// <summary>A scan met a clamd failure (no answer, a reset, a timeout): the next document waits for a fresh canary.</summary>
     public void ClamdFailed() => _dirty = true;
@@ -54,8 +58,16 @@ public sealed class ScanCanaryGate(ClamdClient clamd, IConfiguration config, IHo
             _checkedAt = _time.GetTimestamp();
             _passing = outcome.Passed;
             _reason = outcome.Reason;
-            if (!outcome.Passed) log.LogWarning("Scanning is PAUSED, nothing will be recorded as clean until clamd passes the canaries again: {Reason}", outcome.Reason);
-            else if (!wasPassing) log.LogInformation("The canaries pass: scanning is on");
+            if (!outcome.Passed)
+            {
+                _failedOnce = true;
+                log.LogWarning("Scanning is PAUSED, nothing will be recorded as clean until clamd passes the canaries again: {Reason}", outcome.Reason);
+            }
+            else if (!wasPassing)
+            {
+                log.LogInformation("The canaries pass: scanning is on");
+                if (_failedOnce) _recovered = true;                               // a recovery after a pause (not the first answer): the runner lets documents held back by it be looked at now
+            }
             return _passing;
         }
         finally { _lock.Release(); }

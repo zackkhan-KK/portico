@@ -73,6 +73,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                     // May this document be sent to clamd at all? Not while clamd fails the canaries: it would answer OK to a file it cannot read (ScanCanaryGate).
                     var allowed = _gate is null || await _gate.AllowsScanningAsync(atPassStart: firstDocument, ct);
                     firstDocument = false;
+                    if (allowed && _gate is not null && _gate.ConsumeRecovered()) ledger.ClearInfrastructurePauses();   // the canaries pass again: every pending document may be looked at now
                     switch (await ScanOneAsync(tenant, doc, timedOut, allowed, ct))
                     {
                         case Outcome.Clean: clean++; break;
@@ -87,17 +88,20 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                     // The verdict could not be recorded (the database was unreachable, say): the document stays pending, and the pass goes on. It still waits its
                     // turn before the next attempt, so a document that throws cannot take the head of the queue on every pass.
                     failed++;
-                    ledger.RecordFailure(doc.Id, deterministic: false);
+                    ledger.RecordFailure(doc.Id, deterministic: false);            // the verdict could not be recorded (the database): infrastructure, it spends nothing
                     log.LogError(e, "Could not scan or record the verdict for document {Document}; it stays pending", doc.Id);
                 }
             }
         }
 
         // A document that has now timed out three passes running, while OTHER files in the pass were scanned fine, is the document's problem and not the daemon's.
+        // Only THEN is a timeout the document's: until other files in the pass were scanned fine a timeout is the daemon's (it spent nothing when it happened, W2.9), and now it is counted.
         if (clean + infected > 0)
-            foreach (var (doc, tenantOf, counts, detail) in timedOut.Where(t => t.Counts.Timeouts >= ScanFailureLedger.TimeoutsBeforeSkip))
+            foreach (var (doc, tenantOf, _, detail) in timedOut)
                 try
                 {
+                    var counts = ledger.Record(doc.Id, FailureKind.Timeout);
+                    if (counts.Timeouts < ScanFailureLedger.TimeoutsBeforeSkip) continue;
                     var outcome = await SetAsync(tenantOf, doc.Id, "skipped", $"scan_unavailable: timed out {counts.Timeouts} times in a row while other files were scanned; last: {detail}", ct);
                     ledger.Forget(doc.Id);
                     if (outcome == "applied") { skipped++; failed--; }
@@ -130,10 +134,12 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 if (asked != "scan_failed") return Settle(doc, asked);                   // somebody else decided it meanwhile
                 var kind = IsDeterministic(result.Detail) ? FailureKind.Deterministic
                          : result.Detail.StartsWith("timeout", StringComparison.Ordinal) ? FailureKind.Timeout
-                         : result.Detail.StartsWith("file_missing", StringComparison.Ordinal) ? FailureKind.Missing : FailureKind.Outage;
+                         : result.Detail.StartsWith("file_missing", StringComparison.Ordinal) ? FailureKind.Missing : FailureKind.Infrastructure;
                 // A clamd that did not answer (down, reset, timed out, empty): it may have been restarted, so the next document waits for a fresh canary.
-                if (allowed && kind is FailureKind.Outage or FailureKind.Timeout) _gate?.ClamdFailed();
-                var counts = ledger.Record(doc.Id, kind);
+                if (allowed && (kind == FailureKind.Infrastructure || kind == FailureKind.Timeout)) _gate?.ClamdFailed();
+                // Whose fault? Only what is the DOCUMENT's spends attempts (ScanFailureLedger). A timeout is counted against the document only once other files in the pass scanned fine
+                // (end of the pass); until then it is the daemon's, like an outage or a pause, and spends nothing.
+                var counts = ledger.Record(doc.Id, kind == FailureKind.Timeout ? FailureKind.Infrastructure : kind);
                 if (kind == FailureKind.Timeout) timedOut.Add((doc, tenant, counts, result.Detail));
                 if (kind == FailureKind.Missing && (counts.Missing >= ScanFailureLedger.MissingGiveUpAfter
                     || (counts.Missing >= ScanFailureLedger.MissingGiveUpAfterWhenOld && DateTime.UtcNow - doc.UploadedAt > ScanFailureLedger.OldDocument)))

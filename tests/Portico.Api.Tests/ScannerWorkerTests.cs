@@ -380,20 +380,21 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
         ledger.Clock = () => clock;
         var doc = Guid.NewGuid();
 
+        // The doubling is for what is the DOCUMENT's fault (W2.9: an infrastructure failure never doubles, ScanLedgerInfrastructureTests).
         Assert.True(ledger.MayAttempt(doc));
-        ledger.RecordFailure(doc, deterministic: false);
+        ledger.RecordFailure(doc, deterministic: true);
         clock += TimeSpan.FromSeconds(59);
         Assert.False(ledger.MayAttempt(doc));
         clock += TimeSpan.FromSeconds(2);
         Assert.True(ledger.MayAttempt(doc));                                       // a minute after the first failure
 
-        ledger.RecordFailure(doc, deterministic: false);
+        ledger.RecordFailure(doc, deterministic: true);
         clock += TimeSpan.FromSeconds(119);
         Assert.False(ledger.MayAttempt(doc));                                      // two minutes after the second
         clock += TimeSpan.FromSeconds(2);
         Assert.True(ledger.MayAttempt(doc));
 
-        for (var i = 0; i < 12; i++) ledger.RecordFailure(doc, deterministic: false);
+        for (var i = 0; i < 12; i++) ledger.RecordFailure(doc, deterministic: true);
         clock += TimeSpan.FromMinutes(59);
         Assert.False(ledger.MayAttempt(doc));
         clock += TimeSpan.FromMinutes(2);
