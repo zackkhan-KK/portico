@@ -2,7 +2,7 @@ import { test, expect } from '../../fixtures/test.ts';
 import { FLOWS } from '../flows.ts';
 import { ROUTES } from '../routes.ts';
 import { signInBusinessUI, signInStaffUI } from '../helpers.ts';
-import { firstLink, waitForMailTo } from '../../lib/mailpit.ts';
+import { firstLink, waitForMailTo } from '../../lib/outbox.ts';
 
 /**
  * F2: claim a record, then update it. Merges the earlier F4 (claim) and F5 (self-service) specs.
@@ -11,7 +11,7 @@ import { firstLink, waitForMailTo } from '../../lib/mailpit.ts';
  */
 test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
   // Each block requires only what it uses, so the self-service tests do not skip for a missing mail sink.
-  const CLAIM = ['api:staff-claim-invite', 'api:business-claim', 'api:business-records', 'ui:staff-console', 'ui:business-claim', 'env:accounts', 'env:mail-sink'] as const;
+  const CLAIM = ['api:staff-claim-invite', 'api:business-claim', 'api:business-records', 'ui:staff-console', 'ui:business-claim', 'env:accounts', 'env:outbox'] as const;
   const SELF_SERVICE = ['api:business-auth', 'api:business-records', 'ui:business-portal', 'env:accounts'] as const;
 
   test.describe('claim', () => {

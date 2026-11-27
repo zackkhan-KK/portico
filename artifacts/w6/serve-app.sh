@@ -32,6 +32,9 @@ export ASPNETCORE_ENVIRONMENT="${ASPNETCORE_ENVIRONMENT:-Development}"
 export ASPNETCORE_URLS="https://localhost:$PORT"
 export ASPNETCORE_Kestrel__Certificates__Default__Path="$WORK/cert.pfx"
 export ASPNETCORE_Kestrel__Certificates__Default__Password="serve"
-echo "database $APPDB, work dir $WORK"
+# The claim mailer writes one JSON file per message here (W1.1c FileOutboxClaimMailer); the tests read the same directory as PORTICO_OUTBOX_PATH.
+mkdir -p "$WORK/outbox"
+export Mail__OutboxPath="$WORK/outbox"
+echo "database $APPDB, work dir $WORK, outbox $WORK/outbox"
 cd "$SRC"
 exec dotnet run --project src/Portico.Api --no-launch-profile -c Release

@@ -39,7 +39,7 @@ Each spec declares the surfaces it needs (`e2e/flows.ts`). A surface is probed l
 | `PORTICO_BASE_URL` | lakeforest tenant origin (default `http://localhost:8080`) |
 | `PORTICO_WEB_SERVER_CMD` | if set, Playwright starts the app |
 | `PORTICO_TEST_ACCOUNTS` | path to test-accounts JSON; shape in `fixtures/accounts.ts` |
-| `PORTICO_MAILPIT_URL` | captured mail (claim invitations) |
+| `PORTICO_OUTBOX_PATH` | the app's file outbox (`Mail:OutboxPath`): claim invitations are read from it (`lib/outbox.ts`); no mail container |
 | `DATABASE_URL` | audit-row and export-count assertions (privileged, read only) |
 | `PORTICO_STRICT_SURFACES` | `1` = release gate |
 

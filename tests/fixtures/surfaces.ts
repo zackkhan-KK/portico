@@ -1,3 +1,4 @@
+import { existsSync, statSync } from 'node:fs';
 import type { APIRequestContext, Browser } from '@playwright/test';
 import { ROUTES } from '../e2e/routes.ts';
 import { ignoreTls } from '../lib/paths.ts';
@@ -79,17 +80,14 @@ export const SURFACES = {
     what: 'provisioned test accounts ($PORTICO_TEST_ACCOUNTS)',
     probe: env(async () => (loadAccounts() ? null : 'PORTICO_TEST_ACCOUNTS not set')),
   },
-  'env:mail-sink': {
+  // Mail in tests is the app's file outbox (W1.1c, docs/reviews/W3-contract.md), not a mail container.
+  'env:outbox': {
     workstream: PLATFORM,
-    what: 'outbound mail captured by Mailpit ($PORTICO_MAILPIT_URL)',
+    what: "the app's mail outbox directory ($PORTICO_OUTBOX_PATH, the same directory as Mail:OutboxPath)",
     probe: env(async () => {
-      const url = process.env.PORTICO_MAILPIT_URL;
-      if (!url) return 'PORTICO_MAILPIT_URL not set';
-      try {
-        return (await fetch(new URL('/api/v1/info', url))).ok ? null : 'Mailpit not answering';
-      } catch {
-        return `Mailpit not reachable at ${url}`;
-      }
+      const dir = process.env.PORTICO_OUTBOX_PATH;
+      if (!dir) return 'PORTICO_OUTBOX_PATH not set';
+      return existsSync(dir) && statSync(dir).isDirectory() ? null : `outbox directory ${dir} does not exist`;
     }),
   },
   'env:database': {
