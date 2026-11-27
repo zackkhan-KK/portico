@@ -670,3 +670,20 @@ Blocked:        W1.1b merge (owner) · W1 and W9 worktrees (owner) · W4.3's com
 Pushed:         yes, origin/main = this commit (CI did not run: billing)
 Demo flows:     2 of 6 on main (3, 4); flows 1, 2, 5 and 6 approved on branches behind the W1.1b merge.
 ```
+
+```
+Cycle:          27 Nov, cycle 27
+Gate:           W2.8 security APPROVE narrow (no bypass) · W2.8.1 ACCEPTED: the request-limits flake was a real race (an RST
+                overtakes the 413; zero response bytes); the retry that hid it is removed; red 3/120 from a committed loop,
+                green 60/60; the 256 KB-cap mutant is still killed. w2.4-scanner merge input 2a18decf.
+                W1.1e.2 (built by W5, cross-staffed) security and QA APPROVE narrow: 656/656 forward and reverse, 30/30 new
+                and 34/34 old mutants by named killers. One round-2 list (bounded rate-limiter table, forwarded-client key,
+                the FORWARDEDHEADERS_ENABLED guard, XFP mismatch, lowercase scheme, limiter concurrency); integration
+                conditions I1-I3 recorded.
+New gap:        PILOT-READINESS 27, an over-cap browser post loses its 413 page to a reset (W2.10).
+In progress:    W2.9 (canary re-run after start and an archive canary: pilot-blocking for the scanner), then W2.10 ·
+                W1.1e.2 round 2 (W5) · W6 deploy-1 round 1.
+Blocked:        W1.1b merge (owner) · W1 and W9 worktrees (owner) · W4.3's commit (owner ruling).
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 on main (3, 4); flows 1, 2, 5 and 6 approved on branches behind the W1.1b merge.
+```
