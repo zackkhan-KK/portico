@@ -35,19 +35,20 @@ args=(tests/Portico.Api.Tests --no-build --blame-hang-timeout 300s)
 {
   git rev-parse HEAD
   echo "# order: ${order}; filter: ${filter:-<none: whole suite>}"
-  echo "# commands: dotnet build tests/Portico.Api.Tests -v q ; $([ "$order" = reverse ] && echo 'PORTICO_TEST_CLASS_ORDER=reverse ')dotnet test ${args[*]}"
+  echo "# commands: dotnet build tests/Portico.Api.Tests -v q ; $([ "$order" = reverse ] && echo 'PORTICO_TEST_CLASS_ORDER=reverse ')PORTICO_TEST_CLASS_ORDER_LOG=<file> dotnet test ${args[*]}"
   tail -3 "$build_log"
 } > "$out"
 
+# The class order actually used is recorded in BOTH directions (main's ClassOrder writes it in any mode when PORTICO_TEST_CLASS_ORDER_LOG is set),
+# so the forward and the reverse log can be compared line for line.
+orderlog="$(mktemp)"
 if [ "$order" = "reverse" ]; then
-  orderlog="$(mktemp)"
   PORTICO_TEST_CLASS_ORDER=reverse PORTICO_TEST_CLASS_ORDER_LOG="$orderlog" dotnet test "${args[@]}" >> "$out" 2>&1
-  # The order actually used, so the log shows which order it proves (the framework's own log: one class per line).
-  { echo "# class order used: $(wc -l < "$orderlog" | tr -d ' ') classes; first: $(head -n 1 "$orderlog"); last: $(tail -n 1 "$orderlog")"; } >> "$out"
 else
-  dotnet test "${args[@]}" >> "$out" 2>&1
+  PORTICO_TEST_CLASS_ORDER_LOG="$orderlog" dotnet test "${args[@]}" >> "$out" 2>&1
 fi
 status=$?
+{ echo "# class order used (${order}): $(wc -l < "$orderlog" | tr -d ' ') classes; first: $(head -n 1 "$orderlog"); last: $(tail -n 1 "$orderlog")"; } >> "$out"
 
 grep -E '^(Passed|Failed)!' "$out" || echo "no summary line in $out"
 exit $status
