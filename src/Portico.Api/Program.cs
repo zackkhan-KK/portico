@@ -95,7 +95,6 @@ services.AddSingleton<InvitationThrottle>();
 // (Mail:OutboxPath); a real mail provider is an owner decision and replaces this one registration.
 services.AddSingleton<OutboxLocation>();
 services.AddHostedService<TrustedProxiesAdvisory>();   // Production: a warning when Http:TrustedProxies is empty
-services.AddHostedService<TcpListenerGuard>();   // a listener that is not TCP has no client address: every client would share one cap key
 services.AddHostedService<OutboxSweeper>();   // 24 h sweep; also makes a missing Mail:OutboxPath a startup failure outside Development/Testing
 services.AddSingleton<IClaimMailer, FileOutboxClaimMailer>();
 

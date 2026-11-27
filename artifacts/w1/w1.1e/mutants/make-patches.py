@@ -75,10 +75,9 @@ M = [
      'An_untrusted_X_Forwarded_For_is_ignored'),
     ('broad-cidr-accepted', CAP, sub('return length < floor', 'return length < 0   // MUTANT: no floor\n            '), 'A_public_range_broader_than_slash_16_or_slash_48_is_refused'),
     ('ipv4-mapped-space-not-checked', CAP, sub('var mapped = Bytes("::ffff:0:0");', 'var mapped = Bytes("fd00::");   // MUTANT: the IPv4-mapped space is not recognised'), 'A_range_that_is_far_too_broad_is_refused'),
-    ('non-tcp-listener-accepted', CAP, sub('if (notTcp.Count > 0)', 'if (notTcp.Count > 9999)   // MUTANT'), 'A_listener_that_is_not_TCP_refuses_to_start'),
     ('cap-behind-the-body-guard', PROGRAM, cap_order, 'The_cap_runs_after_the_exception_handler'),
     # ---- round 2 ----
-    ('register-default-follows-perclient', CAP, sub('p.Equals("/register", StringComparison.OrdinalIgnoreCase) ? DefaultRegisterPerClient : perClient', 'p.Equals("/register", StringComparison.OrdinalIgnoreCase) ? perClient * 2 : perClient   // MUTANT'),
+    ('register-default-follows-perclient', CAP, sub('p.Equals("/register", StringComparison.OrdinalIgnoreCase) ? DefaultRegisterPerClient : perClient', 'p.Equals("/register", StringComparison.OrdinalIgnoreCase) ? perClient * 2 : perClient   /* MUTANT */'),
      'Register_is_a_fixed_4_per_client_whatever_PerClient_is'),
     ('upload-default-removed', CAP, sub('        budgets[UploadPath] = DefaultUploadPerClient;\n', '        // MUTANT: no default for the upload POST\n'), 'The_upload_prefix_defaults_to_2_and_Limits_can_change_it'),
     ('global-ceiling-not-enforced', CAP, sub('>= g.Limit) shed = true;', '>= int.MaxValue) shed = true;   // MUTANT'), 'When_the_global_upload_ceiling_is_full_the_next_upload_is_shed_with_503'),

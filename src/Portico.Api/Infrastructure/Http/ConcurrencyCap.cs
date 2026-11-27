@@ -32,8 +32,9 @@
 // WHO IS "ONE CLIENT". Connection.RemoteIpAddress: the TCP peer. IPv4 is keyed by address, IPv6 by its /64 (one subscriber holds a whole
 // /64, so per-address keys would hand one host 2^64 free budgets), IPv4-mapped IPv6 is the IPv4 client. This is exactly the key the sign-in
 // limiter uses (AuthRateLimiter.NormalizeIp), and the same rule as W2's IpHasher.Network: one rule, three users. A listener that is not TCP
-// (a Unix socket) has no peer address, so every client would share ONE key: Kestrel refuses to bind one (KestrelTcpOnly, at bind time, so a
-// socket asked for in CODE is caught too) and TcpListenerGuard refuses the ones named in configuration.
+// (a Unix socket) has no peer address, so every client would share ONE key: Kestrel refuses to bind one (KestrelTcpOnly, a ConfigureEndpointDefaults
+// check at bind time, so a socket asked for in `urls`, in Kestrel:Endpoints or in CODE is caught alike; the round 1 TcpListenerGuard, which only saw the
+// first two, was removed as redundant).
 //
 // BEHIND A PROXY. By default X-Forwarded-For is IGNORED (any client can send it). It is believed only from proxies named in
 // Http:TrustedProxies (addresses and CIDR ranges). Refused at start: a malformed entry, "*", an empty one; any range that overlaps the IPv6
@@ -47,8 +48,6 @@
 // deployment requirement in PILOT-READINESS gap 9a, the same as the invitation throttle.
 using System.Net;
 using System.Net.Sockets;
-using Microsoft.AspNetCore.Hosting.Server;
-using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Npgsql;
@@ -212,30 +211,6 @@ public sealed class ConcurrencyCapMiddleware
             }
         }
     }
-}
-
-/// <summary>
-/// Refuses to start when the server listens on a socket that is not TCP and the socket is NAMED in configuration (urls, Kestrel:Endpoints): such a
-/// connection has no peer address, so every client would share one per-client cap key (and one sign-in limiter key). A socket asked for in CODE is
-/// not listed anywhere; <see cref="KestrelTcpOnly"/> refuses that one at bind time.
-/// </summary>
-public sealed class TcpListenerGuard(IServer server, IConfiguration config) : IHostedService
-{
-    public Task StartAsync(CancellationToken cancellationToken)
-    {
-        // Kestrel lists in IServerAddressesFeature the URLs it was given as URLs; endpoints configured in code are not listed there, and endpoints in
-        // the Kestrel configuration section are named by their Url. Look at all the places a Unix socket or named pipe can be asked for.
-        var asked = (server.Features.Get<IServerAddressesFeature>()?.Addresses ?? [])
-            .Concat((config["urls"] ?? config["Urls"] ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .Concat(config.GetSection("Kestrel:Endpoints").GetChildren().Select(e => e["Url"]).Where(u => !string.IsNullOrWhiteSpace(u))!);
-        var notTcp = asked
-            .Where(a => a.Contains("://unix:", StringComparison.OrdinalIgnoreCase) || a.Contains("://pipe:", StringComparison.OrdinalIgnoreCase)).Distinct().ToList();
-        if (notTcp.Count > 0)
-            throw new InvalidOperationException($"The server listens on a socket that is not TCP ({string.Join(", ", notTcp)}): a client has no peer address there, so every client would share ONE per-client cap key. Listen on TCP and name the proxy in Http:TrustedProxies.");
-        return Task.CompletedTask;
-    }
-
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
 /// <summary>Kestrel refuses to BIND any endpoint that is not an IP endpoint (a Unix socket, a named pipe, a file handle), however it was asked for.</summary>

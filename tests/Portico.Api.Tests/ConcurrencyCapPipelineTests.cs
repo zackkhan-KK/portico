@@ -99,10 +99,17 @@ public sealed class ConcurrencyCapPipelineTests(PorticoFixture fx)
         (await held.WaitAsync(Bound)).Dispose();
 
         // The control: once the client's slot is free the SAME request meets the body guard.
-        using var again = new ByteArrayContent(new byte[200_000]);
-        again.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var guarded = await client.PostAsync("/api/auth/staff/login", again);
-        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, guarded.StatusCode);
+        // The server gives the slot back just after the held response is written, so the client can be a moment ahead of it: ask again for a short while.
+        HttpStatusCode status = HttpStatusCode.TooManyRequests;
+        for (var i = 0; i < 40 && status == HttpStatusCode.TooManyRequests; i++)
+        {
+            if (i > 0) await Task.Delay(25);
+            using var again = new ByteArrayContent(new byte[200_000]);
+            again.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            using var guarded = await client.PostAsync("/api/auth/staff/login", again);
+            status = guarded.StatusCode;
+        }
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, status);
     }
 
     // At the integrated merge W2's /register routes arrive; this is the check that nothing public is served outside the capped prefixes.
