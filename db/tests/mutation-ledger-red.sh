@@ -7,9 +7,11 @@
 #   (d) the real ledger                           -> 0  equals the ledger exactly
 #   (e) the ledger is not valid JSON              -> 3  not valid JSON
 #   (f) the ledger has no survivors array         -> 3  no survivors array
-#   (g) an INERT mutant in the tree               -> 1  INERT (the real ledger would otherwise pass: inert is never ledgered)
+#   (g) an INERT mutant in the tree, and a ledger that lists the one survivor it adds (rls-table proof_inert)
+#                                                 -> 1  INERT, and NO "NEW SURVIVOR" / "LISTED BUT NOT A SURVIVOR": the exit is the inert mutant ALONE
+#   (i) the same tree with the real ledger        -> 1  INERT and NEW SURVIVOR (rls-table proof_inert): one run reports both problems
 #   (h) an INFRA mutant (a suite that raises a plain exception) -> 3  INFRA (never counted as killed, never ledgered)
-# Needs PG* (a superuser). Takes about 8 x the gate.
+# Needs PG* (a superuser). Takes about 9 x the gate.
 #   usage: db/tests/mutation-ledger-red.sh <out-dir>   output: <out-dir>/ledger-red.txt (first line: git rev-parse HEAD) and the gate run directories
 # Exit: 0 every case behaved as stated; 1 at least one did not.
 set -u
@@ -20,7 +22,7 @@ mkdir -p "$1" || exit 99
 OUT="$(cd "$1" && pwd)" || exit 99
 [[ -n "$OUT" && "$OUT" != / ]] || { echo "refusing to write into '$OUT'" >&2; exit 99; }
 cd "$(dirname "$0")/../.." || exit 99
-EXPECTED_CASES=8
+EXPECTED_CASES=9
 ran=0
 T="$(mktemp -d "${TMPDIR:-/tmp}/mledger.XXXXXX")" || exit 99
 REAL=db/tests/mutation-survivors.json
@@ -31,6 +33,8 @@ fs.writeFileSync(T + '/killed.json', JSON.stringify({ ...l, survivors: [...l.sur
 fs.writeFileSync(T + '/noowner.json', JSON.stringify({ ...l, survivors: l.survivors.map((s, i) => (i === 0 ? { id: s.id, reason: s.reason, date: s.date } : s)) }));
 fs.writeFileSync(T + '/badjson.json', '{ \"survivors\": [ { \"id\": ');
 fs.writeFileSync(T + '/noarray.json', JSON.stringify({ about: l.about }));
+// the real ledger plus the one survivor the inert-policy fixture adds (its RLS table), so the survivor set equals the ledger and only the INERT mutant is wrong
+fs.writeFileSync(T + '/ginert.json', JSON.stringify({ ...l, survivors: [...l.survivors, { id: 'rls-table proof_inert', reason: 'proof fixture: the table added by 090_proof_inert_policy.sql', owner: 'proof', date: '2026-11-27' }] }));
 " "$T" || exit 99
 mkdir -p "$T/mig-inert" && cp db/migrations/*.sql artifacts/w6/followup-1/fixtures/090_proof_inert_policy.sql "$T/mig-inert/"
 FIX=artifacts/mutation/proofs/g-boom-not-killed/fixture/setup-g.sh   # its boom suite raises a plain exception when contact_segment.staff_only is neutered
@@ -39,15 +43,19 @@ fails=0
   git rev-parse HEAD
   echo "gate sha256 $(shasum -a 256 db/tests/mutation_gate.sh | cut -d' ' -f1); ledger sha256 $(shasum -a 256 $REAL | cut -d' ' -f1)"
   echo
-  # title | name | ledger file | extra gate args | wanted exit | message that must appear
-  while IFS='|' read -r title name ledger extra want msg; do
+  # fields: title | name | ledger file | extra gate args | wanted exit | message that must appear | messages that must NOT appear, separated by ; (may be empty)
+  while IFS='|' read -r title name ledger extra want msg absent; do
     f="$T/$ledger.json"; [[ "$ledger" == REAL ]] && f="$REAL"
     echo "### $title"
     # shellcheck disable=SC2086
     db/tests/mutation_gate.sh --require-full --survivor-ledger "$f" --out-root "$OUT/runs-$name" ${extra//@T/$T} > "$OUT/$name.out" 2>&1; rc=$?
     grep -E "^==> [0-9]+ mutants|::error|NEW SURVIVOR|LISTED BUT|GATE ERROR|INERT|INFRA|not valid JSON|no survivors array|without a|equals the ledger" "$OUT/$name.out" | cut -c1-230
     st=PASS; [[ $rc -eq $want ]] || st=FAIL; grep -q -- "$msg" "$OUT/$name.out" || st=FAIL
-    echo "exit=$rc (wanted $want), message '$msg': $st"; echo
+    IFS=';' read -ra nots <<< "${absent:-}"
+    for n in ${nots[@]+"${nots[@]}"}; do
+      if grep -q -- "$n" "$OUT/$name.out"; then st=FAIL; echo "'$n' appears and must not"; fi
+    done
+    echo "exit=$rc (wanted $want), message '$msg'${absent:+, absent '$absent'}: $st"; echo
     [[ $st == FAIL ]] && echo "$name" >> "$T/failed"
     ran=$((ran + 1))
   done <<CASES
@@ -57,8 +65,9 @@ fails=0
 (d) the real ledger|d|REAL||0|equals the ledger exactly
 (e) the ledger is not valid JSON|e|badjson||3|not valid JSON
 (f) the ledger has no survivors array|f|noarray||3|no survivors array
-(g) an INERT mutant in the tree (the real ledger would otherwise pass)|g|REAL|--migrations-dir @T/mig-inert|1|INERT
-(h) an INFRA mutant (a suite raises a plain exception)|h|REAL|--setup-file $FIX|3|INFRA
+(g) an INERT mutant in the tree, the ledger lists its table: the inert mutant ALONE|g|ginert|--migrations-dir @T/mig-inert|1|INERT|NEW SURVIVOR;LISTED BUT NOT A SURVIVOR;does not equal the ledger
+(h) an INFRA mutant (a suite raises a plain exception)|h|REAL|--setup-file $FIX|3|INFRA|
+(i) the same inert tree with the real ledger: inert AND the survivor the ledger lacks, in one run|i|REAL|--migrations-dir @T/mig-inert|1|NEW SURVIVOR (not in the ledger): rls-table proof_inert|
 CASES
   if [[ $ran -ne $EXPECTED_CASES ]]; then echo "LEDGER RED PROOF: FAIL (ran $ran of $EXPECTED_CASES cases: nothing measured is not a pass)"; echo "short-run" >> "$T/failed"
   elif [[ -s "$T/failed" ]]; then echo "LEDGER RED PROOF: FAIL ($(tr '\n' ' ' < "$T/failed"))"

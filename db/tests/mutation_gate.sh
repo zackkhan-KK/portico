@@ -706,12 +706,15 @@ if [[ $N_INERT -gt 0 ]]; then echo "INERT ($N_INERT): the mutation changed nothi
 if [[ -n "$SURVIVOR_LEDGER" ]]; then
   # Ledger mode: the survivor set must EQUAL the committed ledger, both ways. Inert and infra are never ledgered: they fail above.
   if [[ $N_SURV -gt 0 ]]; then echo "SURVIVORS ($N_SURV), compared with $(basename "$SURVIVOR_LEDGER"):" >&2; sed 's/^/  /' "$RUN_DIR/survivors.txt" >&2; fi
-  [[ $N_INERT -gt 0 ]] && exit 1
+  # An inert mutant fails the run, but the ledger comparison is printed FIRST so one run reports both problems (and a run that fails for the
+  # inert mutant ALONE is distinguishable from one that also has a survivor the ledger does not list).
+  LEDGER_BAD=0
   if [[ -s "$RUN_DIR/ledger-diff.txt" ]]; then
     echo "::error::the survivor set does not equal the ledger; every difference fails" >&2
     sed 's/^/  /' "$RUN_DIR/ledger-diff.txt" >&2
-    exit 1
+    LEDGER_BAD=1
   fi
+  [[ $N_INERT -gt 0 || $LEDGER_BAD -eq 1 ]] && exit 1
   echo "The survivor set equals the ledger exactly: $N_SURV accepted survivor(s), $N_KILLED killed, 0 inert, 0 infra$SCOPE_NOTE."
   exit 0
 fi
