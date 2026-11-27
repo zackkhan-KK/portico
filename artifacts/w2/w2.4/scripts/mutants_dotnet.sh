@@ -150,32 +150,72 @@ python3 $M src/Portico.Api/Features/Scanning/DocumentScanService.cs 'public void
 python3 $M $IN 'seconds > MaxBodyDeadlineSeconds)' 'seconds >= MaxBodyDeadlineSeconds)' $O/dotnet-r1-deadline-bound-off-by-one.txt "21c round 1: a body deadline of exactly an hour is refused (>= instead of >)" dotnet "$F~AttachmentRound1Tests"
 
 # ---- gap 21f: encrypted PDFs ----
-python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs 'if (encrypted)' 'if (false)' $O/dotnet-g21f-encrypted-pdf-accepted.txt "gap 21f: an encrypted PDF is accepted" dotnet "$F~EncryptedPdfTests"
+python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs 'if (state == FileSniffer.PdfEncryption.Encrypted)' 'if (false)' $O/dotnet-g21f-encrypted-pdf-accepted.txt "gap 21f: an encrypted PDF is accepted" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF 'if (matched >= EncryptName.Length || decoded != EncryptName[matched]) return false;' 'if (matched >= EncryptName.Length) return true; if (decoded != EncryptName[matched]) return false;' $O/dotnet-g21f-longer-key-taken-for-encrypt.txt "gap 21f: /EncryptMetadata is taken for /Encrypt (the name is not read whole)" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF 'carried = Math.Min(span.Length, CarriedBytes);' 'carried = 0;' $O/dotnet-g21f-key-split-across-blocks.txt "gap 21f: a name split across two 64 KB reads is missed" dotnet "$F~EncryptedPdfTests"
 # ---- W2.8: fail closed on a read error, the startup canary ----
 SCH2=src/Portico.Api/Features/Scanning/ScannerHost.cs
-python3 $M $SNF 'never waved through.
-        catch (Exception e) when (IsReadFailure(e)) { return true; }' 'never waved through.
-        catch (Exception e) when (IsReadFailure(e)) { return false; }' $O/dotnet-w28-read-error-passes-as-unencrypted.txt "W2.8: a read error while looking for /Encrypt means unencrypted (the old behaviour)" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF '{ failureKind = e.GetType().Name; return PdfEncryption.Unreadable; }
+        finally' '{ failureKind = e.GetType().Name; return PdfEncryption.None; }
+        finally' $O/dotnet-w28-read-error-passes-as-unencrypted.txt "W2.8: a read error while looking for /Encrypt means unencrypted (the old behaviour)" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF 'try { origin = s.Position; }
-        catch (Exception e) when (IsReadFailure(e)) { return true; }' 'try { origin = s.Position; }
-        catch (Exception e) when (IsReadFailure(e)) { return false; }' $O/dotnet-w28-position-error-passes-as-unencrypted.txt "W2.8: a stream whose position cannot be read counts as unencrypted" dotnet "$F~EncryptedPdfTests"
+        catch (Exception e) when (IsReadFailure(e)) { failureKind = e.GetType().Name; return PdfEncryption.Unreadable; }' 'try { origin = s.Position; }
+        catch (Exception e) when (IsReadFailure(e)) { failureKind = e.GetType().Name; return PdfEncryption.None; }' $O/dotnet-w28-position-error-passes-as-unencrypted.txt "W2.8: a stream whose position cannot be read counts as unencrypted" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF 'try { s.Position = origin; }
             catch (Exception e) when (IsReadFailure(e)) { }' 's.Position = origin;' $O/dotnet-w28-position-restore-failure-escapes.txt "W2.8: a failure to put the position back replaces the verdict with an exception" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF 'or UnauthorizedAccessException or InvalidOperationException or ArgumentException;' 'or InvalidOperationException or ArgumentException;' $O/dotnet-w28-unauthorized-read-not-failed-closed.txt "W2.8: an UnauthorizedAccessException while reading is not failed closed" dotnet "$F~EncryptedPdfTests"
-python3 $M $SCH2 'if (CanaryRuns()) await RunCanaryAsync(cancellationToken);' '/* MUTANT: no canary */' $O/dotnet-w28-no-startup-canary.txt "W2.8: the scanner has no startup canary" dotnet "$F~ScannerCanaryTests"
-python3 $M $SCH2 'if (!env.IsDevelopment() && !env.IsEnvironment("Testing")) return true;' '/* MUTANT: the canary is opt-in everywhere */' $O/dotnet-w28-canary-opt-in-in-production.txt "W2.8: the canary is opt-in outside Development and Testing too (a setting can turn it off)" dotnet "$F~ScannerCanaryTests"
-python3 $M $SCH2 'GetValue("Scanner:Clamd:EncryptedCanary", false)' 'GetValue("Scanner:Clamd:EncryptedCanary", true)' $O/dotnet-w28-canary-on-by-default-in-testing.txt "W2.8: the canary runs in Testing without being asked (every rig needs a real clamd)" dotnet "$F~ScannerCanaryTests"
-python3 $M $SCH2 'if (result.Verdict == ScanVerdict.Infected && result.Detail.Contains("Encrypted", StringComparison.OrdinalIgnoreCase))' 'if (result.Verdict == ScanVerdict.Infected)' $O/dotnet-w28-canary-passes-any-found.txt "W2.8: the canary passes on any FOUND, not an encrypted-document one" dotnet "$F~ScannerCanaryTests"
-python3 $M $SCH2 'if (result.Verdict == ScanVerdict.Infected && result.Detail.Contains("Encrypted", StringComparison.OrdinalIgnoreCase))' 'if (result.Verdict != ScanVerdict.Failed)' $O/dotnet-w28-canary-passes-an-ok.txt "W2.8: the canary passes when clamd says OK" dotnet "$F~ScannerCanaryTests"
+python3 $M $SCH2 'if (!outcome.Passed)
+            throw' 'if (false)
+            throw' $O/dotnet-w28-no-startup-canary.txt "W2.8: the scanner starts whatever the canaries answer" dotnet "$F~ScannerCanaryTests"
+python3 $M src/Portico.Api/Features/Scanning/ScanCanaryGate.cs '(!env.IsDevelopment() && !env.IsEnvironment("Testing")) ||' 'false ||' $O/dotnet-w28-canary-opt-in-in-production.txt "W2.8: the canary is opt-in outside Development and Testing too (a setting can turn it off)" dotnet "$F~ScannerCanaryTests|$F~ScanCanaryGateTests"
+python3 $M src/Portico.Api/Features/Scanning/ScanCanaryGate.cs 'GetValue("Scanner:Clamd:EncryptedCanary", false)' 'GetValue("Scanner:Clamd:EncryptedCanary", true)' $O/dotnet-w28-canary-on-by-default-in-testing.txt "W2.8: the canary runs in Testing without being asked (every rig needs a real clamd)" dotnet "$F~ScannerCanaryTests|$F~ScanCanaryGateTests"
+python3 $M src/Portico.Api/Features/Scanning/ScanCanary.cs 'r.Verdict == ScanVerdict.Infected && string.Equals(r.Detail, PdfAnswer, StringComparison.Ordinal);' 'r.Verdict == ScanVerdict.Infected;' $O/dotnet-w28-canary-passes-any-found.txt "W2.8: the PDF canary passes on any FOUND, not the encrypted-PDF heuristic" dotnet "$F~ScannerCanaryTests"
+python3 $M src/Portico.Api/Features/Scanning/ScanCanary.cs 'r.Verdict == ScanVerdict.Infected && string.Equals(r.Detail, PdfAnswer, StringComparison.Ordinal);' 'r.Verdict != ScanVerdict.Failed;' $O/dotnet-w28-canary-passes-an-ok.txt "W2.8: the PDF canary passes when clamd says OK" dotnet "$F~ScannerCanaryTests"
 python3 $M src/Portico.Api/Features/Scanning/ScanCanary.cs '/Encrypt 4 0 R' '/Encrypts 4 0 R' $O/dotnet-w28-canary-has-no-encrypt-entry.txt "W2.8: the canary PDF carries no /Encrypt entry" dotnet "$F~ScannerCanaryTests"
+# ---- W2.9: the canary gate, the archive canary, the start order, unreadable vs password-protected, encrypted zip entries ----
+GATE=src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
+CAN=src/Portico.Api/Features/Scanning/ScanCanary.cs
+ATC=src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
+ZCD=src/Portico.Api/Features/Public/Attachments/ZipCentralDirectory.cs
+ZCZ=src/Portico.Api/Features/Scanning/ZipCryptoZip.cs
+GT="$F~ScanCanaryGateTests"
+python3 $M $GATE '            return _passing;
+        }
+        finally' '            return true;
+        }
+        finally' $O/dotnet-w29-gate-allows-after-a-failed-canary.txt "W2.9: scanning goes on after the canaries FAILED (the gate answers true)" dotnet "$GT"
+python3 $M $GATE 'if (!atPassStart && !_dirty && !stale) return _passing;' 'if (!_dirty && !stale) return _passing;' $O/dotnet-w29-no-recheck-at-pass-start.txt "W2.9: the canaries are not asked again at the start of a pass (a restart between passes goes unseen)" dotnet "$GT"
+python3 $M $GATE 'var stale = !_everChecked || _time.GetElapsedTime(_checkedAt) >= Interval;' 'var stale = !_everChecked;' $O/dotnet-w29-no-recheck-when-the-answer-is-old.txt "W2.9: an old canary answer is trusted for ever (no interval)" dotnet "$GT"
+python3 $M $GATE 'if (!atPassStart && !_dirty && !stale) return _passing;' 'if (!atPassStart && !stale) return _passing;' $O/dotnet-w29-no-recheck-after-a-clamd-failure.txt "W2.9: a clamd connection failure does not make the next document wait for a fresh canary" dotnet "$GT"
+python3 $M src/Portico.Api/Features/Scanning/ScanRunner.cs 'if (allowed && kind is FailureKind.Outage or FailureKind.Timeout) _gate?.ClamdFailed();' '{ }' $O/dotnet-w29-runner-does-not-mark-a-clamd-failure.txt "W2.9: the runner never tells the gate that clamd failed" dotnet "$GT"
+python3 $M src/Portico.Api/Features/Scanning/ScanRunner.cs 'var allowed = _gate is null || await _gate.AllowsScanningAsync(atPassStart: firstDocument, ct);' 'var allowed = true;' $O/dotnet-w29-runner-ignores-the-gate.txt "W2.9: the runner scans whatever the gate says" dotnet "$GT"
+python3 $M src/Portico.Api/Features/Scanning/ScanRunner.cs '                    firstDocument = false;
+' '' $O/dotnet-w29-every-document-is-a-pass-start.txt "W2.9: every document asks the canaries again (two connections per file, not per pass)" dotnet "$GT"
+python3 $M $GATE 'if (!ScanCanary.AnswersEncryptedZip(result))' 'if (false)' $O/dotnet-w29-archive-canary-not-checked.txt "W2.9: the archive canary's answer is not checked (ScanArchive no goes unseen)" dotnet "$F~ScannerCanaryTests|$GT"
+python3 $M $CAN 'r.Verdict == ScanVerdict.Infected && string.Equals(r.Detail, ZipAnswer, StringComparison.Ordinal);' 'r.Verdict == ScanVerdict.Infected;' $O/dotnet-w29-archive-canary-passes-any-found.txt "W2.9: the archive canary passes on any FOUND" dotnet "$F~ScannerCanaryTests"
+python3 $M $CAN 'string.Equals(r.Detail, PdfAnswer, StringComparison.Ordinal);' 'r.Detail.Contains("Encrypted", StringComparison.Ordinal);' $O/dotnet-w29-pdf-canary-name-contains-encrypted.txt "W2.9: any FOUND whose name merely contains 'Encrypted' passes the PDF canary" dotnet "$F~ScannerCanaryTests"
+python3 $M $ZCZ 'BinaryPrimitives.WriteUInt16LittleEndian(header[8..], (ushort)(part.Encrypted ? 1 : 0));' 'BinaryPrimitives.WriteUInt16LittleEndian(header[8..], 0);' $O/dotnet-w29-canary-zip-not-flagged-encrypted.txt "W2.9: the archive canary's central directory entry does not carry the encrypted flag" dotnet "$F~ScannerCanaryTests|$F~EncryptedZipTests"
+python3 $M $SCH2 '        services.AddHostedService<ScannerStartupCheck>();
+        services.AddHostedService<ScannerRoleGuard>();' '        services.AddHostedService<ScannerRoleGuard>();
+        services.AddHostedService<ScannerStartupCheck>();' $O/dotnet-w29-guard-before-the-check.txt "W2.9: the role guard starts before the canary check" dotnet "$F~ScannerCanaryTests"
+python3 $M $SCH2 '        services.AddHostedService<ScannerRoleGuard>();
+        services.AddPorticoScanner();' '        services.AddPorticoScanner();
+        services.AddHostedService<ScannerRoleGuard>();' $O/dotnet-w29-worker-before-the-guard.txt "W2.9: the worker starts before the role guard" dotnet "$F~ScannerCanaryTests"
+python3 $M $SNF 'if (anyEncrypted) return false;' '' $O/dotnet-w29-encrypted-zip-entry-accepted.txt "W2.9: a Word document with an encrypted entry is accepted by the sniffer" dotnet "$F~EncryptedZipTests"
+python3 $M $ZCD '& 1) != 0) anyEncrypted = true;' '& 2) != 0) anyEncrypted = true;' $O/dotnet-w29-zip-flag-bit-misread.txt "W2.9: the central directory walk reads the wrong general-purpose flag bit" dotnet "$F~EncryptedZipTests|$F~ScannerCanaryTests"
+python3 $M $ATC 'if (type is null && HasEncryptedEntry(file))' 'if (false)' $O/dotnet-w29-encrypted-docx-told-wrong-message.txt "W2.9: a password-protected Word document is told 'not a type we accept'" dotnet "$F~EncryptedZipTests"
+python3 $M $ATC 'if (state == FileSniffer.PdfEncryption.Unreadable)' 'if (false)' $O/dotnet-w29-unreadable-pdf-accepted.txt "W2.9: a PDF that could not be read is accepted" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF '{ failureKind = e.GetType().Name; return PdfEncryption.Unreadable; }
+        finally' '{ failureKind = e.GetType().Name; return PdfEncryption.Encrypted; }
+        finally' $O/dotnet-w29-unreadable-reported-as-password.txt "W2.9: a read failure is reported as a password" dotnet "$F~EncryptedPdfTests"
+python3 $M $ATC 'log?.LogWarning("An uploaded PDF could not be read to check it for a password, so it was refused (field {Field}, failure {Failure})", field.Key, failureKind);' '{ }' $O/dotnet-w29-unreadable-not-logged.txt "W2.9: a refused unreadable file is not logged" dotnet "$F~EncryptedPdfTests"
+python3 $M $ATC '(field {Field}, failure {Failure})", field.Key, failureKind);' '(field {Field}, failure {Failure})", name, failureKind);' $O/dotnet-w29-log-names-the-file.txt "W2.9: the warning carries the uploaded file's name" dotnet "$F~EncryptedPdfTests"
 # ---- W2.7: escaped names, the clamd wall, the membership guard, the wake clock ----
 python3 $M $SNF 'decoded = (byte)(high * 16 + low);' 'decoded = b;' $O/dotnet-w27-hash-escape-not-decoded.txt "W2.7: a #xx escape in a name is not decoded (/Encr#79pt is missed)" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF 'used = 3;' 'used = 1;' $O/dotnet-w27-hash-escape-one-byte-wide.txt "W2.7: a #xx escape is stepped over as one byte, not three" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF '>= (byte)'"'"'a'"'"' and <= (byte)'"'"'f'"'"' => b - '"'"'a'"'"' + 10,' '_ when false => 0,' $O/dotnet-w27-lowercase-hex-not-read.txt "W2.7: lower-case hex digits in an escape are not read" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF '>= (byte)'"'"'A'"'"' and <= (byte)'"'"'F'"'"' => b - '"'"'A'"'"' + 10,' '_ when false => 0,' $O/dotnet-w27-uppercase-hex-not-read.txt "W2.7: upper-case hex digits in an escape are not read" dotnet "$F~EncryptedPdfTests"
-python3 $M $SNF 'return HasEncryptName(new ReadOnlySpan<byte>(buffer, 0, carried), atEnd: true);' 'return false;' $O/dotnet-w27-name-at-end-of-file-missed.txt "W2.7: /Encrypt as the very last bytes of the file (no byte after it) is missed" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF 'new ReadOnlySpan<byte>(buffer, 0, carried), atEnd: true)' 'new ReadOnlySpan<byte>(buffer, 0, 0), atEnd: true)' $O/dotnet-w27-name-at-end-of-file-missed.txt "W2.7: /Encrypt as the very last bytes of the file (no byte after it) is missed" dotnet "$F~EncryptedPdfTests"
 python3 $M $WAK '{ _everSent = true; _lastSentAt = Stopwatch.GetTimestamp(); }' '{ _everSent = true; _lastSentAt = DateTime.UtcNow.Ticks; }' $O/dotnet-w27-wake-gap-on-the-wall-clock.txt "W2.7: the NOTIFY gap is read from the wall clock again" dotnet "$F~The_scan_wake_gap|$F~ScannerWakePathTests"
 DBG=src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
 python3 $M $DBG 'or ((r.rolcreaterole or r.rolcreatedb or r.rolreplication) and' 'or ((false or r.rolcreatedb or r.rolreplication) and' $O/dotnet-w27-guard-ignores-createrole-membership.txt "W2.7: the membership check no longer flags a CREATEROLE role" dotnet "$F~RoleMembershipGuardTests"

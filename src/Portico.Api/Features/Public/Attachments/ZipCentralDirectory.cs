@@ -43,17 +43,17 @@ public static class ZipCentralDirectory
         return TryReadEntryCount(stream, out count);
     }
 
-    /// <summary>W2.9 red stub: does not read the flags yet.</summary>
+    /// <summary>The same, for a seekable stream: reads the tail (at most 64 KB plus the record), then the directory (at most 2 MB). Restores the position.</summary>
+    public static bool TryReadEntryCount(Stream s, out int count) => TryReadEntryCount(s, out count, out _);
+
+    /// <summary>
+    /// The same, and <paramref name="anyEncrypted"/> says whether ANY header walked has general-purpose flag bit 0 set (an encrypted entry: ZipCrypto, or strong encryption, which sets it
+    /// too). It is read from the headers this walk already visits, so a refusal on it does not depend on the framework's reader or on a daemon's configuration.
+    /// </summary>
     public static bool TryReadEntryCount(Stream s, out int count, out bool anyEncrypted)
     {
-        anyEncrypted = false;
-        return TryReadEntryCount(s, out count);
-    }
-
-    /// <summary>The same, for a seekable stream: reads the tail (at most 64 KB plus the record), then the directory (at most 2 MB). Restores the position.</summary>
-    public static bool TryReadEntryCount(Stream s, out int count)
-    {
         count = 0;
+        anyEncrypted = false;
         if (!s.CanSeek) return false;
         var origin = s.Position;
         try
@@ -102,6 +102,7 @@ public static class ZipCentralDirectory
             {
                 if (directory.Length - p < HeaderFixedSize) return false;
                 if (BinaryPrimitives.ReadUInt32LittleEndian(directory.AsSpan(p)) != HeaderSignature) return false;
+                if ((BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 8)) & 1) != 0) anyEncrypted = true;       // general-purpose flag, bit 0: the entry is encrypted
                 var n = BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 28));
                 var m = BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 30));
                 var k = BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 32));
@@ -125,6 +126,7 @@ public static class ZipCentralDirectory
         catch (Exception e) when (e is IOException or ArgumentException or NotSupportedException or OverflowException)
         {
             count = 0;
+            anyEncrypted = false;
             return false;
         }
         finally

@@ -49,6 +49,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         var tenants = (await ListTenantsAsync(ct)).Where(t => (scope?.Tenant is null || t == scope.Tenant) && (scope?.Tenants is null || scope.Tenants.Contains(t))).ToList();
         if (tenants.Count > 1) { var start = (int)((uint)Interlocked.Increment(ref _turn) % (uint)tenants.Count); tenants = [.. tenants.Skip(start), .. tenants.Take(start)]; }
         var timedOut = new List<(PendingDocument Doc, Guid Tenant, FailureCounts Counts, string Detail)>();
+        var firstDocument = true;                                   // the canaries are asked again at the start of every pass that has something to scan (ScanCanaryGate)
         foreach (var tenant in tenants)
         {
             ct.ThrowIfCancellationRequested();
@@ -69,7 +70,10 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 examined++;
                 try
                 {
-                    switch (await ScanOneAsync(tenant, doc, timedOut, ct))
+                    // May this document be sent to clamd at all? Not while clamd fails the canaries: it would answer OK to a file it cannot read (ScanCanaryGate).
+                    var allowed = _gate is null || await _gate.AllowsScanningAsync(atPassStart: firstDocument, ct);
+                    firstDocument = false;
+                    switch (await ScanOneAsync(tenant, doc, timedOut, allowed, ct))
                     {
                         case Outcome.Clean: clean++; break;
                         case Outcome.Infected: infected++; break;
@@ -109,9 +113,10 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
 
     private enum Outcome { Clean, Infected, Failed, Skipped, LostRace }
 
-    private async Task<Outcome> ScanOneAsync(Guid tenant, PendingDocument doc, List<(PendingDocument, Guid, FailureCounts, string)> timedOut, CancellationToken ct)
+    private async Task<Outcome> ScanOneAsync(Guid tenant, PendingDocument doc, List<(PendingDocument, Guid, FailureCounts, string)> timedOut, bool allowed, CancellationToken ct)
     {
-        var result = await ScanFileAsync(tenant, doc, ct);
+        // Paused: the file is not read and not sent. It stays pending (scan_failed is an audit row, never a verdict), once a minute like any failure, with the reason.
+        var result = allowed ? await ScanFileAsync(tenant, doc, ct) : new ScanResult(ScanVerdict.Failed, $"scan_paused: {_gate!.Reason}");
 
         switch (result.Verdict)
         {
@@ -126,6 +131,8 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 var kind = IsDeterministic(result.Detail) ? FailureKind.Deterministic
                          : result.Detail.StartsWith("timeout", StringComparison.Ordinal) ? FailureKind.Timeout
                          : result.Detail.StartsWith("file_missing", StringComparison.Ordinal) ? FailureKind.Missing : FailureKind.Outage;
+                // A clamd that did not answer (down, reset, timed out, empty): it may have been restarted, so the next document waits for a fresh canary.
+                if (allowed && kind is FailureKind.Outage or FailureKind.Timeout) _gate?.ClamdFailed();
                 var counts = ledger.Record(doc.Id, kind);
                 if (kind == FailureKind.Timeout) timedOut.Add((doc, tenant, counts, result.Detail));
                 if (kind == FailureKind.Missing && (counts.Missing >= ScanFailureLedger.MissingGiveUpAfter

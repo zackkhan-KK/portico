@@ -43,6 +43,7 @@ public sealed class ScannerCanaryTests
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(values).Build());
         services.AddSingleton<IHostEnvironment>(new Env(environment));
+        services.AddLogging();
         services.AddPorticoAttachmentStore();
         services.AddPorticoScanner();
         await using var provider = services.BuildServiceProvider();

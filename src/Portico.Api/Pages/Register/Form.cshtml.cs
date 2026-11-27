@@ -15,7 +15,7 @@ public enum RegisterView { Form, NotFound, Unavailable, Received }
 
 [RequestSizeLimit(PostLimitBytes)]
 [RequestTooLargeGuard(PostLimitBytes)]
-public sealed class FormModel(PublicFormService forms, AttachmentService attachments) : PublicPageModel
+public sealed class FormModel(PublicFormService forms, AttachmentService attachments, ILogger<FormModel> log) : PublicPageModel
 {
     /// <summary>
     /// The most one POST may carry: five 10 MB files and the form. Antiforgery reads the body before any
@@ -153,7 +153,7 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
                 if (field.Required) all.Add(new FieldError(field.Key, $"{field.Label}: choose at least one file"));
                 continue;
             }
-            var check = AttachmentChecker.Check(field, incoming[field.Key]);
+            var check = AttachmentChecker.Check(field, incoming[field.Key], log);
             all.AddRange(check.Errors);
             accepted.AddRange(check.Accepted);
         }

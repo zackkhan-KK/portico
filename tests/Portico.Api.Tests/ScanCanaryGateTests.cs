@@ -187,7 +187,7 @@ public sealed class ScanCanaryGateTests(PorticoFixture fx)
         Assert.Equal("pending", await StatusAsync(second));
         Assert.Equal(0, pass.Clean);
         Assert.StartsWith("scan_paused:", Assert.Single(await AuditAsync(second), a => a.Action == "document.scan_failed").Detail);
-        Assert.Equal(4, CanaryConnections(clamd));                               // at the start of the pass (2) and again before the second document (2)
+        Assert.Equal(3, CanaryConnections(clamd));                               // at the start of the pass (both) and again before the second document (the PDF canary failed, so the archive one was not asked)
     }
 
     [Fact]

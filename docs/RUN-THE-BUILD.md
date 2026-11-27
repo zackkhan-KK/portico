@@ -116,15 +116,28 @@ A password-protected PDF can never be released: nothing can look inside it. Two 
    Keep **`ScanPDF yes`** (clamd's default) beside it: the encrypted-document verdict is reached by clamd's PDF parser, so with `ScanPDF no` clamd never looks at the file and answers
    `OK`. `ScanArchive yes` (also the default) likewise has to stay on for Word documents (they are zip files).
 
-   **The scanner checks this itself at start.** Before it touches the database it streams a small generated password-protected PDF to clamd (`ScanCanary`) and refuses to start
-   (exit 1, the reason on stderr, naming `AlertEncrypted` and `ScanPDF`) unless clamd calls it an encrypted document. Outside Development and Testing the check always runs, and a
-   setting that turns it off is ignored. In Development and Testing it runs only with `Scanner__Clamd__EncryptedCanary=true`. clamd must be up first: the check does not wait for it
-   (an unreachable clamd refuses too), so start clamd healthy before the scanner (compose `depends_on` with a healthcheck) and let the supervisor restart the scanner until it is.
+   **The scanner checks this itself, at start and for as long as it runs.** Two small generated files are streamed to clamd (`ScanCanary`): a password-protected PDF, which clamd must
+   answer exactly `stream: Heuristics.Encrypted.PDF FOUND`, and a ZipCrypto zip (a Word document is a zip), which it must answer exactly `stream: Heuristics.Encrypted.Zip FOUND`. Any
+   other answer (an `OK`, another FOUND, a name that only contains "Encrypted", an error, silence) fails the check. The ZIP canary is what catches `ScanArchive no` and an explicit
+   `AlertEncryptedArchive no`, which a PDF alone would not.
+   - **At start**, before the scanner touches the database: it refuses to start (exit 1, the reason on stderr naming `AlertEncrypted`, `ScanPDF` or `ScanArchive`, and clamd's own words
+     after `it said:`). Outside Development and Testing the check always runs, and a setting that turns it off is ignored. In Development and Testing it runs only with
+     `Scanner__Clamd__EncryptedCanary=true`. clamd must be up first: the check does not wait for it (an unreachable clamd refuses too), so start clamd healthy before the scanner
+     (compose `depends_on` with a healthcheck) and let the supervisor restart the scanner until it is.
+   - **While it runs**, because clamd can be restarted without the option (a deploy, an upgrade, a crash and a new container): the canaries are asked again at the start of every pass
+     that has a document to scan, before any document when the last answer is older than `Scanner__Clamd__CanaryIntervalSeconds` (default 3600), and before the next document after any
+     clamd connection failure (a restart shows as one, and so does a recovery). Until they pass again scanning is **paused**: documents are not sent to clamd, they stay pending, the audit
+     row is `scan_failed` with `scan_paused: <why>` (one a minute per document), and the scanner logs `Scanning is PAUSED ... <why>` at Warning. When clamd answers correctly again
+     scanning resumes by itself. Alert on that log line, and on the absence of `Scan pass N finished`.
+   - The hosted services start in a fixed order, pinned by a test: this check, then the database role guard, then the worker, then the wake listener.
 
    **Encrypted parts of a Word document need no further setting.** `AlertEncrypted` is the umbrella for `AlertEncryptedArchive` (zip, 7zip, rar) and `AlertEncryptedDoc` (pdf); proved
    against the real daemon with only `AlertEncrypted` set: a `.docx` with one encrypted part and a `.docx` whose body part is encrypted both answer
    `stream: Heuristics.Encrypted.Zip FOUND`, and the same document with nothing encrypted answers `stream: OK`
-   (`artifacts/w2/w2.4/final/real-clamd-encrypted-docx.txt`, from `scripts/real-clamd-encrypted-docx.sh`). `AlertEncryptedArchive yes` is therefore not set.
+   (`artifacts/w2/w2.4/final/real-clamd-encrypted-docx.txt`, from `scripts/real-clamd-encrypted-docx.sh`). `AlertEncryptedArchive yes` is therefore not set. Scope of that claim: ZipCrypto
+   parts, ClamAV 1.5.4. The application does not rely on it: it also refuses any zip entry with general-purpose flag bit 0 set (an encrypted entry) at upload, read from the zip's
+   central directory, with "This file is password-protected. Upload a copy without a password.", and stores nothing. A file the form could not read to check is refused too, with "We could
+   not read this file. Try attaching it again." (and a warning in the log with no file name), never as password-protected.
 
 **Accepted limit: an owner-password-only PDF is refused too.** A PDF with an owner password and an EMPTY user password opens in any reader without a prompt, but it carries
 `/Encrypt` like every protected PDF, so the application refuses it with the same message (the applicant is told to upload a copy without a password, which they can do by printing

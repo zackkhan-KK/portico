@@ -69,7 +69,6 @@ public static class AttachmentChecker
 {
     public static AttachmentCheck Check(FormField field, IReadOnlyList<IncomingFile> files, Microsoft.Extensions.Logging.ILogger? log = null)
     {
-        _ = log;
         var rules = AttachmentRules.For(field);
         var errors = new List<FieldError>();
 
@@ -100,18 +99,29 @@ public static class AttachmentChecker
             using (var stream = file.Open()) type = FileSniffer.Sniff(stream);
             if (type is null || !rules.Accept.Contains(type, StringComparer.Ordinal))
             {
-                errors.Add(new FieldError(field.Key, $"{name} is not a type we accept. Attach {rules.TypeList()} files."));
+                // A zip with an encrypted entry (a Word document with a password) is "not a type we accept" to the sniffer; the visitor is told what is actually wrong with it.
+                if (type is null && HasEncryptedEntry(file))
+                    errors.Add(new FieldError(field.Key, $"{name}: This file is password-protected. Upload a copy without a password."));
+                else
+                    errors.Add(new FieldError(field.Key, $"{name} is not a type we accept. Attach {rules.TypeList()} files."));
                 continue;
             }
 
             // A password-protected PDF can never be scanned, so it could never be released: refuse it HERE, on the field, with what to do (not later, as a file that stays "not checked").
+            // A PDF that could not even be READ is refused too (it cannot be shown to be unencrypted), but the visitor is not told something false about it: it says so, and to try again.
             if (type == FileSniffer.Pdf)
             {
-                bool encrypted;
-                using (var stream = file.Open()) encrypted = FileSniffer.IsEncryptedPdf(stream);
-                if (encrypted)
+                var state = ProbePdf(file, out var failureKind);
+                if (state == FileSniffer.PdfEncryption.Encrypted)
                 {
                     errors.Add(new FieldError(field.Key, $"{name}: This PDF is password-protected. Upload a copy without a password."));
+                    continue;
+                }
+                if (state == FileSniffer.PdfEncryption.Unreadable)
+                {
+                    // The kind of failure and the form's own field key: no file name, no exception text (it can carry a path), nothing of the visitor's.
+                    log?.LogWarning("An uploaded PDF could not be read to check it for a password, so it was refused (field {Field}, failure {Failure})", field.Key, failureKind);
+                    errors.Add(new FieldError(field.Key, $"{name}: We could not read this file. Try attaching it again."));
                     continue;
                 }
             }
@@ -120,5 +130,20 @@ public static class AttachmentChecker
         }
 
         return errors.Count > 0 ? new AttachmentCheck([], errors) : new AttachmentCheck(accepted, errors);
+    }
+
+    /// <summary>Opens the file for the encryption look; a file that cannot even be OPENED is unreadable like one that fails mid-read.</summary>
+    private static FileSniffer.PdfEncryption ProbePdf(IncomingFile file, out string? failureKind)
+    {
+        Stream stream;
+        try { stream = file.Open(); }
+        catch (Exception e) when (FileSniffer.IsReadFailure(e)) { failureKind = e.GetType().Name; return FileSniffer.PdfEncryption.Unreadable; }
+        using (stream) return FileSniffer.CheckPdfEncryption(stream, out failureKind);
+    }
+
+    private static bool HasEncryptedEntry(IncomingFile file)
+    {
+        try { using var stream = file.Open(); return FileSniffer.HasEncryptedZipEntry(stream); }
+        catch (Exception e) when (FileSniffer.IsReadFailure(e)) { return false; }
     }
 }

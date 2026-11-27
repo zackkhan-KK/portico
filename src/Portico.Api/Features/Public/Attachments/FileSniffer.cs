@@ -44,9 +44,22 @@ public static class FileSniffer
     /// </summary>
     public static bool IsEncryptedPdf(Stream s)
     {
+        return CheckPdfEncryption(s) != PdfEncryption.None;      // FAIL CLOSED: a file that could not be read is not shown to be unencrypted
+    }
+
+    /// <summary>What looking for /Encrypt found: nothing; a password; or that the file could not be READ (so nothing can be said, and it is still refused, but not as password-protected).</summary>
+    public enum PdfEncryption { None, Encrypted, Unreadable }
+
+    /// <summary>The same scan as <see cref="IsEncryptedPdf"/>, with a read failure told apart from a password. Fails closed either way: only <see cref="PdfEncryption.None"/> lets a file through.</summary>
+    public static PdfEncryption CheckPdfEncryption(Stream s) => CheckPdfEncryption(s, out _);
+
+    /// <summary>The same, and for <see cref="PdfEncryption.Unreadable"/> the TYPE NAME of what failed (never its message, which can carry a path): for a log line that names no one's data.</summary>
+    public static PdfEncryption CheckPdfEncryption(Stream s, out string? failureKind)
+    {
+        failureKind = null;
         long origin;
         try { origin = s.Position; }
-        catch (Exception e) when (IsReadFailure(e)) { return true; }
+        catch (Exception e) when (IsReadFailure(e)) { failureKind = e.GetType().Name; return PdfEncryption.Unreadable; }
         try
         {
             s.Position = 0;
@@ -56,14 +69,15 @@ public static class FileSniffer
             while ((read = s.Read(buffer, carried, buffer.Length - carried)) > 0)
             {
                 var span = new ReadOnlySpan<byte>(buffer, 0, carried + read);
-                if (HasEncryptName(span, atEnd: false)) return true;
+                if (HasEncryptName(span, atEnd: false)) return PdfEncryption.Encrypted;
                 carried = Math.Min(span.Length, CarriedBytes);
                 span[^carried..].CopyTo(buffer);
             }
-            return HasEncryptName(new ReadOnlySpan<byte>(buffer, 0, carried), atEnd: true);     // what was held back: the file is over, so a name there is complete
+            return HasEncryptName(new ReadOnlySpan<byte>(buffer, 0, carried), atEnd: true)      // what was held back: the file is over, so a name there is complete
+                ? PdfEncryption.Encrypted : PdfEncryption.None;
         }
-        // FAIL CLOSED: a file that cannot be read cannot be shown to be unencrypted, so it is taken for encrypted (refused, with the same message), never waved through.
-        catch (Exception e) when (IsReadFailure(e)) { return true; }
+        // FAIL CLOSED: a file that cannot be read cannot be shown to be unencrypted, so it is never waved through.
+        catch (Exception e) when (IsReadFailure(e)) { failureKind = e.GetType().Name; return PdfEncryption.Unreadable; }
         finally
         {
             try { s.Position = origin; }
@@ -71,18 +85,20 @@ public static class FileSniffer
         }
     }
 
+    /// <summary>
+    /// True when any entry of this zip (a Word document is one) is encrypted: general-purpose flag bit 0 in a central directory header, read by the application's own walk of the directory
+    /// (ZipCentralDirectory), so the refusal does not depend on what clamd is configured to do. False for a stream that is not a zip the walk vouches for (that is "not this type" already).
+    /// The position is restored.
+    /// </summary>
+    public static bool HasEncryptedZipEntry(Stream s)
+    {
+        try { return ZipCentralDirectory.TryReadEntryCount(s, out _, out var anyEncrypted) && anyEncrypted; }
+        catch (Exception e) when (IsReadFailure(e)) { return false; }
+    }
+
     /// <summary>What a failing read or seek of an upload's stream can throw. Anything else (an out-of-memory, a bug) is not swallowed here.</summary>
-    private static bool IsReadFailure(Exception e) =>
+    internal static bool IsReadFailure(Exception e) =>
         e is IOException or NotSupportedException or ObjectDisposedException or UnauthorizedAccessException or InvalidOperationException or ArgumentException;
-
-    /// <summary>W2.9 red stub: what the check found.</summary>
-    public enum PdfEncryption { None, Encrypted, Unreadable }
-
-    /// <summary>W2.9 red stub: does not tell a read failure from a password yet.</summary>
-    public static PdfEncryption CheckPdfEncryption(Stream s) => IsEncryptedPdf(s) ? PdfEncryption.Encrypted : PdfEncryption.None;
-
-    /// <summary>W2.9 red stub.</summary>
-    public static bool HasEncryptedZipEntry(Stream s) => false;
 
     /// <summary>The most raw bytes /Encrypt can take when every letter is escaped: '/' + 7 x "#xx" + the byte that ends it (23), rounded up. A block keeps this many from its tail.</summary>
     private const int CarriedBytes = 32;
@@ -177,7 +193,9 @@ public static class FileSniffer
     private static bool IsWordDocument(Stream s)
     {
         // 1. The declared entry count, from the tail, BEFORE an archive is built.
-        if (!ZipCentralDirectory.TryReadEntryCount(s, out var declared) || declared is 0 or > MaxZipEntries) return false;
+        if (!ZipCentralDirectory.TryReadEntryCount(s, out var declared, out var anyEncrypted) || declared is 0 or > MaxZipEntries) return false;
+        // An encrypted entry (general-purpose flag bit 0) can never be scanned or read by anyone but the sender: not a document we vouch for. (The upload check says so in plain words.)
+        if (anyEncrypted) return false;
 
         try
         {

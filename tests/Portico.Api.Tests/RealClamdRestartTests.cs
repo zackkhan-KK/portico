@@ -127,7 +127,8 @@ public sealed class RealClamdRestartTests(PorticoFixture fx)
         var endpoint = new ClamdEndpointProvider(ClamdEndpoint.Parse($"tcp://127.0.0.1:{Port}", TimeSpan.FromSeconds(20), AttachmentRules.HardMaxBytes));
         var client = new ClamdClient(endpoint);
         var gate = new ScanCanaryGate(client, config, new Env("Production"), NullLogger<ScanCanaryGate>.Instance);
-        var runner = new ScanRunner(fx.Scanner.Services.GetRequiredService<ScannerDbFactory>(), fx.Factory.Services.GetRequiredService<IAttachmentStore>(), client, new ScanFailureLedger(), config,
+        // A fresh runner (and so a fresh failure ledger, which holds a failed document back for a minute) per look, sharing the one gate: each pass below really examines the document.
+        ScanRunner NewRunner() => new(fx.Scanner.Services.GetRequiredService<ScannerDbFactory>(), fx.Factory.Services.GetRequiredService<IAttachmentStore>(), client, new ScanFailureLedger(), config,
             NullLogger<ScanRunner>.Instance, gate);
 
         try
@@ -136,7 +137,7 @@ public sealed class RealClamdRestartTests(PorticoFixture fx)
             StartClamd(alertEncrypted: true);
             Assert.True(await WaitForClamdAsync(TimeSpan.FromMinutes(4)), "clamd (AlertEncrypted on) did not come up");
             var plain = await NewDocumentAsync(tenant, AttachmentUnitTests.PdfBytes());
-            Assert.Equal(1, (await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant))).Clean);
+            Assert.Equal(1, (await NewRunner().RunOnceAsync(default, new ScanScope(Tenant: tenant))).Clean);
             Assert.Equal("clean", await StatusAsync(plain));
             Assert.Contains("Heuristics.Encrypted.PDF FOUND", await AskAsync(encryptedFile));
             Console.WriteLine("REAL-CLAMD-RESTART: with AlertEncrypted on, the encrypted file is: " + await AskAsync(encryptedFile));
@@ -146,14 +147,14 @@ public sealed class RealClamdRestartTests(PorticoFixture fx)
             var encrypted = await NewDocumentAsync(tenant, encryptedFile);
             for (var pass = 0; pass < 6; pass++)                          // some passes fall in the restart window (unreachable), some after it (up, option off)
             {
-                var result = await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant, Document: encrypted));
+                var result = await NewRunner().RunOnceAsync(default, new ScanScope(Tenant: tenant, Document: encrypted));
                 Assert.Equal(0, result.Clean);
                 Assert.Equal("pending", await StatusAsync(encrypted));
                 await Task.Delay(TimeSpan.FromSeconds(4));
             }
             var upWithoutTheOption = await WaitForClamdAsync(TimeSpan.FromMinutes(4));
             Assert.True(upWithoutTheOption, "clamd (AlertEncrypted off) did not come up");
-            var againstTheOptionOff = await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant, Document: encrypted));
+            var againstTheOptionOff = await NewRunner().RunOnceAsync(default, new ScanScope(Tenant: tenant, Document: encrypted));
             Assert.Equal(0, againstTheOptionOff.Clean);
             Assert.Equal("pending", await StatusAsync(encrypted));
             var audit = await AuditAsync(encrypted);
@@ -169,7 +170,7 @@ public sealed class RealClamdRestartTests(PorticoFixture fx)
             StartClamd(alertEncrypted: true);
             Assert.True(await WaitForClamdAsync(TimeSpan.FromMinutes(4)), "clamd (AlertEncrypted on, again) did not come up");
             var another = await NewDocumentAsync(tenant, encryptedFile.Concat(Encoding.ASCII.GetBytes("% second\n")).ToArray());
-            var resumed = await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant, Document: another));
+            var resumed = await NewRunner().RunOnceAsync(default, new ScanScope(Tenant: tenant, Document: another));
             Assert.Equal(1, resumed.Infected);
             Assert.Equal("infected", await StatusAsync(another));
             Console.WriteLine("REAL-CLAMD-RESTART: after the option was back on, scanning resumed and the encrypted file is: infected (blocked)");
