@@ -13,7 +13,7 @@
 //   detail   one submission.read row
 //   decision one submission.decided row with before/after, plus the optional internal note
 //
-// shortcut: xmin changes on vacuum freeze, causing a spurious 412; upgrade to a version column in a later migration.
+// shortcut: xmin exposes cluster-wide xid and repeat wraparound; upgrade version column in later migration.
 //
 // Concurrency. submission has no version column and this slice has no migration, so the version is the
 // row's xmin: it changes on every UPDATE of the row and on nothing else (row locks live in xmax). It is

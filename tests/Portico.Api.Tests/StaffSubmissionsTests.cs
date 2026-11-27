@@ -603,6 +603,32 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
         }
     }
 
+    [Fact]
+    public async Task Every_staff_response_is_no_store_and_varies_on_cookie()
+    {
+        var id = await NewSubmission(fx.LakeForestId, "commercial_registration");
+        var client = fx.ClientFor("lakeforest");
+        var reviewer = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+        var viewer = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+
+        var list = await StaffLogin.GetAsync(client, Path, reviewer);
+        var detail = await StaffLogin.GetAsync(client, $"{Path}/{id}", reviewer);
+        var patch = await Patch(client, reviewer, id, """{"status":"in_review"}""", detail.Headers.ETag!.Tag);
+        var denied = await Patch(client, viewer, id, """{"status":"accepted"}""", "\"1\"");
+        var missing = await StaffLogin.GetAsync(client, $"{Path}/{Missing}", reviewer);
+
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, patch.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        foreach (var response in new[] { list, detail, patch, denied, missing })
+        {
+            Assert.Equal("no-store", string.Join(", ", response.Headers.GetValues("Cache-Control")));
+            Assert.Equal("Cookie", string.Join(", ", response.Headers.GetValues("Vary")));
+        }
+    }
+
     // ---- helpers -------------------------------------------------------------------------------
 
     private static async Task<HttpResponseMessage> Patch(HttpClient client, string cookie, Guid id, string body, string? ifMatch) =>
