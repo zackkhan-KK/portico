@@ -4,7 +4,7 @@
  * the Web workstream fixes the real routes (OPEN-ISSUES.md, "UI routes").
  */
 export const ROUTES = {
-  publicForm: (key: string) => `/forms/${key}`,
+  publicForm: (key: string) => `/register/${key}`,
   businessSignIn: '/account/sign-in',
   businessHome: '/account',
   businessClaim: (token: string) => `/account/claim?token=${encodeURIComponent(token)}`,
