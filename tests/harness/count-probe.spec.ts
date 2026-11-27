@@ -6,88 +6,144 @@ import { test, expect } from '@playwright/test';
 import { REPO_ROOT } from '../lib/paths.ts';
 
 /**
- * bin/count-probe.sh checks that the request-limits spec counts what the app writes: the same database, the same attachment root (owner-only),
- * the same body deadline. Without it a "stores nothing" assertion could pass because it counted the wrong place.
- * The database query is skipped here (PORTICO_PROBE_NO_DB=1); CI runs the real one.
+ * bin/count-probe.sh checks that the request-limits spec counts what the APP writes. It believes the app's own startup lines and its live connections,
+ * never the serve script's echo (followup-1 round 1, item 7). A stub `psql` on PATH stands in for the database; STUB_PSQL says how it answers.
  */
-const script = join(REPO_ROOT, 'bin', 'count-probe.sh');
+// COUNT_PROBE_SCRIPT points the spec at another copy of the probe (used to record the red run against the probe as it was before item 7).
+const script = process.env.COUNT_PROBE_SCRIPT ?? join(REPO_ROOT, 'bin', 'count-probe.sh');
 
-function scene(opts: { db?: string; deadline?: string; mode?: number; logRoot?: string } = {}) {
+type Opts = { appRoot?: string | null; appDeadline?: string | null; mode?: number; extraLog?: string };
+
+function scene(opts: Opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'count-probe-'));
   const root = join(dir, 'attachments');
   mkdirSync(root);
   chmodSync(root, opts.mode ?? 0o700);
-  const log = join(dir, 'serve.log');
-  writeFileSync(log, `database ${opts.db ?? 'portico_ci_app'}, work dir ${dir}, outbox ${dir}/outbox, attachments ${opts.logRoot ?? root}, body deadline ${opts.deadline ?? '5'}\nNow listening on: https://localhost:7443\n`);
-  return { dir, root, log };
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  // psql stub: the pg_stat_activity question is answered by STUB_CONNS (default 3); a count(*) question by STUB_COUNT (default 0), or fails when STUB_PSQL=error.
+  writeFileSync(join(bin, 'psql'), [
+    '#!/usr/bin/env bash',
+    'q="$*"',
+    'if [[ "$q" == *pg_stat_activity* ]]; then echo "${STUB_CONNS:-3}"; exit 0; fi',
+    'if [[ "${STUB_PSQL:-ok}" == error ]]; then echo "ERROR:  relation \\"submission\\" does not exist"; exit 2; fi',
+    'echo "${STUB_COUNT:-0}"',
+  ].join('\n') + '\n');
+  chmodSync(join(bin, 'psql'), 0o755);
+  const log = join(dir, 'app.log');
+  const lines = ['info: Microsoft.Hosting.Lifetime[14]', '      Now listening on: https://localhost:7443'];
+  // What the SERVE SCRIPT echoes. The probe must not believe it.
+  lines.push(`database portico_ci_app, work dir ${dir}, outbox ${dir}/outbox, attachments ${root}, body deadline 5`);
+  if (opts.appRoot !== null) lines.push(`info: Portico.Config[0] Attachments:RootPath=${opts.appRoot ?? root}`);
+  if (opts.appDeadline !== null) lines.push(`info: Portico.Config[0] Intake:BodyDeadlineSeconds=${opts.appDeadline ?? '5'}`);
+  if (opts.extraLog) lines.push(opts.extraLog);
+  writeFileSync(log, lines.join('\n') + '\n');
+  return { dir, root, log, bin };
 }
 
-function probe(args: string[], env: Record<string, string> = {}) {
+function probe(s: { bin: string }, args: string[], env: Record<string, string> = {}) {
   const r = spawnSync('bash', [script, ...args], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH ?? '', PORTICO_PROBE_NO_DB: '1', DATABASE_URL: 'postgresql://u:p@localhost:5432/portico_ci_app', PORTICO_BODY_DEADLINE_SECONDS: '5', ...env },
+    env: { PATH: `${s.bin}:${process.env.PATH ?? ''}`, DATABASE_URL: 'postgresql://u:p@localhost:5432/portico_ci_app', PORTICO_BODY_DEADLINE_SECONDS: '5', ...env },
   });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
-test.describe('count probe (bin/count-probe.sh)', () => {
-  test('everything agrees: ok', () => {
+const ledger = (dir: string, names: string[]) => { const f = join(dir, 'unverified.txt'); writeFileSync(f, `# test ledger\n${names.join('\n')}\n`); return f; };
+
+test.describe('count probe (bin/count-probe.sh): item 7, the probe reads the app', () => {
+  test('the app logs both lines and they agree: ok', () => {
     const s = scene();
-    const r = probe([s.log, s.root]);
+    const r = probe(s, [s.log, s.root]);
     expect(r.out).toContain('count probe ok');
     expect(r.status).toBe(0);
   });
 
-  test('the spec would count another database than the app writes to', () => {
-    const s = scene({ db: 'portico_other' });
-    const r = probe([s.log, s.root]);
+  test('the app says it runs with another deadline than the spec assumes', () => {
+    const s = scene({ appDeadline: '300' });
+    const r = probe(s, [s.log, s.root]);
     expect(r.status).toBe(1);
-    expect(r.out).toContain("names database 'portico_ci_app', the app writes to 'portico_other'");
+    expect(r.out).toContain('PORTICO_BODY_DEADLINE_SECONDS is 5, the app says it runs with 300');
+  });
+
+  test('the app says it stores somewhere else than the directory the spec counts', () => {
+    const s = scene({ appRoot: '/data/elsewhere' });
+    const r = probe(s, [s.log, s.root]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("the app says it stores under '/data/elsewhere'");
+  });
+
+  test('the serve script\'s own echo is not believed: with no startup lines from the app both checks are UNVERIFIED and the run fails', () => {
+    const s = scene({ appRoot: null, appDeadline: null });
+    const r = probe(s, [s.log, s.root]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('UNVERIFIED attachments-root');
+    expect(r.out).toContain('UNVERIFIED deadline');
+    expect(r.out).toContain('2 check(s) could not be verified');
+  });
+
+  test('unverified checks that the ledger lists are accepted, and say so', () => {
+    const s = scene({ appRoot: null, appDeadline: null });
+    const r = probe(s, ['--expected-unverified', ledger(s.dir, ['attachments-root', 'deadline']), s.log, s.root]);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('unverified: attachments-root deadline');
+  });
+
+  test('a gap the ledger does not list fails', () => {
+    const s = scene({ appRoot: null, appDeadline: null });
+    const r = probe(s, ['--expected-unverified', ledger(s.dir, ['deadline']), s.log, s.root]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('attachments-root is unverified and is not in');
+  });
+
+  test('a check the app can now prove must come off the ledger', () => {
+    const s = scene({ appDeadline: null });   // the app logs the root, not the deadline
+    const r = probe(s, ['--expected-unverified', ledger(s.dir, ['attachments-root', 'deadline']), s.log, s.root]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('attachments-root is listed as unverified');
+    expect(r.out).toContain('the app now proves it');
+  });
+
+  test('PORTICO_BODY_DEADLINE_SECONDS unset in CI is a failure; unset outside CI is not', () => {
+    const s = scene({ appDeadline: null });
+    const inCi = probe(s, ['--expected-unverified', ledger(s.dir, ['deadline']), s.log, s.root], { PORTICO_BODY_DEADLINE_SECONDS: '', CI: 'true' });
+    expect(inCi.status).toBe(1);
+    expect(inCi.out).toContain('PORTICO_BODY_DEADLINE_SECONDS is not set in CI');
+    const local = probe(s, [s.log, s.root], { PORTICO_BODY_DEADLINE_SECONDS: '' });
+    expect(local.status).toBe(0);
+  });
+
+  test('the app holds no connection to the database the spec counts', () => {
+    const s = scene();
+    const r = probe(s, [s.log, s.root], { STUB_CONNS: '0' });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('holds no connection to the database in DATABASE_URL');
   });
 
   test('DATABASE_URL unset: the spec would count nothing', () => {
     const s = scene();
-    const r = probe([s.log, s.root], { DATABASE_URL: '' });
+    const r = probe(s, [s.log, s.root], { DATABASE_URL: '' });
     expect(r.status).toBe(1);
     expect(r.out).toContain('DATABASE_URL is not set');
   });
 
-  test('the spec would count another directory than the app stores into', () => {
-    const s = scene();
-    const r = probe([s.log, join(s.dir, 'elsewhere')]);
-    expect(r.status).toBe(1);
-    expect(r.out).toContain('the app stores under');
-  });
-
   test('an attachment root that is not owner-only is refused (the app would not start on it)', () => {
     const s = scene({ mode: 0o755 });
-    const r = probe([s.log, s.root]);
+    const r = probe(s, [s.log, s.root]);
     expect(r.status).toBe(1);
     expect(r.out).toContain('is mode 755');
   });
 
-  test('a body deadline that differs from the one the app runs with', () => {
-    const s = scene({ deadline: '300' });
-    const r = probe([s.log, s.root]);
-    expect(r.status).toBe(1);
-    expect(r.out).toContain("PORTICO_BODY_DEADLINE_SECONDS is 5, the app runs with '300'");
-  });
-
-  test('no deadline in the environment: nothing to compare, still ok', () => {
-    const s = scene({ deadline: 'default' });
-    const r = probe([s.log, s.root], { PORTICO_BODY_DEADLINE_SECONDS: '' });
-    expect(r.status).toBe(0);
-  });
-
-  test('a serve log without the database line: the app never started', () => {
+  test('no app log: the app never started', () => {
     const s = scene();
-    writeFileSync(s.log, 'Unhandled exception.\n');
-    const r = probe([s.log, s.root]);
+    const r = probe(s, [join(s.dir, 'nope.log'), s.root]);
     expect(r.status).toBe(1);
-    expect(r.out).toContain("no 'database ...' line");
+    expect(r.out).toContain('does not exist');
   });
 
   test('usage', () => {
-    expect(probe([]).status).toBe(64);
+    const s = scene();
+    expect(probe(s, []).status).toBe(64);
+    expect(probe(s, ['--no-such-option', s.log, s.root]).status).toBe(64);
   });
 });
