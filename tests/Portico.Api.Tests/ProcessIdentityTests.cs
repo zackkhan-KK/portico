@@ -9,7 +9,9 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Portico.Api.Infrastructure.Export;
 using Portico.Api.Infrastructure.Mail;
+using Microsoft.Extensions.DependencyInjection;
 using Portico.Api.Infrastructure.Startup;
+using Portico.Api.Tests.Infrastructure;
 using Xunit;
 
 namespace Portico.Api.Tests;
@@ -186,5 +188,16 @@ public sealed class ProcessIdentityTests
             new OutboxLocation(config, new Env("Production")).Ensure();
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(path));
         }
+    }
+}
+
+[Collection(PorticoCollection.Name)]
+public sealed class ProcessIdentityWiringTests(PorticoFixture fx)
+{
+    [Fact]
+    public void The_real_Program_registers_the_root_guard()
+    {
+        // Deleting the registration in Program.cs would leave a host that starts as root in Production, and no other test would notice.
+        Assert.Single(fx.Factory.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<RunAsRootGuard>());
     }
 }
