@@ -75,6 +75,10 @@ public sealed class PorticoFixture : IAsyncLifetime
     public StaffSeed LakeSuspended { get; private set; } = null!;
     public StaffSeed LakeNoMfa { get; private set; } = null!;
     public StaffSeed LakeLockedVerify { get; private set; } = null!;
+    // W8: one account per replay test, so each test spends its own TOTP step and a fix that
+    // consumes steps cannot make one test depend on the other.
+    public StaffSeed LakeMfaReplaySameCookie { get; private set; } = null!;
+    public StaffSeed LakeMfaReplayFreshLogin { get; private set; } = null!;
     public StaffSeed OtherViewer { get; private set; } = null!;
     public StaffSeed OtherAdmin { get; private set; } = null!;
     public StaffSeed BulkViewer { get; private set; } = null!;
@@ -136,6 +140,8 @@ public sealed class PorticoFixture : IAsyncLifetime
         LakeSuspended = await SeedStaffAsync(hasher, totp, LakeForestId, "suspended@lakeforest.test", "staff_viewer");
         LakeNoMfa = await SeedStaffAsync(hasher, totp, LakeForestId, "nomfa@lakeforest.test", "staff_viewer");
         LakeLockedVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "lockedverify@lakeforest.test", "staff_viewer");
+        LakeMfaReplaySameCookie = await SeedStaffAsync(hasher, totp, LakeForestId, "mfareplay1@lakeforest.test", "staff_reviewer");
+        LakeMfaReplayFreshLogin = await SeedStaffAsync(hasher, totp, LakeForestId, "mfareplay2@lakeforest.test", "staff_reviewer");
         await using (var db = await OpenPrivilegedAsync())
         {
             await db.ExecuteAsync("update staff_user set status = 'suspended' where id = @id", new { id = LakeSuspended.Id });
