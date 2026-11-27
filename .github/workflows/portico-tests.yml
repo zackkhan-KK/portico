@@ -15,7 +15,8 @@ on:
 
 concurrency:
   group: portico-tests-${{ github.ref }}
-  cancel-in-progress: true
+  # Back-to-back pushes to main must each get their own gate result, so only a superseded pull_request run is cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -201,16 +202,28 @@ jobs:
       # DNS label of the host, so the two seeded tenants get their names here.
       - name: Tenant hosts
         run: echo "127.0.0.1 lakeforest.localhost othercity.localhost" | sudo tee -a /etc/hosts
+      # Built here, so a compile error fails THIS step with its own message instead of showing up as a start-up timeout below.
+      - name: Build the app
+        working-directory: .
+        run: dotnet build src/Portico.Api -c Release --nologo
       - name: Serve the app (Kestrel over HTTPS, built from this checkout, against this job's postgres)
         working-directory: .
         run: |
           nohup bin/serve-app.sh "$GITHUB_WORKSPACE" "$PORTICO_PORT" "$RUNNER_TEMP/app" > "$RUNNER_TEMP/app.log" 2>&1 &
+          pid=$!
+          # Ready = the app answers HTTP with anything below 500: 000 is "nothing listening yet" and 5xx is a broken start. (Main has no
+          # route that answers 2xx or 3xx yet; /api/staff/submissions answers 401, which is the app up and refusing an anonymous caller.)
           for i in $(seq 1 240); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::the serve script exited before the app answered"
+              tail -60 "$RUNNER_TEMP/app.log"
+              exit 1
+            fi
             code="$(curl -sk -o /dev/null -w '%{http_code}' "$PORTICO_BASE_URL/api/staff/submissions" || true)"
-            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "the app answers $code after ${i}s"; exit 0; fi
+            if [ "${code:-000}" != "000" ] && [ "${code:-000}" -lt 500 ]; then echo "the app answers $code after ${i}s"; exit 0; fi
             sleep 1
           done
-          echo "::error::the app did not start within 240 s"
+          echo "::error::the app did not answer within 240 s (last status ${code:-none})"
           tail -60 "$RUNNER_TEMP/app.log"
           exit 1
       # STUB until W4.2 merges: tests/E2eProvision is W4.2's account provisioner (loopback and an allow-listed database only). The step is
@@ -225,11 +238,13 @@ jobs:
           echo "PORTICO_TEST_ACCOUNTS=$RUNNER_TEMP/accounts.json" >> "$GITHUB_ENV"
       - name: Authz matrix and demo flows (ledger mode; strict when run manually with strict=true)
         run: npx playwright test --project=authz --project=e2e
-      # The skipped set must equal tests/expected-skips.json exactly, both ways. Runs after a failed run too, so both reports show.
+      # The skipped set must equal tests/expected-skips.json exactly, both ways. Runs after a failed run too, so both reports show. There
+      # is no file-exists condition: a missing results.json is a failure (the check exits 64), never a silent pass.
       - name: Expected-skip ledger
-        if: (success() || failure()) && !inputs.strict && hashFiles('tests/test-results/results.json') != ''
+        if: (success() || failure()) && !inputs.strict
         run: npm run -s skips:check -- test-results/results.json
       - name: Which specs are waiting on which workstream
+        continue-on-error: true
         if: always()
         run: npm run -s waiting -- test-results/results.json >> "$GITHUB_STEP_SUMMARY"
       # Failure only, 3 days: a report for a run that tested nothing is storage spent for nothing, and the repository is private
@@ -249,7 +264,8 @@ jobs:
 
   # Every RLS policy, security-definer function and RLS table is neutered one at a time on its own database, and every registered
   # suite must notice (docs/NOTES.md, section on the mutation gate). --require-full: a filtered run cannot stand in for this one.
-  # A survivor or an inert mutant exits 1, an infrastructure failure exits 3, a red control exits 2: each fails the job.
+  # db/tests/mutation-survivors.json lists the accepted survivors (cut features, NOTES section 6) and the survivor set must EQUAL it: a new
+  # survivor fails, a listed one that is now killed fails, so the list only shrinks. An inert mutant exits 1, infra 3, a red control 2.
   mutation:
     name: Mutation gate (full run, --require-full)
     runs-on: ubuntu-latest
@@ -272,7 +288,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Mutation gate
-        run: db/tests/mutation_gate.sh --require-full --out-root "$RUNNER_TEMP/mutation"
+        run: db/tests/mutation_gate.sh --require-full --survivor-ledger db/tests/mutation-survivors.json --out-root "$RUNNER_TEMP/mutation"
       - if: failure()
         uses: actions/upload-artifact@v7
         with:

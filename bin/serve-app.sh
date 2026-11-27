@@ -19,8 +19,8 @@ psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$SRC/db/seed/001_lakeforest.sql"
 psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_app login password '$APP_PW'"
 
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/key.pem" -out "$WORK/cert.pem" -days 2 \
-  -subj "/CN=lakeforest.localhost" -addext "subjectAltName=DNS:lakeforest.localhost,DNS:othercity.localhost,DNS:localhost" 2>/dev/null
-openssl pkcs12 -export -out "$WORK/cert.pfx" -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -passout pass:serve 2>/dev/null
+  -subj "/CN=lakeforest.localhost" -addext "subjectAltName=DNS:lakeforest.localhost,DNS:othercity.localhost,DNS:localhost" 
+openssl pkcs12 -export -out "$WORK/cert.pfx" -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -passout pass:serve 
 
 export ConnectionStrings__App="Host=${PGHOST:-127.0.0.1};Port=${PGPORT:-5432};Database=$APPDB;Username=portico_app;Password=$APP_PW"
 export Attachments__RootPath="$WORK/attachments"
