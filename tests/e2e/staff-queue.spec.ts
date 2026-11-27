@@ -447,7 +447,11 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
 
     // a slow first answer (unfiltered) arrives AFTER the reader has already filtered to Declined
     const release = await hold(page, LIST, { only: (u) => !u.includes('status=') });
+    // Wait until the unfiltered request is really out (held), or the filter could be chosen before the page asked at all
+    // and there would be no slow earlier answer to discard: the test would then pass whether or not the page discards it.
+    const slowRequestOut = page.waitForRequest((r) => LIST.test(r.url()) && !r.url().includes('status='));
     await page.goto(ROUTES.staffQueue);
+    await slowRequestOut;
     await page.getByLabel('Status').selectOption({ label: 'Declined' });
     await expect(page).toHaveURL(/\?status=declined$/);
     await expect(queueTable(page).locator('tbody tr').first()).toBeVisible();
