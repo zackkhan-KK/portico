@@ -13,14 +13,32 @@ using Portico.Api.Infrastructure.Http;
 
 namespace Portico.Api.Web;
 
-public sealed class PublicIntakePipeline(IConfiguration configuration, ILogger<PublicIntakePipeline> log) : IStartupFilter
+public sealed class PublicIntakePipeline(IConfiguration configuration, IHostEnvironment environment, ILogger<PublicIntakePipeline> log) : IStartupFilter
 {
-    /// <summary>The longest a request's whole BODY may take to arrive. Intake:BodyDeadlineSeconds overrides it (the e2e run uses a short one).</summary>
+    /// <summary>The longest a request's whole BODY may take to arrive when nothing says otherwise (Development and Testing only; the e2e run sets a short one).</summary>
     public const int DefaultBodyDeadlineSeconds = 300;
+
+    /// <summary>
+    /// Intake:BodyDeadlineSeconds: whole seconds, at least 1. REQUIRED outside Development and Testing (a deadline nobody chose is a deploy that looks configured and is not), and a value that is
+    /// not a positive whole number is refused everywhere, never clamped: the host stops at startup with a message that names the key.
+    /// </summary>
+    public static TimeSpan ResolveDeadline(IConfiguration configuration, IHostEnvironment environment)
+    {
+        var raw = configuration["Intake:BodyDeadlineSeconds"];
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            if (!environment.IsDevelopment() && !environment.IsEnvironment("Testing"))
+                throw new InvalidOperationException("Intake:BodyDeadlineSeconds must be configured outside Development and Testing (whole seconds, at least 1): there is no default, because the deadline is a decision about how long one upload may hold the server.");
+            return TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds);
+        }
+        if (!int.TryParse(raw.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds < 1)
+            throw new InvalidOperationException($"Intake:BodyDeadlineSeconds must be a whole number of seconds, at least 1 (it is '{raw}').");
+        return TimeSpan.FromSeconds(seconds);
+    }
 
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
     {
-        var deadline = TimeSpan.FromSeconds(Math.Max(1, configuration.GetValue("Intake:BodyDeadlineSeconds", DefaultBodyDeadlineSeconds)));
+        var deadline = ResolveDeadline(configuration, environment);
         log.LogInformation("Intake:BodyDeadlineSeconds={Seconds}", (int)deadline.TotalSeconds);     // the form bin/count-probe.sh reads
         app.UseRequestTimeouts();
         // Before anything reads a body: the server's own cap on EVERY request, chunked or not. Only [RequestSizeLimit] on the form page raises it.

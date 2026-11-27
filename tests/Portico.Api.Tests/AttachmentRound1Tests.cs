@@ -225,6 +225,7 @@ public sealed class AttachmentRound1Tests : IDisposable
     {
         var services = new ServiceCollection().AddOptions().AddLogging().AddDataProtection().Services;
         services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        services.AddSingleton<Microsoft.Extensions.Hosting.IHostEnvironment>(new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { EnvironmentName = "Testing" });   // the pipeline reads the environment (the deadline is required outside Development and Testing)
         services.AddPorticoWeb();
         var sp = services.BuildServiceProvider();
 

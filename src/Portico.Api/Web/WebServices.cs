@@ -85,7 +85,15 @@ public static class WebServices
         services.AddSingleton(sp =>
         {
             var config = sp.GetRequiredService<IConfiguration>();
-            var endpoint = config["Scanner:Clamd:Endpoint"] ?? "tcp://127.0.0.1:3310";
+            var env = sp.GetRequiredService<IHostEnvironment>();
+            var endpoint = config["Scanner:Clamd:Endpoint"];
+            if (string.IsNullOrWhiteSpace(endpoint))
+            {
+                // No default outside Development and Testing: a clamd assumed on this machine's loopback that is not there fails every scan, and the deploy looks configured.
+                if (!env.IsDevelopment() && !env.IsEnvironment("Testing"))
+                    throw new InvalidOperationException("Scanner:Clamd:Endpoint must be configured outside Development and Testing (tcp://host:port or unix:///path).");
+                endpoint = "tcp://127.0.0.1:3310";
+            }
             var seconds = double.TryParse(config["Scanner:Clamd:TimeoutSeconds"], out var s) && s > 0 ? s : 30;
             return new ClamdEndpointProvider(ClamdEndpoint.Parse(endpoint, TimeSpan.FromSeconds(seconds), AttachmentRules.HardMaxBytes));
         });
