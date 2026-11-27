@@ -36,7 +36,16 @@ public static partial class FormValidator
 
     public static string UnknownFieldMessage(string name) => $"Unrecognised field: {Clip(name)}";
 
-    public static string Clip(string name) => name.Length <= MaxEchoedNameLength ? name : name[..MaxEchoedNameLength] + "...";
+    /// <summary>
+    /// A name cut for echoing back. It is never cut INSIDE a surrogate pair: a lone surrogate is not valid
+    /// Unicode, and putting one in a response made the JSON writer throw (a 500 an anonymous caller could trigger).
+    /// </summary>
+    public static string Clip(string name)
+    {
+        if (name.Length <= MaxEchoedNameLength) return name;
+        var cut = char.IsHighSurrogate(name[MaxEchoedNameLength - 1]) ? MaxEchoedNameLength - 1 : MaxEchoedNameLength;
+        return name[..cut] + "...";
+    }
 
     public static ValidationOutcome Validate(FormSchema schema, IReadOnlyList<KeyValuePair<string, string?>> submitted)
     {
@@ -169,11 +178,16 @@ public static partial class FormValidator
         label.Length > 1 && char.IsUpper(label[0]) && char.IsLower(label[1]) ? char.ToLowerInvariant(label[0]) + label[1..] : label;
 
     /// <summary>
-    /// Characters that never belong in a registration. Control characters (NUL would also fail jsonb
-    /// storage) are refused everywhere except newlines and tabs in a textarea. Outside a textarea, so
-    /// are format characters (Cf: zero-width and bidirectional overrides, which reorder text in a staff
-    /// queue), line and paragraph separators (Zl, Zp) and unpaired surrogates (Cs). A valid surrogate
-    /// PAIR is an ordinary character (an emoji) and is allowed.
+    /// Characters that never belong in a registration.
+    ///  - Control characters (NUL would also fail jsonb storage): refused everywhere, except newline, carriage
+    ///    return and tab in a textarea.
+    ///  - Bidirectional controls (U+202A to U+202E, U+2066 to U+2069): refused EVERYWHERE, a textarea included.
+    ///    They reorder text, so a name can read differently in a staff queue than it was typed.
+    ///  - Zero-width non-joiner and joiner (U+200C, U+200D): ALLOWED. Persian and Indic names need them, and
+    ///    emoji sequences are built with them.
+    ///  - Every other format character (Cf), and line and paragraph separators (Zl, Zp): refused in
+    ///    single-line fields, allowed in a textarea.
+    ///  - An unpaired surrogate (Cs): refused everywhere. A valid surrogate PAIR is an ordinary character.
     /// </summary>
     private static bool HasForbiddenCharacter(string s, bool isTextarea)
     {
@@ -190,6 +204,10 @@ public static partial class FormValidator
                     if (!(isTextarea && rune.Value is '\n' or '\r' or '\t')) return true;
                     break;
                 case UnicodeCategory.Format:
+                    if (IsBidiControl(rune.Value)) return true;
+                    if (rune.Value is 0x200C or 0x200D) break;
+                    if (!isTextarea) return true;
+                    break;
                 case UnicodeCategory.LineSeparator:
                 case UnicodeCategory.ParagraphSeparator:
                     if (!isTextarea) return true;
@@ -199,7 +217,11 @@ public static partial class FormValidator
         return false;
     }
 
-    [GeneratedRegex(@"\A[^@\s]+@[^@\s]+\.[^@\s]+\z", RegexOptions.CultureInvariant)]
+    private static bool IsBidiControl(int c) => c is >= 0x202A and <= 0x202E or >= 0x2066 and <= 0x2069;
+
+    // The same exclusion set as the support address in the footer (TenantView): no list or query separators
+    // and no markup characters, so an address that is echoed into a mailto: or a link cannot carry more than itself.
+    [GeneratedRegex(@"\A[^@\s,;<>""?&%]+@[^@\s,;<>""?&%]+\.[^@\s,;<>""?&%]+\z", RegexOptions.CultureInvariant)]
     private static partial Regex EmailPattern();
 
     [GeneratedRegex(@"\A\+?[0-9 ().\-]{7,30}\z", RegexOptions.CultureInvariant)]

@@ -27,6 +27,9 @@ public sealed class PublicFormsEndpoints : IEndpointModule
 
         api.MapGet("/forms/{key}", async (string key, PublicFormService forms, HttpContext http) =>
         {
+            // The tenant comes from the Host header, so a shared cache keyed on the URL alone could serve one
+            // city's form to another. Never cacheable.
+            http.Response.Headers.CacheControl = "no-store";
             var lookup = await forms.GetActiveAsync(key, http.RequestAborted);
             return lookup.Status switch
             {
@@ -89,7 +92,8 @@ public sealed class PublicFormsEndpoints : IEndpointModule
                 if (read.Malformed) return Malformed();
 
                 var outcome = FormValidator.Validate(form.Schema, read.Pairs);
-                var errors = read.Invalid.Concat(outcome.Errors).ToList();
+                // One cap over EVERYTHING the client is told: values of the wrong shape and validation errors together.
+                var errors = FormValidator.Cap(read.Invalid.Concat(outcome.AllErrors).ToList());
                 if (errors.Count > 0)
                 {
                     var fields = new Dictionary<string, string>(StringComparer.Ordinal);

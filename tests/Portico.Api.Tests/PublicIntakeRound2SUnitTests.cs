@@ -118,20 +118,20 @@ public sealed class PublicIntakeRound2SUnitTests
     {
         var schema = FormSchema.Parse(Textarea);
 
-        Assert.True(FormValidator.Validate(schema, [new("legal_name", "A"), new("notes", "one\ntwo​three")]).IsValid);
+        Assert.True(FormValidator.Validate(schema, [new("legal_name", "A"), new("notes", "one\ntwo\u200Bthree")]).IsValid);
     }
 
     [Theory]
-    [InlineData("می‌خواهم")]     // Persian: a zero-width non-joiner is part of the word
-    [InlineData("क्‍ष")]                              // Devanagari: a zero-width joiner makes the conjunct
-    [InlineData("\U0001F468‍\U0001F469‍\U0001F467")]           // an emoji family is joined with ZWJ
+    [InlineData("\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645")]     // Persian: a zero-width non-joiner is part of the word
+    [InlineData("\u0915\u094D\u200D\u0937")]                              // Devanagari: a zero-width joiner makes the conjunct
+    [InlineData("\U0001F468\u200D\U0001F469\u200D\U0001F467")]           // an emoji family is joined with ZWJ
     public void S14_joiners_are_accepted_in_a_single_line_field(string value) =>
         Assert.DoesNotContain(With("legal_name", value).AllErrors, e => e.FieldKey == "legal_name");
 
     [Theory]
-    [InlineData("a​b")]      // zero-width space is still refused
-    [InlineData("a⁠b")]      // word joiner
-    [InlineData("a﻿b")]      // byte order mark
+    [InlineData("a\u200Bb")]      // zero-width space is still refused
+    [InlineData("a\u2060b")]      // word joiner
+    [InlineData("a\uFEFFb")]      // byte order mark
     public void S14_other_invisible_characters_are_still_refused_in_a_single_line_field(string value) =>
         Assert.Contains(With("legal_name", value).AllErrors, e => e.FieldKey == "legal_name");
 
@@ -142,7 +142,8 @@ public sealed class PublicIntakeRound2SUnitTests
     {
         const string schema = """
             {"description":{"x":1},"sections":[{"title":["no"],"fields":[
-              {"key":"legal_name","label":"Name","type":"text","required":"yes","maps_to":"business.legal_name",
+              {"key":"legal_name","label":"Name","type":"text","required":true,"maps_to":"business.legal_name"},
+              {"key":"extra","label":"Extra","type":"text","required":"yes",
                "help":{"nested":"object"},"default":[1,2],"min":"3","max":true,"max_length":"40"},
               {"key":"s","label":"S","type":"select","options":["a",5,{"b":1},"c",null]},
               {"key":"ok","label":"Fine","type":"number","required":true,"min":1,"max":9,"max_length":5,"default":3}]}],
@@ -151,13 +152,13 @@ public sealed class PublicIntakeRound2SUnitTests
 
         using var doc = JsonDocument.Parse(PublicFormProjection.Build(FormSchema.Parse(schema)).GetRawText());
         var root = doc.RootElement;
-        var fields = root.GetProperty("sections")[0].GetProperty("fields");
+        var fields = root.GetProperty("sections")[0].GetProperty("fields");   // [0] legal_name, [1] extra, [2] select, [3] number
 
         Assert.False(root.TryGetProperty("description", out _));
         Assert.False(root.GetProperty("sections")[0].TryGetProperty("title", out _));
-        Assert.Equal(new[] { "key", "label", "type" }, fields[0].EnumerateObject().Select(p => p.Name).Order());   // required/help/default/min/max/max_length all mistyped
-        Assert.Equal(new[] { "a", "c" }, fields[1].GetProperty("options").EnumerateArray().Select(o => o.GetString()));
-        Assert.Equal(new[] { "default", "key", "label", "max", "max_length", "min", "required", "type" }, fields[2].EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(new[] { "key", "label", "type" }, fields[1].EnumerateObject().Select(p => p.Name).Order());   // required/help/default/min/max/max_length all mistyped
+        Assert.Equal(new[] { "a", "c" }, fields[2].GetProperty("options").EnumerateArray().Select(o => o.GetString()));
+        Assert.Equal(new[] { "default", "key", "label", "max", "max_length", "min", "required", "type" }, fields[3].EnumerateObject().Select(p => p.Name).Order());
         var statuses = root.GetProperty("statuses");
         Assert.Equal(1, statuses.GetArrayLength());       // only the well-typed status survives
         Assert.Equal("accepted", statuses[0].GetProperty("key").GetString());
