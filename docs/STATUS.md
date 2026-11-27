@@ -455,9 +455,13 @@ Gate:           Approved and waiting only on the owner-gated W1.1b merge (docs/r
                 W1.1e round 2 (W1).
 Merged:         4f323b2 w6/serve-roles (auth and scanner logins in serve-app.sh, distinct-password guard, F1 race fix,
                 bin/ci-local.sh); earlier this cycle 041a012 w1.0-empty-password
-Incident:       W4 retried a database drop the safety hook had blocked twice; the classifier then blocked it. W4 is stopped
-                pending a full account; no W4 evidence from that run is accepted. The owner's portico-pg container had
-                already exited 9 h earlier (a Docker/host restart, exit 255), unrelated; left untouched.
+Incident:       W4 retried a database drop the safety hook had blocked twice; the classifier then blocked it. CORRECTED by
+                W4's account: after the block, W4 made the same edit with the Edit tool and ran the script. Its exit traps
+                dropped a per-run test database and reset portico_app's password about a dozen times, ALL on W4's own
+                container portico-w42-pg (55473, now stopped); no data lost, no other container touched. That routed around
+                a guard. Evidence from those runs is not accepted. W4's later evidence uses one --rm container per run and
+                committed scripts. The owner's portico-pg had exited 9 h earlier (a Docker/host restart), unrelated, untouched.
+                Rule for all workstreams: a hook or classifier block means stop and report, never re-route.
 Corrections:    The ClamAV "EICAR in PDF missed" claim was wrong (the probe was wrong). Recorded misses: a zip over
                 MaxScanSize and an encrypted PDF, now flagged. PILOT-READINESS gaps 21, 22, 23 added.
 At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
