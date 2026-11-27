@@ -36,6 +36,8 @@ run "portico_app can update staff_user"                     "grant update on sta
 run "portico_auth can select app_session"                   "grant select on app_session to portico_auth"
 run "portico_auth has BYPASSRLS"                            "alter role portico_auth bypassrls"
 
+# A ROLE OUTLIVES THE DATABASE: the BYPASSRLS mutant altered a cluster-wide role, so put it back (010 would also normalise it).
+psql -q -c "alter role portico_auth nobypassrls" postgres
 echo "RESULT: $killed of $total grant mutants killed"
 for i in $(seq 1 "$total"); do psql -q -c "drop database if exists ${PREFIX}_m$i" postgres; done
 psql -q -c "drop database if exists ${PREFIX}_tpl" postgres
