@@ -20,7 +20,7 @@ using Portico.Api.Infrastructure.Db;
 
 namespace Portico.Api.Features.Scanning;
 
-public sealed record PendingDocument(Guid Id, string StorageKey, long ByteSize, string Checksum);
+public sealed record PendingDocument(Guid Id, string StorageKey, long ByteSize, string Checksum, DateTime UploadedAt);
 
 /// <summary>Narrows a pass to one tenant and/or one document (an operator's one-off, and the tests); nothing narrows the hosted worker's.</summary>
 public sealed record ScanScope(Guid? Tenant = null, Guid? Document = null);
@@ -47,16 +47,14 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
             ct.ThrowIfCancellationRequested();
             if (examined >= MaxPerPass) { more = true; break; }
 
-            List<PendingDocument> pending;
-            try { pending = await ListPendingAsync(tenant, ct); }
+            var take = Math.Min(BatchPerTenant, MaxPerPass - examined);
+            List<PendingDocument> eligible;
+            try { eligible = await ListEligibleAsync(tenant, scope, take + 1, ct); }
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 log.LogError(e, "Could not list the pending documents of tenant {Tenant}; the next pass retries", tenant);
                 continue;
             }
-
-            var eligible = pending.Where(d => (scope?.Document is null || d.Id == scope.Document) && ledger.MayAttempt(d.Id)).ToList();      // a document that failed a moment ago waits its turn
-            var take = Math.Min(BatchPerTenant, MaxPerPass - examined);
             if (eligible.Count > take) more = true;
             foreach (var doc in eligible.Take(take))
             {
@@ -75,8 +73,10 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
-                    // The verdict could not be recorded (the database was unreachable, say): the document stays pending, and the pass goes on.
+                    // The verdict could not be recorded (the database was unreachable, say): the document stays pending, and the pass goes on. It still waits its
+                    // turn before the next attempt, so a document that throws cannot take the head of the queue on every pass.
                     failed++;
+                    ledger.RecordFailure(doc.Id, deterministic: false);
                     log.LogError(e, "Could not scan or record the verdict for document {Document}; it stays pending", doc.Id);
                 }
             }
@@ -84,8 +84,10 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         return new ScanPass(examined, clean, infected, failed, skipped, lost, more);
     }
 
-    /// <summary>STUB of round 4.</summary>
-    public static bool IsDeterministic(string detail) => false;
+    /// <summary>A failure that trying again cannot change: the file is not the one that was stored, or it is a size clamd refuses. An outage, a timeout and a missing file are not.</summary>
+    public static bool IsDeterministic(string detail) =>
+        detail.StartsWith("checksum_mismatch", StringComparison.Ordinal) || detail.StartsWith("size_exceeded", StringComparison.Ordinal)
+        || detail.StartsWith("storage_key_invalid", StringComparison.Ordinal);
 
     private enum Outcome { Clean, Infected, Failed, Skipped, LostRace }
 
@@ -103,9 +105,10 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 log.LogWarning("Scan of document {Document} failed closed: {Detail}", doc.Id, result.Detail);
                 var asked = await SetAsync(tenant, doc.Id, "scan_failed", result.Detail, ct);
                 if (asked != "scan_failed") return Settle(doc, asked);                   // somebody else decided it meanwhile
-                if (ledger.RecordFailure(doc.Id, deterministic: false) >= ScanFailureLedger.GiveUpAfter)
+                if (ledger.RecordFailure(doc.Id, IsDeterministic(result.Detail)) >= ScanFailureLedger.GiveUpAfter)
                 {
-                    // Several attempts spread over time and none could scan it: stop asking. 'skipped' means not checked, so still never released.
+                    // Five attempts that could never succeed (the file is not the one that was uploaded, or clamd refuses its size): stop asking. 'skipped' means not
+                    // checked, so still never released. A clamd outage never gets here: it is not the document's fault, and the document stays pending.
                     var gaveUp = await SetAsync(tenant, doc.Id, "skipped",
                         $"scan_unavailable: gave up after {ScanFailureLedger.GiveUpAfter} failed attempts; last: {result.Detail}", ct);
                     ledger.Forget(doc.Id);
@@ -118,7 +121,9 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
     /// <summary>Streams the file to clamd, hashing exactly the bytes sent, and compares with the checksum stored at upload.</summary>
     private async Task<ScanResult> ScanFileAsync(Guid tenant, PendingDocument doc, CancellationToken ct)
     {
-        var path = store.PathFor(tenant, doc.StorageKey);
+        string path;
+        try { path = store.PathFor(tenant, doc.StorageKey); }
+        catch (ArgumentException) { return new ScanResult(ScanVerdict.Failed, "storage_key_invalid: the stored key is not one this system issues, so there is no file to read"); }
         if (!File.Exists(path)) return new ScanResult(ScanVerdict.Failed, "file_missing: the stored file is not on disk");
 
         ScanResult result;
@@ -171,13 +176,31 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         return ids;
     }
 
-    private async Task<List<PendingDocument>> ListPendingAsync(Guid tenant, CancellationToken ct)
+    /// <summary>The most pages of the queue (200 documents each) one listing walks: a bound on the work, not a limit on the queue.</summary>
+    public const int MaxPages = 10;
+
+    /// <summary>
+    /// The documents the worker may attempt now, oldest first: it walks the queue page by page, skipping what failed a moment ago (the ledger), until it has
+    /// <paramref name="want"/> of them or the queue ends, so a page full of documents that cannot be scanned right now never hides the ones behind it.
+    /// </summary>
+    private async Task<List<PendingDocument>> ListEligibleAsync(Guid tenant, ScanScope? scope, int want, CancellationToken ct)
     {
-        await using var session = await db.OpenForTenantAsync(tenant, ct);
-        var docs = (await session.QueryAsync<PendingDocument>(
-            "select id, storage_key, byte_size, checksum from list_pending_documents(@tenant)", new { tenant }, ct)).ToList();
-        await session.CommitAsync(ct);
-        return docs;
+        var eligible = new List<PendingDocument>();
+        DateTime? at = null;
+        Guid? after = null;
+        for (var page = 0; page < MaxPages; page++)
+        {
+            await using var session = await db.OpenForTenantAsync(tenant, ct);
+            var rows = (await session.QueryAsync<PendingDocument>(
+                "select id, storage_key, byte_size, checksum, uploaded_at from list_pending_documents(@tenant, @at::timestamptz, @after::uuid)",
+                new { tenant, at, after }, ct)).ToList();
+            await session.CommitAsync(ct);
+
+            eligible.AddRange(rows.Where(d => (scope?.Document is null || d.Id == scope.Document) && ledger.MayAttempt(d.Id)));
+            if (eligible.Count >= want || rows.Count < 200) break;
+            (at, after) = (rows[^1].UploadedAt, rows[^1].Id);
+        }
+        return eligible;
     }
 
     private sealed record Verdict(string Outcome, string Status);

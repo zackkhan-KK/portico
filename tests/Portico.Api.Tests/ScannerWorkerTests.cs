@@ -438,8 +438,8 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
             await admin.ExecuteAsync(
                 """
                 insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum, scan_status, uploaded_at)
-                select @tenant, @submission, 'stuck.pdf', 'application/pdf', 1, 'stuck-' || g || '-' || @s, @sum, 'pending', now() - interval '1 day' + g * interval '1 second' from generate_series(1, 205) g
-                """, new { tenant, submission, s = tenant.ToString("N"), sum = Sha(PdfBytes) });
+                select @tenant, @submission, 'stuck.pdf', 'application/pdf', 1, gen_random_uuid()::text || '/' || gen_random_uuid()::text, @sum, 'pending', now() - interval '1 day' + g * interval '1 second' from generate_series(1, 205) g
+                """, new { tenant, submission, sum = Sha(PdfBytes) });
         }
         using var clamd = new FakeClamd { ReplyText = "stream: OK" };
         UseClamd(clamd.Endpoint);
@@ -456,6 +456,24 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
         Assert.Equal(100, second.Failed);
         Assert.Equal(1, third.Clean);
         Assert.Equal("clean", await StatusAsync(good));
+    }
+
+    [Fact]
+    public async Task A_document_whose_stored_key_is_not_one_this_system_issues_is_a_failed_scan_that_counts_toward_giving_up_not_an_error_on_every_pass()
+    {
+        var id = await NewDocumentAsync(writeFile: false);
+        await using (var admin = await fx.OpenPrivilegedAsync())
+            await admin.ExecuteAsync("update submission_document set storage_key = '../../etc/passwd' where id = @id", new { id });
+        using var clamd = new FakeClamd { ReplyText = "stream: OK" };
+        UseClamd(clamd.Endpoint);
+
+        var pass = await Runner.RunOnceAsync(default, new ScanScope(Document: id));
+
+        Assert.Equal(1, pass.Failed);
+        Assert.Equal(0, clamd.Connections);                                         // nothing was read, nothing was sent
+        Assert.Equal("pending", await StatusAsync(id));
+        Assert.Contains("document.scan_failed", await AuditActionsAsync(id));
+        Assert.True(ScanRunner.IsDeterministic("storage_key_invalid: the stored key is not one this system issues"));
     }
 
     [Fact]

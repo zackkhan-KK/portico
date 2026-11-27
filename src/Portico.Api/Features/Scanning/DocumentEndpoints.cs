@@ -65,7 +65,9 @@ public sealed class DocumentEndpoints : IEndpointModule
         if (doc is null) return NotFound();
 
         if (doc.ScanStatus != "pending")
-            return ApiErrors.Of(StatusCodes.Status409Conflict, "scan_already_decided", "This file has already been checked and its result cannot change.");
+            return ApiErrors.Of(StatusCodes.Status409Conflict, "scan_already_decided", doc.ScanStatus == "skipped"
+                ? "This file was not checked, and it cannot be checked again here."
+                : "This file has already been checked and its result cannot change.");
 
         scans.RequestScan();
         return Results.Accepted(value: new { status = doc.ScanStatus, queued = true });
