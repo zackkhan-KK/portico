@@ -35,8 +35,16 @@ public sealed class DocumentEndpoints : IEndpointModule
 
         if (doc.ScanStatus == "pending")
         {
-            if (await scans.ScanAsync(doc, ct) == ScanAttempt.FileMissing)
-                return ApiErrors.Of(StatusCodes.Status404NotFound, "file_missing", "The file for this document is not available.");
+            try
+            {
+                if (await scans.ScanAsync(doc, ct) == ScanAttempt.FileMissing)
+                    return ApiErrors.Of(StatusCodes.Status404NotFound, "file_missing", "The file for this document is not available.");
+            }
+            catch (ScanTransitionException)
+            {
+                // Another request decided this document between our read and our write (the database refused a second verdict).
+                // That is not an error: read what it decided and answer by that.
+            }
             doc = (await scans.FindAsync(documentId, ct))!;
         }
 

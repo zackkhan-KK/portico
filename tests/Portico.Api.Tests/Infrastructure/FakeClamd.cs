@@ -19,6 +19,8 @@ public sealed class FakeClamd : IDisposable
     public Mode Behaviour { get; set; } = Mode.Reply;
     /// <summary>What to answer, without the trailing NUL.</summary>
     public string ReplyText { get; set; } = "stream: OK";
+    /// <summary>How long to wait after the stream ends before answering: widens the window in which concurrent scans overlap.</summary>
+    public TimeSpan ReplyDelay { get; set; } = TimeSpan.Zero;
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
     public string Endpoint => $"tcp://127.0.0.1:{Port}";
 
@@ -81,6 +83,7 @@ public sealed class FakeClamd : IDisposable
             switch (Behaviour)
             {
                 case Mode.Reply:
+                    if (ReplyDelay > TimeSpan.Zero) await Task.Delay(ReplyDelay, _stop.Token);
                     await stream.WriteAsync(Encoding.ASCII.GetBytes(ReplyText + "\0"), _stop.Token);
                     break;
                 case Mode.Hang:

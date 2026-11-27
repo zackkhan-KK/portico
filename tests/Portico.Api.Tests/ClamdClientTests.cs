@@ -181,4 +181,77 @@ public sealed class ClamdClientTests
     [InlineData("unix://")]
     public void A_malformed_endpoint_is_refused_at_startup_not_ignored(string text) =>
         Assert.Throws<InvalidOperationException>(() => ClamdEndpoint.Parse(text, TimeSpan.FromSeconds(1), 1000));
+
+    // ---- W2.2 round 2, security 8 ----------------------------------------------------------------
+
+    [Theory]
+    [InlineData("stream: OK", ScanVerdict.Clean)]
+    [InlineData("OK", ScanVerdict.Failed)]                       // a reply is "stream: OK" and nothing else
+    [InlineData("/etc/passwd: OK", ScanVerdict.Failed)]
+    [InlineData("stream: OK and more", ScanVerdict.Failed)]
+    [InlineData("stream: ok", ScanVerdict.Failed)]
+    [InlineData("INSTREAM size limit exceeded. ERROR", ScanVerdict.Failed)]
+    [InlineData("stream: Eicar-Test-Signature FOUND", ScanVerdict.Infected)]
+    public void Only_the_exact_reply_stream_colon_OK_is_clean(string reply, ScanVerdict expected)
+    {
+        Assert.Equal(expected, ClamdClient.Interpret(reply).Verdict);
+    }
+
+    private sealed class Throwing(Exception e) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw e;
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => throw e;
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(ArgumentException))]
+    [InlineData(typeof(NotSupportedException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    [InlineData(typeof(InvalidDataException))]
+    public async Task Any_exception_that_is_not_the_callers_cancel_is_a_failed_scan_never_a_throw(Type type)
+    {
+        using var clamd = new FakeClamd();
+
+        var result = await Client(clamd.Endpoint).ScanAsync(new Throwing((Exception)Activator.CreateInstance(type, "boom")!), default);
+
+        Assert.Equal(ScanVerdict.Failed, result.Verdict);
+        Assert.StartsWith("unreachable", result.Detail);
+    }
+
+    private sealed class NonSeekable(Stream inner) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => inner.ReadAsync(buffer, ct);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task A_stream_that_cannot_say_its_length_and_runs_past_the_limit_is_stopped_as_it_goes_over_and_never_cleared()
+    {
+        using var clamd = new FakeClamd { ReplyText = "stream: OK" };
+
+        var result = await Client(clamd.Endpoint, max: 100_000).ScanAsync(new NonSeekable(new MemoryStream(new byte[500_000])), default);
+
+        Assert.Equal(ScanVerdict.Failed, result.Verdict);
+        Assert.StartsWith("size_exceeded", result.Detail);
+        Assert.True(clamd.PayloadBytes <= 100_000, $"clamd was sent {clamd.PayloadBytes} bytes: the stream was cut at the limit, not sent whole");
+    }
 }

@@ -27,7 +27,9 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         Clamd.Current = ClamdEndpoint.Parse(endpoint, TimeSpan.FromSeconds(timeoutSeconds), AttachmentRules.HardMaxBytes);
 
     /// <summary>A pending document of the Lake Forest fixture tenant, with its file on disk (unless told not to).</summary>
-    private async Task<Guid> NewDocumentAsync(string status = "pending", bool writeFile = true, Guid? tenant = null, string filename = "lease.pdf", string type = "application/pdf")
+    internal static string PdfSha256 => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(PdfBytes)).ToLowerInvariant();
+
+    private async Task<Guid> NewDocumentAsync(string status = "pending", bool writeFile = true, Guid? tenant = null, string filename = "lease.pdf", string type = "application/pdf", string? checksum = null, byte[]? content = null)
     {
         var t = tenant ?? fx.LakeForestId;
         var key = $"{Guid.NewGuid()}/{Guid.NewGuid()}";
@@ -40,13 +42,13 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var id = await db.ExecuteScalarAsync<Guid>(
             """
             insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum, scan_status)
-            values (@t, @submission, @filename, @type, @size, @key, '', @status) returning id
-            """, new { t, submission, filename, type, size = PdfBytes.Length, key, status });
+            values (@t, @submission, @filename, @type, @size, @key, @checksum, @status) returning id
+            """, new { t, submission, filename, type, size = PdfBytes.Length, key, status, checksum = checksum ?? PdfSha256 });
         if (writeFile)
         {
             var path = Store.PathFor(t, key);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            await File.WriteAllBytesAsync(path, PdfBytes);
+            await File.WriteAllBytesAsync(path, content ?? PdfBytes);
         }
         return id;
     }
@@ -279,5 +281,99 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         var response = await SendAsync(client, cookie, HttpMethod.Get, "/api/staff/documents/not-a-guid/download");
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    // ---- W2.2 round 2, security 8 and QA 11 ----------------------------------------------------------------
+
+    [Fact]
+    public async Task A_clamd_that_never_answers_leaves_the_file_pending_403_and_audits_a_timeout()
+    {
+        using var clamd = new FakeClamd { Behaviour = FakeClamd.Mode.Hang };
+        UseClamd(clamd.Endpoint, timeoutSeconds: 1);
+        var id = await NewDocumentAsync();
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Contains("document_not_released", await response.Content.ReadAsStringAsync());
+        Assert.Equal("pending", await StatusAsync(id));
+        Assert.Contains(await AuditAsync(id), a => a.Action == "document.scan_failed" && a.Detail.StartsWith("timeout"));
+    }
+
+    [Fact]
+    public async Task Asking_to_scan_an_INFECTED_document_again_is_a_409_and_the_verdict_stays()
+    {
+        var id = await NewDocumentAsync(status: "infected");
+        var (client, cookie) = await StaffAsync(fx.LakeReviewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Post, $"/api/staff/documents/{id}/scan");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("scan_already_decided", await response.Content.ReadAsStringAsync());
+        Assert.Equal("infected", await StatusAsync(id));
+    }
+
+    [Fact]
+    public async Task A_file_that_is_not_the_file_that_was_stored_is_never_cleared_even_when_clamd_says_OK()
+    {
+        // The bytes on disk are not the bytes whose SHA-256 was recorded at upload. clamd scanned SOMETHING and found nothing, but that is
+        // not what was uploaded, so the document stays pending and blocked, and the audit row says why.
+        using var clamd = new FakeClamd { ReplyText = "stream: OK" };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync(content: [.. PdfBytes, .. "tampered"u8.ToArray()]);
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("pending", await StatusAsync(id));
+        Assert.Contains(await AuditAsync(id), a => a.Action == "document.scan_failed" && a.Detail.StartsWith("checksum_mismatch"));
+    }
+
+    [Fact]
+    public async Task A_document_with_no_stored_checksum_cannot_be_cleared()
+    {
+        using var clamd = new FakeClamd { ReplyText = "stream: OK" };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync(checksum: "");
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("pending", await StatusAsync(id));
+        Assert.Contains(await AuditAsync(id), a => a.Action == "document.scan_failed" && a.Detail.StartsWith("checksum_mismatch"));
+    }
+
+    [Fact]
+    public async Task A_matching_checksum_and_an_OK_from_clamd_is_clean_and_served()
+    {
+        using var clamd = new FakeClamd { ReplyText = "stream: OK" };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync();
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("clean", await StatusAsync(id));
+    }
+
+    [Fact]
+    public async Task Concurrent_first_downloads_of_one_pending_file_all_succeed_and_it_is_decided_once()
+    {
+        // A second request that loses the race meets a document that is no longer pending: the database says rejected_terminal, which the
+        // endpoint must read as "someone else decided", re-read, and serve; never a 500.
+        using var clamd = new FakeClamd { ReplyText = "stream: OK", ReplyDelay = TimeSpan.FromMilliseconds(400) };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync();
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download")));
+
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        Assert.Equal("clean", await StatusAsync(id));
+        Assert.Equal(1, (await AuditAsync(id)).Count(a => a.Action == "document.scan_status_set"));
     }
 }

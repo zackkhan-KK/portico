@@ -17,7 +17,7 @@ using Portico.Api.Infrastructure.Session;
 
 namespace Portico.Api.Features.Scanning;
 
-public sealed record DocumentRow(Guid Id, string StorageKey, string ScanStatus, string Filename, string ContentType);
+public sealed record DocumentRow(Guid Id, string StorageKey, string ScanStatus, string Filename, string ContentType, string Checksum = "");
 
 /// <summary>A terminal document asked to change state again, or a verdict the database refused.</summary>
 public sealed class ScanTransitionException(string outcome) : Exception(outcome)
@@ -33,7 +33,7 @@ public sealed class DocumentScanService(RequestDb db, SessionContext session, IA
 
     public Task<DocumentRow?> FindAsync(Guid id, CancellationToken ct) =>
         db.QuerySingleOrDefaultAsync<DocumentRow>(
-            "select id, storage_key, scan_status, filename, content_type from submission_document where id = @id", new { id }, ct);
+            "select id, storage_key, scan_status, filename, content_type, checksum from submission_document where id = @id", new { id }, ct);
 
     public string PathFor(DocumentRow doc) => store.PathFor(session.TenantId, doc.StorageKey);
 
@@ -49,9 +49,20 @@ public sealed class DocumentScanService(RequestDb db, SessionContext session, IA
         var path = PathFor(doc);
         if (!File.Exists(path)) return ScanAttempt.FileMissing;
 
+        // The SHA-256 is taken from the very bytes handed to clamd, as they are read, so "what clamd cleared" and "what was stored at upload"
+        // are compared on the same bytes: a file swapped or altered on disk after upload is never cleared by a scan of something else.
         ScanResult result;
+        string sha256;
         await using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
-            result = await clamd.ScanAsync(file, ct);
+        await using (var hashing = new HashingReadStream(file))
+        {
+            result = await clamd.ScanAsync(hashing, ct);
+            sha256 = hashing.Hex();
+        }
+        if (result.Verdict == ScanVerdict.Clean && !string.Equals(sha256, doc.Checksum, StringComparison.OrdinalIgnoreCase))
+            result = new ScanResult(ScanVerdict.Failed, doc.Checksum.Length == 0
+                ? "checksum_mismatch: no checksum was stored for this file, so what was scanned cannot be shown to be what was uploaded"
+                : "checksum_mismatch: the file on disk is not the file that was stored at upload");
 
         switch (result.Verdict)
         {
@@ -82,4 +93,36 @@ public sealed class DocumentScanService(RequestDb db, SessionContext session, IA
     }
 
     private sealed record Result(string Outcome, string Status);
+}
+
+/// <summary>Passes reads through and takes the SHA-256 of exactly the bytes that were read.</summary>
+internal sealed class HashingReadStream(Stream inner) : Stream
+{
+    private readonly System.Security.Cryptography.IncrementalHash _hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+    private string? _hex;
+
+    public string Hex() => _hex ??= Convert.ToHexString(_hash.GetHashAndReset()).ToLowerInvariant();
+
+    public override bool CanRead => true;
+    public override bool CanSeek => inner.CanSeek;
+    public override bool CanWrite => false;
+    public override long Length => inner.Length;
+    public override long Position { get => inner.Position; set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        var n = inner.Read(buffer, offset, count);
+        if (n > 0) _hash.AppendData(buffer, offset, n);
+        return n;
+    }
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+    {
+        var n = await inner.ReadAsync(buffer, ct);
+        if (n > 0) _hash.AppendData(buffer.Span[..n]);
+        return n;
+    }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    protected override void Dispose(bool disposing) { if (disposing) _hash.Dispose(); base.Dispose(disposing); }
 }

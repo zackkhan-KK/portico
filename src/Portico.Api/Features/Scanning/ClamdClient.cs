@@ -95,8 +95,10 @@ public sealed class ClamdClient(ClamdEndpointProvider provider)
         {
             return new ScanResult(ScanVerdict.Failed, $"timeout: no answer from clamd within {endpoint.Timeout.TotalSeconds:0.#} s");
         }
-        catch (Exception e) when (e is SocketException or IOException or ObjectDisposedException)
+        catch (Exception e) when (e is not OperationCanceledException)
         {
+            // Anything else that goes wrong (a socket, a reset, a file that cannot be read, a bug) is "no verdict", never an exception that
+            // escapes and never a clean result. Only the CALLER's own cancel, handled above, passes through.
             return new ScanResult(ScanVerdict.Failed, $"unreachable: {e.GetType().Name}: {e.Message}");
         }
     }
@@ -141,7 +143,8 @@ public sealed class ClamdClient(ClamdEndpointProvider provider)
             return new ScanResult(ScanVerdict.Failed, "size_exceeded: " + reply);
         if (reply.Contains("FOUND", StringComparison.Ordinal))
             return new ScanResult(ScanVerdict.Infected, reply);          // never "clean" while the word is anywhere in it
-        if (reply.EndsWith(": OK", StringComparison.Ordinal) || reply == "OK")
+        // The answer to INSTREAM is "stream: OK" and nothing else. A bare "OK", another name before the colon, or text after it is not that answer.
+        if (reply == "stream: OK")
             return new ScanResult(ScanVerdict.Clean, reply);
         return new ScanResult(ScanVerdict.Failed, "unexpected_reply: " + reply);
     }
