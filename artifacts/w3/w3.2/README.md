@@ -45,6 +45,23 @@ Changes to files W1, W9 or W6 own, for them to take or refuse: `Features/Staff/I
 `docs/coordination/w3-to-w9-portico-css-card-facts.md`), and one e2e test of W6's, `flows/f3-staff-review.spec.ts`: it waited on a live region that is
 always on the page and read the audit row before the decision's request had been answered (it failed the full run once, and once in W4.2.1's).
 
+## Round 2, the five before-merge items (docs/reviews/W3.2-round2.md; APPROVE narrow by security, QA and a11y/frontend)
+
+Same scripts, same rules (every log starts with the head SHA; throwaway containers only). Logs under `round2/`; red first for the two behaviour items.
+
+| # | Item | Red | Green |
+| --- | --- | --- | --- |
+| 1 | The two mutants regenerated at the current head: `mutation-offer-invite-to-viewer.patch`, `mutation-drop-business-read-audit.patch` | `red/mutant-offer-invite-to-viewer.log` (1 failed), `red/mutant-drop-business-read-audit.log` (2 failed); each log says "uncommitted non-artifact changes: 1 (a mutation counts)". An earlier drop-audit run died at fixture start (34 of 34 in 49 ms) and was replaced. | the patches apply (`git apply --check`) at bd27d2e |
+| 2 | "Refuses to start" is true: `Program.cs` builds `InvitationThrottle`, `StaffRequestLimiter` and `BusinessRequestLimiter` right after `builder.Build()`; `ProductionBootTests` boots the whole host under `Production` | `red/item2-production-boot-red.log` (3 of 4 failed: each lifted ceiling booted; the control started) | `green/item2-production-boot-green.log` (54 of 54 with the ceiling and startup guard classes) |
+| 3 | A cross-site read of `/staff/businesses/{id}` is a 403 page: title, h1, "This link was opened from another site, so it was not followed. Open the console and go to the record from the list.", a link to the console; no record, no audit row; the same for a signed-out visitor | `red/item3-foreign-link-red.log` (4 of 5 failed) | `green/item3-foreign-link-green.log` (33 of 33 on the staff page classes) |
+| 4 | f5 clicks the "Data export" rail link and asserts `aria-current="page"` (the f5 pair is a ledgered skip until the export endpoint is served, so a dotnet test pins the same rail claim where it runs) | n/a (a missing assertion, behaviour already present) | `green/item4-rail-green.log`; `green/items4-5-served/` (22 passed, 2 skipped: the f5 pair) |
+| 5 | f2 asserts at least one consumed claim token; the cookie-replay tests (dotnet `A_session_from_one_tenant_is_not_a_session_on_another_tenants_host`, e2e "an owner's session cookie replayed...") get a home-host control | n/a (test-strengthening) | `green/item5-home-host-control-green.log`; `green/items4-5-served/` |
+
+Whole suite at c802a04: dotnet 977 of 977 in the default and the reverse order (`round2/final-dotnet/`); served ledger runs `round2/ledger-run-1/` and
+`ledger-run-2/` (324 passed, 17 skipped, 0 failed, the committed ledger reproduces, `tests/expected-skips.json` unchanged).
+Changed outside W3's files: `src/Portico.Api/Program.cs` (the startup resolution; composition root, W0/W1).
+Known and not mine: `tests/db/sessions-010.spec.ts(75,19)` fails `tsc --noEmit` (TS2532) on this branch before and after these edits.
+
 ## Evidence for the earlier cycle (head 206d61c unless stated)
 
 | what | where | result |
