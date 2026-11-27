@@ -123,6 +123,52 @@ public sealed class StaffClaimInvitationTests(PorticoFixture fx)
     }
 
     [Fact]
+    public async Task A_pending_mfa_cookie_is_401_and_creates_no_token_and_no_message()
+    {
+        // Review W1.1c round 1, blocker 3. The password step alone mints a pending-MFA cookie: it proves the password, not the person.
+        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        var client = Client(host);
+        var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Pending Mfa Co", BusinessLogin.NewEmail("owner"));
+        var (step1, pending) = await StaffLogin.PasswordStepAsync(client, fx.LakeAdmin.Email, PorticoFixture.StaffPassword);
+        Assert.Equal(HttpStatusCode.OK, step1.StatusCode);
+        Assert.NotNull(pending);
+
+        var response = await BusinessLogin.PostAsync(client, Path(business), null, pending);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal((0, 0), await TokensAsync(business));
+        Assert.Empty(host.Outbox());
+
+        // The same admin, fully signed in, is accepted: the 401 above is about the cookie, not the person or the business.
+        var full = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+        Assert.Equal(HttpStatusCode.Accepted, (await BusinessLogin.PostAsync(client, Path(business), null, full)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_staff_admin_cookie_from_another_tenant_is_401_against_a_lakeforest_business_and_creates_nothing()
+    {
+        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        var lake = Client(host);
+        var other = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://othercity.portico.test"), HandleCookies = false, AllowAutoRedirect = false,
+        });
+        var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Cross Tenant Co", BusinessLogin.NewEmail("owner"));
+        var otherAdmin = await StaffLogin.SignInAsync(other, fx.OtherAdmin);   // a real admin, with a real session, in ANOTHER city
+
+        // The role is sufficient (admin) and the session is valid, but not here.
+        var replayed = await BusinessLogin.PostAsync(lake, Path(business), null, otherAdmin);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, replayed.StatusCode);
+        Assert.Equal((0, 0), await TokensAsync(business));
+        Assert.Empty(host.Outbox());
+
+        // Control: the same cookie works where it belongs, so the 401 is the tenant, not a dead session.
+        var ownBusiness = await fx.SeedBusinessAsync(fx.OtherCityId, "Own City Co", BusinessLogin.NewEmail("owner"));
+        Assert.Equal(HttpStatusCode.Accepted, (await BusinessLogin.PostAsync(other, Path(ownBusiness), null, otherAdmin)).StatusCode);
+    }
+
+    [Fact]
     public async Task Not_found_claimed_without_an_address_and_another_tenants_business_are_the_same_404()
     {
         using var host = new PorticoApiFactory(fx.AppConnectionString);
