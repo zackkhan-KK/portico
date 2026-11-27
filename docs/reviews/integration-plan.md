@@ -1,0 +1,55 @@
+# Integration plan: landing W1.1b and everything behind it (27 Nov)
+
+Owner-gated: step 1 starts only after the owner runs or approves `git -C /private/tmp/w1.1b-run3 merge main`. No branch that carries W1.1b lands on main before that.
+
+The supervisor reproduces every step on a trial merge before merging:
+- setup.sh twice, with suites exact;
+- migrate-twice;
+- the gate;
+- dotnet forward and reverse;
+- the served ledger with accounts and `CI=true`.
+
+Each step regenerates the skip ledger, and the diff is reviewed.
+
+## Order
+1. **W1.1b** (w1.1b 212465d, merged with main).
+   - `TenantPageModel` uses `RequestDb.EstablishAnonymousAsync` (the one-line edit).
+   - `git rm tests/.../ReversibleTestFramework.cs`. Main's `ClassOrder.cs` is the single test framework, driven by `PORTICO_TEST_CLASS_ORDER`.
+   - Drop `StaffLogoutEndpoints` in favour of W1.1b's revoking logout, and keep W4's same-origin guard on it.
+   - The ledger flips W4.2's business-actor rows and the replay-after-logout test to pinned passes (PILOT-READINESS gap 19). This is a merge condition.
+2. **W1.1c** (w1.1c ce6bcd2): the merge conditions in `W5.1-round2.md`, bottom section:
+   - the ledger rename `claim-invite` → `claim-invitations`;
+   - the authz cells served;
+   - the stale comment;
+   - HTTP/2 labelled unverified;
+   - `Connection: close` on the 413;
+   - `Http:BodyLimits:/api/public/submissions=262144`.
+   - Take main's `EmptyPasswordTests.cs`? No: take W1.1c's whole file, which is a superset.
+3. **W1.1e** (gap 18), after its round 1.
+4. **Flow 1, the integrated W2 line** (w2.4-scanner after round 5). Database's merge mechanics:
+   - 990: keep W2's static `roles := array[...]`, and delete line 87 (`array_append`); `grep -c array_append` gives 0. `990_before_011.sql` stays W1's 212465d file, sha-pinned. If W1.1b lands at another commit, refresh the copy and the constant together.
+   - `grants_990_scanner_check.sh`: take W2's rewrite, and W2's wording in setup.sh and CI.
+   - `TenantPageModel.cs`: take W2's whole file, a superset with `DeleteTrackedAsync`.
+   - `git rm tests/.../OrderedTestFramework.cs`. `final.sh` uses `PORTICO_TEST_CLASS_ORDER`. Re-run the three-order dotnet evidence on the merged tree.
+   - SUITES, CI and `bin/status.sh`: 11 suites (sessions_010 189, control_coverage 187, submit_v2_011 167, export_job 35), identical in all three places. Run `bin/check-registration.sh`.
+   - The CI env block is main's (W6's). `bin/serve-app.sh` takes W2's scanner patch (via W6's `w6/serve-roles`).
+   - `PorticoFixture.cs` keeps both: main's `Limits:StaffRequestsPerMinute`, and W2's Auth and Scanner strings with `max_connections=400`.
+   - csproj keeps W2's `InternalsVisibleTo`.
+   - PILOT-READINESS: main's rows, plus W2's rows 19 and 20 renumbered after main's.
+   - `tests/expected-probe-unverified.txt` empties.
+   - Remove the `api:idempotency-conflict` probe, its F8 use, its ledger entry and its harness spec, then re-measure m11 so the F8 assertions kill it. W6 runs `run-mutants.sh` at the merged head for pristine and m1-m13.
+   - Run main's F1, F6 and a11y-sweep served. Flow 1 passes only then.
+   - Merged-tree forwarded-headers tests: an untrusted peer's XFF is ignored; a trusted peer's changes both `ip_hash` and the W1.1e key; both keys agree on IPv4, IPv6 /64, mapped and null.
+   - W1.1e's order test re-run with W2's startup filter.
+5. **Flow 2** (w3.2 = W3.1 on w1.1c), after its review. Flow 2 runs end to end served.
+6. **Flow 5**: W5.1 (012) rebased onto step 4, per `W5.1-round3.md`'s merge plan:
+   - 990 portico_app 12, auth 14, scanner 6;
+   - S1a 33, S4c 34, S5c 18 plus the definer column pin on export_job;
+   - E2 12;
+   - rollback `012_down 990_down 011_down 010_down`;
+   - `rollback_011_check` step 2 `012_down, 990_down, 011_down, 990_before_011`, and step 5 `011, 012, 990`;
+   - `990_before_012.sql` generated from the merged 990 minus the export pins (don't touch the 011 sha pin);
+   - SUITES export_job 115.
+
+   Then the W5 worker half.
+7. **gate-grants** (w6/gate-grants c3bd4f2), re-baselined after 990 lands: the 11 EXECUTE-to-PUBLIC survivors must die.
