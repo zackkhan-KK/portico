@@ -26,19 +26,6 @@ paths:
         "200": { description: Form definition, with version }
         "404": { description: No active form with that key }
 
-  /api/public/uploads:
-    post:
-      tags: [public]
-      summary: Request a presigned upload target
-      description: >
-        Rate limited to 20/hour/IP. Content type allowlist and magic-byte check
-        are enforced on completion, not on this call. Orphaned uploads older
-        than 24h are deleted by a scheduled job.
-      responses:
-        "200": { description: Upload URL and storage key }
-        "415": { description: Content type not allowed }
-        "429": { description: Rate limited }
-
   /api/public/submissions:
     post:
       tags: [public]
@@ -49,6 +36,12 @@ paths:
         rejected with 400, never silently stripped. Accepts an Idempotency-Key
         header so a double submit does not create two registrations.
         Rate limited to 5/hour and 20/day per IP.
+
+        There is no separate upload call: files travel WITH the submission as multipart/form-data parts
+        (at most 5 files, 10 MB each, 50 MB for the request). Each file is checked by content (magic
+        bytes), never by its name or declared type, and stays unavailable to staff until it has been
+        scanned. A request over the limits is a 413 and nothing is stored. Intents for files that are
+        never submitted expire after 24 hours and are removed by a scheduled sweep.
       parameters:
         - name: Idempotency-Key
           in: header

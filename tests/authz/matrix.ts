@@ -47,10 +47,6 @@ const staff = (viewer: Expectation, reviewer: Expectation, admin: Expectation) =
 export const MATRIX: Record<string, MatrixRow> = {
   // ---- public: open to every audience ----
   'GET /api/public/forms/{key}': { params: { key: { literal: 'commercial_registration' } }, expect: all(200) },
-  'POST /api/public/uploads': {
-    body: { filename: 'authz-probe.pdf', content_type: 'application/pdf', byte_size: 1024 },
-    expect: all('allow'),
-  },
   'POST /api/public/submissions': { body: {}, expect: all(400), why: 'empty body: open route, validation rejects, nothing created' },
 
   // ---- business auth: open routes, invalid credentials/tokens ----
