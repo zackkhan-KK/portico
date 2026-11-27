@@ -1,9 +1,9 @@
--- The 990 role-grants file as it was BEFORE 011 (W1.1b, 2be8f1d), kept so the rollback of 011 can restore the previous per-role EXECUTE
--- lists exactly (docs/reviews/role-grants-contract.md, point 6). Applied by db/tests/rollback_011_check.sh after 011_down.sql; an operator
+-- The 990 role-grants file as it was BEFORE 011 (W1.1b's db/migrations/990_role_grants.sql at 212465d, the branch w1.1b), kept so the rollback of 011 can restore the
+-- previous per-role EXECUTE lists exactly (docs/reviews/role-grants-contract.md, point 6). Applied by db/tests/rollback_011_check.sh after 011_down.sql; an operator
 -- rolling 011 back by hand does the same: apply 990_down.sql, 011_down.sql, then this file.
--- ONE LINE DIFFERS from 2be8f1d's file: roles || 'portico_scanner'::text (the unknown-typed literal raises "Array value must start with {" whenever portico_scanner EXISTS, which is
--- every database after 011; W1.1b's own path for it was never run). Tell W1.1b.
--- If W1.1b's 990 changes before it merges, REFRESH THIS FILE FROM IT (git show <w1.1b merge>:db/migrations/990_role_grants.sql).
+-- NOTHING BELOW THE NEXT LINE IS EDITED: it is W1.1b's file, byte for byte, and tests/Portico.Api.Tests/Round4DatabaseTests.cs pins its SHA-256. If W1.1b's 990
+-- changes before it merges, REFRESH THIS FILE FROM IT (git show <w1.1b>:db/migrations/990_role_grants.sql) and update that constant in the same commit.
+-- (An earlier copy carried one local workaround, roles || 'portico_scanner'::text; W1.1b fixed the same line at 212465d with array_append, and the workaround is gone.)
 
 -- Portico 990: the ONLY place the per-role EXECUTE lists are pinned and applied. Runs last (lexical order), on every
 -- migrate, and is idempotent. See docs/reviews/role-grants-contract.md.
@@ -91,7 +91,7 @@ declare
   i int; sig text; p record; r text;
   roles text[] := array['portico_app', 'portico_auth'];
 begin
-  if exists (select 1 from pg_roles where rolname = 'portico_scanner') then roles := roles || 'portico_scanner'::text; end if;
+  if exists (select 1 from pg_roles where rolname = 'portico_scanner') then roles := array_append(roles, 'portico_scanner'::text); end if;
 
   -- 1. Every listed signature must exist.
   for i in 1 .. array_length(pins, 1) loop

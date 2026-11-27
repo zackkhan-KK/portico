@@ -13,7 +13,7 @@ namespace Portico.Api.Tests;
 public sealed class Round4DatabaseTests
 {
     /// <summary>SHA-256 of the body of 990_before_011.sql (hex), which must equal the SHA-256 of W1.1b's 990 at the commit named in the file's header.</summary>
-    public const string Expected990BodySha256 = "0000000000000000000000000000000000000000000000000000000000000000";
+    public const string Expected990BodySha256 = "d9af5bd86cd5b57ee1b72645782fd9d039003d19cfd981acc5e8988d37bbd092";
 
     private static string Root()
     {

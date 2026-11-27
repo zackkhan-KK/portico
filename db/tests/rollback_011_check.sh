@@ -30,6 +30,9 @@ for f in db/migrations/*.sql; do
 done
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/rollback/990_before_011.sql >/dev/null
 state_before="$(snapshot)"
+# The EXECUTE pin as a row of its own (role_execute_pin, sorted): the lists 990 records are the contract, so a rollback that leaves one of them different is named as such.
+pin() { q "select 'pin|' || count(*) || '|' || coalesce(md5(string_agg(role_name || ':' || signature, ',' order by role_name, signature)), '') from role_execute_pin"; }
+pin_before="$(pin)"
 for f in db/migrations/*.sql; do
   [[ "$(basename "$f")" < "011" ]] && continue
   PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "$f" >/dev/null
@@ -74,6 +77,8 @@ done
   || fail "portico_definer still has DELETE somewhere"
 [[ "$(q "select has_table_privilege('portico_definer', 'submission_document', 'select') or has_column_privilege('portico_definer', 'submission_document', 'scan_status', 'update')")" == f ]] \
   || fail "portico_definer still has access to submission_document beyond INSERT"
+[[ "$(pin)" == "$pin_before" ]] \
+  || fail "after 011_down and the previous 990 the EXECUTE pin (role_execute_pin) is not the one before 011 (before: $pin_before; now: $(pin))"
 [[ "$(snapshot)" == "$state_before" ]] \
   || fail "after 011_down and the previous 990 the definer functions, their owners and their EXECUTE lists are not exactly the state before 011 (before: $state_before; now: $(snapshot))"
 
