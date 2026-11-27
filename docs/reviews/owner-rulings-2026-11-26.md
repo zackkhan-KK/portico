@@ -1,5 +1,8 @@
 # Owner rulings, 26 Nov 2026
 
+**APPLIED:** 1-10 (`fc106c2`, PILOT-READINESS gaps 9/10/11/15/16 + the 011 contract). Ruling 6 confirmed live (cycle 10 `Pushed:` line).
+**UNAPPLIED:** 11, 12. Cycle 11 dispatched without them. W3 is still idle against a contract decided four cycles ago, W5 has never started, and the parallelism cap is still in force. Apply at the next dispatch and update this line.
+
 Issued by the technical lead on the owner's authority. These close four open
 escalations and set one standing rule. Charter section references are to
 `docs/SUPERVISOR-CHARTER.md`. Fold each into `PILOT-READINESS.md` and the next

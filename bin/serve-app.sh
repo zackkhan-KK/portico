@@ -12,6 +12,8 @@ SRC="${1:?checkout dir}"; PORT="${2:?port}"; WORK="${3:-$(mktemp -d "${TMPDIR:-/
 APPDB="${APPDB:-portico_serve_$$}"
 APP_PW="portico_app_serve_pw"
 mkdir -p "$WORK/attachments" "$WORK/keys"
+# W2.2's app refuses to start unless the attachment root is mode 0700 (owner only). Harmless for an app that has no attachments yet.
+chmod 700 "$WORK/attachments"
 
 psql -X -q -v ON_ERROR_STOP=1 -c "create database $APPDB" postgres
 for f in "$SRC"/db/migrations/*.sql; do PGOPTIONS='-c client_min_messages=warning' psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$f"; done

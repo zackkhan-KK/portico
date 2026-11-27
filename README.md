@@ -32,6 +32,20 @@ variables; that connection is the privileged one used for migrations.
 Set `PORTICO_APP_PASSWORD` to also let `portico_app` log in (it is created
 `NOLOGIN`), which the API needs.
 
+## Running it locally
+
+```bash
+bin/dev-up.sh
+```
+
+Postgres 16 in Docker, `setup.sh`, then the app. Open
+`https://lakeforest.localhost:7030/register`. `--no-app` stops after the database,
+`--reset` destroys the volume first. `compose.yml` holds the stack; the scanner
+sidecar is behind `--profile scanner`.
+
+`psql` defaults to a unix socket and a port-published container has none, so set
+`PGHOST=localhost` for any manual `setup.sh` run. `bin/dev-up.sh` does that for you.
+
 ## The application (W0 skeleton)
 
 .NET 10 (LTS). `src/Portico.Api`, `tests/Portico.Api.Tests`.

@@ -50,6 +50,21 @@ const page = (path: string): Surface['probe'] => async ({ browser, baseURL }) =>
   }
 };
 
+/** The page's HTML carries a file input. The server renders it, so a plain GET is enough (no browser). */
+const fileControl = (path: string): Surface['probe'] => async ({ request }) => {
+  try {
+    const res = await request.fetch(path, { failOnStatusCode: false, maxRedirects: 0 });
+    if (res.status() >= 500) return { present: true, detail: `page ${path} answers ${res.status()}` };
+    if (res.status() !== 200) return { present: false, detail: `page ${path} answers ${res.status()}` };
+    const html = await res.text();
+    return /<input\b[^>]*\btype\s*=\s*["']?file\b/i.test(html)
+      ? { present: true, detail: `page ${path} has a file input` }
+      : { present: false, detail: `page ${path} has no file input` };
+  } catch (e) {
+    return { present: false, detail: `app not reachable (${(e as Error).message.split('\n')[0]})` };
+  }
+};
+
 const env = (check: () => Promise<string | null>): Surface['probe'] => async () => {
   const problem = await check();
   return problem ? { present: false, detail: problem } : { present: true, detail: 'configured' };
@@ -71,6 +86,9 @@ export const SURFACES = {
   'api:staff-exports': { workstream: API, what: 'POST /api/staff/exports', probe: api('POST', '/api/staff/exports') },
   'api:staff-claim-invite': { workstream: API, what: 'POST /api/staff/businesses/{id}/claim-invite', probe: api('POST', `/api/staff/businesses/${ZERO}/claim-invite`) },
   'ui:public-form': { workstream: WEB, what: `public form page ${ROUTES.publicForm('{key}')}`, probe: page(ROUTES.publicForm('commercial_registration')) },
+  // W2.2: the file control on the public form. W2.1's page has no file input yet, so the specs that choose files skip (and the
+  // ledger names this surface) instead of failing on a control that has not been built; strict mode still turns the skip into a failure.
+  'ui:attachments': { workstream: WEB, what: `file control on the public form page ${ROUTES.publicForm('commercial_registration')}`, probe: fileControl(ROUTES.publicForm('commercial_registration')) },
   'ui:business-portal': { workstream: WEB, what: `business sign-in + portal ${ROUTES.businessSignIn}`, probe: page(ROUTES.businessSignIn) },
   'ui:business-claim': { workstream: WEB, what: `claim page ${ROUTES.businessClaimBase}`, probe: page(ROUTES.businessClaimBase) },
   'ui:staff-console': { workstream: WEB, what: `staff sign-in + review console ${ROUTES.staffSignIn}`, probe: page(ROUTES.staffSignIn) },

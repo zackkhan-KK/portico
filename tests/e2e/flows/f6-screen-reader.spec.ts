@@ -18,7 +18,12 @@ const SUBMIT = /submit|register|certify/i;
 
 for (const key of ['commercial_registration', 'home_occupancy']) {
   test.describe(`${FLOWS.F6.id}: ${FLOWS.F6.title} (${key})`, () => {
-    test.beforeEach(async ({ surfaces }) => surfaces.require(FLOWS.F6.surfaces));
+    test.beforeEach(async ({ surfaces, request }) => {
+      await surfaces.require(FLOWS.F6.surfaces);
+      // The file control is W2.2's. Forms that carry a file field need it on the page; until it exists these specs skip (ledger) or fail (strict).
+      const form = await liveForm(request, key);
+      if (form.fields.some((f) => f.type === 'file_multi')) await surfaces.require([...FLOWS.F6.surfaces, 'ui:attachments']);
+    });
 
     test('landmarks, one level-1 heading, a page title, and the required-fields rule said before the first field', async ({ page, request, a11y }) => {
       const form = await liveForm(request, key);
@@ -108,7 +113,7 @@ test.describe(`${FLOWS.F6.id}: the file control's live region`, () => {
     buffer: Buffer.concat([Buffer.from('%PDF-1.4\n', 'latin1'), Buffer.alloc(size, 0x20)]),
   });
 
-  test.beforeEach(async ({ surfaces }) => surfaces.require(FLOWS.F6.surfaces));
+  test.beforeEach(async ({ surfaces }) => surfaces.require([...FLOWS.F6.surfaces, 'ui:attachments']));
 
   test('two files chosen: the polite region says "2 files chosen."', async ({ page, request }) => {
     const form = await liveForm(request, KEY);

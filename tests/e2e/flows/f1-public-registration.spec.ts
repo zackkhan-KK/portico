@@ -11,6 +11,9 @@ const FORM = 'commercial_registration';
 // and the JSON form endpoint). Attachments are multipart parts of the page's own POST: there is no upload surface.
 const PUBLIC = ['api:public-forms', 'api:public-submissions', 'ui:public-form'] as const;
 const PUBLIC_WITH_DB = [...PUBLIC, 'env:database'] as const;
+// Specs that choose files also need the file control, which W2.2 adds to the page (surface ui:attachments; skips until it exists).
+const WITH_FILES = [...PUBLIC, 'ui:attachments'] as const;
+const WITH_FILES_DB = [...WITH_FILES, 'env:database'] as const;
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const isFormPost = (r: Request) => r.method() === 'POST' && new URL(r.url()).pathname === ROUTES.publicForm(FORM);
@@ -48,7 +51,7 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
   });
 
   test('anonymous visitor registers a business with two attachments: ONE multipart POST, no upload call, a reference number', async ({ page, request, a11y, surfaces }) => {
-    await surfaces.require(PUBLIC);
+    await surfaces.require(WITH_FILES);
     const form = await liveForm(request, FORM);
     await page.goto(ROUTES.publicForm(FORM));
     await fillForm(page, form.fields, syntheticValues(form.fields));
@@ -88,7 +91,7 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
   const INSURANCE = tinyPdf('insurance.pdf', 137);
 
   test('both attachments are stored against the one registration, in the right tenant, awaiting their virus scan', async ({ page, request, surfaces, baseURL }) => {
-    await surfaces.require(PUBLIC_WITH_DB);
+    await surfaces.require(WITH_FILES_DB);
     const form = await liveForm(request, FORM);
     const values = syntheticValues(form.fields);
     await page.goto(ROUTES.publicForm(FORM));
@@ -163,7 +166,7 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
   ];
   for (const { title, file } of refusals) {
     test(`${title} is refused on the form POST, and nothing is created`, async ({ page, request, surfaces }) => {
-      await surfaces.require(PUBLIC_WITH_DB);
+      await surfaces.require(WITH_FILES_DB);
       const form = await liveForm(request, FORM);
       const values = syntheticValues(form.fields);
       await page.goto(ROUTES.publicForm(FORM));
