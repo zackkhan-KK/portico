@@ -1,13 +1,13 @@
 diff --git a/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs b/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs
-index 1e03a9a..49df650 100644
+index cdabd2f..320a0cf 100644
 --- a/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs
 +++ b/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs
-@@ -116,7 +116,7 @@ public sealed class ConcurrencyCapMiddleware
+@@ -192,7 +192,7 @@ public sealed class ConcurrencyCapMiddleware
          {
              ctx.Response.Headers.RetryAfter = RetryAfterSeconds;
              // HTTP/1.x only: do not drain a body this request was never going to use. Connection is a connection-specific header that HTTP/2 forbids.
 -            if (HttpProtocol.IsHttp10(ctx.Request.Protocol) || HttpProtocol.IsHttp11(ctx.Request.Protocol)) ctx.Response.Headers.Connection = "close";
 +            ctx.Response.Headers.Connection = "close";   // MUTANT: also on HTTP/2
-             await ApiErrors.TooManyRequests().ExecuteAsync(ctx);
+             if (shed) await ApiErrors.TemporarilyUnavailable(ctx, "The service is busy with uploads right now. Try again in a moment.", 2).ExecuteAsync(ctx);
+             else await ApiErrors.TooManyRequests().ExecuteAsync(ctx);
              return;
-         }

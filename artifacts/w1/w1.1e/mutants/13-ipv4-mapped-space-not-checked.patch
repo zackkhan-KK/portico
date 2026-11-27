@@ -1,12 +1,13 @@
 diff --git a/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs b/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs
-index 1e03a9a..dfc63c7 100644
+index cdabd2f..ba2fc10 100644
 --- a/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs
 +++ b/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs
-@@ -217,6 +217,7 @@ public static class TrustedProxies
-     private static int EffectiveIPv4Prefix(IPAddress network, int length)
-     {
-         if (network.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) return length;
-+        if (network.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return 32;   // MUTANT: the IPv4-mapped space is not looked at
-         var bytes = network.GetAddressBytes();
-         // The IPv4-mapped space is ::ffff:0:0/96: eighty zero bits, then sixteen one bits. Compare the range with it over the shorter of the two prefixes.
-         for (var bit = 0; bit < Math.Min(length, 96); bit++)
+@@ -333,7 +333,7 @@ public static class TrustedProxies
+         if (address.AddressFamily == AddressFamily.InterNetworkV6)
+         {
+             // The IPv4-mapped space (::ffff:0:0/96) is IPv4: judge a range inside it as the IPv4 range it spells, and refuse one that takes in all of it.
+-            var mapped = Bytes("::ffff:0:0");
++            var mapped = Bytes("fd00::");   // MUTANT: the IPv4-mapped space is not recognised
+             if (Covers(bytes, length, mapped, 96) && length < 96) return "it takes in the whole IPv4-mapped space, that is, the IPv4 internet.";
+             if (Covers(mapped, 96, bytes, length)) return Problem(new IPAddress(bytes[12..16]), length - 96);
+ 

@@ -1,13 +1,14 @@
 diff --git a/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs b/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs
-index 1e03a9a..372bf6d 100644
+index cdabd2f..2ff268c 100644
 --- a/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs
 +++ b/src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs
-@@ -205,7 +205,7 @@ public static class TrustedProxies
-                 System.Net.IPNetwork range;
-                 try { range = new System.Net.IPNetwork(network, length); }
-                 catch (ArgumentException) { throw new InvalidOperationException(bad + " The address has bits set beyond the prefix length."); }
--                if (EffectiveIPv4Prefix(network, length) < MinIPv4Prefix || (network.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && length < MinIPv6Prefix))
-+                if (length < 0 || /* MUTANT: broadness check off */ false || (network.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && length < MinIPv6Prefix))
-                     throw new InvalidOperationException($"Http:TrustedProxies:{entry.Key} = '{value}' is too broad: a range trusts every address in it to say who the client is. IPv4 ranges must be /{MinIPv4Prefix} or narrower, IPv6 /{MinIPv6Prefix} or narrower (and an IPv6 range may not take in the IPv4 internet through the IPv4-mapped space).");
-                 options.KnownIPNetworks.Add(range);
-             }
+@@ -346,7 +346,8 @@ public static class TrustedProxies
+             if (Covers(Bytes(network, address.AddressFamily), blength, bytes, length)) return null;   // inside private, CGNAT, loopback, link-local or unique-local space
+ 
+         var floor = address.AddressFamily == AddressFamily.InterNetworkV6 ? MinPublicIPv6Prefix : MinPublicIPv4Prefix;
+-        return length < floor
++        return length < 0   // MUTANT: no floor
++            
+             ? $"a public range must be /{floor} or narrower (this is /{length}), unless it lies inside private, CGNAT, loopback, link-local or unique-local space: trusting a broad public range trusts a large part of the internet to say who the client is."
+             : null;
+     }
