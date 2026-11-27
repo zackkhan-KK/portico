@@ -1,7 +1,14 @@
 # Owner rulings, 26 Nov 2026
 
 **APPLIED:** 1-10 (`fc106c2`). Rulings 4, 5, 9 landed in CI (gate aggregator, `tests/expected-skips.json`, the app job serving the app, action pins, push on main only). Ruling 6 live (`Pushed:` line). 11 and 12 look applied (W3 and W5 dispatched, cap lifted) — supervisor to confirm and set this line.
-**UNAPPLIED:** 13 (W8 audit window), 14 (W9 design window, read 14.6 as corrected), 15 (superseded in part by 16), 16 (windows coordinate directly via `docs/coordination/`). Apply at the next dispatch and update this line.
+**Supervisor, 27 Nov, cycle 23. This line is set from W8's machine-checked audit, not from memory:**
+- **11 and 12:**
+  - Applied: 11(a) (four stale conditionals stamped), 11(d) and (e) (option sets and the cut-list statement in STATUS cycle 22), and 12.1 to 12.6.
+  - Unverifiable: 11(b).
+  - Partial: 11(c). It is applied to W1.1e (re-cut into W1.1e.1, now APPROVED) and to every slice from now on. W2.4, W5.1, W1.1b, W2.2 and W4.2 had already gone past round 2.
+- **13: APPLIED.** W8 cycle 1 ran. Its 24 findings are triaged in `docs/reviews/W8-cycle1-triage.md` and corrected in STATUS cycle 22.
+- **14: APPLIED.** W9 is dispatched on the 14.6 first task (branch `w9/specs-1`, specs only).
+- **15 and 16: APPLIED at this dispatch.** Every active window (W1, W2, W4, W5.2, W6, W9) is told that reading is direct, that requests go through `docs/coordination/` and never block, and that approval, rejection, merging and dispatch stay with the supervisor. The supervisor reads `docs/coordination/` every cycle.
 
 Issued by the technical lead on the owner's authority. These close four open
 escalations and set one standing rule. Charter section references are to
