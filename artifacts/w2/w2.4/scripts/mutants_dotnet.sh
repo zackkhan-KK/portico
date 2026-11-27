@@ -119,7 +119,7 @@ PRG=src/Portico.Api/Program.cs
 SCH=src/Portico.Api/Features/Scanning/ScannerHost.cs
 WAK=src/Portico.Api/Features/Scanning/ScanWake.cs
 LIS=src/Portico.Api/Features/Scanning/ScanWakeListener.cs
-GRD=src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
+GRD=src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs
 SR="$F~ScannerRoleTests"
 python3 $M $PRG 'services.AddHostedService<DbRoleGuard>();' 'services.AddHostedService<DbRoleGuard>(); services.AddPorticoScannerDataSource();   // MUTANT: the web process registers the scanner data source again' $O/dotnet-g21c-scanner-registered-in-the-web-role.txt "gap 21c: the web process registers the scanner data source (and so its credential)" dotnet "$SR|$F~ArchitectureTests"
 python3 $M $PRG 'PorticoRoles.AssertWebHoldsNoScannerCredential(builder.Configuration);' '/* MUTANT: the web process may hold the scanner credential */' $O/dotnet-g21c-web-accepts-the-scanner-credential.txt "gap 21c: the web process starts with ConnectionStrings:Scanner set" dotnet "$SR"
@@ -130,4 +130,21 @@ python3 $M $GRD 'if (user != "portico_scanner" || login != "portico_scanner")' '
 python3 $M $GRD '        "list_tenant_ids()",
         "list_tenants_with_pending()",' '        "list_tenants_with_pending()",' $O/dotnet-g21c-scanner-guard-pin-drift.txt "gap 21c: the scanner guard's expected EXECUTE set no longer matches the pin" dotnet "$SR"
 python3 $M src/Portico.Api/Features/Scanning/DocumentScanService.cs 'public void RequestScan() => wake.Wake();' 'public void RequestScan() { }' $O/dotnet-g21c-request-path-does-not-ask.txt "gap 21c: a pending download no longer asks the scanner to look" dotnet "$SR|$F~DocumentScanTests|$F~The_real_worker_loop"
-python3 $M $SCH '_ = services.GetRequiredService<ClamdEndpointProvider>();' '/* MUTANT */' $O/dotnet-g21c-explicit-clamd-check-removed.txt "gap 21c: the scanner's explicit clamd endpoint check at start is removed" dotnet "$SR" --equivalent "the ScanWorker's constructor chain (ScanRunner, ClamdClient, ClamdEndpointProvider) resolves the same provider when the worker is created at start, so the refusal still happens; the explicit check keeps it independent of that chain"
+python3 $M $SCH '_ = services.GetRequiredService<ClamdEndpointProvider>();' '/* MUTANT */' $O/dotnet-g21c-explicit-clamd-check-removed.txt "gap 21c: the scanner's explicit clamd endpoint check at start is removed (the unit test of the check alone)" dotnet "$F~ScannerWakePathTests"
+
+# ---- gap 21c round 1: the wake paths, the guard's breadth, argv, keepalive ----
+WRK=src/Portico.Api/Features/Scanning/ScanWorker.cs
+WP="$F~ScannerWakePathTests"
+python3 $M $WRK 'wait = pass.MoreWaiting ? TimeSpan.Zero : ScanInterval;' 'wait = pass.MoreWaiting ? TimeSpan.Zero : TimeSpan.FromDays(1);   // MUTANT: the scanner never polls' $O/dotnet-r1-scanner-never-polls.txt "21c round 1: the scanner never polls (only a wake could get a file scanned)" dotnet "$WP"
+python3 $M $LIS 'try { await Task.Delay(pause, stoppingToken); } catch (OperationCanceledException) { return; }' 'return;   // MUTANT: no reconnect' $O/dotnet-r1-listener-never-reconnects.txt "21c round 1: the listener does not reconnect after its connection is terminated" dotnet "$WP"
+python3 $M $WAK 'public static readonly TimeSpan MinGap = TimeSpan.FromSeconds(1);' 'public static readonly TimeSpan MinGap = TimeSpan.Zero;' $O/dotnet-r1-mingap-zero.txt "21c round 1: no gap between NOTIFYs (every wake is one)" dotnet "$WP"
+python3 $M $WAK 'else { _trailingScheduled = true; wait = MinGap - since; }' 'else return;   // MUTANT: a wake inside the gap is dropped' $O/dotnet-r1-trailing-notify-dropped.txt "21c round 1: a wake inside the gap is dropped (the old behaviour)" dotnet "$WP"
+python3 $M $GRD 'if (attributes.CreateRole) throw' 'if (false) throw' $O/dotnet-r1-guard-createrole.txt "21c round 1: the guard no longer refuses CREATEROLE" dotnet "$WP"
+python3 $M $GRD 'if (attributes.CreateDb) throw' 'if (false) throw' $O/dotnet-r1-guard-createdb.txt "21c round 1: the guard no longer refuses CREATEDB" dotnet "$WP"
+python3 $M $GRD 'if (attributes.Replication) throw' 'if (false) throw' $O/dotnet-r1-guard-replication.txt "21c round 1: the guard no longer refuses REPLICATION" dotnet "$WP"
+python3 $M $GRD 'if (schemas.Count > 0) throw' 'if (false) throw' $O/dotnet-r1-guard-schema-create.txt "21c round 1: the guard no longer refuses CREATE on a schema" dotnet "$WP"
+python3 $M $GRD 'if (await conn.ExecuteScalarAsync<bool>("select has_database_privilege(@role, current_database(), '"'"'CREATE'"'"')", new { role }))' 'if (false)' $O/dotnet-r1-guard-database-create.txt "21c round 1: the guard no longer refuses CREATE on the database" dotnet "$WP"
+python3 $M $SCH 'var ok = args.Length == 0 ||' 'var ok = true || args.Length == 0 ||' $O/dotnet-r1-argv-unchecked.txt "21c round 1: the scanner process accepts any command-line argument" dotnet "$WP"
+python3 $M src/Portico.Api/Infrastructure/Db/ScannerDb.cs 'builder.KeepAlive = DefaultKeepaliveSeconds;' '/* MUTANT: no keepalive */' $O/dotnet-r1-no-keepalive.txt "21c round 1: the scanner's connection has no keepalive" dotnet "$WP"
+python3 $M src/Portico.Api/Features/Scanning/DocumentScanService.cs 'public void RequestScan() => wake.Wake();' 'public void RequestScan() { db.PauseAsync(); wake.Wake(); }' $O/dotnet-r1-pause-called-from-another-file.txt "21c round 1: a request service calls PauseAsync (the caller pin)" dotnet "$F~ArchitectureTests"
+python3 $M $IN 'seconds > MaxBodyDeadlineSeconds)' 'seconds >= MaxBodyDeadlineSeconds)' $O/dotnet-r1-deadline-bound-off-by-one.txt "21c round 1: a body deadline of exactly an hour is refused (>= instead of >)" dotnet "$F~AttachmentRound1Tests"

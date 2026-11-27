@@ -1,13 +1,21 @@
 --- a/bin/serve-app.sh
 +++ b/bin/serve-app.sh
-@@ -45,7 +45,9 @@
+@@ -45,7 +45,11 @@
  fi
  if role_exists portico_scanner; then
    psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_scanner login password '$SCANNER_PW'"
 -  export ConnectionStrings__Scanner="$CONN_BASE;Username=portico_scanner;Password=$SCANNER_PW"
 +  # The scanner login is NOT exported to the web process any more (the web process refuses to start with it: gap 21c). The scanner is a process of its own
 +  # (PORTICO_ROLE=scanner, same binary): its connection string is written here for whoever starts it, and for nobody else.
++  # RIG EXEMPTION, stated: the web process and the scanner process of this rig run as the SAME OS user, so a web compromise could read the file below. A real deployment does not:
++  # separate containers, or a distinct uid with hidepid=2 (docs/RUN-THE-BUILD.md, "The scanner is its own service").
 +  ( umask 077; printf '%s\n' "$CONN_BASE;Username=portico_scanner;Password=$SCANNER_PW" > "$WORK/scanner.connection" )
    # The worker's loop interval is Scanner:Worker:IntervalSeconds (default 15 s): a runner that wants a faster one exports Scanner__Worker__IntervalSeconds. Clamd is Scanner__Clamd__Endpoint.
  fi
  
+@@ -72,4 +76,4 @@
+ export Limits__StaffRequestsPerMinute="${Limits__StaffRequestsPerMinute:-5000}"
+ echo "database $APPDB, work dir $WORK, outbox $WORK/outbox, attachments $WORK/attachments, body deadline ${Intake__BodyDeadlineSeconds:-default}"
+ cd "$SRC"
+-exec dotnet run --project src/Portico.Api --no-launch-profile -c Release
++exec env -u PORTICO_SCANNER_PASSWORD dotnet run --project src/Portico.Api --no-launch-profile -c Release

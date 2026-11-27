@@ -48,6 +48,8 @@ public sealed class ScannerDataSource(NpgsqlDataSource? source) : IAsyncDisposab
         // (ContainsKey is true for every known keyword; the serialized string holds only what the operator wrote.)
         if (!builder.ConnectionString.Contains("Pool Size", StringComparison.OrdinalIgnoreCase)) builder.MaxPoolSize = DefaultMaxPoolSize;
         if (string.IsNullOrWhiteSpace(builder.ApplicationName)) builder.ApplicationName = "portico-scanner";
+        // A LISTEN connection that dies silently (a dropped route, a restarted proxy) would otherwise be noticed only by the next interval: probe it.
+        if (!builder.ConnectionString.Contains("Keepalive", StringComparison.OrdinalIgnoreCase)) builder.KeepAlive = DefaultKeepaliveSeconds;
         return new ScannerDataSource(new NpgsqlDataSourceBuilder(builder.ConnectionString).Build());
     }
 }
@@ -57,7 +59,7 @@ public sealed class ScannerDb : RequestDb
 {
     /// <summary>The ONLY files that may name the scanner connection (checked by ArchitectureTests).</summary>
     public static readonly string[] MayName =
-        ["ScannerDb.cs", "DbRoleGuard.cs", "ScanRunner.cs", "ScanWorker.cs", "ScanWakeListener.cs", "UploadSweep.cs"];
+        ["ScannerDb.cs", "ScannerRoleGuard.cs", "ScanRunner.cs", "ScanWorker.cs", "ScanWakeListener.cs", "UploadSweep.cs"];
 
     internal ScannerDb() { }
 }

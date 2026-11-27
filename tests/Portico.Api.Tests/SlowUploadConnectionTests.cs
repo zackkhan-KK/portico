@@ -292,7 +292,7 @@ public sealed class SlowUploadConnectionTests(PorticoFixture fx)
         catch (Exception e) when (e is not Xunit.Sdk.XunitException) { /* the in-memory server hands an unhandled exception to the caller: a failed request */ }
         finally { if (held is not null) await held.DisposeAsync(); }
 
-        Assert.True(status is null or HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable, $"status {status}");
+        Assert.True(status is null or HttpStatusCode.InternalServerError, $"status {status}");           // a failed request (the in-memory host throws, a real one answers 500): never a 200, never a 429
         var staging = Path.Combine(store.Root, "_staging");
         Assert.Empty(Directory.Exists(staging) ? Directory.GetFiles(staging) : []);          // the file it had written was taken off again
         await using var admin = await fx.OpenPrivilegedAsync();

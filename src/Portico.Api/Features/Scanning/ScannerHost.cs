@@ -16,6 +16,7 @@ public static class ScannerHost
     /// <summary>Builds the scanner process's host. Throws InvalidOperationException for a configuration the scanner role refuses (before anything starts).</summary>
     public static IHost Build(string[] args, IEnumerable<KeyValuePair<string, string?>>? settings = null, string? environment = null)
     {
+        AssertOnlyTheRoleArgument(args);
         var name = environment ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT") ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? Environments.Production;
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args, EnvironmentName = name });
         if (settings is not null) builder.Configuration.AddInMemoryCollection(settings);
@@ -45,6 +46,16 @@ public static class ScannerHost
             for (var x = e; x is not null; x = x.InnerException!) Console.Error.WriteLine(x.Message);
             return 1;
         }
+    }
+
+    /// <summary>The scanner process takes `--role scanner` (or `--role=scanner`) and NOTHING else on its command line: a credential or a setting on argv is visible to every process on the machine.</summary>
+    private static void AssertOnlyTheRoleArgument(string[] args)
+    {
+        var ok = args.Length == 0 || (args.Length == 2 && args[0] == "--role" && args[1] == "scanner") || (args.Length == 1 && args[0] == "--role=scanner");
+        if (!ok)
+            throw new InvalidOperationException(
+                "Refusing to start the scanner process: it takes no command-line argument but --role scanner. Settings and the scanner login come from the environment " +
+                "(ConnectionStrings__Scanner, Scanner__Clamd__Endpoint, Attachments__RootPath), never from argv, where every process on the machine can read them.");
     }
 
     private static void AssertOnlyTheScannerLogin(IConfiguration configuration)

@@ -75,6 +75,32 @@ the isolation test, staff login, and pre-auth audit. Each time the fix was a
 narrow security-definer resolver, never a wider policy. W1 will hit it again
 on session establishment.
 
+## The scanner is its own service
+
+The scan worker runs as a process of its own from the same binary (`--role scanner`, or
+`PORTICO_ROLE=scanner`), because `portico_scanner` is the only login that can mark a file
+`clean`. The web process holds no scanner credential (it refuses to start with one) and
+asks for a scan by `NOTIFY portico_scan_wake`; the scanner `LISTEN`s and also polls on an
+interval.
+
+**The two must not share a PID namespace or an OS user.** If they do, a compromise of the
+web process reads `/proc/<scanner pid>/environ` and logs in as `portico_scanner`. So:
+
+- run them as **separate containers** (the scanner gets `ConnectionStrings__Scanner`,
+  `Scanner__Clamd__Endpoint`, and the shared `Attachments__RootPath` volume; the web service gets
+  none of the first two), or, on one host, as **distinct uids with `hidepid=2`** on `/proc`;
+- deliver the scanner credential to the scanner service only (never to the web service's
+  environment, its compose file, or its secrets);
+- the scanner takes no argument but `--role scanner`: a credential on argv is readable by
+  every process on the machine;
+- the scanner serves no HTTP, so supervise it: restart it when it exits, and alert when its
+  `Scan pass N finished` line stops appearing (one a pass, every `Scanner:Worker:IntervalSeconds`).
+
+The local rig (`artifacts/w2/w2.2/round3/scripts/run.sh`, the flows rigs) runs both as the
+same OS user, so it is EXEMPT from the separation and says so; the web process there still has
+no scanner connection string or password in its environment. W6's deploy-1 runs the scanner as
+its own service and proves the separation.
+
 ## Never merged on trust
 
 Tenant isolation. Authorization enforcement. Server-side validation. Audit

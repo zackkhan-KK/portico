@@ -18,8 +18,14 @@ public static class PorticoRoles
         string? value = null;
         for (var i = 0; i < args.Length; i++)
         {
-            if (args[i] == "--role" && i + 1 < args.Length) { value = args[i + 1]; break; }
-            if (args[i].StartsWith("--role=", StringComparison.Ordinal)) { value = args[i]["--role=".Length..]; break; }
+            // A --role with no value is an error, never "the default role": the process that starts must be the one that was asked for.
+            if (args[i] == "--role") { value = i + 1 < args.Length && args[i + 1].Length > 0 ? args[i + 1] : throw new InvalidOperationException("--role needs a value: web or scanner."); break; }
+            if (args[i].StartsWith("--role=", StringComparison.Ordinal))
+            {
+                value = args[i]["--role=".Length..];
+                if (value.Length == 0) throw new InvalidOperationException("--role= needs a value: web or scanner.");
+                break;
+            }
         }
         value ??= (environment ?? Environment.GetEnvironmentVariable)(EnvironmentVariable);
         return value?.Trim().ToLowerInvariant() switch

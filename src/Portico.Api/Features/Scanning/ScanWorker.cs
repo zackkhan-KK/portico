@@ -54,8 +54,10 @@ public sealed class ScanWorker(
 
     public bool Enabled => IsEnabled(config, env);
 
-    /// <summary>How many scan passes have FINISHED (a state the tests and an operator can wait on). STUB until the red log is taken.</summary>
-    public long Passes => 0;
+    private long _passes;
+
+    /// <summary>How many scan passes have FINISHED: a state the tests and an operator can wait on, and the number in the "Scan pass N finished" line below.</summary>
+    public long Passes => Interlocked.Read(ref _passes);
 
     /// <summary>Scanner:Worker:Enabled, defaulting to on everywhere except the Testing environment (shared with the listener, which has no reason to run when the loops do not).</summary>
     public static bool IsEnabled(IConfiguration config, IHostEnvironment env) => config.GetValue("Scanner:Worker:Enabled", !env.IsEnvironment("Testing"));
@@ -96,9 +98,10 @@ public sealed class ScanWorker(
                 var pass = await scans.RunOnceAsync(ct);
                 backoff = null;
                 wait = pass.MoreWaiting ? TimeSpan.Zero : ScanInterval;
-                if (pass.Examined > 0)
-                    log.LogInformation("Scan pass: {Examined} examined, {Clean} clean, {Infected} infected, {Failed} not scanned, {Skipped} given up, {Lost} decided elsewhere",
-                        pass.Examined, pass.Clean, pass.Infected, pass.Failed, pass.Skipped, pass.LostRace);
+                // One line a pass, whatever it found: the scanner serves no HTTP, so this is its heartbeat (an operator alerts on its absence) and the state tests wait on.
+                var number = Interlocked.Increment(ref _passes);
+                log.LogInformation("Scan pass {Pass} finished: {Examined} examined, {Clean} clean, {Infected} infected, {Failed} not scanned, {Skipped} given up, {Lost} decided elsewhere",
+                    number, pass.Examined, pass.Clean, pass.Infected, pass.Failed, pass.Skipped, pass.LostRace);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception e)

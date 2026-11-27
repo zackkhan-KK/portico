@@ -24,21 +24,33 @@ public interface IScanWake
 public sealed class PgNotifyScanWake(NpgsqlDataSource app, ILogger<PgNotifyScanWake> log) : IScanWake
 {
     public static readonly TimeSpan MinGap = TimeSpan.FromSeconds(1);
-    private long _wakes, _notified, _lastTicks;
+    private readonly object _gate = new();
+    private long _wakes, _notified;
+    private DateTime _lastSentUtc = DateTime.MinValue;
+    private bool _trailingScheduled;
 
     /// <summary>How many times the request path asked (tests read it).</summary>
     public long Wakes => Interlocked.Read(ref _wakes);
-    /// <summary>How many NOTIFYs were actually sent (asks within a second of one another share one).</summary>
+    /// <summary>How many NOTIFYs were actually sent.</summary>
     public long Notified => Interlocked.Read(ref _notified);
 
+    /// <summary>
+    /// The first ask goes out at once. Asks inside the next MinGap share ONE more NOTIFY, sent when the gap ends: a request that found a pending file just after another did is never
+    /// dropped (a dropped one used to wait for the scanner's whole interval), and a burst is at most two NOTIFYs, never a flood.
+    /// </summary>
     public void Wake()
     {
         Interlocked.Increment(ref _wakes);
-        var now = Environment.TickCount64;
-        var last = Interlocked.Read(ref _lastTicks);
-        if (last != 0 && now - last < MinGap.TotalMilliseconds) return;                  // a NOTIFY went out a moment ago: it covers this one
-        if (Interlocked.CompareExchange(ref _lastTicks, now, last) != last) return;      // another request is sending it
-        _ = Task.Run(SendAsync);
+        TimeSpan? wait = null;
+        lock (_gate)
+        {
+            var since = DateTime.UtcNow - _lastSentUtc;
+            if (since >= MinGap) _lastSentUtc = DateTime.UtcNow;                     // send now
+            else if (_trailingScheduled) return;                                     // the one at the end of the gap already covers this ask
+            else { _trailingScheduled = true; wait = MinGap - since; }
+        }
+        if (wait is null) _ = Task.Run(SendAsync);
+        else _ = Task.Run(async () => { await Task.Delay(wait.Value); lock (_gate) { _trailingScheduled = false; _lastSentUtc = DateTime.UtcNow; } await SendAsync(); });
     }
 
     private async Task SendAsync()
