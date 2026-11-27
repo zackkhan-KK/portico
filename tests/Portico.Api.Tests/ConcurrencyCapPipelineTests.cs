@@ -115,12 +115,16 @@ public sealed class ConcurrencyCapPipelineTests(PorticoFixture fx)
     // ---- the Program.cs wiring is pinned by the REAL host, not by a copy of it (round 2 closure) ----
 
     [Fact]
-    public void The_real_Program_registers_the_tcp_only_listener_factory_and_the_Production_proxy_advisory()
+    public void The_real_Program_registers_the_tcp_only_listener_factory()
     {
-        var services = fx.Factory.Services;
+        // Deleting the registration in Program.cs leaves a host that binds a Unix socket, and no other test would notice.
+        Assert.Single(fx.Factory.Services.GetServices<Microsoft.AspNetCore.Connections.IConnectionListenerFactory>().OfType<TcpOnlyListenerFactory>());
+    }
 
-        Assert.Single(services.GetServices<Microsoft.AspNetCore.Connections.IConnectionListenerFactory>().OfType<TcpOnlyListenerFactory>());   // deleting the registration in Program.cs leaves a host that binds a Unix socket
-        Assert.Single(services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<TrustedProxiesAdvisory>());
+    [Fact]
+    public void The_real_Program_registers_the_Production_proxy_advisory()
+    {
+        Assert.Single(fx.Factory.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<TrustedProxiesAdvisory>());
     }
 
     [Fact]

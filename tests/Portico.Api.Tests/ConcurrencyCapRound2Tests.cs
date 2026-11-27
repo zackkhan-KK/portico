@@ -371,6 +371,16 @@ public sealed class ConcurrencyCapRound2Tests
     }
 
     [Theory]
+    [InlineData("::ffff:0:0:0/96")]
+    [InlineData("::ffff:0:8.8.8.8")]
+    public void SIIT_is_named_in_the_refusal_so_an_operator_knows_why(string range)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => Forwarded(("Http:TrustedProxies:0", range)));
+
+        Assert.Contains("SIIT", ex.Message);
+    }
+
+    [Theory]
     [InlineData("0::/8")]                    // the whole of the reserved first IPv6 octet: only ::1 may be named out of it
     [InlineData("::/96")]                    // IPv4-compatible (deprecated) space
     [InlineData("::8.8.8.8/128")]            // one IPv4-compatible address

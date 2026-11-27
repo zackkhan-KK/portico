@@ -16,8 +16,9 @@
 //   Http:Concurrency:Limits:<path>  sets the limit of any path under a capped prefix (the longest matching path decides).
 //   Http:Concurrency:Prefixes       ADDS capped prefixes to /api and /register; it can never remove them (a configured list that replaced the
 //                                   defaults would un-cap the whole API by omission). Whole path segments, case-insensitive; "/" is refused.
-//   Http:Concurrency:AllowAbovePool a limit ABOVE the app pool (the connection string's "Maximum Pool Size", else 40) refuses to start unless this
-//                                   is true: one client could otherwise hold every connection. Raising the pool does NOT raise the numbers above.
+//   Http:Concurrency:AllowAbovePool a limit AT OR ABOVE the app pool (the connection string's "Maximum Pool Size", else 40) refuses to start unless this
+//                                   is true: one client could otherwise hold every connection (a limit EQUAL to the pool is that). It covers PerClient, every
+//                                   Limits value and every GlobalLimits value. Raising the pool does NOT raise the numbers above.
 //   A whole office behind one NAT address shares ONE budget (raise PerClient and the pool together). A client's in-flight count is shared across
 //   all prefixes; a path admits a request only while the count is BELOW its own limit.
 //
@@ -32,13 +33,13 @@
 // WHO IS "ONE CLIENT". Connection.RemoteIpAddress: the TCP peer. IPv4 is keyed by address, IPv6 by its /64 (one subscriber holds a whole
 // /64, so per-address keys would hand one host 2^64 free budgets), IPv4-mapped IPv6 is the IPv4 client. This is exactly the key the sign-in
 // limiter uses (AuthRateLimiter.NormalizeIp), and the same rule as W2's IpHasher.Network: one rule, three users. A listener that is not TCP
-// (a Unix socket) has no peer address, so every client would share ONE key: Kestrel refuses to bind one (KestrelTcpOnly, a ConfigureEndpointDefaults
-// check at bind time, so a socket asked for in `urls`, in Kestrel:Endpoints or in CODE is caught alike; the round 1 TcpListenerGuard, which only saw the
-// first two, was removed as redundant).
+// (a Unix socket, a named pipe, a file handle: ListenHandle and systemd-activated sockets included) has no peer address, so every client would share ONE
+// key: TcpOnlyListenerFactory refuses to bind one, however it was asked for (see its comment for why it is a listener factory and not an endpoint default).
 //
 // BEHIND A PROXY. By default X-Forwarded-For is IGNORED (any client can send it). It is believed only from proxies named in
-// Http:TrustedProxies (addresses and CIDR ranges). Refused at start: a malformed entry, "*", an empty one; any range that overlaps the IPv6
-// TRANSITION mechanisms (2001::/32 Teredo, 2002::/16 6to4, 64:ff9b::/96 and 64:ff9b:1::/48 NAT64: they embed IPv4 addresses, so trusting one trusts
+// Http:TrustedProxies (addresses and CIDR ranges). Refused at start: a malformed entry, "*", an empty one, a zone id (%eth0); anything in the reserved
+// first IPv6 octet 0::/8 except ::1 (unspecified, IPv4-compatible); any range that overlaps the IPv6
+// TRANSITION mechanisms (2001::/32 Teredo, 2002::/16 6to4, 64:ff9b::/96 and 64:ff9b:1::/48 NAT64, ::ffff:0:0:0/96 SIIT: they embed IPv4 addresses, so trusting one trusts
 // whoever can choose those bits); and a PUBLIC range broader than /16 (IPv4) or /48 (IPv6). Private (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10),
 // loopback, link-local and unique-local (fc00::/7) space may be as broad as that space itself. Http:ForwardedHeaders:ForwardLimit (default 1, at most
 // 10) is the number of trusted hops. Nothing is trusted by default, so a deployment behind a load balancer MUST set the list, or every client shares
@@ -89,8 +90,8 @@ public sealed class ConcurrencyCapMiddleware
         int Checked(string? value, string setting)
         {
             var n = PositiveInt(value, setting);
-            if (n > pool && !allowAbovePool)
-                throw new InvalidOperationException($"{setting} = {n} is above the app connection pool ({pool}): one client could hold every database connection. Lower it, raise the pool in the connection string (\"Maximum Pool Size\") together with it, or set Http:Concurrency:AllowAbovePool=true to say that this is deliberate.");
+            if (n >= pool && !allowAbovePool)
+                throw new InvalidOperationException($"{setting} = {n} is at or above the app connection pool ({pool}): one client could hold every database connection. Lower it (below the pool), raise the pool in the connection string (\"Maximum Pool Size\") together with it, or set Http:Concurrency:AllowAbovePool=true to say that this is deliberate.");
             return n;
         }
 
@@ -121,7 +122,12 @@ public sealed class ConcurrencyCapMiddleware
 
         var global = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { [UploadPath] = DefaultUploadGlobal };
         foreach (var child in config.GetSection("Http:Concurrency:GlobalLimits").GetChildren())
-            global[Canonical(child.Key)] = PositiveInt(child.Value, $"Http:Concurrency:GlobalLimits:{child.Key}");
+        {
+            var key = Canonical(child.Key);
+            global[key] = Checked(child.Value, $"Http:Concurrency:GlobalLimits:{child.Key}");   // the same pool check as every other limit
+            if (!prefixes.Any(p => Under(key, p)))
+                throw new InvalidOperationException($"Http:Concurrency:GlobalLimits:{child.Key} names a path that is not under a capped prefix (the capped prefixes are {string.Join(", ", prefixes)}).");
+        }
         _global = [.. global.Select(g => (g.Key, g.Value)).OrderByDescending(g => g.Key.Length)];
     }
 
@@ -214,15 +220,29 @@ public sealed class ConcurrencyCapMiddleware
     }
 }
 
-/// <summary>Kestrel refuses to BIND any endpoint that is not an IP endpoint (a Unix socket, a named pipe, a file handle), however it was asked for.</summary>
-public static class KestrelTcpOnly
+/// <summary>
+/// Refuses to bind any endpoint that is not an IP endpoint (a Unix socket, a named pipe, a file handle or a systemd-activated socket), however it was asked
+/// for: in `urls`, in Kestrel:Endpoints, or in code (`ListenUnixSocket`, `ListenNamedPipe`, `ListenHandle`). Such a connection has no peer address, so every
+/// client would share ONE per-client cap key (and one sign-in limiter key).
+///
+/// WHY A LISTENER FACTORY AND NOT ConfigureEndpointDefaults. On net10 ConfigureEndpointDefaults REPLACES the previous default instead of chaining to it, so a
+/// guard written as one is lifted by any later call, and a `ListenUnixSocket` made before it is never seen by it (round 2 closure, security 1). Kestrel asks
+/// each registered IConnectionListenerFactory whether it CanBind an endpoint (the most recently registered first): this one says yes to everything that is not
+/// an IP endpoint and refuses to bind it, and says no to IP endpoints, which the socket transport then takes as before. Nothing the options do afterwards can
+/// remove a registration. A test boots the real host and asserts the registration; another asserts that no source file calls ConfigureEndpointDefaults.
+/// </summary>
+public sealed class TcpOnlyListenerFactory : IConnectionListenerFactory, IConnectionListenerFactorySelector
 {
-    public static void Apply(KestrelServerOptions options) =>
-        options.ConfigureEndpointDefaults(listen =>
-        {
-            if (listen.EndPoint is not IPEndPoint)
-                throw new InvalidOperationException($"Kestrel was asked to listen on an endpoint that is not TCP ({listen.EndPoint}): a client has no peer address there, so every client would share ONE per-client cap key. Listen on TCP and name the proxy in Http:TrustedProxies.");
-        });
+    public bool CanBind(EndPoint endpoint) => endpoint is not IPEndPoint;
+
+    public ValueTask<IConnectionListener> BindAsync(EndPoint endpoint, CancellationToken cancellationToken = default) =>
+        throw new InvalidOperationException($"Kestrel was asked to listen on an endpoint that is not TCP ({endpoint}): a client has no peer address there, so every client would share ONE per-client cap key. Listen on TCP and name the proxy in Http:TrustedProxies.");
+}
+
+public static class TcpOnlyListeners
+{
+    /// <summary>Registers <see cref="TcpOnlyListenerFactory"/> AFTER the transports (registration order matters: the latest wins).</summary>
+    public static IServiceCollection AddTcpOnlyListeners(this IServiceCollection services) => services.AddSingleton<IConnectionListenerFactory, TcpOnlyListenerFactory>();
 }
 
 /// <summary>A WARNING at start in Production when Http:TrustedProxies is empty: behind a load balancer every client is the balancer, so they would all share one budget.</summary>
@@ -251,7 +271,7 @@ public static class TrustedProxies
         [("10.0.0.0", 8), ("172.16.0.0", 12), ("192.168.0.0", 16), ("100.64.0.0", 10), ("127.0.0.0", 8), ("169.254.0.0", 16), ("fc00::", 7), ("fe80::", 10), ("::1", 128)];
     // IPv6 transition mechanisms: they embed IPv4 addresses, so a range here trusts whoever can choose those bits.
     private static readonly (string Network, int Length, string Name)[] Transition =
-        [("2001::", 32, "Teredo"), ("2002::", 16, "6to4"), ("64:ff9b::", 96, "NAT64"), ("64:ff9b:1::", 48, "local-use NAT64")];
+        [("2001::", 32, "Teredo"), ("2002::", 16, "6to4"), ("64:ff9b::", 96, "NAT64"), ("64:ff9b:1::", 48, "local-use NAT64"), ("::ffff:0:0:0", 96, "SIIT")];
 
     /// <summary>
     /// Adds the framework's forwarded-headers middleware ONLY when Http:TrustedProxies names at least one proxy, and then only for those proxies
@@ -273,6 +293,8 @@ public static class TrustedProxies
         foreach (var entry in entries)
         {
             var value = entry.Value?.Trim();
+            if (value is not null && value.Contains('%'))
+                throw new InvalidOperationException($"Http:TrustedProxies:{entry.Key} = '{value}' is not allowed: a zone id (%eth0) names an interface on one host, not a network, and the framework would drop it when comparing addresses.");
             if (string.IsNullOrEmpty(value) || value == "*")
                 throw new InvalidOperationException($"Http:TrustedProxies:{entry.Key} = '{entry.Value}' is not allowed: an address or a CIDR range, never empty and never a wildcard (trusting everyone would let any client choose its own address).");
             var slash = value.IndexOf('/');
@@ -316,6 +338,11 @@ public static class TrustedProxies
             foreach (var (network, tlength, name) in Transition)
                 if (Overlaps(bytes, length, Bytes(network), tlength))
                     return $"it overlaps {network}/{tlength} ({name}), an IPv6 transition mechanism that embeds IPv4 addresses: trusting it trusts whoever chooses those bits.";
+
+            // The whole of the first octet (0::/8) is reserved (unspecified, IPv4-compatible, loopback, and the transition ranges above): only the loopback
+            // ADDRESS ::1 may be named out of it. (The IPv4-mapped space was handled above, as the IPv4 range it spells.)
+            if (Overlaps(bytes, length, Bytes("::"), 8) && !(length == 128 && address.Equals(IPAddress.IPv6Loopback)))
+                return "it lies in 0::/8, the reserved first octet of the IPv6 space (unspecified, IPv4-compatible and translated addresses): only ::1 may be named from it.";
         }
 
         foreach (var (network, blength) in BroadAllowed)
@@ -343,16 +370,4 @@ public static class TrustedProxies
     }
 
     private static bool Overlaps(byte[] a, int aLength, byte[] b, int bLength) => Covers(a, aLength, b, bLength) || Covers(b, bLength, a, aLength);
-}
-
-/// <summary>RED STUB (round 2 closure): refuses nothing.</summary>
-public sealed class TcpOnlyListenerFactory : IConnectionListenerFactory, IConnectionListenerFactorySelector
-{
-    public bool CanBind(EndPoint endpoint) => false;
-    public ValueTask<IConnectionListener> BindAsync(EndPoint endpoint, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-}
-
-public static class TcpOnlyListeners
-{
-    public static IServiceCollection AddTcpOnlyListeners(this IServiceCollection services) => services.AddSingleton<IConnectionListenerFactory, TcpOnlyListenerFactory>();
 }
