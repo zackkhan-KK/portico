@@ -35,7 +35,18 @@
 --       leaves no account behind.
 --
 -- The application sets the actor GUCs only after a verification (password, or claim token), and
--- runs session_create and claim_business in the same transaction as that verification.
+-- runs session_create and claim_business in the same transaction as that verification. From then on
+-- app.actor_type, app.account_id and app.staff_id come ONLY from a validated app_session row
+-- (SessionContextMiddleware); a cookie, header or body can never name them.
+--
+-- KNOWN RESIDUAL (not fixed here, recorded so nobody assumes otherwise): 005's audit_append policy
+-- trusts app.actor_type and app.account_id for portico_app, and portico_app can set them with
+-- set_config in any statement it can run. The definer functions are protected against that (their
+-- restrictive policies bound the audit rows they write, and they derive identity from app.* only
+-- after the application has verified it), but a SQL-injection-grade compromise of the application
+-- role could still forge an audit row's actor. Closing it needs the application to stop being able to
+-- set those settings (a signed context, or a definer-only setter), which is a later slice.
+--
 -- ROLLBACK: db/rollback/010_down.sql.
 
 begin;

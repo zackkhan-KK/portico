@@ -42,6 +42,7 @@ SUITES=(
   "staff_login_007|staff_login_007_test.sql|21|"
   "control_coverage|control_coverage_test.sql|165|"
   "definer_008|definer_008_test.sql|105|"
+  "sessions_010|sessions_010_test.sql|65|"
 )
 
 # Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new

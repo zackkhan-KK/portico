@@ -46,6 +46,15 @@ delete from tenant where slug like 's008-%';
 -- Structure (privileged role)
 -- ===========================================================================
 
+-- [S1b] Every one of them is owned by portico_definer.
+select pg_temp.s008_assert_true(
+  not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'),
+  '[S1b] every security definer function is owned by portico_definer; not yet: '
+  || coalesce((select string_agg(p.proname || ' (' || pg_get_userbyid(p.proowner) || ')', ', ' order by p.proname)
+               from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+               where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'), 'none'));
+
 -- [S1] The security-definer functions in the public schema are EXACTLY these thirteen:
 -- a set equality, so a new definer function fails here until it is listed (and then
 -- exercised below), and a listed one that disappears fails too.
@@ -63,7 +72,16 @@ with expected(fn) as (
     'record_login_attempt(uuid,text,citext,boolean,inet)',
     'record_auth_event(uuid,text,citext,inet,jsonb)',
     'begin_staff_login(uuid,citext)',
-    'record_staff_login_failure(uuid,uuid)'])
+    'record_staff_login_failure(uuid,uuid)',
+    -- 010 (exercised in db/tests/sessions_010_test.sql)
+    'session_create(uuid,text,inet,text)',
+    'session_validate(uuid,text)',
+    'session_revoke(uuid,text)',
+    'begin_business_login(uuid,citext)',
+    'record_business_login_failure(uuid,uuid)',
+    'token_issue(uuid,text,text,uuid,citext)',
+    'token_consume(uuid,text,text,boolean)',
+    'register_business_account(uuid,text,text)'])
 ), actual(fn) as (
   select p.oid::regprocedure::text
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -76,7 +94,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the thirteen expected; differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the twenty-one expected (thirteen from 008, eight from 010); differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.
@@ -84,15 +102,6 @@ select pg_temp.s008_assert_true(
   to_regprocedure('claim_business(uuid,text,uuid)') is null
   and to_regprocedure('claim_business(uuid,text)') is not null,
   '[S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains');
-
--- [S1b] Every one of them is owned by portico_definer.
-select pg_temp.s008_assert_true(
-  not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'),
-  '[S1b] every security definer function is owned by portico_definer; not yet: '
-  || coalesce((select string_agg(p.proname || ' (' || pg_get_userbyid(p.proowner) || ')', ', ' order by p.proname)
-               from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-               where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'), 'none'));
 
 -- [S2] The role exists, cannot log in, is not a superuser and does not bypass RLS.
 select pg_temp.s008_assert_true(
@@ -151,7 +160,7 @@ from (
      'upload_intent.definer_update UPDATE PERMISSIVE', 'app_session.definer_select SELECT PERMISSIVE', 'login_attempt.definer_select SELECT PERMISSIVE',
      'login_attempt.definer_insert INSERT PERMISSIVE', 'audit_event.definer_insert INSERT PERMISSIVE',
      'audit_event.definer_insert_actor_type INSERT RESTRICTIVE', 'business.definer_insert_account_in_tenant INSERT RESTRICTIVE',
-     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE']) as e)
+     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE', 'app_session.definer_insert INSERT PERMISSIVE', 'app_session.definer_update UPDATE PERMISSIVE', 'business_account.definer_insert INSERT PERMISSIVE', 'business_account.definer_update UPDATE PERMISSIVE', 'claim_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_select SELECT PERMISSIVE', 'auth_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_update UPDATE PERMISSIVE']) as e)
   union all
   (select 'MISSING ' || e from unnest(array[
      'tenant.definer_select SELECT PERMISSIVE', 'staff_user.definer_select SELECT PERMISSIVE', 'staff_user.definer_update UPDATE PERMISSIVE',
@@ -162,7 +171,7 @@ from (
      'upload_intent.definer_update UPDATE PERMISSIVE', 'app_session.definer_select SELECT PERMISSIVE', 'login_attempt.definer_select SELECT PERMISSIVE',
      'login_attempt.definer_insert INSERT PERMISSIVE', 'audit_event.definer_insert INSERT PERMISSIVE',
      'audit_event.definer_insert_actor_type INSERT RESTRICTIVE', 'business.definer_insert_account_in_tenant INSERT RESTRICTIVE',
-     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE']) as e
+     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE', 'app_session.definer_insert INSERT PERMISSIVE', 'app_session.definer_update UPDATE PERMISSIVE', 'business_account.definer_insert INSERT PERMISSIVE', 'business_account.definer_update UPDATE PERMISSIVE', 'claim_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_select SELECT PERMISSIVE', 'auth_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_update UPDATE PERMISSIVE']) as e
    where e not in (
      select format('%s.%s %s %s', c.relname, pol.polname,
                  case pol.polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' else '*' end,
@@ -171,7 +180,7 @@ from (
      where n.nspname = 'public' and pol.polroles = array[(select oid from pg_roles where rolname = 'portico_definer')]::oid[]))
 ) x \gset
 select pg_temp.s008_assert_true(:'s4c_diff' = 'none',
-  '[S4c] the definer policies are exactly the 23 expected (table, name, command, kind); differences: ' || :'s4c_diff');
+  '[S4c] the definer policies are exactly the 31 expected (table, name, command, kind); differences: ' || :'s4c_diff');
 
 -- [S5] The definer role's privileges are EXACTLY the intended matrix. Table level
 -- first (select, insert), over every table in public so a new table with an
@@ -184,14 +193,15 @@ from (select c.relname,
       where n.nspname = 'public' and c.relkind = 'r') have
 left join (values
     ('staff_user',          true,  false),
-    ('business_account',    true,  false),
+    ('business_account',    true,  true),
     ('business',            true,  true),
-    ('claim_token',         true,  false),
+    ('claim_token',         true,  true),
     ('form_definition',     true,  false),
     ('submission',          true,  true),
     ('submission_document', false, true),
     ('upload_intent',       true,  true),
-    ('app_session',         true,  false),
+    ('app_session',         true,  true),
+    ('auth_token',          true,  true),
     ('login_attempt',       true,  true),
     ('audit_event',         false, true)
   ) as want(relname, sel, ins) on want.relname = have.relname
@@ -218,8 +228,8 @@ from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on
 where n.nspname = 'public' and c.relkind = 'r' and a.attnum > 0 and not a.attisdropped
   and has_column_privilege('portico_definer', c.oid, a.attnum, 'update') \gset s5c_
 select pg_temp.s008_assert_true(
-  :'s5c_s5_upd' = 'business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at',
-  '[S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at; got: ' || :'s5c_s5_upd');
+  :'s5c_s5_upd' = 'app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.status, claim_token.consumed_at, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, upload_intent.consumed_at',
+  '[S5] column-level UPDATE is exactly the fourteen columns listed in the check above (five from 008, nine from 010); got: ' || :'s5c_s5_upd');
 
 -- SELECT on tenant is column level: id, slug, name, branding and nothing else.
 select coalesce(string_agg(a.attname, ', ' order by a.attname), 'none') as s5_ten

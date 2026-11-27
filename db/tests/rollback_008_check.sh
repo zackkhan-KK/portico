@@ -28,7 +28,13 @@ for f in db/migrations/*.sql; do PGOPTIONS='-c client_min_messages=warning' "${P
 out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "the suite is not green BEFORE the rollback: $(grep -m1 -E 'FAIL|ERROR' <<< "$out")"
 before="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
 
-# 2. down, twice
+# 2. down, twice. Every LATER migration's down file first, newest first (008_down refuses to run while
+# portico_definer still owns anything of theirs: "roll back 009+ first").
+for later in $(ls db/rollback/*_down.sql | sort -r); do
+  [[ "$(basename "$later" | cut -c1-3)" > "008" ]] || continue
+  PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "$later" || fail "$later failed"
+  PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "$later" || fail "$later is not idempotent"
+done
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "${ROLLBACK_FILE:-db/rollback/008_down.sql}"
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "${ROLLBACK_FILE:-db/rollback/008_down.sql}" || fail "008_down.sql is not idempotent"
 
@@ -52,8 +58,11 @@ q() { psql -X -At -d "$DBN" -c "$1"; }
 [[ "$(q "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prosecdef and not coalesce('search_path=pg_catalog, public, pg_temp' = any (p.proconfig), false)")" == 0 ]] \
   || fail "the rollback un-pinned search_path on a definer function"
 
-# 5. reversible: 008 again, suite green again
-PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/migrations/008_definer_hardening.sql
+# 5. reversible: 008 and everything after it again, in order; suite green again
+for f in db/migrations/*.sql; do
+  [[ "$(basename "$f" | cut -c1-3)" < "008" ]] && continue
+  PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "$f"
+done
 out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "the suite is not green after re-applying 008: $(grep -m1 -E 'FAIL|ERROR' <<< "$out")"
 after="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
 [[ "$before" == "$after" ]] || fail "pass count differs after re-applying 008 ($before before, $after after)"
