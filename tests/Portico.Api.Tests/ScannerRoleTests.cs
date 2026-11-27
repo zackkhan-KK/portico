@@ -13,6 +13,7 @@ using Npgsql;
 using Portico.Api.Features.Public.Attachments;
 using Portico.Api.Features.Scanning;
 using Portico.Api.Infrastructure.Db;
+using Portico.Api.Infrastructure.Hosting;
 using Portico.Api.Tests.Infrastructure;
 
 namespace Portico.Api.Tests;
@@ -74,13 +75,13 @@ public sealed class ScannerRoleTests(PorticoFixture fx)
         var heard = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         listener.Notification += (_, e) => heard.TrySetResult(e.Channel);
         await listener.ExecuteAsync($"listen {Channel}");
-        var waiting = Task.Run(async () => { while (!heard.Task.IsCompleted) await listener.WaitAsync(TimeSpan.FromMilliseconds(200)); });
+        var waiting = listener.WaitAsync(TimeSpan.FromSeconds(15));                    // ONE wait on the listening connection: it returns when a notification has been delivered
 
         var response = await DownloadAsync(id);
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);                  // nothing is served until a scan has said clean
-        Assert.Equal(Channel, await heard.Task.WaitAsync(TimeSpan.FromSeconds(10)));  // and the scanner, wherever it runs, was asked to look
-        await waiting;
+        Assert.True(await waiting, "no notification arrived on the scan channel");   // and the scanner, wherever it runs, was asked to look
+        Assert.Equal(Channel, await heard.Task.WaitAsync(TimeSpan.FromSeconds(1)));
     }
 
     [Fact]
@@ -163,6 +164,49 @@ public sealed class ScannerRoleTests(PorticoFixture fx)
         Assert.Contains("Scanner:Clamd:Endpoint", Flatten(ex));
     }
 
+    // ---- which process ----------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(new string[0], null, PorticoRole.Web)]
+    [InlineData(new[] { "--role", "scanner" }, null, PorticoRole.Scanner)]
+    [InlineData(new[] { "--role=scanner" }, null, PorticoRole.Scanner)]
+    [InlineData(new[] { "--role", "web" }, "scanner", PorticoRole.Web)]       // the argument beats the environment
+    [InlineData(new string[0], "scanner", PorticoRole.Scanner)]
+    [InlineData(new string[0], " Scanner ", PorticoRole.Scanner)]
+    [InlineData(new string[0], "", PorticoRole.Web)]
+    public void The_role_is_the_argument_then_PORTICO_ROLE_then_web(string[] args, string? environment, PorticoRole expected) =>
+        Assert.Equal(expected, PorticoRoles.Resolve(args, name => name == "PORTICO_ROLE" ? environment : null));
+
+    [Theory]
+    [InlineData("scaner")]
+    [InlineData("both")]
+    public void An_unknown_role_is_refused_so_a_typo_cannot_start_the_wrong_process(string value) =>
+        Assert.Contains("must be 'web' or 'scanner'", Assert.Throws<InvalidOperationException>(() => PorticoRoles.Resolve(["--role", value])).Message);
+
+    [Fact]
+    public async Task The_scanner_guards_expected_EXECUTE_set_is_the_set_990_pins_for_the_scanner()
+    {
+        await using var admin = await fx.OpenPrivilegedAsync();
+        var pinned = (await admin.QueryAsync<string>("select signature from role_execute_pin where role_name = 'portico_scanner'")).Order(StringComparer.Ordinal).ToArray();
+
+        Assert.Equal(pinned, ScannerRoleGuard.ExpectedExecute.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public async Task A_scanner_process_started_without_its_credential_exits_1_and_says_which_key()
+    {
+        var start = new ProcessStartInfo("dotnet", $"\"{Path.Combine(AppContext.BaseDirectory, "Portico.Api.dll")}\" --role scanner")
+            { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false, WorkingDirectory = Path.GetTempPath() };
+        start.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
+        start.Environment.Remove("ConnectionStrings__Scanner");
+        using var process = Process.Start(start)!;
+        var error = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.Equal(1, process.ExitCode);
+        Assert.Contains("ConnectionStrings:Scanner", error);
+    }
+
     // ---- across two processes ---------------------------------------------------------------------------------------------
 
     private sealed class ScannerProcess : IDisposable
@@ -219,6 +263,9 @@ public sealed class ScannerRoleTests(PorticoFixture fx)
         using var scanner = new ScannerProcess(fx.ScannerConnectionString, clamd.Endpoint, Store.Root, intervalSeconds: 60);
         Assert.True(await scanner.WaitForAsync("Listening for scan wakes", TimeSpan.FromSeconds(60)), "the scanner process did not come up:\n" + scanner.Output);
 
+        // The scanner looks once when it starts and once more when its listener connects (passes are never closer than ScanWorker.MinPassGap): let those two go by, so that what
+        // scans the file below is the web process's NOTIFY and nothing else (the interval is a minute).
+        await Task.Delay(ScanWorker.MinPassGap + TimeSpan.FromSeconds(1));
         var id = await NewPendingDocumentAsync();
         var first = await DownloadAsync(id);                                          // the web process: 403, and a wake-up on the channel
         Assert.Equal(HttpStatusCode.Forbidden, first.StatusCode);

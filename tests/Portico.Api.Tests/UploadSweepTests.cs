@@ -11,7 +11,7 @@ namespace Portico.Api.Tests;
 public sealed class UploadSweepTests(PorticoFixture fx)
 {
     private IAttachmentStore Store => fx.Factory.Services.GetRequiredService<IAttachmentStore>();
-    private UploadSweep Sweep => fx.Factory.Services.GetRequiredService<UploadSweep>();
+    private UploadSweep Sweep => fx.Scanner.Services.GetRequiredService<UploadSweep>();
 
     private async Task<string> IntentAsync(Guid tenant, TimeSpan age, bool consumed = false, bool writeFile = true)
     {
@@ -149,7 +149,7 @@ public sealed class UploadSweepTests(PorticoFixture fx)
     [Fact]
     public async Task The_sweep_runs_inside_the_scan_worker_hourly_with_a_delayed_first_run()
     {
-        var hosted = fx.Factory.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<Portico.Api.Features.Scanning.ScanWorker>().ToList();
+        var hosted = fx.Scanner.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<Portico.Api.Features.Scanning.ScanWorker>().ToList();
 
         Assert.Single(hosted);
         Assert.Equal(TimeSpan.FromHours(1), Portico.Api.Features.Scanning.ScanWorker.SweepInterval);

@@ -25,7 +25,7 @@ public sealed class Round4ReconcileTests(PorticoFixture fx) : IDisposable
         // Its own store (a temporary root) and its own tenant. 12 old files the database KNOWS (consumed intents) sort first; 3 old orphans sort last. The cap is 3
         // files a run, so a run that always began at the start would look at the same three known files for ever.
         var store = new LocalDiskAttachmentStore(Path.Combine(_tmp, "store"), Path.Combine(_tmp, "app"));
-        var sweep = new UploadSweep(fx.Factory.Services.GetRequiredService<ScannerDbFactory>(), store, NullLogger<UploadSweep>.Instance) { ReconcileFileLimit = 3 };
+        var sweep = new UploadSweep(fx.Scanner.Services.GetRequiredService<ScannerDbFactory>(), store, NullLogger<UploadSweep>.Instance) { ReconcileFileLimit = 3 };
         Guid tenant;
         await using (var db = await fx.OpenPrivilegedAsync())
             tenant = await db.ExecuteScalarAsync<Guid>("insert into tenant (slug, name) values (@slug, 'Cursor Town') returning id", new { slug = $"cur-{Guid.NewGuid():N}"[..14] });
@@ -55,7 +55,7 @@ public sealed class Round4ReconcileTests(PorticoFixture fx) : IDisposable
     public async Task A_run_that_reaches_the_end_of_a_tenants_files_wraps_to_the_start_so_new_orphans_are_found_too()
     {
         var store = new LocalDiskAttachmentStore(Path.Combine(_tmp, "store2"), Path.Combine(_tmp, "app2"));
-        var sweep = new UploadSweep(fx.Factory.Services.GetRequiredService<ScannerDbFactory>(), store, NullLogger<UploadSweep>.Instance) { ReconcileFileLimit = 2 };
+        var sweep = new UploadSweep(fx.Scanner.Services.GetRequiredService<ScannerDbFactory>(), store, NullLogger<UploadSweep>.Instance) { ReconcileFileLimit = 2 };
         Guid tenant;
         await using (var db = await fx.OpenPrivilegedAsync())
             tenant = await db.ExecuteScalarAsync<Guid>("insert into tenant (slug, name) values (@slug, 'Wrap Town') returning id", new { slug = $"wrap-{Guid.NewGuid():N}"[..14] });

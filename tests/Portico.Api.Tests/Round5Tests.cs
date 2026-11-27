@@ -19,11 +19,11 @@ public sealed class Round5ScannerTests(PorticoFixture fx)
     private static readonly byte[] PdfBytes = AttachmentUnitTests.PdfBytes();
     private static string Sha(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
     private IAttachmentStore Store => fx.Factory.Services.GetRequiredService<IAttachmentStore>();
-    private ClamdEndpointProvider Clamd => fx.Factory.Services.GetRequiredService<ClamdEndpointProvider>();
+    private ClamdEndpointProvider Clamd => fx.Scanner.Services.GetRequiredService<ClamdEndpointProvider>();
     private void UseClamd(string endpoint, double seconds = 5) => Clamd.Current = ClamdEndpoint.Parse(endpoint, TimeSpan.FromSeconds(seconds), AttachmentRules.HardMaxBytes);
 
     private ScanRunner Runner(ScanFailureLedger ledger, Dictionary<string, string?>? config = null) =>
-        new(fx.Factory.Services.GetRequiredService<ScannerDbFactory>(), Store, fx.Factory.Services.GetRequiredService<ClamdClient>(), ledger,
+        new(fx.Scanner.Services.GetRequiredService<ScannerDbFactory>(), Store, fx.Scanner.Services.GetRequiredService<ClamdClient>(), ledger,
             new ConfigurationBuilder().AddInMemoryCollection(config ?? []).Build(), NullLogger<ScanRunner>.Instance);
 
     private async Task<Guid> TenantAsync(string prefix)

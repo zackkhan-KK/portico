@@ -26,9 +26,9 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
     private static string Sha(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
 
     private IAttachmentStore Store => fx.Factory.Services.GetRequiredService<IAttachmentStore>();
-    private ScanRunner Runner => fx.Factory.Services.GetRequiredService<ScanRunner>();
-    private ScanSignal Signal => fx.Factory.Services.GetRequiredService<ScanSignal>();
-    private ClamdEndpointProvider Clamd => fx.Factory.Services.GetRequiredService<ClamdEndpointProvider>();
+    private ScanRunner Runner => fx.Scanner.Services.GetRequiredService<ScanRunner>();
+    private Portico.Api.Features.Scanning.PgNotifyScanWake Signal => (Portico.Api.Features.Scanning.PgNotifyScanWake)fx.Factory.Services.GetRequiredService<Portico.Api.Features.Scanning.IScanWake>();
+    private ClamdEndpointProvider Clamd => fx.Scanner.Services.GetRequiredService<ClamdEndpointProvider>();
 
     private void UseClamd(string endpoint, double timeoutSeconds = 5) =>
         Clamd.Current = ClamdEndpoint.Parse(endpoint, TimeSpan.FromSeconds(timeoutSeconds), AttachmentRules.HardMaxBytes);
@@ -223,16 +223,6 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
     // ---- what stops the host ----------------------------------------------------------------
 
     [Fact]
-    public void The_host_refuses_to_start_when_ConnectionStrings_Scanner_logs_in_as_portico_app()
-    {
-        using var factory = new PorticoApiFactory(fx.AppConnectionString, new Dictionary<string, string> { ["ConnectionStrings:Scanner"] = fx.AppConnectionString });
-
-        var ex = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
-
-        Assert.Contains("ConnectionStrings:Scanner must log in as portico_scanner", Flatten(ex));
-    }
-
-    [Fact]
     public async Task The_host_refuses_to_start_when_the_App_connection_can_execute_a_scanner_only_function()
     {
         await using var admin = await fx.OpenPrivilegedAsync();
@@ -366,7 +356,7 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
         var ids = new List<Guid>();
         for (var i = 0; i < 5; i++) ids.Add(await NewDocumentAsync(tenant));
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Scanner:Worker:BatchPerTenant"] = "2" }).Build();
-        var runner = new ScanRunner(fx.Factory.Services.GetRequiredService<ScannerDbFactory>(), Store, fx.Factory.Services.GetRequiredService<ClamdClient>(),
+        var runner = new ScanRunner(fx.Scanner.Services.GetRequiredService<ScannerDbFactory>(), Store, fx.Scanner.Services.GetRequiredService<ClamdClient>(),
             new ScanFailureLedger(), config, NullLogger<ScanRunner>.Instance);
 
         var first = await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
@@ -448,7 +438,7 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
         UseClamd(clamd.Endpoint);
         var good = await NewDocumentAsync(tenant);
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Scanner:Worker:BatchPerTenant"] = "100", ["Scanner:Worker:MaxPerPass"] = "1000" }).Build();
-        var runner = new ScanRunner(fx.Factory.Services.GetRequiredService<ScannerDbFactory>(), Store, fx.Factory.Services.GetRequiredService<ClamdClient>(),
+        var runner = new ScanRunner(fx.Scanner.Services.GetRequiredService<ScannerDbFactory>(), Store, fx.Scanner.Services.GetRequiredService<ClamdClient>(),
             new ScanFailureLedger(), config, NullLogger<ScanRunner>.Instance);
 
         var first = await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));         // 100 stuck ones fail
@@ -513,13 +503,12 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
     }
 
     [Fact]
-    public void The_test_host_does_not_run_the_worker_loop_unless_asked()
+    public void The_test_composition_does_not_run_the_worker_loop_unless_asked()
     {
-        var off = fx.Factory.Services.GetServices<IHostedService>().OfType<ScanWorker>().Single();
+        var off = fx.Scanner.Services.GetServices<IHostedService>().OfType<ScanWorker>().Single();
         Assert.False(off.Enabled);
 
-        using var on = new PorticoApiFactory(fx.AppConnectionString, new Dictionary<string, string> { ["Scanner:Worker:Enabled"] = "true", ["Scanner:Worker:IntervalSeconds"] = "1" });
-        on.CreateClient();
+        using var on = ScannerHost.Build([], new Dictionary<string, string?> { ["ConnectionStrings:Scanner"] = fx.ScannerConnectionString, ["Scanner:Worker:Enabled"] = "true", ["Scanner:Worker:IntervalSeconds"] = "1" }, "Testing");
         Assert.True(on.Services.GetServices<IHostedService>().OfType<ScanWorker>().Single().Enabled);
     }
 
@@ -527,21 +516,22 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
     public async Task The_real_worker_loop_clears_a_pending_file_after_a_request_woke_it_and_stops_cleanly_with_the_host()
     {
         using var clamd = new FakeClamd { ReplyText = "stream: OK" };
-        var id = await NewDocumentAsync();
         string status;
-        TimeSpan disposeTook;
-        var host = new PorticoApiFactory(fx.AppConnectionString, new Dictionary<string, string>
+        TimeSpan stopTook;
+        // the scanner side as its own host (here in this process; the end-to-end test across two OS processes is ScannerRoleTests), the web side as the fixture's
+        var scanner = ScannerHost.Build([], new Dictionary<string, string?>
         {
-            ["Scanner:Worker:Enabled"] = "true", ["Scanner:Worker:IntervalSeconds"] = "1", ["Scanner:Clamd:Endpoint"] = clamd.Endpoint,
-            ["Attachments:RootPath"] = Store.Root,
-        });
+            ["ConnectionStrings:Scanner"] = fx.ScannerConnectionString, ["Scanner:Worker:Enabled"] = "true", ["Scanner:Worker:IntervalSeconds"] = "60",
+            ["Scanner:Clamd:Endpoint"] = clamd.Endpoint, ["Attachments:RootPath"] = Store.Root,
+        }, "Testing");
+        await scanner.StartAsync();
         try
         {
-            var client = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false });
-            var cookie = await StaffLogin.SignInAsync(client, fx.LakeViewer);
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/staff/documents/{id}/download");
-            request.Headers.Add("Cookie", cookie);
-            await client.SendAsync(request);                                           // 403 if the worker has not got there yet; it wakes it either way
+            // the scanner looks once at start and once when its listener connects (never closer than MinPassGap): let those go by, then ask through the web side
+            await Task.Delay(ScanWorker.MinPassGap + TimeSpan.FromSeconds(1));
+            var id = await NewDocumentAsync();
+            var response = await SendAsync(fx.LakeViewer, HttpMethod.Get, $"/api/staff/documents/{id}/download");     // 403 if the worker has not got there yet; it NOTIFIES either way
+            Assert.Equal(System.Net.HttpStatusCode.Forbidden, response.StatusCode);
 
             var deadline = DateTime.UtcNow.AddSeconds(30);
             do { await Task.Delay(250); status = await StatusAsync(id); } while (status == "pending" && DateTime.UtcNow < deadline);
@@ -549,11 +539,12 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
         finally
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            host.Dispose();                                                                // disposing the host cancels the worker: it must stop, not hang
-            disposeTook = clock.Elapsed;
+            await scanner.StopAsync();                                                     // stopping the host cancels the worker and the listener: they must stop, not hang
+            stopTook = clock.Elapsed;
+            scanner.Dispose();
         }
 
         Assert.Equal("clean", status);
-        Assert.True(disposeTook < TimeSpan.FromSeconds(15), $"the host took {disposeTook.TotalSeconds:N1} s to stop with the worker running");
+        Assert.True(stopTook < TimeSpan.FromSeconds(15), $"the scanner host took {stopTook.TotalSeconds:N1} s to stop");
     }
 }

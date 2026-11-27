@@ -10,6 +10,8 @@ using System.Text.Json;
 using Dapper;
 using Microsoft.AspNetCore.DataProtection;
 using Portico.Api.Features.Auth;
+using Portico.Api.Features.Scanning;
+using Portico.Api.Infrastructure.Hosting;
 using Portico.Api.Features.Staff;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Audit;
@@ -21,13 +23,21 @@ using Portico.Api.Web;
 
 DefaultTypeMap.MatchNamesWithUnderscores = true;
 
+// One binary, two processes. The scanner role is the scan worker on its own: no HTTP, no session, no pages, and the only portico_scanner login (Features/Scanning/ScannerHost.cs).
+if (PorticoRoles.Resolve(args) == PorticoRole.Scanner)
+{
+    Environment.ExitCode = await ScannerHost.RunAsync(args);
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 var services = builder.Services;
+// The web process never holds the scanner's credential (the only login that may record a scan verdict): it refuses to start with one configured.
+PorticoRoles.AssertWebHoldsNoScannerCredential(builder.Configuration);
 
 // Database: the request connection is portico_app. The guard refuses to boot on anything that bypasses RLS.
 services.AddPorticoDataSource();
 services.AddPorticoAuthDataSource();   // the second login: portico_auth (sign-in and claim only)
-services.AddPorticoScannerDataSource(); // the third login: portico_scanner (scan verdicts and the sweep; only the background worker holds it)
 services.AddHostedService<DbRoleGuard>();
 services.AddScoped<RequestDb>();
 services.AddScoped<SessionContext>();

@@ -20,15 +20,15 @@ public sealed class DocumentScanTests(PorticoFixture fx)
 {
     private static readonly byte[] PdfBytes = AttachmentUnitTests.PdfBytes();
 
-    private ScanSignal Signal => fx.Factory.Services.GetRequiredService<ScanSignal>();
+    private Portico.Api.Features.Scanning.PgNotifyScanWake Signal => (Portico.Api.Features.Scanning.PgNotifyScanWake)fx.Factory.Services.GetRequiredService<Portico.Api.Features.Scanning.IScanWake>();
 
-    private ScanRunner Runner => fx.Factory.Services.GetRequiredService<ScanRunner>();
+    private ScanRunner Runner => fx.Scanner.Services.GetRequiredService<ScanRunner>();
 
     /// <summary>The worker's pass over this ONE document (the same code the hosted worker runs; the test host does not run the loop).</summary>
     private Task<ScanPass> ScanAsync(Guid id) => Runner.RunOnceAsync(default, new ScanScope(Document: id));
 
     private IAttachmentStore Store => fx.Factory.Services.GetRequiredService<IAttachmentStore>();
-    private ClamdEndpointProvider Clamd => fx.Factory.Services.GetRequiredService<ClamdEndpointProvider>();
+    private ClamdEndpointProvider Clamd => fx.Scanner.Services.GetRequiredService<ClamdEndpointProvider>();
 
     private void UseClamd(string endpoint, double timeoutSeconds = 5) =>
         Clamd.Current = ClamdEndpoint.Parse(endpoint, TimeSpan.FromSeconds(timeoutSeconds), AttachmentRules.HardMaxBytes);
@@ -409,7 +409,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
 
     // ---- W2.2 round 3, database 9: a scan that keeps failing is audited once, then given up on ----------------------------------------------------------------
 
-    private ScanFailureLedger Ledger => fx.Factory.Services.GetRequiredService<ScanFailureLedger>();
+    private ScanFailureLedger Ledger => fx.Scanner.Services.GetRequiredService<ScanFailureLedger>();
 
     [Fact]
     public async Task A_scan_that_cannot_run_is_audited_once_however_often_the_file_is_asked_for()

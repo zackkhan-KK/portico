@@ -20,7 +20,7 @@ using Npgsql;
 namespace Portico.Api.Infrastructure.Db;
 
 public sealed class DbRoleGuard(
-    NpgsqlDataSource dataSource, [FromKeyedServices(AuthDataSource.Key)] NpgsqlDataSource authSource, ScannerDataSource scannerSource,
+    NpgsqlDataSource dataSource, [FromKeyedServices(AuthDataSource.Key)] NpgsqlDataSource authSource,
     ILogger<DbRoleGuard> log, IConfiguration config, IHostEnvironment env) : IHostedService
 {
     // The EXACT definer functions each login role may execute are NOT listed here: the single list is the pin that
@@ -103,12 +103,9 @@ public sealed class DbRoleGuard(
             else
             {
                 await using var authConn = await authSource.OpenConnectionAsync(ct);
-                // The scanner login is checked whenever it is configured (and it is required to be, outside Development and Testing:
-                // ScannerDataSource.Create refuses to build without it, which stops the host before this point).
-                await using var scannerConn = scannerSource.IsConfigured ? await scannerSource.Required.OpenConnectionAsync(ct) : null;
-                if (scannerConn is null)
-                    log.LogWarning("ConnectionStrings:Scanner is not set ({Environment} only): no worker runs, so no document is ever scanned or released.", env.EnvironmentName);
-                await AssertRoleSplitAsync(conn, authConn, scannerConn);
+                // The web process holds NO scanner connection (Program refuses to start with one). The scanner ROLE is still checked from here, by name, through the catalogs:
+                // a deploy whose scanner role has drifted (a table privilege, an extra EXECUTE, a membership) is refused by the web process too, not only by the scanner's own.
+                await AssertRoleSplitAsync(conn, authConn);
             }
         }
 
@@ -118,9 +115,10 @@ public sealed class DbRoleGuard(
     /// <summary>
     /// The two-login contract of migration 010, checked on the two live connections: the Auth connection IS portico_auth
     /// and has no table privilege, the App connection is NOT portico_auth, each executes exactly its pinned definer
-    /// functions, and the request path cannot write the session, token or account tables.
+    /// functions, and the request path cannot write the session, token or account tables. The third login, portico_scanner, is
+    /// not in this process: its role is checked by name (no table privilege, exactly its pinned EXECUTE, no privileged membership).
     /// </summary>
-    private static async Task AssertRoleSplitAsync(NpgsqlConnection app, NpgsqlConnection auth, NpgsqlConnection? scanner)
+    private static async Task AssertRoleSplitAsync(NpgsqlConnection app, NpgsqlConnection auth)
     {
         var authUser = await auth.ExecuteScalarAsync<string>("select current_user");
         var authLogin = await auth.ExecuteScalarAsync<string>("select session_user");
@@ -135,21 +133,14 @@ public sealed class DbRoleGuard(
                 "Refusing to start: ConnectionStrings:App connects as portico_auth. The request path must use portico_app, " +
                 "or it can mint sessions.");
 
-        // The scanner login: the verdict function checks that the SESSION user is a member of portico_scanner, so a login that is a member
-        // (the request path's, say) would pass that check. None of the three logins may be a member of another's role.
-        var scannerUser = scanner is null ? null : await scanner.ExecuteScalarAsync<string>("select current_user");
-        var scannerLogin = scanner is null ? null : await scanner.ExecuteScalarAsync<string>("select session_user");
-        if (scanner is not null && (scannerUser != "portico_scanner" || scannerLogin != "portico_scanner"))
-            throw new InvalidOperationException(
-                $"Refusing to start: ConnectionStrings:Scanner must log in as portico_scanner (it is '{scannerLogin}', running as '{scannerUser}'). " +
-                "Only that role may record a scan verdict or run the sweep.");
+        // The verdict function checks that the SESSION user is a member of portico_scanner, so a login that is a member (the request path's, say) would pass that check.
+        // None of the logins may be a member of another's role.
         if (appUser == "portico_scanner")
             throw new InvalidOperationException(
                 "Refusing to start: ConnectionStrings:App connects as portico_scanner. The request path must use portico_app, " +
                 "or it could record a scan verdict.");
 
         var connections = new List<(NpgsqlConnection, string)> { (auth, "Auth"), (app, "App") };
-        if (scanner is not null) connections.Add((scanner, "Scanner"));
         foreach (var (conn, label) in connections)
         {
             // Not just "not a superuser": membership of anything privileged, or of the definer, defeats the split. The App and Auth logins may
@@ -171,7 +162,20 @@ public sealed class DbRoleGuard(
         // portico_auth and portico_scanner reach data only through functions: no table, view, column or SEQUENCE privilege of any kind
         // (a sequence privilege would let it advance or read the audit log's id counter).
         await AssertNoTablePrivilegesAsync(auth, "portico_auth");
-        if (scanner is not null) await AssertNoTablePrivilegesAsync(scanner, "portico_scanner");
+        var scannerRoleExists = await app.ExecuteScalarAsync<bool>("select exists (select 1 from pg_roles where rolname = 'portico_scanner')");
+        if (scannerRoleExists)
+        {
+            await AssertNoTablePrivilegesAsync(app, "portico_scanner");
+            var scannerBad = (await app.QueryAsync<string>("""
+                select r.rolname from pg_roles r
+                where (r.rolsuper or r.rolbypassrls or r.rolname in ('portico_definer', 'portico_app', 'portico_auth'))
+                  and pg_has_role('portico_scanner', r.oid, 'MEMBER')
+                order by 1
+                """)).ToList();
+            if (scannerBad.Count > 0)
+                throw new InvalidOperationException(
+                    $"Refusing to start: the portico_scanner role is SUPERUSER, BYPASSRLS or a member of such a role, of portico_definer, portico_app or portico_auth ({string.Join(", ", scannerBad)}). See migration 011.");
+        }
 
         // The request path may not write the tables the sign-in functions own.
         var writable = (await app.QueryAsync<string>("""
@@ -214,30 +218,32 @@ public sealed class DbRoleGuard(
 
         await AssertExecuteSetAsync(app, "App", pinned.Where(p => p.Role == "portico_app").Select(p => p.Signature).ToArray());
         await AssertExecuteSetAsync(auth, "Auth", pinned.Where(p => p.Role == "portico_auth").Select(p => p.Signature).ToArray());
-        if (scanner is null) return;
+        if (!scannerRoleExists) return;
         var scannerPinned = pinned.Where(p => p.Role == "portico_scanner").Select(p => p.Signature).ToArray();
-        await AssertExecuteSetAsync(scanner, "Scanner", scannerPinned);
+        await AssertExecuteSetAsync(app, "Scanner", scannerPinned, principal: "portico_scanner");
     }
 
-    private static async Task AssertNoTablePrivilegesAsync(NpgsqlConnection conn, string role)
+    /// <summary>No table, view, column or sequence privilege of any kind for the named role (read through the catalogs, on any connection).</summary>
+    internal static async Task AssertNoTablePrivilegesAsync(NpgsqlConnection conn, string role)
     {
         var withPrivilege = (await conn.QueryAsync<string>("""
             select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
             where n.nspname = 'public'
               and case when c.relkind = 'S'
-                       then has_sequence_privilege(current_user, c.oid, 'usage, select, update')
+                       then has_sequence_privilege(@role, c.oid, 'usage, select, update')
                        when c.relkind in ('r', 'v', 'm', 'p', 'f')
-                       then has_table_privilege(current_user, c.oid, 'select, insert, update, delete, truncate, references, trigger')
-                            or has_any_column_privilege(current_user, c.oid, 'select, insert, update, references')
+                       then has_table_privilege(@role, c.oid, 'select, insert, update, delete, truncate, references, trigger')
+                            or has_any_column_privilege(@role, c.oid, 'select, insert, update, references')
                        else false end
             order by 1
-            """)).ToList();
+            """, new { role })).ToList();
         if (withPrivilege.Count > 0)
             throw new InvalidOperationException(
                 $"Refusing to start: {role} holds table or sequence privileges ({string.Join(", ", withPrivilege)}). It must hold none (migrations 010 and 011).");
     }
 
-    private static async Task AssertExecuteSetAsync(NpgsqlConnection conn, string label, string[] expected)
+    /// <summary>The definer functions the principal (the connection's own role unless named) may execute must be EXACTLY the expected set, in both directions.</summary>
+    internal static async Task AssertExecuteSetAsync(NpgsqlConnection conn, string label, string[] expected, string? principal = null)
     {
         if (expected.Length == 0)
             throw new InvalidOperationException(
@@ -245,8 +251,8 @@ public sealed class DbRoleGuard(
         var actual = (await conn.QueryAsync<string>("""
             select p.oid::regprocedure::text
             from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-            where n.nspname = 'public' and p.prosecdef and has_function_privilege(current_user, p.oid, 'execute')
-            """)).ToHashSet();
+            where n.nspname = 'public' and p.prosecdef and has_function_privilege(coalesce(@principal, current_user), p.oid, 'execute')
+            """, new { principal })).ToHashSet();
         var extra = actual.Except(expected).Order().ToList();
         var missing = expected.Except(actual).Order().ToList();
         if (extra.Count > 0 || missing.Count > 0)
@@ -294,6 +300,55 @@ public sealed class DbRoleGuard(
             throw new InvalidOperationException(
                 $"Refusing to start: security-definer functions executable by PUBLIC: {string.Join(", ", open)}. " +
                 "Revoke EXECUTE from PUBLIC and grant it to portico_app (see migrations 004-010).");
+    }
+
+    public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+}
+
+/// <summary>
+/// The scanner process's own check of its login, on its own connection (it has no other): it IS portico_scanner (current and session user), is a member of nothing privileged,
+/// holds no table or sequence privilege, and may execute exactly the definer functions 990 pins for it. The pin table is not readable by this login (it has no table privilege at all), so
+/// the expected set is in code; ScannerRoleGuardTests compares it with the pin, so the two cannot drift apart unseen.
+/// </summary>
+public sealed class ScannerRoleGuard(ScannerDataSource source, ILogger<ScannerRoleGuard> log) : IHostedService
+{
+    /// <summary>The functions db/migrations/990_role_grants.sql pins for portico_scanner (regprocedure text).</summary>
+    public static readonly string[] ExpectedExecute =
+    [
+        "delete_unconsumed_upload_keys(uuid,text[],interval)",
+        "known_storage_keys(uuid,text[])",
+        "list_pending_documents(uuid,timestamp with time zone,uuid)",
+        "list_tenant_ids()",
+        "list_tenants_with_pending()",
+        "list_unconsumed_upload_keys(uuid,interval)",
+        "set_document_scan_status(uuid,text,text)",
+    ];
+
+    public async Task StartAsync(CancellationToken ct)
+    {
+        await using var conn = await source.Required.OpenConnectionAsync(ct);
+        var user = await conn.ExecuteScalarAsync<string>("select current_user");
+        var login = await conn.ExecuteScalarAsync<string>("select session_user");
+        if (user != "portico_scanner" || login != "portico_scanner")
+            throw new InvalidOperationException(
+                $"Refusing to start: ConnectionStrings:Scanner must log in as portico_scanner (it is '{login}', running as '{user}'). Only that role may record a scan verdict or run the sweep.");
+
+        var bad = (await conn.QueryAsync<string>("""
+            select r.rolname from pg_roles r
+            where (r.rolsuper or r.rolbypassrls or r.rolname in ('portico_definer', 'portico_app', 'portico_auth'))
+              and (pg_has_role(current_user, r.oid, 'MEMBER') or pg_has_role(session_user, r.oid, 'MEMBER'))
+            order by 1
+            """)).ToList();
+        if (bad.Count > 0)
+            throw new InvalidOperationException(
+                $"Refusing to start: the ConnectionStrings:Scanner role is SUPERUSER, BYPASSRLS or a member of such a role or of portico_definer, portico_app or portico_auth ({string.Join(", ", bad)}). See migration 011.");
+
+        if (!await conn.ExecuteScalarAsync<bool>("select to_regprocedure('list_tenants_with_pending()') is not null"))
+            throw new InvalidOperationException("Refusing to start: migration 011 (list_tenants_with_pending) and 990 are not applied in this database, so the scanner has nothing to call.");
+
+        await DbRoleGuard.AssertNoTablePrivilegesAsync(conn, "portico_scanner");
+        await DbRoleGuard.AssertExecuteSetAsync(conn, "Scanner", ExpectedExecute);
+        log.LogInformation("Scanner role check passed: connected as {Role}", user);
     }
 
     public Task StopAsync(CancellationToken ct) => Task.CompletedTask;

@@ -20,7 +20,7 @@ public sealed class FileLifecycleRound2Tests(PorticoFixture fx) : IDisposable
     public void Dispose() { try { Directory.Delete(_tmp, true); } catch (IOException) { } }
 
     private IAttachmentStore Store => fx.Factory.Services.GetRequiredService<IAttachmentStore>();
-    private UploadSweep Sweep => fx.Factory.Services.GetRequiredService<UploadSweep>();
+    private UploadSweep Sweep => fx.Scanner.Services.GetRequiredService<UploadSweep>();
 
     // ---- security 3: the quota, from the visitor's side ----------------------------------------------------------------
 

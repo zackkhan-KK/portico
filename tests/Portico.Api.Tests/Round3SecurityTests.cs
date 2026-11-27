@@ -235,7 +235,7 @@ public sealed class Round3SecurityTests(PorticoFixture fx) : IDisposable
     {
         // Its own store and sweep (a temporary root), so no other test's old files use up the cap.
         var store = new LocalDiskAttachmentStore(Path.Combine(_tmp, "capstore"), Path.Combine(_tmp, "app"));
-        var sweep = new UploadSweep(fx.Factory.Services.GetRequiredService<Portico.Api.Infrastructure.Db.ScannerDbFactory>(), store, Microsoft.Extensions.Logging.Abstractions.NullLogger<UploadSweep>.Instance) { ReconcileFileLimit = 3 };
+        var sweep = new UploadSweep(fx.Scanner.Services.GetRequiredService<Portico.Api.Infrastructure.Db.ScannerDbFactory>(), store, Microsoft.Extensions.Logging.Abstractions.NullLogger<UploadSweep>.Instance) { ReconcileFileLimit = 3 };
         Guid tenant;
         await using (var db = await fx.OpenPrivilegedAsync())
             tenant = await db.ExecuteScalarAsync<Guid>("insert into tenant (slug, name) values (@slug, 'Cap Town') returning id", new { slug = $"cap-{Guid.NewGuid():N}"[..14] });

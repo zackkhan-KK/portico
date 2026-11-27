@@ -301,21 +301,17 @@ public sealed class AttachmentRound1Tests : IDisposable
     }
 
     private static IHost Host(string environment, string? root, string? ipSecret = "an-ip-hash-secret-of-at-least-32-chars",
-        string? clamd = "tcp://clamd.internal:3310", string? bodyDeadline = "300")
+        string? bodyDeadline = "300")
     {
         var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder(new Microsoft.AspNetCore.Builder.WebApplicationOptions { EnvironmentName = environment });
         if (root is not null) builder.Configuration["Attachments:RootPath"] = root;
         if (ipSecret is not null) builder.Configuration["Attachments:IpHashKey"] = ipSecret;
-        if (clamd is not null) builder.Configuration["Scanner:Clamd:Endpoint"] = clamd;
         if (bodyDeadline is not null) builder.Configuration["Intake:BodyDeadlineSeconds"] = bodyDeadline;
         builder.WebHost.UseUrls("http://127.0.0.1:0");                 // these hosts START: a port of their own, never the default one
         builder.Host.UseDefaultServiceProvider(o => { o.ValidateScopes = false; o.ValidateOnBuild = false; });   // Development validates the container; this one holds only what a start needs
         builder.Services.AddDataProtection();
         // The hosted worker needs data sources to be CONSTRUCTED; these never connect (the worker is off in these hosts, and its first pass is minutes away).
         builder.Services.AddSingleton(Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Database=none"));
-        builder.Configuration["ConnectionStrings:Scanner"] = "Host=127.0.0.1;Port=1;Database=none;Username=portico_scanner;Password=none";
-        builder.Configuration["Scanner:Worker:Enabled"] = "false";
-        builder.Services.AddPorticoScannerDataSource();
         builder.Services.AddPorticoWeb();
         return builder.Build();
     }
@@ -349,20 +345,9 @@ public sealed class AttachmentRound1Tests : IDisposable
         await host.StopAsync();
     }
 
-    // The two settings W6's deploy proofs found missing without a refusal: where the scanner is, and how long a body may take. A default for either is a deploy that
-    // looks configured and is not (a clamd on this machine's loopback that is not there, so every file is "not checked"; a 300 s hold on every upload nobody chose).
-    [Theory]
-    [InlineData("Production")]
-    [InlineData("Staging")]
-    public async Task Outside_Development_and_Testing_a_missing_clamd_endpoint_stops_the_host_and_names_the_key(string environment)
-    {
-        using var host = Host(environment, Path.Combine(_tmp, $"clamd-{environment}"), clamd: null);
-
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync());
-
-        Assert.Contains("Scanner:Clamd:Endpoint", Flatten(ex));
-    }
-
+    // Two settings W6's deploy proofs found missing without a refusal: where the scanner is, and how long a body may take. A default for either is a deploy that
+    // looks configured and is not (a clamd on this machine's loopback that is not there, so every file is "not checked"; a 300 s hold on every upload nobody chose). The clamd one is
+    // the SCANNER process's now (ScannerRoleTests); the body deadline is the web process's, below.
     [Theory]
     [InlineData("Production")]
     [InlineData("Staging")]
@@ -405,7 +390,7 @@ public sealed class AttachmentRound1Tests : IDisposable
     [InlineData("Testing")]
     public async Task In_Development_and_Testing_neither_setting_is_required(string environment)
     {
-        using var host = Host(environment, Path.Combine(_tmp, $"dev-{environment}"), clamd: null, bodyDeadline: null);
+        using var host = Host(environment, Path.Combine(_tmp, $"dev-{environment}"), bodyDeadline: null);
 
         await host.StartAsync();
         await host.StopAsync();

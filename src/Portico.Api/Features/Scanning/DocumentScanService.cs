@@ -15,7 +15,7 @@ namespace Portico.Api.Features.Scanning;
 
 public sealed record DocumentRow(Guid Id, string StorageKey, string ScanStatus, string Filename, string ContentType, string Checksum = "");
 
-public sealed class DocumentScanService(RequestDb db, SessionContext session, IAttachmentStore store, ScanSignal signal)
+public sealed class DocumentScanService(RequestDb db, SessionContext session, IAttachmentStore store, IScanWake wake)
 {
     public Task<DocumentRow?> FindAsync(Guid id, CancellationToken ct) =>
         db.QuerySingleOrDefaultAsync<DocumentRow>(
@@ -23,8 +23,8 @@ public sealed class DocumentScanService(RequestDb db, SessionContext session, IA
 
     public string PathFor(DocumentRow doc) => store.PathFor(session.TenantId, doc.StorageKey);
 
-    /// <summary>Wakes the worker: a document somebody needs is still pending. It does not wait for the answer.</summary>
-    public void RequestScan() => signal.Wake();
+    /// <summary>Asks the scanner process to look (a NOTIFY on the scan channel): a document somebody needs is still pending. It does not wait for the answer.</summary>
+    public void RequestScan() => wake.Wake();
 }
 
 /// <summary>Passes reads through and takes the SHA-256 of exactly the bytes that were read.</summary>

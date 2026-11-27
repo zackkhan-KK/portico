@@ -60,6 +60,9 @@ public sealed class PorticoFixture : IAsyncLifetime
 
     public PorticoApiFactory Factory { get; private set; } = null!;
 
+    /// <summary>The scanner process's host, built (not started) in this process: the services of the scan worker, on the scanner login.</summary>
+    public Microsoft.Extensions.Hosting.IHost Scanner { get; private set; } = null!;
+
     public Guid LakeForestId { get; private set; }
     public Guid OtherCityId { get; private set; }
     public Guid BulkCityId { get; private set; }
@@ -116,6 +119,9 @@ public sealed class PorticoFixture : IAsyncLifetime
         }
 
         Factory = new PorticoApiFactory(AppConnectionString);
+        // The scanner is a process of its own in production (Features/Scanning/ScannerHost.cs); here the SAME composition is built in this process, not started (its worker is off in Testing),
+        // so tests can drive ScanRunner, UploadSweep and clamd directly. The web host above holds no scanner login at all.
+        Scanner = Portico.Api.Features.Scanning.ScannerHost.Build([], new Dictionary<string, string?> { ["ConnectionStrings:Scanner"] = ScannerConnectionString }, "Testing");
 
         var hasher = Factory.Services.GetRequiredService<IPasswordHasher>();
         var totp = Factory.Services.GetRequiredService<TotpService>();
@@ -219,6 +225,7 @@ public sealed class PorticoFixture : IAsyncLifetime
             if (open > MaxOpenConnections)
                 throw new InvalidOperationException($"The collection ended with {open} open connections (limit {MaxOpenConnections} of 400): a test is leaking hosts or data sources.");
         }
+        Scanner?.Dispose();
         if (Factory is not null) await Factory.DisposeAsync();
         await _pg.DisposeAsync();
     }
@@ -305,11 +312,7 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
         builder.UseSetting("ConnectionStrings:Auth", string.IsNullOrWhiteSpace(appConnectionString)
             ? ""
             : new NpgsqlConnectionStringBuilder(appConnectionString) { Username = "portico_auth", Password = PorticoFixture.AuthPassword, Options = null }.ConnectionString);
-        // The scan and sweep login: same server and database, as portico_scanner. The WORKER is off in the Testing environment (Scanner:Worker:Enabled
-        // defaults to false there); tests drive ScanRunner and UploadSweep directly, so a background pass can never race an assertion.
-        builder.UseSetting("ConnectionStrings:Scanner", string.IsNullOrWhiteSpace(appConnectionString)
-            ? ""
-            : new NpgsqlConnectionStringBuilder(appConnectionString) { Username = "portico_scanner", Password = PorticoFixture.ScannerPassword, Options = null }.ConnectionString);
+        // No scanner login: the web process holds none (it refuses to start with one). The scan worker is built separately (PorticoFixture.Scanner).
         // The sign-in rate limiter is OFF for the test host (the burst tests send 30 parallel attempts from
         // one address); a test that is about the limiter turns it back on through `settings`. The switch is
         // honoured only in Development and Testing: AuthRateLimiter refuses to start with it off elsewhere.

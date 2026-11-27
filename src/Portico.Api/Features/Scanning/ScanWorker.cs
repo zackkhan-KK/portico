@@ -52,7 +52,10 @@ public sealed class ScanWorker(
 
     private TimeSpan ScanInterval => TimeSpan.FromSeconds(Math.Max(1, config.GetValue("Scanner:Worker:IntervalSeconds", 15)));
 
-    public bool Enabled => config.GetValue("Scanner:Worker:Enabled", !env.IsEnvironment("Testing"));
+    public bool Enabled => IsEnabled(config, env);
+
+    /// <summary>Scanner:Worker:Enabled, defaulting to on everywhere except the Testing environment (shared with the listener, which has no reason to run when the loops do not).</summary>
+    public static bool IsEnabled(IConfiguration config, IHostEnvironment env) => config.GetValue("Scanner:Worker:Enabled", !env.IsEnvironment("Testing"));
 
     /// <summary>Passes never start closer together than this, however many requests wake the worker: a burst of asks for pending files is one pass, not a pass each (and not a clamd connection each).</summary>
     public static readonly TimeSpan MinPassGap = TimeSpan.FromSeconds(2);

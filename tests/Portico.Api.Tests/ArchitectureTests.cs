@@ -182,7 +182,7 @@ public sealed partial class ArchitectureTests
 
         Assert.True(offenders.Count == 0, "These files name the scanner connection but may not: " + string.Join(", ", offenders));
         // ... and the list itself is the worker, its work, and the guard that checks the connection: it cannot quietly grow.
-        Assert.Equal(["DbRoleGuard.cs", "ScanRunner.cs", "ScanWorker.cs", "ScannerDb.cs", "UploadSweep.cs"], allowed.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(["DbRoleGuard.cs", "ScanRunner.cs", "ScanWakeListener.cs", "ScanWorker.cs", "ScannerDb.cs", "UploadSweep.cs"], allowed.Order(StringComparer.Ordinal).ToArray());
     }
 
     [Fact]
@@ -190,7 +190,7 @@ public sealed partial class ArchitectureTests
     {
         // Code, not comments: a file may talk about the function (the request path's does, to say it cannot call it).
         var callers = Sources()
-            .Where(f => File.ReadAllLines(f).Any(l => !l.TrimStart().StartsWith("//") && l.Contains("set_document_scan_status")))
+            .Where(f => File.ReadAllLines(f).Any(l => !l.TrimStart().StartsWith("//") && l.Contains("set_document_scan_status") && !l.TrimStart().StartsWith("\"set_document_scan_status(")))   // the guard's pinned-signature list names it; it does not call it
             .Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
 
         Assert.Equal(["ScanRunner.cs"], callers);
@@ -206,5 +206,21 @@ public sealed partial class ArchitectureTests
             .Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
 
         Assert.Equal(["AttachmentService.cs", "RequestDb.cs"], files);
+    }
+
+    // The web composition (Program.cs, WebServices.cs) names nothing of the scan worker's: not the scanner connection, not the runner, the worker, the sweep or clamd. The only things it
+    // knows about scanning are IScanWake (to ask) and DocumentScanService (to read a verdict). A line that registers one of them there puts the credential's work back in the web process.
+    [GeneratedRegex(@"\b(ScanRunner|ScanWorker|ScanWakeListener|UploadSweep|ClamdClient|ClamdEndpointProvider|ScanSignal|AddPorticoScannerDataSource|AddPorticoScanner|ScannerHost)\b")]
+    private static partial Regex ScannerSide();
+
+    [Fact]
+    public void The_web_composition_registers_nothing_that_belongs_to_the_scanner_process()
+    {
+        var offenders = new[] { "Program.cs", "WebServices.cs" }
+            .SelectMany(name => Sources().Where(f => Path.GetFileName(f) == name))
+            .Where(f => File.ReadAllLines(f).Any(l => !l.TrimStart().StartsWith("//") && ScannerSide().IsMatch(l) && !l.Contains("ScannerHost.RunAsync")))
+            .Select(Path.GetFileName).Order().ToList();
+
+        Assert.True(offenders.Count == 0, "The web composition names scanner-process services in: " + string.Join(", ", offenders));
     }
 }
