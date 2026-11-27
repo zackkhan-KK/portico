@@ -64,16 +64,17 @@ end $fn$;
 -- ---------------------------------------------------------------- fixture (superuser)
 delete from tenant where slug like 'er-%';
 select 'er-' || substr(md5(random()::text), 1, 8) as slug \gset
-insert into tenant (slug, name) values (:'slug' || '-a', 'ER A'), (:'slug' || '-b', 'ER B'), (:'slug' || '-c', 'ER C'), (:'slug' || '-d', 'ER D'), (:'slug' || '-e', 'ER E'), (:'slug' || '-f', 'ER F');
+insert into tenant (slug, name) values (:'slug' || '-a', 'ER A'), (:'slug' || '-b', 'ER B'), (:'slug' || '-c', 'ER C'), (:'slug' || '-d', 'ER D'), (:'slug' || '-e', 'ER E'), (:'slug' || '-f', 'ER F'), (:'slug' || '-g', 'ER G');
 select (select id::text from tenant where slug = :'slug' || '-a') as ta, (select id::text from tenant where slug = :'slug' || '-b') as tb,
        (select id::text from tenant where slug = :'slug' || '-c') as tc, (select id::text from tenant where slug = :'slug' || '-d') as td,
-       (select id::text from tenant where slug = :'slug' || '-e') as te, (select id::text from tenant where slug = :'slug' || '-f') as tf \gset
+       (select id::text from tenant where slug = :'slug' || '-e') as te, (select id::text from tenant where slug = :'slug' || '-f') as tf,
+       (select id::text from tenant where slug = :'slug' || '-g') as tg \gset
 insert into staff_user (tenant_id, email, password_hash, display_name, role)
   select id, 'admin@' || slug || '.test', 'HASH', 'Admin', 'staff_admin' from tenant where slug like :'slug' || '-%';
 -- Tenant A: complete jobs completed 2 h, 65 min, 55 min and 5 min ago, and failed jobs 2 h old and fresh. (One OPEN job per tenant is the schema's rule: the open ones are in C to F.)
 select gen_random_uuid()::text as ja_old, gen_random_uuid()::text as ja_65, gen_random_uuid()::text as ja_55, gen_random_uuid()::text as ja_new,
        gen_random_uuid()::text as ja_fail_old, gen_random_uuid()::text as ja_fail_new, gen_random_uuid()::text as jb_old,
-       gen_random_uuid()::text as jc_run, gen_random_uuid()::text as jd_queued, gen_random_uuid()::text as je_run, gen_random_uuid()::text as jf_run \gset
+       gen_random_uuid()::text as jc_run, gen_random_uuid()::text as jd_queued, gen_random_uuid()::text as je_run, gen_random_uuid()::text as jf_run, gen_random_uuid()::text as jg_run \gset
 insert into export_job (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, attempts, created_at, completed_at)
   select v.id::uuid, t.id, u.id, 'full', 'csv', 'complete', 'exports/' || t.id || '/' || v.id || '.zip', 5, 1, now() - v.age - interval '5 minutes', now() - v.age
   from (values (:'ja_old', interval '2 hours', :'ta'), (:'ja_65', interval '65 minutes', :'ta'), (:'ja_55', interval '55 minutes', :'ta'), (:'ja_new', interval '5 minutes', :'ta'),
@@ -91,7 +92,9 @@ insert into export_job (id, tenant_id, requested_by, scope, format, status, atte
   select :'je_run'::uuid, t.id, u.id, 'full', 'csv', 'running', 3, now() - interval '5 minutes' from tenant t join staff_user u on u.tenant_id = t.id where t.id = :'te'::uuid;
 insert into export_job (id, tenant_id, requested_by, scope, format, status, attempts, lease_until)   -- F: running attempt 2 with a LIVE lease
   select :'jf_run'::uuid, t.id, u.id, 'full', 'csv', 'running', 2, now() + interval '2 minutes' from tenant t join staff_user u on u.tenant_id = t.id where t.id = :'tf'::uuid;
-select er_eq((select count(*) from export_job where tenant_id in (:'ta'::uuid, :'tb'::uuid, :'tc'::uuid, :'td'::uuid, :'te'::uuid, :'tf'::uuid)), 11, '[F1] fixture: eleven jobs in six tenants');
+insert into export_job (id, tenant_id, requested_by, scope, format, status, attempts, lease_until)   -- G: running attempt 1 (attempts NOT used up), lease ran out 30 min ago: a re-claim is still to come
+  select :'jg_run'::uuid, t.id, u.id, 'full', 'csv', 'running', 1, now() - interval '30 minutes' from tenant t join staff_user u on u.tenant_id = t.id where t.id = :'tg'::uuid;
+select er_eq((select count(*) from export_job where tenant_id in (:'ta'::uuid, :'tb'::uuid, :'tc'::uuid, :'td'::uuid, :'te'::uuid, :'tf'::uuid, :'tg'::uuid)), 12, '[F1] fixture: twelve jobs in seven tenants');
 
 select array['export_purge_candidates(uuid,integer)', 'export_purge_mark(uuid,uuid,boolean)', 'export_part_purgeable(uuid,text[])'] as sigs \gset
 
@@ -137,6 +140,10 @@ select er_candidates(:'ta') as cand \gset
 select er_text(:'cand', (select string_agg(x, ',' order by x) from unnest(array[:'ja_old', :'ja_65', :'ja_fail_old']) x), '[C1] tenant A: the complete jobs finished over an hour ago and the failed job an hour old are candidates, and only they');
 select er_true(position(:'ja_55' in :'cand') = 0 and position(:'ja_new' in :'cand') = 0, '[C2] a job completed 55 or 5 minutes ago is inside the download window: not a candidate');
 select er_true(position(:'ja_fail_new' in :'cand') = 0, '[C3] a failed job a minute old is not a candidate (a worker that was cut off may still publish its file)');
+:to_scanner
+select er_val(format('select count(*) from export_purge_candidates(%L::uuid, 2)', :'ta')) as lim \gset
+:to_priv
+select er_text(:'lim', '2', '[C9] the limit argument bounds the list (three candidates, a limit of 2: two)');
 select er_true(position(:'jb_old' in :'cand') = 0, '[I1] tenant B''s two-hour-old export is not tenant A''s candidate');
 :to_scanner
 select er_text(er_val(format('select count(*) from export_purge_candidates(%L::uuid)', :'tb')), 'err=42501: tenant_mismatch%', '[I2] a connection opened for tenant A cannot list tenant B''s candidates (tenant_mismatch)');
@@ -166,6 +173,11 @@ select er_ctx(:'tf');
 select er_candidates(:'tf') as candf \gset
 :to_priv
 select er_text(:'candf', '', '[C7] a running job with a live lease is never a candidate');
+select er_ctx(:'tg');
+:to_scanner
+select er_candidates(:'tg') as candg \gset
+:to_priv
+select er_text(:'candg', '', '[C8] a running job whose lease ran out long ago but whose attempts are NOT used up is not a candidate (export_claim will take it again)');
 
 -- ================================================================ [M] mark
 select er_ctx(:'ta');
@@ -227,6 +239,6 @@ select er_text(er_val(format('select count(*) from export_part_purgeable(%L::uui
 :to_priv
 
 -- ================================================================ cleanup
-delete from audit_event where tenant_id in (:'ta'::uuid, :'tb'::uuid, :'tc'::uuid, :'td'::uuid, :'te'::uuid, :'tf'::uuid);
+delete from audit_event where tenant_id in (:'ta'::uuid, :'tb'::uuid, :'tc'::uuid, :'td'::uuid, :'te'::uuid, :'tf'::uuid, :'tg'::uuid);
 delete from tenant where slug like :'slug' || '-%';
 select er_eq((select count(*) from tenant where slug like 'er-%'), 0, '[Z1] the suite removed everything it seeded');

@@ -4,7 +4,7 @@
 #   artifacts/w5/w5.2/run-app-mutants.sh [<mutant name> ...]      (no names: all of them)
 #
 # For each row: the patch's sha256 must equal the table's (a patch edited after review is refused); `git apply` it; build; run the export worker and CSV tests
-#   dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ExportWorkerTests|FullyQualifiedName~ExportCsvTests"
+#   dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ExportWorkerTests|FullyQualifiedName~ExportCsvTests|FullyQualifiedName~ExportRetentionTests"
 # The mutant is KILLED only if the test NAMED in the table is among the failures; `git apply -R` restores the tree and at the end the tree must equal HEAD again.
 # Refuses to start unless src/, tests/ and db/ equal HEAD. Needs a docker daemon (the tests start their own PostgreSQL). Exit 0 only when every mutant was killed by its named test.
 set -uo pipefail
@@ -18,7 +18,7 @@ if ! git diff --quiet HEAD -- src tests db || [ -n "$(git ls-files --others --ex
   exit 3
 fi
 
-echo "# each mutant over this HEAD; the export worker and CSV tests only"
+echo "# each mutant over this HEAD; the export worker, CSV and retention tests only"
 status=0
 while IFS=$'\t' read -r name patch killer sha; do
   case "$name" in ''|'#'*) continue ;; esac
@@ -32,7 +32,7 @@ while IFS=$'\t' read -r name patch killer sha; do
     git apply -R "$dir/$patch"; continue
   fi
   out=$(dotnet test tests/Portico.Api.Tests --no-build --blame-hang-timeout 300s \
-        --filter "FullyQualifiedName~ExportWorkerTests|FullyQualifiedName~ExportCsvTests" 2>&1)
+        --filter "FullyQualifiedName~ExportWorkerTests|FullyQualifiedName~ExportCsvTests|FullyQualifiedName~ExportRetentionTests" 2>&1)
   git apply -R "$dir/$patch"
 
   failed=$(printf '%s\n' "$out" | grep -E '^  Failed ' | sed -E 's/^  Failed Portico\.Api\.Tests\.//; s/ \[.*//')
