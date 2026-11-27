@@ -306,6 +306,27 @@ select pg_temp.s010_true(
                     and case when c.relkind = 'S' then has_sequence_privilege('portico_auth', c.oid, 'usage, select, update') else false end),
   '[X2] portico_auth holds no privilege on any table, column or sequence');
 
+-- [X2b] portico_scanner (011, pinned by 990): the same shape as portico_auth, and nobody may be a member of it. set_document_scan_status checks that the SESSION user is a
+-- member of portico_scanner, so a login that were a member (the request path's, say) would pass that check.
+select pg_temp.s010_true(
+  exists (select 1 from pg_roles where rolname = 'portico_scanner' and not rolsuper and not rolbypassrls and not rolcreaterole and not rolcreatedb and not rolreplication)
+  and not exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.roleid
+                  where m.member = 'portico_scanner'::regrole),
+  '[X2b] portico_scanner exists, is NOSUPERUSER and NOBYPASSRLS, and is a member of no role at all');
+select pg_temp.s010_true(
+  not exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.member
+              where m.roleid = 'portico_scanner'::regrole and not r.rolsuper),
+  '[X2b] no non-superuser role is a member of portico_scanner (the verdict function would take its login for the scanner)');
+select pg_temp.s010_true(
+  not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+              where n.nspname = 'public' and c.relkind in ('r', 'v', 'm', 'p', 'f')
+                and (has_table_privilege('portico_scanner', c.oid, 'select, insert, update, delete, truncate, references, trigger')
+                     or has_any_column_privilege('portico_scanner', c.oid, 'select, insert, update, references')))
+  and not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                  where n.nspname = 'public'
+                    and case when c.relkind = 'S' then has_sequence_privilege('portico_scanner', c.oid, 'usage, select, update') else false end),
+  '[X2b] portico_scanner holds no privilege on any table, column or sequence');
+
 -- [X3] THE mint. portico_app can set its own identity (it has to: the middleware does), and then calls
 -- session_create or token_issue. That must be refused by privilege, before any function body runs.
 select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
