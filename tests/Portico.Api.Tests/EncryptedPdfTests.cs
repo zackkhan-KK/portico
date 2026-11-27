@@ -20,7 +20,7 @@ public sealed class EncryptedPdfTests(PorticoFixture fx)
         Encoding.ASCII.GetBytes($"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n5 0 obj\n<< /Filter /Standard /V 4 /R 4 /O (x) /U (y) /P -1 >>\nendobj\ntrailer\n<< /Root 1 0 R {trailerTail} >>\n%%EOF\n");
 
     private static FormField FileField() =>
-        FormSchema.Parse("""{"sections":[{"title":"You","fields":[{"key":"proof","label":"Proof","type":"file_multi","required":false,"accept":["application/pdf"],"max_files":5,"max_bytes":1048576}]}]}""").Find("proof")!;
+        FormSchema.Parse("""{"sections":[{"title":"You","fields":[{"key":"legal_name","label":"Your name","type":"text","required":true,"maps_to":"business.legal_name"},{"key":"proof","label":"Proof","type":"file_multi","required":false,"accept":["application/pdf"],"max_files":5,"max_bytes":1048576}]}]}""").Find("proof")!;
 
     private static AttachmentCheck Check(params byte[][] files) =>
         AttachmentChecker.Check(FileField(), [.. files.Select((b, i) => new IncomingFile($"doc{i}.pdf", b.Length, () => new MemoryStream(b)))]);
