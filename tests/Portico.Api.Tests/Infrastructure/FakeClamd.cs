@@ -1,0 +1,128 @@
+// A clamd stand-in on a local TCP port, speaking just enough of the protocol: it reads "zINSTREAM\0" and the
+// length-prefixed chunks up to the zero-length terminator, records what it received, then answers as configured.
+// There is no local ClamAV on this machine (no clamd, clamdscan or freshclam), so the scanner's fail-closed behaviour is
+// proved against this, and the real daemon is a deployment check (docs: Scanner:Clamd:Endpoint).
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+
+namespace Portico.Api.Tests.Infrastructure;
+
+public sealed class FakeClamd : IDisposable
+{
+    public enum Mode { Reply, Hang, CloseWithoutReply, ReadThenReset }
+
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Task _loop;
+
+    public Mode Behaviour { get; set; } = Mode.Reply;
+    /// <summary>What to answer, without the trailing NUL.</summary>
+    public string ReplyText { get; set; } = "stream: OK";
+    public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+    public string Endpoint => $"tcp://127.0.0.1:{Port}";
+
+    public int Connections;
+    public string? Command;
+    public long PayloadBytes;
+    public int Chunks;
+    public bool SawTerminator;
+    public int MaxChunk;
+
+    public FakeClamd()
+    {
+        _listener.Start();
+        _loop = Task.Run(AcceptLoop);
+    }
+
+    private async Task AcceptLoop()
+    {
+        try
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                Interlocked.Increment(ref Connections);
+                _ = Task.Run(() => Serve(client));
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task Serve(TcpClient client)
+    {
+        using var _ = client;
+        try
+        {
+            var stream = client.GetStream();
+            var command = new List<byte>();
+            var one = new byte[1];
+            while (await stream.ReadAsync(one, _stop.Token) == 1)
+            {
+                if (one[0] == 0) break;
+                command.Add(one[0]);
+            }
+            Command = Encoding.ASCII.GetString(command.ToArray());
+
+            var len = new byte[4];
+            while (true)
+            {
+                if (!await ReadExactly(stream, len)) return;
+                var size = (len[0] << 24) | (len[1] << 16) | (len[2] << 8) | len[3];
+                if (size == 0) { SawTerminator = true; break; }
+                var chunk = new byte[size];
+                if (!await ReadExactly(stream, chunk)) return;
+                Interlocked.Add(ref PayloadBytes, size);
+                Interlocked.Increment(ref Chunks);
+                MaxChunk = Math.Max(MaxChunk, size);
+            }
+
+            switch (Behaviour)
+            {
+                case Mode.Reply:
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(ReplyText + "\0"), _stop.Token);
+                    break;
+                case Mode.Hang:
+                    await Task.Delay(Timeout.Infinite, _stop.Token);
+                    break;
+                case Mode.CloseWithoutReply:
+                    break;
+                case Mode.ReadThenReset:
+                    client.Client.LingerState = new LingerOption(true, 0);
+                    break;
+            }
+        }
+        catch (Exception) { /* the client went away: not the fake's problem */ }
+    }
+
+    private async Task<bool> ReadExactly(NetworkStream s, byte[] buffer)
+    {
+        var read = 0;
+        while (read < buffer.Length)
+        {
+            var n = await s.ReadAsync(buffer.AsMemory(read), _stop.Token);
+            if (n == 0) return false;
+            read += n;
+        }
+        return true;
+    }
+
+    /// <summary>A loopback port nothing listens on: connecting is refused.</summary>
+    public static string ClosedEndpoint()
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var port = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return $"tcp://127.0.0.1:{port}";
+    }
+
+    public void Dispose()
+    {
+        _stop.Cancel();
+        _listener.Stop();
+        try { _loop.Wait(1000); } catch (AggregateException) { }
+        _stop.Dispose();
+    }
+}

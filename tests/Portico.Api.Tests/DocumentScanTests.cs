@@ -1,0 +1,256 @@
+// Contract item 7, the four fail-closed cases, through the real staff endpoints, the real database and a fake clamd:
+//   unreachable           -> stays pending, download 403, an audit row
+//   FOUND                 -> infected, download stays blocked
+//   size exceeded         -> stays pending, download blocked
+//   a second scan call on a terminal document raises (409 at the boundary)
+// plus: only a clean file is ever served, and what is served cannot be run by the browser.
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Dapper;
+using Microsoft.Extensions.DependencyInjection;
+using Portico.Api.Features.Public.Attachments;
+using Portico.Api.Features.Scanning;
+using Portico.Api.Tests.Infrastructure;
+
+namespace Portico.Api.Tests;
+
+[Collection(PorticoCollection.Name)]
+public sealed class DocumentScanTests(PorticoFixture fx)
+{
+    private static readonly byte[] PdfBytes = AttachmentUnitTests.PdfBytes();
+
+    private IAttachmentStore Store => fx.Factory.Services.GetRequiredService<IAttachmentStore>();
+    private ClamdEndpointProvider Clamd => fx.Factory.Services.GetRequiredService<ClamdEndpointProvider>();
+
+    private void UseClamd(string endpoint, double timeoutSeconds = 5) =>
+        Clamd.Current = ClamdEndpoint.Parse(endpoint, TimeSpan.FromSeconds(timeoutSeconds), AttachmentRules.HardMaxBytes);
+
+    /// <summary>A pending document of the Lake Forest fixture tenant, with its file on disk (unless told not to).</summary>
+    private async Task<Guid> NewDocumentAsync(string status = "pending", bool writeFile = true, Guid? tenant = null, string filename = "lease.pdf", string type = "application/pdf")
+    {
+        var t = tenant ?? fx.LakeForestId;
+        var key = $"{Guid.NewGuid()}/{Guid.NewGuid()}";
+        await using var db = await fx.OpenPrivilegedAsync();
+        var form = await db.ExecuteScalarAsync<Guid>("select id from form_definition where tenant_id = @t limit 1", new { t });
+        var submission = await db.ExecuteScalarAsync<Guid>(
+            "insert into submission (tenant_id, form_definition_id, form_version, data) values (@t, @form, 1, '{}') returning id", new { t, form });
+        var id = await db.ExecuteScalarAsync<Guid>(
+            """
+            insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum, scan_status)
+            values (@t, @submission, @filename, @type, @size, @key, '', @status) returning id
+            """, new { t, submission, filename, type, size = PdfBytes.Length, key, status });
+        if (writeFile)
+        {
+            var path = Store.PathFor(t, key);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllBytesAsync(path, PdfBytes);
+        }
+        return id;
+    }
+
+    private async Task<(HttpClient Client, string Cookie)> StaffAsync(StaffSeed seed)
+    {
+        var client = fx.ClientFor("lakeforest");
+        return (client, await StaffLogin.SignInAsync(client, seed));
+    }
+
+    private static async Task<HttpResponseMessage> SendAsync(HttpClient client, string cookie, HttpMethod method, string path)
+    {
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.Add("Cookie", cookie);
+        return await client.SendAsync(request);
+    }
+
+    private async Task<string> StatusAsync(Guid id)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<string>("select scan_status from submission_document where id = @id", new { id }) ?? "";
+    }
+
+    private async Task<(string Action, string Outcome, string Detail)[]> AuditAsync(Guid id)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return (await db.QueryAsync<(string, string?, string?)>(
+            "select action, after->>'outcome', coalesce(after->>'detail', '') from audit_event where entity_id = @id order by id", new { id }))
+            .Select(r => (r.Item1, r.Item2 ?? "", r.Item3 ?? "")).ToArray();
+    }
+
+    // ---- the four fail-closed cases ----------------------------------------------------------------
+
+    [Fact]
+    public async Task Clamd_unreachable_leaves_the_file_pending_blocks_the_download_with_403_and_writes_an_audit_row()
+    {
+        UseClamd(FakeClamd.ClosedEndpoint());
+        var id = await NewDocumentAsync();
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Contains("document_not_released", body);
+        Assert.DoesNotContain("%PDF", body);
+        Assert.Equal("pending", await StatusAsync(id));
+        var audit = await AuditAsync(id);
+        Assert.Contains(audit, a => a.Action == "document.scan_status_rejected" && a.Detail.StartsWith("scan_failed: unreachable"));
+    }
+
+    [Fact]
+    public async Task FOUND_marks_the_file_infected_and_the_download_stays_blocked_now_and_later_without_asking_clamd_again()
+    {
+        using var clamd = new FakeClamd { ReplyText = "stream: Eicar-Test-Signature FOUND" };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync();
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var first = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+        var connectionsAfterFirst = clamd.Connections;
+        var second = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+
+        Assert.Equal(HttpStatusCode.Forbidden, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, second.StatusCode);
+        Assert.Equal("infected", await StatusAsync(id));
+        Assert.Equal(connectionsAfterFirst, clamd.Connections);          // a terminal document is never scanned again
+        Assert.Contains(await AuditAsync(id), a => a.Action == "document.scan_status_set" && a.Detail.Contains("Eicar-Test-Signature"));
+    }
+
+    [Fact]
+    public async Task A_size_exceeded_reply_leaves_the_file_pending_and_the_download_blocked()
+    {
+        using var clamd = new FakeClamd { ReplyText = "INSTREAM size limit exceeded. ERROR" };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync();
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("pending", await StatusAsync(id));
+        Assert.Contains(await AuditAsync(id), a => a.Detail.StartsWith("scan_failed: ") && a.Detail.Contains("size", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task A_second_scan_of_a_terminal_document_is_refused_with_409_and_changes_nothing()
+    {
+        using var clamd = new FakeClamd { ReplyText = "stream: OK" };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync();
+        var (client, cookie) = await StaffAsync(fx.LakeReviewer);
+
+        var first = await SendAsync(client, cookie, HttpMethod.Post, $"/api/staff/documents/{id}/scan");
+        var second = await SendAsync(client, cookie, HttpMethod.Post, $"/api/staff/documents/{id}/scan");
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        Assert.Contains("scan_already_decided", await second.Content.ReadAsStringAsync());
+        Assert.Equal("clean", await StatusAsync(id));
+        Assert.Equal(1, clamd.Connections);
+    }
+
+    // ---- only a clean file is served ----------------------------------------------------------------
+
+    [Fact]
+    public async Task A_clean_scan_releases_the_file_and_it_is_served_as_an_attachment_that_cannot_be_sniffed_into_a_page()
+    {
+        using var clamd = new FakeClamd { ReplyText = "stream: OK" };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync(filename: "<script>alert(1)</script>.pdf");
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+        var bytes = await response.Content.ReadAsByteArrayAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(PdfBytes, bytes);
+        Assert.Equal("application/pdf", response.Content.Headers.ContentType?.MediaType);
+        Assert.StartsWith("attachment", response.Content.Headers.ContentDisposition?.ToString());
+        Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Contains("no-store", response.Headers.CacheControl?.ToString());
+        Assert.DoesNotContain("<script>", response.Content.Headers.ContentDisposition?.ToString());
+        Assert.Equal("clean", await StatusAsync(id));
+    }
+
+    [Fact]
+    public async Task A_document_that_is_already_clean_is_served_without_asking_clamd_and_the_read_is_audited()
+    {
+        using var clamd = new FakeClamd();
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync(status: "clean");
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(0, clamd.Connections);
+        Assert.Contains(await AuditAsync(id), a => a.Action == "document.downloaded");
+    }
+
+    [Theory]
+    [InlineData("infected")]
+    [InlineData("skipped")]
+    public async Task A_document_in_any_other_state_is_never_served(string status)
+    {
+        using var clamd = new FakeClamd();
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync(status: status);
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(0, clamd.Connections);
+    }
+
+    // ---- who may ask ----------------------------------------------------------------
+
+    [Fact]
+    public async Task No_session_is_401_and_a_viewer_cannot_force_a_scan()
+    {
+        var id = await NewDocumentAsync();
+        var anonymous = fx.ClientFor("lakeforest");
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var noSession = await StaffLogin.GetAsync(anonymous, $"/api/staff/documents/{id}/download", cookie: null);
+        var viewerScan = await SendAsync(client, cookie, HttpMethod.Post, $"/api/staff/documents/{id}/scan");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, noSession.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, viewerScan.StatusCode);
+        Assert.Equal("pending", await StatusAsync(id));
+    }
+
+    [Fact]
+    public async Task Another_tenants_document_is_a_404_not_a_403()
+    {
+        var other = await NewDocumentAsync(status: "clean", tenant: fx.OtherCityId);
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{other}/download");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_document_whose_file_is_missing_is_not_served_and_stays_pending()
+    {
+        using var clamd = new FakeClamd();
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync(writeFile: false);
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+
+        Assert.NotEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("pending", await StatusAsync(id));
+    }
+
+    [Fact]
+    public async Task A_malformed_id_is_a_404()
+    {
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Get, "/api/staff/documents/not-a-guid/download");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+}
