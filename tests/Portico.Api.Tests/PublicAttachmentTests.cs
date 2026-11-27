@@ -340,33 +340,69 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
     // ---- a second upload under the same idempotency key ----------------------------------------------------------------
 
     [Fact]
-    public async Task A_second_post_with_the_same_key_and_different_files_attaches_nothing_new()
+    public async Task A_second_post_with_the_same_key_and_DIFFERENT_files_is_a_409_and_leaves_nothing_behind()
     {
+        // Before migration 011 this returned the first submission's reference to a caller with different files. The files are
+        // part of the payload hash now, so it is a conflict, and the request's own files and intents are rolled away.
         var (client, tenant) = await ClientAsync();
         var name = $"Replay Files LLC {Guid.NewGuid():N}";
         var page = await RenderedForm.GetAsync(client, Commercial);
         var fields = PublicForms.ValidCommercial(name);
 
         var first = await page.PostMultipartAsync(client, Commercial, fields, [Pdf("one.pdf")]);
-        long docsAfterFirst = await DocumentsAsync(tenant);
+        var docsAfterFirst = await DocumentsAsync(tenant);
+        var filesAfterFirst = FilesFor(tenant).Count;
         long intentsBefore;
         await using (var db = await fx.OpenPrivilegedAsync())
-            intentsBefore = await db.ExecuteScalarAsync<long>("select count(*) from upload_intent where tenant_id = @tenant and consumed_at is null", new { tenant });
+            intentsBefore = await db.ExecuteScalarAsync<long>("select count(*) from upload_intent where tenant_id = @tenant", new { tenant });
+
         var second = await page.PostMultipartAsync(client, Commercial, fields, [Pdf("two.pdf"), Pdf("three.pdf")]);
+        var html = WebUtility.HtmlDecode(await second.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        Assert.Contains("already sent", html);
+        await using var check = await fx.OpenPrivilegedAsync();
+        Assert.Equal(1, await check.ExecuteScalarAsync<long>("select count(*) from submission where idempotency_key = @key", new { key = page.IdempotencyKey }));
+        Assert.Equal(docsAfterFirst, await DocumentsAsync(tenant));
+        Assert.Equal(filesAfterFirst, FilesFor(tenant).Count);                       // the files of the refused request are gone
+        Assert.Equal(intentsBefore, await check.ExecuteScalarAsync<long>("select count(*) from upload_intent where tenant_id = @tenant", new { tenant }));   // and so are its intents
+        Assert.Empty(Staged());
+    }
+
+    [Fact]
+    public async Task An_IDENTICAL_second_post_with_files_is_a_replay_and_leaves_the_original_files_only()
+    {
+        // Review item 2: after a replay, the files on disk are the original's and nothing else.
+        var (client, tenant) = await ClientAsync();
+        var name = $"Identical Files LLC {Guid.NewGuid():N}";
+        var page = await RenderedForm.GetAsync(client, Commercial);
+        var fields = PublicForms.ValidCommercial(name);
+
+        var first = await page.PostMultipartAsync(client, Commercial, fields, [Pdf("one.pdf")]);
+        var filesAfterFirst = FilesFor(tenant).Count;
+        var intentsAfterFirst = await UnconsumedIntentsAsync(tenant);
+        var second = await page.PostMultipartAsync(client, Commercial, fields, [Pdf("one.pdf")]);
 
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
-        await using var check = await fx.OpenPrivilegedAsync();
-        Assert.Equal(1, await check.ExecuteScalarAsync<long>("select count(*) from submission where idempotency_key = @key", new { key = page.IdempotencyKey }));
-        Assert.Equal(docsAfterFirst, await DocumentsAsync(tenant));                 // the replay attached nothing
-        Assert.Equal(1, await check.ExecuteScalarAsync<long>(
-            "select count(*) from submission_document d join submission s on s.id = d.submission_id where s.idempotency_key = @key", new { key = page.IdempotencyKey }));
-        var reference = await check.ExecuteScalarAsync<string>("select reference from submission where idempotency_key = @key", new { key = page.IdempotencyKey });
-        Assert.Contains(reference!, WebUtility.HtmlDecode(await second.Content.ReadAsStringAsync()));
-        // KNOWN GAP (see report): the replay's two files and intents were created and never consumed.
-        // They are inert (no document row points at them) and wait for the orphan sweep.
-        var intentsAfter = await check.ExecuteScalarAsync<long>("select count(*) from upload_intent where tenant_id = @tenant and consumed_at is null", new { tenant });
-        Assert.Equal(intentsBefore + 2, intentsAfter);
+        Assert.Equal(filesAfterFirst, FilesFor(tenant).Count);
+        Assert.Equal(intentsAfterFirst, await UnconsumedIntentsAsync(tenant));        // the replay's intent was rolled away too
+        Assert.Equal(1, await DocumentsForKeyAsync(page.IdempotencyKey!));
+        Assert.Empty(Staged());
+    }
+
+    private async Task<long> UnconsumedIntentsAsync(Guid tenant)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<long>("select count(*) from upload_intent where tenant_id = @tenant and consumed_at is null", new { tenant });
+    }
+
+    private async Task<long> DocumentsForKeyAsync(string key)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<long>(
+            "select count(*) from submission_document d join submission s on s.id = d.submission_id where s.idempotency_key = @key", new { key });
     }
 
     // ---- tenant isolation of the write paths ----------------------------------------------------------------

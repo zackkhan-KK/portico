@@ -38,7 +38,16 @@ public abstract class PublicPageModel : PageModel
         var executed = await next();
 
         // Same contract as the API's unit-of-work filter: commit after the handler, before the page is written.
-        if (TenantResolved && executed.Exception is null) await db.CommitAsync(http.RequestAborted);
+        if (TenantResolved && executed.Exception is null)
+        {
+            try { await db.CommitAsync(http.RequestAborted); }
+            catch
+            {
+                // The files a handler stored are only referenced by rows that just failed to commit.
+                await services.GetService<Features.Public.Attachments.AttachmentService>()!.DeleteTrackedAsync();
+                throw;
+            }
+        }
     }
 
     private static void Harden(HttpResponse response, string nonce)

@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Proves db/rollback/011_down.sql does what it says, so a rollback is not a leap of faith.
+# ROLLBACK_FILE overrides the file under test; it exists only to prove this check goes red against a rollback
+# that does nothing.
+#
+# db/tests/rollback_011_check.sh <database>
+#
+# <database> must already exist and be EMPTY. Connection comes from the standard PG* env vars; the role must be a
+# superuser. Steps, each asserted:
+#   1. apply db/migrations/*.sql and run submit_v2_011_test.sql: green (control);
+#   2. run db/rollback/011_down.sql, then run it AGAIN (idempotent);
+#   3. run submit_v2_011_test.sql: it must FAIL, and the first failure must be [A1] (payload_hash gone);
+#   4. the pre-011 state is back: the 004 signatures exist, owned by portico_definer, search_path pinned, executable by
+#      portico_app only; the six 011 signatures are gone; the three columns are gone; the three 011 definer
+#      policies are gone; portico_definer has no DELETE anywhere again and no access to submission_document;
+#   5. re-applying 011 brings the suite back green with the same pass count (reversible).
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+DBN="${1:?usage: rollback_011_check.sh <empty database>}"
+PSQL=(psql -X -q -v ON_ERROR_STOP=1 -d "$DBN")
+SUITE=db/tests/submit_v2_011_test.sql
+fail() { echo "ROLLBACK CHECK FAILED: $*" >&2; exit 1; }
+q() { psql -X -At -d "$DBN" -c "$1"; }
+
+for f in db/migrations/*.sql; do PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "$f" >/dev/null; done
+
+# 1. control: green before the rollback
+out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "the suite is not green BEFORE the rollback: $(grep -m1 -E 'FAIL|ERROR' <<< "$out")"
+before="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
+
+# 2. down, twice
+PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "${ROLLBACK_FILE:-db/rollback/011_down.sql}"
+PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "${ROLLBACK_FILE:-db/rollback/011_down.sql}" || fail "011_down.sql is not idempotent"
+
+# 3. the suite must now fail, on [A1]
+set +e
+out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)"; status=$?
+set -e
+[[ $status -ne 0 ]] || fail "submit_v2_011_test.sql still PASSES after the rollback"
+first="$(grep -m1 'ERROR:' <<< "$out" || true)"
+[[ "$first" == *"[A1]"* ]] || fail "the suite failed, but not on [A1]; first error: $first"
+
+# 4. the pre-011 state is back
+for sig in 'issue_upload_intent(uuid,text,bigint,text)' 'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)'; do
+  [[ "$(q "select count(*) from pg_proc p where p.oid = to_regprocedure('$sig') and p.prosecdef and pg_get_userbyid(p.proowner) = 'portico_definer' and p.proconfig @> array['search_path=pg_catalog, public, pg_temp'] and has_function_privilege('portico_app', p.oid, 'execute') and not has_function_privilege('public', p.oid, 'execute')")" == 1 ]] \
+    || fail "$sig is not back as a pinned definer function owned by portico_definer, executable by portico_app only"
+done
+for sig in 'issue_upload_intent(uuid,text,bigint,text,text,text)' 'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)' 'list_tenant_ids()' \
+           'list_unconsumed_upload_keys(uuid,interval)' 'delete_unconsumed_upload_keys(uuid,text[],interval)' 'set_document_scan_status(uuid,text,text)'; do
+  [[ "$(q "select to_regprocedure('$sig') is null")" == t ]] || fail "$sig still exists after the rollback"
+done
+[[ "$(q "select count(*) from information_schema.columns where (table_name = 'submission' and column_name = 'payload_hash') or (table_name = 'upload_intent' and column_name in ('filename','checksum'))")" == 0 ]] \
+  || fail "a column added by 011 remains"
+[[ "$(q "select count(*) from pg_policies where (tablename = 'upload_intent' and policyname = 'definer_delete') or (tablename = 'submission_document' and policyname in ('definer_select','definer_update'))")" == 0 ]] \
+  || fail "a policy added by 011 remains"
+[[ "$(q "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and has_table_privilege('portico_definer', c.oid, 'delete')")" == 0 ]] \
+  || fail "portico_definer still has DELETE somewhere"
+[[ "$(q "select has_table_privilege('portico_definer', 'submission_document', 'select') or has_column_privilege('portico_definer', 'submission_document', 'scan_status', 'update')")" == f ]] \
+  || fail "portico_definer still has access to submission_document beyond INSERT"
+[[ "$(q "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prosecdef")" == 13 ]] \
+  || fail "the security definer function count is not back to 008's thirteen"
+
+# 5. reversible: 011 again, suite green again
+PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/migrations/011_submit_v2.sql
+out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "the suite is not green after re-applying 011: $(grep -m1 -E 'FAIL|ERROR' <<< "$out")"
+after="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
+[[ "$before" == "$after" ]] || fail "pass count differs after re-applying 011 ($before before, $after after)"
+
+echo "rollback_011: down is idempotent, the suite fails on [A1] after it, the 004 signatures and 008 matrix are back, 011 re-applies ($after passes)"

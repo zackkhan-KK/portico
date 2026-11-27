@@ -178,6 +178,37 @@ public sealed class PublicIntakeRound2SUnitTests
         Assert.True(doc.RootElement.GetProperty("sections")[0].GetProperty("fields")[1].GetProperty("default").GetBoolean());
     }
 
+    [Fact]
+    public void S15_a_default_whose_type_does_not_match_the_field_type_is_dropped()
+    {
+        // Ruling on S15: scalar defaults stay, but the default must be the kind of value the field holds.
+        const string schema = """
+            {"sections":[{"title":"t","fields":[
+            {"key":"legal_name","label":"Name","type":"text","required":true,"maps_to":"business.legal_name"},
+            {"key":"a_text","label":"A","type":"text","default":5},
+            {"key":"a_box","label":"B","type":"checkbox","default":"yes"},
+            {"key":"a_count","label":"C","type":"number","default":"3"},
+            {"key":"a_choice","label":"D","type":"select","options":["x","y"],"default":true},
+            {"key":"text_ok","label":"E","type":"text","default":"fine"},
+            {"key":"box_ok","label":"F","type":"checkbox","default":false},
+            {"key":"count_ok","label":"G","type":"number","default":3},
+            {"key":"choice_ok","label":"H","type":"select","options":["x","y"],"default":"x"}]}]}
+            """;
+
+        using var doc = JsonDocument.Parse(PublicFormProjection.Build(FormSchema.Parse(schema)).GetRawText());
+        var fields = doc.RootElement.GetProperty("sections")[0].GetProperty("fields").EnumerateArray()
+            .ToDictionary(f => f.GetProperty("key").GetString()!, f => f.TryGetProperty("default", out _));
+
+        Assert.False(fields["a_text"]);      // a number under a text field
+        Assert.False(fields["a_box"]);       // text under a checkbox
+        Assert.False(fields["a_count"]);     // text under a number field
+        Assert.False(fields["a_choice"]);    // a boolean under a select
+        Assert.True(fields["text_ok"]);
+        Assert.True(fields["box_ok"]);
+        Assert.True(fields["count_ok"]);
+        Assert.True(fields["choice_ok"]);
+    }
+
     // ---- S17: the email field refuses what the support address refuses ----------------------------------------------------------------
 
     [Theory]

@@ -141,4 +141,55 @@ public sealed class DesignDirectionTokenTests
 
         Assert.DoesNotMatch(@"#[0-9a-fA-F]{3,8}\b", withoutRoot);
     }
+
+    // ---- round 3, item 5: the skip link and the pairs that must exist ----------------------------------------------------------------
+
+    [Fact]
+    public void Cobalt_does_not_reach_3_to_1_on_navy_so_it_cannot_be_the_ring_in_the_header()
+    {
+        var ratio = Wcag.Contrast(Color("accent"), Color("ink"));
+
+        Assert.True(ratio < 3.0, $"cobalt on navy is {ratio:0.00}:1");
+        Assert.InRange(ratio, 1.9, 2.0);                                   // 1.96: the reason the header ring is not cobalt
+    }
+
+    [Fact]
+    public void Gold_does_reach_3_to_1_on_navy_so_it_can_be_the_ring_there()
+    {
+        var ratio = Wcag.Contrast(Color("gold"), Color("ink"));
+
+        Assert.True(ratio >= 3.0);
+        Assert.InRange(ratio, 6.1, 6.3);                                   // 6.21
+    }
+
+    [Fact]
+    public void The_skip_link_focus_ring_is_gold_because_the_link_sits_over_the_navy_header() =>
+        Assert.Matches(@"\.skip-link:focus-visible\s*\{[^}]*outline-color:\s*var\(--color-gold\)", Css());
+
+    /// <summary>
+    /// Pairs the design direction needs, listed HERE as well as in the JSON, so deleting one from the JSON fails
+    /// a test instead of quietly dropping a check (the "each declared pair" theory only sees what is declared).
+    /// </summary>
+    public static IEnumerable<object[]> RequiredPairs() =>
+    [
+        ["ink", "surface", "text"], ["ink", "base", "text"], ["ink", "error-surface", "text"],
+        ["muted", "surface", "text"], ["muted", "base", "text"],
+        ["accent", "surface", "text"], ["accent", "base", "text"],
+        ["accent", "surface", "non-text"], ["accent", "base", "non-text"],
+        ["accent-contrast", "accent", "text"],
+        ["surface", "ink", "text"], ["surface", "ink", "non-text"],
+        ["gold", "ink", "text"], ["gold", "ink", "non-text"],
+        ["error", "surface", "text"], ["error", "base", "text"], ["error", "error-surface", "text"],
+        ["border", "surface", "non-text"], ["border", "base", "non-text"],
+    ];
+
+    [Theory]
+    [MemberData(nameof(RequiredPairs))]
+    public void A_pair_the_direction_needs_is_declared_in_the_tokens(string fg, string bg, string use)
+    {
+        using var doc = Tokens();
+
+        Assert.Contains(doc.RootElement.GetProperty("contrastPairs").EnumerateArray(),
+            p => p.GetProperty("fg").GetString() == fg && p.GetProperty("bg").GetString() == bg && p.GetProperty("use").GetString() == use);
+    }
 }

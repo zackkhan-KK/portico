@@ -1,0 +1,378 @@
+-- Portico 011: public_submit v2, upload metadata, the stale-intent sweep, and the audited scan verdict.
+-- (Contract: docs/reviews/migration-011-contract.md. Numbered 011 on the assumption that 010, W1.1b's, exists.)
+--
+--  1. IDEMPOTENCY BOUND TO ITS PAYLOAD. submission.payload_hash stores the SHA-256 the application computed
+--     over (key, form, version, validated data, file checksums). A key used again with a different payload, or
+--     against a different form, raises 'idempotency_conflict' (22023); an identical replay returns the original
+--     reference. Before this, 004 returned the first submission's reference to ANY caller presenting the key.
+--       - a replay that makes no payload claim (null hash) still returns the original: only the application
+--         computes the hash, so the caller who could bypass the check by sending null is already the application;
+--       - a stored hash of null (a row from before 011, or from a caller that sent none) conflicts with a
+--         replay that DOES present a hash: they are different claims.
+--  2. FORM VERSION. public_submit takes the version the visitor saw. A stale one raises 'form_version_changed'
+--     (22023) before anything is written. The argument is optional (null = no assertion) so older callers keep
+--     working; the application always passes it. An identical REPLAY is answered before the version is looked at:
+--     a visitor who double-submits after the form moved on gets their own reference, not an error.
+--  3. UPLOAD METADATA. upload_intent gains filename (<= 255 characters) and checksum (64 lowercase hex);
+--     issue_upload_intent takes both and public_submit copies them into submission_document
+--     (filename = coalesce(intent.filename, storage_key), checksum = coalesce(intent.checksum, '')).
+--  4. was_created. public_submit returns it as a fourth column, so the caller can delete a REPLAY's files at once.
+--  5. THE SWEEP. list_tenant_ids() (the hourly sweep walks the tenants), list_unconsumed_upload_keys and
+--     delete_unconsumed_upload_keys. The delete removes only intents that are unconsumed, older than the
+--     interval, in the session tenant, and named in the list, and returns the keys it removed so the caller deletes
+--     their files only AFTER the rows are gone: the database never points at a missing file.
+--  6. THE AUDITED SCAN VERDICT. set_document_scan_status(document, status, detail): pending -> clean | infected |
+--     skipped and nothing else. Every call writes an audit row, rejected ones included. To keep that row, a rejection
+--     RETURNS an outcome rather than raising (a raise rolls the whole transaction back, the audit row too); the
+--     application raises on any outcome but 'applied'.
+--
+-- Definer rules from 008: owned by portico_definer, search_path pinned IN the definition, EXECUTE to portico_app only
+-- and revoked from public. New privileges for portico_definer, each tenant-bounded by a policy (policies are the
+-- second wall; every function also checks the tenant itself):
+--     upload_intent         DELETE                        (the sweep)
+--     submission_document   SELECT, UPDATE (scan_status)  (the verdict)
+-- No policy for portico_app changes: direct DML on these tables stays staff and business only, and 009's revoke of
+-- UPDATE (scan_status) from portico_app stands.
+--
+-- RE-RUNNING. Additive and idempotent (columns, constraints, grants, policies); the two function signatures that
+-- changed are dropped by their OLD signature, which is a no-op the second time.
+-- ROLLBACK: db/rollback/011_down.sql, tested by db/tests/rollback_011_check.sh. It restores the 004 functions and the
+-- 008 privilege matrix and DROPS the two new columns' data.
+begin;
+
+-- ---------------------------------------------------------------------------
+-- Columns and constraints
+-- ---------------------------------------------------------------------------
+alter table submission    add column if not exists payload_hash text;
+alter table upload_intent add column if not exists filename     text;
+alter table upload_intent add column if not exists checksum     text;
+
+do $r$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'submission'::regclass and conname = 'submission_payload_hash_check') then
+    alter table submission add constraint submission_payload_hash_check
+      check (payload_hash is null or payload_hash ~ '^[0-9a-f]{64}$');
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'upload_intent'::regclass and conname = 'upload_intent_checksum_check') then
+    alter table upload_intent add constraint upload_intent_checksum_check
+      check (checksum is null or checksum ~ '^[0-9a-f]{64}$');
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'upload_intent'::regclass and conname = 'upload_intent_filename_check') then
+    alter table upload_intent add constraint upload_intent_filename_check
+      check (filename is null or (char_length(filename) between 1 and 255));
+  end if;
+end $r$;
+
+-- ---------------------------------------------------------------------------
+-- Privileges and policies for the new definer work
+-- ---------------------------------------------------------------------------
+grant delete on upload_intent to portico_definer;                          -- the sweep
+grant select on submission_document to portico_definer;                    -- set_document_scan_status reads the status
+grant update (scan_status) on submission_document to portico_definer;      -- ...and sets it, and nothing else
+
+do $r$
+declare
+  p record;
+  t constant text := 'tenant_id = app_tenant()';
+begin
+  for p in
+    select * from (values
+      ('upload_intent',       'delete', t,    null),
+      ('submission_document', 'select', t,    null),
+      ('submission_document', 'update', t,    t)
+    ) as v(tbl, cmd, using_expr, check_expr)
+  loop
+    if exists (select 1 from pg_policies where schemaname = 'public' and tablename = p.tbl and policyname = 'definer_' || p.cmd
+                 and (cmd <> upper(p.cmd) or permissive <> 'PERMISSIVE')) then
+      raise exception 'policy % on % exists with a different command or kind; drop it and re-run', 'definer_' || p.cmd, p.tbl;
+    end if;
+    if exists (select 1 from pg_policies where schemaname = 'public' and tablename = p.tbl and policyname = 'definer_' || p.cmd) then
+      execute format('alter policy %I on %I to portico_definer using (%s)%s', 'definer_' || p.cmd, p.tbl, p.using_expr,
+                     case when p.check_expr is null then '' else ' with check (' || p.check_expr || ')' end);
+    else
+      execute format('create policy %I on %I for %s to portico_definer using (%s)%s', 'definer_' || p.cmd, p.tbl, p.cmd, p.using_expr,
+                     case when p.check_expr is null then '' else ' with check (' || p.check_expr || ')' end);
+    end if;
+  end loop;
+end $r$;
+
+-- ---------------------------------------------------------------------------
+-- issue_upload_intent v2 (six arguments). The old four-argument form is dropped so nothing can reach it.
+-- ---------------------------------------------------------------------------
+drop function if exists issue_upload_intent(uuid, text, bigint, text);
+
+create or replace function issue_upload_intent(
+  p_tenant uuid, p_declared_type text, p_max_bytes bigint, p_ip_hash text,
+  p_filename text default null, p_sha256 text default null)
+returns table (storage_key text, expires_at timestamptz)
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+declare v_key text;
+begin
+  perform assert_session_tenant(p_tenant);
+  if p_declared_type not in (
+    'application/pdf','image/jpeg','image/png',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+  then
+    raise exception 'content_type_not_allowed' using errcode = '22023';
+  end if;
+  if p_max_bytes is null or p_max_bytes <= 0 or p_max_bytes > 10485760 then
+    raise exception 'size_out_of_range' using errcode = '22023';
+  end if;
+  if p_filename is not null and char_length(p_filename) not between 1 and 255 then
+    raise exception 'filename_invalid' using errcode = '22023';
+  end if;
+  if p_sha256 is not null and p_sha256 !~ '^[0-9a-f]{64}$' then
+    raise exception 'checksum_invalid' using errcode = '22023';
+  end if;
+
+  v_key := gen_random_uuid()::text || '/' || gen_random_uuid()::text;
+
+  insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, filename, checksum, expires_at)
+  values (p_tenant, v_key, p_declared_type, p_max_bytes, p_ip_hash, p_filename, p_sha256, now() + interval '24 hours');
+
+  return query select v_key, (now() + interval '24 hours')::timestamptz;
+end $fn$;
+
+alter function issue_upload_intent(uuid, text, bigint, text, text, text) owner to portico_definer;
+revoke all on function issue_upload_intent(uuid, text, bigint, text, text, text) from public;
+grant execute on function issue_upload_intent(uuid, text, bigint, text, text, text) to portico_app;
+
+-- ---------------------------------------------------------------------------
+-- public_submit v2 (nine arguments, four columns back).
+-- ---------------------------------------------------------------------------
+drop function if exists public_submit(uuid, text, jsonb, jsonb, text[], text, inet);
+
+create or replace function public_submit(
+  p_tenant          uuid,
+  p_form_key        text,
+  p_data            jsonb,
+  p_business        jsonb,
+  p_storage_keys    text[],
+  p_idempotency_key text,
+  p_ip              inet default null,
+  p_form_version    integer default null,
+  p_payload_hash    text default null)
+returns table (submission_id uuid, reference text, business_id uuid, was_created boolean)
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+declare
+  v_form        record;
+  v_business_id uuid;
+  v_submission  uuid;
+  v_reference   text;
+  v_existing    record;
+  v_key         text;
+  v_intent      record;
+  v_email       citext;
+begin
+  perform assert_session_tenant(p_tenant);
+
+  if p_payload_hash is not null and p_payload_hash !~ '^[0-9a-f]{64}$' then
+    raise exception 'payload_hash_invalid' using errcode = '22023';
+  end if;
+
+  -- A key already used in this tenant: answer from the stored row, or refuse if the claim differs.
+  if p_idempotency_key is not null then
+    select s.id, s.reference, s.business_id, s.payload_hash, f.key as form_key into v_existing
+    from submission s join form_definition f on f.id = s.form_definition_id
+    where s.tenant_id = p_tenant and s.idempotency_key = p_idempotency_key;
+    if found then
+      if v_existing.form_key is distinct from p_form_key
+         or (p_payload_hash is not null and v_existing.payload_hash is distinct from p_payload_hash) then
+        raise exception 'idempotency_conflict' using errcode = '22023';
+      end if;
+      return query select v_existing.id, v_existing.reference, v_existing.business_id, false;
+      return;
+    end if;
+  end if;
+
+  select f.id, f.version into v_form
+  from form_definition f
+  where f.tenant_id = p_tenant and f.key = p_form_key and f.is_active;
+  if not found then
+    raise exception 'form_not_found' using errcode = '22023';
+  end if;
+  if p_form_version is not null and p_form_version <> v_form.version then
+    raise exception 'form_version_changed' using errcode = '22023';
+  end if;
+
+  v_email := nullif(p_business->>'contact_email', '')::citext;
+
+  -- Match an existing unclaimed record on email and legal name, else create.
+  -- Never match a record that already has an owner: a stranger must not be
+  -- able to attach a submission to a claimed business.
+  if v_email is not null then
+    select b.id into v_business_id
+    from business b
+    where b.tenant_id = p_tenant
+      and b.contact_email = v_email
+      and lower(b.legal_name) = lower(p_business->>'legal_name')
+      and b.account_id is null
+    limit 1;
+  end if;
+
+  if v_business_id is null then
+    insert into business (
+      tenant_id, legal_name, dba, business_type, contact_name, contact_email,
+      contact_phone, address_line1, address_line2, city, state, postal_code,
+      website, source)
+    values (
+      p_tenant,
+      nullif(p_business->>'legal_name',''),
+      nullif(p_business->>'dba',''),
+      nullif(p_business->>'business_type',''),
+      nullif(p_business->>'contact_name',''),
+      v_email,
+      nullif(p_business->>'contact_phone',''),
+      nullif(p_business->>'address_line1',''),
+      nullif(p_business->>'address_line2',''),
+      nullif(p_business->>'city',''),
+      nullif(p_business->>'state',''),
+      nullif(p_business->>'postal_code',''),
+      nullif(p_business->>'website',''),
+      'portal')
+    returning id into v_business_id;
+  end if;
+
+  v_reference := next_reference(p_tenant);
+
+  insert into submission (
+    tenant_id, business_id, form_definition_id, form_version, data,
+    submitter_email, idempotency_key, reference, payload_hash)
+  values (p_tenant, v_business_id, v_form.id, v_form.version, p_data,
+          v_email, p_idempotency_key, v_reference, p_payload_hash)
+  returning id into v_submission;
+
+  -- Attach only keys issued to THIS tenant, unconsumed and unexpired.
+  if p_storage_keys is not null then
+    foreach v_key in array p_storage_keys loop
+      select * into v_intent from upload_intent u
+      where u.tenant_id = p_tenant and u.storage_key = v_key
+        and u.consumed_at is null and u.expires_at > now()
+      for update;
+      if not found then
+        raise exception 'upload_key_invalid' using errcode = '22023';
+      end if;
+      insert into submission_document (
+        tenant_id, submission_id, filename, content_type, byte_size,
+        storage_key, checksum, scan_status)
+      values (p_tenant, v_submission, coalesce(v_intent.filename, v_key), v_intent.declared_type, v_intent.max_bytes,
+              v_key, coalesce(v_intent.checksum, ''), 'pending');
+      update upload_intent set consumed_at = now() where id = v_intent.id;
+    end loop;
+  end if;
+
+  insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after, ip)
+  values (p_tenant, 'system', 'submission.created', 'submission', v_submission,
+          jsonb_build_object('reference', v_reference, 'form', p_form_key), p_ip);
+
+  return query select v_submission, v_reference, v_business_id, true;
+end $fn$;
+
+alter function public_submit(uuid, text, jsonb, jsonb, text[], text, inet, integer, text) owner to portico_definer;
+revoke all on function public_submit(uuid, text, jsonb, jsonb, text[], text, inet, integer, text) from public;
+grant execute on function public_submit(uuid, text, jsonb, jsonb, text[], text, inet, integer, text) to portico_app;
+
+-- ---------------------------------------------------------------------------
+-- The sweep
+-- ---------------------------------------------------------------------------
+-- The hourly sweep runs outside any request, so it must find the tenants itself. This reads tenant.id through the
+-- definer's existing tenant policy, which admits every row while the session has NO tenant (resolve_tenant's
+-- bootstrap); it returns ids only.
+create or replace function list_tenant_ids()
+returns table (tenant_id uuid)
+language sql stable security definer set search_path = pg_catalog, public, pg_temp as $fn$
+  select t.id from tenant t order by t.id
+$fn$;
+
+create or replace function list_unconsumed_upload_keys(p_tenant uuid, p_older_than interval)
+returns table (storage_key text)
+language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $fn$
+begin
+  perform assert_session_tenant(p_tenant);
+  return query
+    select u.storage_key from upload_intent u
+    where u.tenant_id = p_tenant and u.consumed_at is null and u.created_at < now() - p_older_than
+    order by u.created_at
+    limit 1000;
+end $fn$;
+
+create or replace function delete_unconsumed_upload_keys(p_tenant uuid, p_keys text[], p_older_than interval)
+returns table (storage_key text)
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+begin
+  perform assert_session_tenant(p_tenant);
+  return query
+    delete from upload_intent u
+    where u.tenant_id = p_tenant
+      and u.storage_key = any(p_keys)
+      and u.consumed_at is null
+      and u.created_at < now() - p_older_than
+    returning u.storage_key;
+end $fn$;
+
+-- ---------------------------------------------------------------------------
+-- The audited scan verdict
+-- ---------------------------------------------------------------------------
+create or replace function set_document_scan_status(p_document_id uuid, p_status text, p_detail text default null)
+returns table (outcome text, status text)
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+declare
+  v_tenant  uuid := app_tenant();
+  v_doc     record;
+  v_outcome text;
+  v_now     text;
+begin
+  if v_tenant is null then
+    raise exception 'tenant_required' using errcode = '42501';
+  end if;
+
+  select d.id, d.scan_status into v_doc
+  from submission_document d
+  where d.id = p_document_id and d.tenant_id = v_tenant
+  for update;
+
+  if app_actor_type() = 'business' then
+    v_outcome := 'rejected_actor';
+  elsif p_status is null or p_status not in ('clean', 'infected', 'skipped') then
+    v_outcome := 'rejected_invalid_status';
+  elsif v_doc.id is null then
+    v_outcome := 'not_found';
+  elsif v_doc.scan_status <> 'pending' then
+    v_outcome := 'rejected_terminal';
+  else
+    update submission_document set scan_status = p_status where id = v_doc.id and tenant_id = v_tenant;
+    v_outcome := 'applied';
+  end if;
+
+  v_now := case when v_outcome = 'applied' then p_status else v_doc.scan_status end;
+
+  insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
+  values (v_tenant, 'system',
+          case when v_outcome = 'applied' then 'document.scan_status_set' else 'document.scan_status_rejected' end,
+          'submission_document', p_document_id,
+          jsonb_strip_nulls(jsonb_build_object(
+            'requested', p_status, 'outcome', v_outcome, 'from', v_doc.scan_status,
+            'caller_actor_type', nullif(app_actor_type(), 'none'), 'detail', left(p_detail, 500))));
+
+  return query select v_outcome, v_now;
+end $fn$;
+
+-- ---------------------------------------------------------------------------
+-- Owners and grants for the new functions: portico_definer owns, portico_app executes, PUBLIC does not.
+-- ---------------------------------------------------------------------------
+do $r$
+declare f regprocedure;
+begin
+  foreach f in array array[
+    'list_tenant_ids()'::regprocedure,
+    'list_unconsumed_upload_keys(uuid, interval)'::regprocedure,
+    'delete_unconsumed_upload_keys(uuid, text[], interval)'::regprocedure,
+    'set_document_scan_status(uuid, text, text)'::regprocedure
+  ] loop
+    execute format('alter function %s owner to portico_definer', f);
+    execute format('revoke all on function %s from public', f);
+    execute format('grant execute on function %s to portico_app', f);
+  end loop;
+end $r$;
+
+commit;

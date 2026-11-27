@@ -14,6 +14,7 @@ namespace Portico.Api.Pages.Register;
 public enum RegisterView { Form, NotFound, Unavailable, Received }
 
 [RequestSizeLimit(PostLimitBytes)]
+[RequestTooLargeGuard(PostLimitBytes)]
 public sealed class FormModel(PublicFormService forms, AttachmentService attachments) : PublicPageModel
 {
     /// <summary>
@@ -32,6 +33,8 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
     public ActiveForm? Form { get; private set; }
     public string IdempotencyKey { get; private set; } = "";
     public string? Notice { get; private set; }
+    public string NoticeTitlePrefix { get; private set; } = "Form updated";
+    private const string FormUpdatedNotice = "This form was updated while you were filling it in. Check your answers, then submit again.";
     public string? Reference { get; private set; }
 
     /// <summary>What the error summary lists: at most 20, then "and N more".</summary>
@@ -54,7 +57,7 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
         RegisterView.Received => "Submission received",
         RegisterView.NotFound => "Form not found",
         RegisterView.Unavailable => "Form unavailable",
-        _ when Notice is not null => $"Form updated: {Form?.Title}",
+        _ when Notice is not null => $"{NoticeTitlePrefix}: {Form?.Title}",
         _ when Errors.Count > 0 => $"Error: {Form?.Title}",
         _ => Form?.Title ?? "Form",
     };
@@ -85,7 +88,7 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
         {
             IdempotencyKey = PublicFormService.NewIdempotencyKey();
             Values = Echo(form.Schema, posted);
-            Notice = "This form was updated while you were filling it in. Check your answers, then submit again.";
+            Notice = FormUpdatedNotice;
             return PageWithStatus(StatusCodes.Status409Conflict);
         }
 
@@ -170,7 +173,30 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
         var stored = await attachments.StoreAsync(accepted, ip, ct);
         try
         {
-            Reference = await forms.SubmitAsync(form, outcome.Data, key, ip, ct, stored.KeysOrNull);
+            var result = await forms.SubmitAsync(form, outcome.Data, key, ip, ct, stored.KeysOrNull, stored.Checksums);
+            Reference = result.Reference;
+            // A replay created nothing, so the files this request just stored belong to no document: remove them now.
+            if (!result.WasCreated) await attachments.DeleteAsync(stored);
+        }
+        catch (IdempotencyConflictException)
+        {
+            await attachments.DeleteAsync(stored);
+            // The same page key was already used for DIFFERENT answers. The earlier reference is not shown: it belongs
+            // only to an identical replay. The visitor gets their answers back, a new key, and an honest notice.
+            IdempotencyKey = PublicFormService.NewIdempotencyKey();
+            Values = Echo(form.Schema, posted);
+            NoticeTitlePrefix = "Check your answers";
+            Notice = "This form was already sent with different answers. Check your answers, then submit again to send them as a new submission.";
+            return PageWithStatus(StatusCodes.Status409Conflict);
+        }
+        catch (FormVersionChangedException)
+        {
+            await attachments.DeleteAsync(stored);
+            // The form was published between this request's lookup and its write.
+            IdempotencyKey = PublicFormService.NewIdempotencyKey();
+            Values = Echo(form.Schema, posted);
+            Notice = FormUpdatedNotice;
+            return PageWithStatus(StatusCodes.Status409Conflict);
         }
         catch
         {

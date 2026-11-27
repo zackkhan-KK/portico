@@ -20,6 +20,10 @@ ROOT = HERE.parents[3]
 
 VALIDATOR = "src/Portico.Api/Features/Public/FormValidator.cs"
 TOKENS = "src/Portico.Api/Web/DesignTokens.cs"
+# DB-backed mutants need Docker (Testcontainers). They run the named tests instead of the unit filter.
+FORM_SERVICE = "src/Portico.Api/Features/Public/PublicFormService.cs"
+WEB_SERVICES = "src/Portico.Api/Web/WebServices.cs"
+DB_FILTER = "FullyQualifiedName~PublicRegistrationRound3Tests|FullyQualifiedName~PublicIntakeRound2QUnitTests"
 
 MUTATIONS = {
     "m1-unknown-fields-stripped": (VALIDATOR,
@@ -37,6 +41,29 @@ MUTATIONS = {
     # Item16_an_unpaired_surrogate_is_refused_outside_a_textarea(0xD800) and (0xDC00).
     "m6-unpaired-surrogate-check-off": (VALIDATOR,
         "!= System.Buffers.OperationStatus.Done)", "!= System.Buffers.OperationStatus.Done && false)"),
+    # Round 3 item 1: the page path's form lookup drops the TENANT: a cache keyed by form key alone, so the first
+    # tenant to load a key serves every other tenant that has the same key. Needs the DB-backed cross-tenant tests.
+    "m7-form-lookup-ignores-tenant": (FORM_SERVICE,
+        """    public async Task<FormLookup> GetActiveAsync(string key, CancellationToken ct)
+    {
+        if (key.Length is 0 or > MaxKeyLength) return FormLookup.Missing;
+
+        var row = await db.QuerySingleOrDefaultAsync<FormRow>(
+            "select id, key, version, title, schema::text as schema from get_active_form(@tenant, @key)",
+            new { tenant = session.TenantId, key }, ct);""",
+        """    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, FormRow> LeakyCache = new();
+
+    public async Task<FormLookup> GetActiveAsync(string key, CancellationToken ct)
+    {
+        if (key.Length is 0 or > MaxKeyLength) return FormLookup.Missing;
+
+        var row = LeakyCache.TryGetValue(key, out var cached) ? cached : await db.QuerySingleOrDefaultAsync<FormRow>(
+            "select id, key, version, title, schema::text as schema from get_active_form(@tenant, @key)",
+            new { tenant = session.TenantId, key }, ct);
+        if (row is not null) LeakyCache[key] = row;""", DB_FILTER),
+    # Round 3 item 2: the form value limit back at the framework default of 1024.
+    "m8-form-value-limit-1024": (WEB_SERVICES,
+        "public const int FormValueCountLimit = 256;", "public const int FormValueCountLimit = 1024;", DB_FILTER),
 }
 
 FILTER = "FullyQualifiedName~PublicIntake"
@@ -47,13 +74,15 @@ def run(*cmd, check=False):
 
 
 def main() -> int:
-    dirty = run("git", "status", "--porcelain", "--", VALIDATOR, TOKENS).stdout.strip()
+    dirty = run("git", "status", "--porcelain", "--", VALIDATOR, TOKENS, FORM_SERVICE, WEB_SERVICES).stdout.strip()
     if dirty:
         print("refusing to run: the files under test have uncommitted changes:\n" + dirty)
         return 2
 
     summary, survivors = [], 0
-    for name, (path, old, new) in MUTATIONS.items():
+    for name, spec in MUTATIONS.items():
+        path, old, new = spec[:3]
+        test_filter = spec[3] if len(spec) > 3 else FILTER
         file = ROOT / path
         original = file.read_text(encoding="utf-8")
         if old not in original:
@@ -66,7 +95,7 @@ def main() -> int:
             (HERE / f"{name}.patch").write_text(patch)
             hunks = sum(1 for line in patch.splitlines() if line.startswith("@@"))
             trx = f"{name}.trx"
-            out = run("dotnet", "test", "tests/Portico.Api.Tests", "--filter", FILTER,
+            out = run("dotnet", "test", "tests/Portico.Api.Tests", "--filter", test_filter,
                       "--logger", f"trx;LogFileName={trx}", "--results-directory", str(HERE / "trx")).stdout
             line = next((l for l in out.splitlines() if l.startswith(("Passed!", "Failed!"))), "no summary")
             red = line.startswith("Failed!")

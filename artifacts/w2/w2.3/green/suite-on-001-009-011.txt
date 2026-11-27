@@ -1,0 +1,606 @@
+DO
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 2
+INSERT 0 2
+INSERT 0 3
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | 5933f5f5-cfe1-40a5-8bf7-855aaace0664
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:74: NOTICE:  pass  [A1] submission.payload_hash exists
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:76: NOTICE:  pass  [A2] upload_intent.filename and checksum exist
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:79: NOTICE:  pass  [A3] issue_upload_intent has the six-argument form
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:81: NOTICE:  pass  [A3] and the old four-argument form is gone, so no caller can skip the new arguments by accident
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:83: NOTICE:  pass  [A4] public_submit has the nine-argument form
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:85: NOTICE:  pass  [A4] and the old seven-argument form is gone
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:101: NOTICE:  pass  [A5] all six functions are security definer, owned by portico_definer, search_path pinned, execute to portico_app only
+ s011_true 
+-----------
+ 
+(1 row)
+
+RESET
+SET
+              set_config              | set_config | set_config 
+--------------------------------------+------------+------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa |            | 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:119: NOTICE:  pass  [B1] the first call creates the submission (was_created true)
+ s011_true 
+-----------
+ 
+(1 row)
+
+RESET
+psql:db/tests/submit_v2_011_test.sql:122: NOTICE:  pass  [B2] the payload hash is stored on the submission
+ s011_text 
+-----------
+ 
+(1 row)
+
+SET
+              set_config              | set_config 
+--------------------------------------+------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:129: NOTICE:  pass  [B3] an identical replay returns the original reference
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:130: NOTICE:  pass  [B3] and says it was not created
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:133: NOTICE:  pass  [B4] the same key with a different payload hash raises idempotency_conflict
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:135: NOTICE:  pass  [B5] the same key against a DIFFERENT form raises idempotency_conflict even with the same hash
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:137: NOTICE:  pass  [B6] a caller that makes no payload claim (null hash) gets the original back, not a conflict
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:139: NOTICE:  pass  [B7] an identical replay made after the form moved on (version 99) still returns the original
+ s011_like 
+-----------
+ 
+(1 row)
+
+RESET
+psql:db/tests/submit_v2_011_test.sql:143: NOTICE:  pass  [B8] after all of that there is still exactly one submission for the key
+ s011_eq 
+---------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:145: NOTICE:  pass  [B8] and exactly one submission.created audit row
+ s011_eq 
+---------
+ 
+(1 row)
+
+SET
+              set_config              | set_config 
+--------------------------------------+------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | 
+(1 row)
+
+              set_config              
+--------------------------------------
+ 5933f5f5-cfe1-40a5-8bf7-855aaace0664
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:152: NOTICE:  pass  [B9] another tenant can use the same key text for its own submission
+ s011_like 
+-----------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:159: NOTICE:  pass  [C1] version 2 against a form at version 3 raises form_version_changed
+ s011_like 
+-----------
+ 
+(1 row)
+
+RESET
+psql:db/tests/submit_v2_011_test.sql:161: NOTICE:  pass  [C2] and nothing was created
+ s011_eq 
+---------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:162: NOTICE:  pass  [C2] not even the business
+ s011_eq 
+---------
+ 
+(1 row)
+
+SET
+              set_config              | set_config 
+--------------------------------------+------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:166: NOTICE:  pass  [C3] the current version (3) is accepted
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:168: NOTICE:  pass  [C4] a caller that asserts no version (null) is not checked: the argument is optional
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:170: NOTICE:  pass  [C5] a payload hash that is not 64 lowercase hex characters is refused
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:178: NOTICE:  pass  [D1] a checksum that is not 64 hex characters is refused
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:180: NOTICE:  pass  [D2] a file name over 255 characters is refused
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:182: NOTICE:  pass  [D3] the content type allow-list still holds
+ s011_like 
+-----------
+ 
+(1 row)
+
+RESET
+psql:db/tests/submit_v2_011_test.sql:187: NOTICE:  pass  [D4] public_submit copies the file name into submission_document
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:188: NOTICE:  pass  [D4] and the checksum
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:189: NOTICE:  pass  [D5] with no name given, filename falls back to the storage key
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:190: NOTICE:  pass  [D5] and checksum to the empty string
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:191: NOTICE:  pass  [D6] byte_size is the size the caller passed (the actual size), not a limit
+ s011_eq 
+---------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:192: NOTICE:  pass  [D7] every document starts pending: nothing marks a file clean on insert
+ s011_text 
+-----------
+ 
+(1 row)
+
+SET
+              set_config              | set_config 
+--------------------------------------+------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | 
+(1 row)
+
+              set_config              
+--------------------------------------
+ 5933f5f5-cfe1-40a5-8bf7-855aaace0664
+(1 row)
+
+              set_config              
+--------------------------------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa
+(1 row)
+
+RESET
+UPDATE 3
+SET
+              set_config              | set_config 
+--------------------------------------+------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:212: NOTICE:  pass  [E1] the sweep lists an unconsumed intent older than the interval
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:214: NOTICE:  pass  [E2] it does not list a recent one
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:216: NOTICE:  pass  [E3] it does not list a consumed one, however old
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:218: NOTICE:  pass  [E4] it does not list another tenant's intent
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:220: NOTICE:  pass  [E5] asking for another tenant's keys is refused outright
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:223: NOTICE:  pass  [E6] deleting an empty list is a no-op, not an error
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:225: NOTICE:  pass  [E7] of four named keys only the unconsumed, old, own-tenant one is deleted (and reported)
+ s011_eq 
+---------
+ 
+(1 row)
+
+RESET
+psql:db/tests/submit_v2_011_test.sql:227: NOTICE:  pass  [E8] the old intent row is gone
+ s011_eq 
+---------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:228: NOTICE:  pass  [E8] the recent, the consumed and the other tenant's are all still there
+ s011_eq 
+---------
+ 
+(1 row)
+
+SET
+              set_config              | set_config 
+--------------------------------------+------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:232: NOTICE:  pass  [E9] portico_app still cannot delete upload_intent directly
+ s011_like 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:234: NOTICE:  pass  [E10] with no tenant in the session list_tenant_ids lists the tenants, for the hourly sweep to walk
+ s011_eq 
+---------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:236: NOTICE:  pass  [E10] with a tenant in the session it lists only that tenant
+ s011_eq 
+---------
+ 
+(1 row)
+
+RESET
+psql:db/tests/submit_v2_011_test.sql:244: NOTICE:  pass  [F0] the fixture document is pending
+ s011_text 
+-----------
+ 
+(1 row)
+
+SET
+              set_config              | set_config | set_config 
+--------------------------------------+------------+------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa |            | 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:248: NOTICE:  pass  [F1] portico_app still cannot set scan_status directly
+ s011_like 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:251: NOTICE:  pass  [F2] pending -> clean is applied
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:252: NOTICE:  pass  [F2] and reports the new status
+ s011_text 
+-----------
+ 
+(1 row)
+
+RESET
+psql:db/tests/submit_v2_011_test.sql:254: NOTICE:  pass  [F3] the row really is clean
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:255: NOTICE:  pass  [F4] one audit row for the applied verdict
+ s011_eq 
+---------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:256: NOTICE:  pass  [F4] carrying the detail
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:257: NOTICE:  pass  [F4] as a system actor
+ s011_text 
+-----------
+ 
+(1 row)
+
+SET
+              set_config              | set_config 
+--------------------------------------+------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:262: NOTICE:  pass  [F5] clean -> clean is refused
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:264: NOTICE:  pass  [F6] clean -> infected is refused: nothing leaves a terminal state
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:266: NOTICE:  pass  [F7] a move back to pending is not a verdict
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:268: NOTICE:  pass  [F8] an unknown status is refused
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:270: NOTICE:  pass  [F9] a document that does not exist is refused
+ s011_text 
+-----------
+ 
+(1 row)
+
+RESET
+psql:db/tests/submit_v2_011_test.sql:272: NOTICE:  pass  [F10] after every refusal the status is unchanged
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:273: NOTICE:  pass  [F10] and the untouched document is still pending
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:274: NOTICE:  pass  [F11] every REJECTED call left an audit row (three on d1)
+ s011_eq 
+---------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:275: NOTICE:  pass  [F11] saying why
+ s011_text 
+-----------
+ 
+(1 row)
+
+SET
+              set_config              | set_config 
+--------------------------------------+------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:281: NOTICE:  pass  [F12] pending -> infected is applied
+ s011_text 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:283: NOTICE:  pass  [F13] infected -> clean is refused: an infected file can never be released
+ s011_text 
+-----------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ 5933f5f5-cfe1-40a5-8bf7-855aaace0664
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:287: NOTICE:  pass  [F14] tenant B's session cannot reach tenant A's document (it is not even visible)
+ s011_text 
+-----------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa
+(1 row)
+
+RESET
+psql:db/tests/submit_v2_011_test.sql:291: NOTICE:  pass  [F15] tenant A's document was not touched by tenant B
+ s011_text 
+-----------
+ 
+(1 row)
+
+SET
+              set_config              | set_config |              set_config              
+--------------------------------------+------------+--------------------------------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | business   | 19cec4be-0f69-4ad2-9e68-29535a4c5bc8
+(1 row)
+
+ set_config | set_config 
+------------+------------
+            | 
+(1 row)
+
+RESET
+SET
+              set_config              | set_config |              set_config              
+--------------------------------------+------------+--------------------------------------
+ 3b8e884d-4d60-48a7-b497-d87ddf1d16fa | business   | d42e8776-5ba7-452f-a48b-a8456eb81871
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:302: NOTICE:  pass  [F16] a business actor cannot release a file, even its own
+ s011_text 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:305: NOTICE:  pass  [F17] a staff actor can record a verdict (skipped)
+ s011_text 
+-----------
+ 
+(1 row)
+
+ set_config | set_config 
+------------+------------
+            | 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:307: NOTICE:  pass  [F18] a public (anonymous) session can record a verdict: the scanner runs in the upload request
+ s011_like 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:309: NOTICE:  pass  [F19] with no tenant in the session the call is refused
+ s011_like 
+-----------
+ 
+(1 row)
+
+RESET
+psql:db/tests/submit_v2_011_test.sql:315: NOTICE:  pass  [G1] the definer cannot delete documents
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:319: NOTICE:  pass  [G2] the definer can update submission_document.scan_status and no other column
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:322: NOTICE:  pass  [G3] the definer may delete upload_intent (the sweep) and still nothing else
+ s011_true 
+-----------
+ 
+(1 row)
+
+psql:db/tests/submit_v2_011_test.sql:325: NOTICE:  pass  [G4] portico_app itself gained nothing
+ s011_true 
+-----------
+ 
+(1 row)
+
+DELETE 2
+DO

@@ -17,8 +17,7 @@ public static class PublicFormProjection
         ("type", [JsonValueKind.String]),
         ("help", [JsonValueKind.String]),
         ("required", [JsonValueKind.True, JsonValueKind.False]),
-        // A default is a scalar: text, a number, or true/false for a checkbox. Never an object or array.
-        ("default", [JsonValueKind.String, JsonValueKind.Number, JsonValueKind.True, JsonValueKind.False]),
+        // "default" is handled separately: its allowed kind depends on the field's type (see DefaultMatchesType).
         ("min", [JsonValueKind.Number]),
         ("max", [JsonValueKind.Number]),
         ("max_length", [JsonValueKind.Number]),
@@ -47,6 +46,7 @@ public static class PublicFormProjection
                         w.WriteStartObject();
                         foreach (var (name, kinds) in FieldProperties)
                             if (field.TryGetProperty(name, out var value) && kinds.Contains(value.ValueKind)) { w.WritePropertyName(name); value.WriteTo(w); }
+                        if (field.TryGetProperty("default", out var def) && DefaultMatchesType(field, def)) { w.WritePropertyName("default"); def.WriteTo(w); }
                         CopyOptions(w, field);
                         w.WriteEndObject();
                     }
@@ -73,6 +73,23 @@ public static class PublicFormProjection
             w.WriteEndObject();
         }
         return JsonSerializer.Deserialize<JsonElement>(buffer.ToArray());
+    }
+
+    /// <summary>
+    /// A default must be the kind of value its field holds: text for the text-like types and a select, true or
+    /// false for a checkbox, a number for a number field. Anything else is dropped, so a default cannot be
+    /// used to carry a value the field could never contain.
+    /// </summary>
+    private static bool DefaultMatchesType(JsonElement field, JsonElement value)
+    {
+        var type = field.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : FieldTypes.Text;
+        return type switch
+        {
+            FieldTypes.Checkbox => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+            FieldTypes.Number => value.ValueKind == JsonValueKind.Number,
+            FieldTypes.FileMulti => false,
+            _ => value.ValueKind == JsonValueKind.String,
+        };
     }
 
     private static bool IsString(JsonElement e, string name) =>

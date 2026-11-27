@@ -43,6 +43,7 @@ SUITES=(
   "definer_008|definer_008_test.sql|105|"
   "control_coverage|control_coverage_test.sql|181|"
   "write_split_009|write_split_009_test.sql|77|"
+  "submit_v2_011|submit_v2_011_test.sql|80|"
 )
 
 # Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new
@@ -143,6 +144,23 @@ else
   summary+=("$(printf '  %-16s %s' rollback_009 'FAILED')")
   echo "---- rollback_009: output (database $rdb9 kept for inspection) ----" >&2
   echo "$rollback9_out" >&2
+fi
+
+# The rollback of 011 is part of the tool: apply everything, run db/rollback/011_down.sql, and prove
+# submit_v2_011_test.sql then fails on [A1]. Own database, built fresh.
+rdb11="${DB}_t_rollback_011"
+recreate "$rdb11"
+set +e
+rollback11_out="$(db/tests/rollback_011_check.sh "$rdb11" 2>&1)"
+rollback11_status=$?
+set -e
+if [[ $rollback11_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' rollback_011 'down file ok, suite fails on [A1]')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' rollback_011 'FAILED')")
+  echo "---- rollback_011: output (database $rdb11 kept for inspection) ----" >&2
+  echo "$rollback11_out" >&2
 fi
 
 echo
