@@ -355,17 +355,20 @@ select s011_like(s011_run($q$select * from list_pending_documents(current_settin
 -- The SECOND wall, tested on its own: a login that is NOT portico_scanner but DOES hold EXECUTE (a throwaway probe role, granted it here) is still
 -- refused inside the function. (A superuser would pass pg_has_role, so a superuser is not the probe.)
 :to_priv
-do $probe$ begin if not exists (select 1 from pg_roles where rolname = 's011_probe') then create role s011_probe nologin; end if; end $probe$;
-grant usage on schema public to s011_probe;
-grant execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid, timestamptz, uuid) to s011_probe;
-set session authorization s011_probe;
+-- The probe role is CLUSTER-wide, so its name carries the database's name: a mutation gate runs this suite on several clones of one cluster at once, and a shared name
+-- made one clone's `drop role` fail on privileges another clone had just granted it (the W5.2 finding).
+select 's011_probe_' || substr(md5(current_database()), 1, 10) as probe \gset
+select format('create role %I nologin', :'probe') where not exists (select 1 from pg_roles where rolname = :'probe') \gexec
+grant usage on schema public to :"probe";
+grant execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid, timestamptz, uuid) to :"probe";
+set session authorization :"probe";
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', 'staff', false);
 select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501: scanner_only%', '[F17] a session that logged in as anything but portico_scanner is refused INSIDE the function too (session_user, which set_config cannot change), even holding EXECUTE and with a staff actor');
 select s011_like(s011_run($q$select * from list_pending_documents(current_setting('app.tenant_id')::uuid)$q$), 'err=42501: scanner_only%', '[F17] and so is the scan queue');
 :to_priv
-revoke execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid, timestamptz, uuid) from s011_probe;
-revoke usage on schema public from s011_probe;
-drop role s011_probe;
+revoke execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid, timestamptz, uuid) from :"probe";
+revoke usage on schema public from :"probe";
+drop role :"probe";
 :to_scanner
 :to_scanner
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
@@ -809,15 +812,16 @@ select s011_text(coalesce(nullif(current_setting('app.tenant_id'), ''), 'none'),
 select s011_like(s011_run('select * from list_tenants_with_pending()'), 'err=42501%', '[S3] the request path cannot ask which tenants have pending files');
 :to_priv
 -- The SECOND wall of the tenant list, on its own: a login that is not portico_scanner but holds EXECUTE is refused inside the function.
-do $probe$ begin if not exists (select 1 from pg_roles where rolname = 's011_probe') then create role s011_probe nologin; end if; end $probe$;
-grant usage on schema public to s011_probe;
-grant execute on function list_tenants_with_pending() to s011_probe;
-set session authorization s011_probe;
+select 's011_probe_' || substr(md5(current_database()), 1, 10) as probe \gset
+select format('create role %I nologin', :'probe') where not exists (select 1 from pg_roles where rolname = :'probe') \gexec
+grant usage on schema public to :"probe";
+grant execute on function list_tenants_with_pending() to :"probe";
+set session authorization :"probe";
 select s011_like(s011_run('select * from list_tenants_with_pending()'), 'err=42501: scanner_only%', '[S3] a session that logged in as anything but portico_scanner is refused INSIDE the tenant list too, even holding EXECUTE');
 :to_priv
-revoke execute on function list_tenants_with_pending() from s011_probe;
-revoke usage on schema public from s011_probe;
-drop role s011_probe;
+revoke execute on function list_tenants_with_pending() from :"probe";
+revoke usage on schema public from :"probe";
+drop role :"probe";
 select s011_true((select i.indnkeyatts = 2 and i.indnatts = 4 from pg_index i where i.indexrelid = to_regclass('upload_intent_quota_idx')),
   '[S4] the quota index is (tenant_id, created_at) INCLUDING (ip_hash, max_bytes): the counts are answered from the index alone');
 

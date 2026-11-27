@@ -48,7 +48,8 @@ mutants = [
 ]
 tree = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=normal', '--', '.', ':(exclude)artifacts/w2/w2.4/final'], capture_output=True, text=True, cwd=root).stdout.strip()
 lines = [head, 'git status --porcelain (untracked files included, the output directory excluded): ' + (tree.replace('\n', ' | ') or 'clean'), 'command: python3 artifacts/w2/w2.4/scripts/sql_mutants.py ' + out, 'runner: db/tests/submit_v2_011_test.sql against a database built from db/migrations with ONE mutated copy of 011', '']
-RELEASE = ("do $$ begin if exists (select 1 from pg_roles where rolname = 's011_probe') then execute 'drop owned by s011_probe'; end if; end $$")
+# The probe role's name carries the database's name (the same expression the suite uses), so each database has its OWN role and one clone's leftovers cannot clash with another's.
+RELEASE = ("do $$ declare r text := 's011_probe_' || substr(md5(current_database()), 1, 10); begin if exists (select 1 from pg_roles where rolname = r) then execute format('drop owned by %I', r); end if; end $$")
 
 def run_suite(db, migration):
     r = subprocess.run(['sh', root + '/artifacts/w2/w2.4/scripts/sqlsuite.sh', db, migration], capture_output=True, text=True, cwd=root)
