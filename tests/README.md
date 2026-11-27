@@ -30,7 +30,7 @@ npm run seed:lakeforest           # writes tests/.generated/lakeforest-synthetic
 
 Each spec declares the surfaces it needs (`e2e/flows.ts`). A surface is probed live (API route answers something other than 404/405/501; page renders a non-"not found" `h1`; env configured). Missing → skipped with the owning workstream named. A 5xx counts as present, so a broken surface fails rather than skips.
 
-`PORTICO_STRICT_SURFACES=1` turns every skip into a failure. CI sets it on `main` and tags once the app is wired in.
+`PORTICO_STRICT_SURFACES=1` turns every skip into a failure. CI does not set it: it serves the app itself (`bin/serve-app.sh`) and runs in ledger mode, where the skipped set must equal `expected-skips.json` exactly (`npm run skips:check`). A test that regresses into skipping fails; a test that starts passing while still listed fails too, so the ledger shrinks as surfaces land. `npm run skips:write -- test-results/results.json` re-measures it (run it under CI conditions: app served, no accounts, no mail sink). When the ledger is empty, strict runs everywhere.
 
 ## Environment
 
@@ -39,9 +39,10 @@ Each spec declares the surfaces it needs (`e2e/flows.ts`). A surface is probed l
 | `PORTICO_BASE_URL` | lakeforest tenant origin (default `http://localhost:8080`) |
 | `PORTICO_WEB_SERVER_CMD` | if set, Playwright starts the app |
 | `PORTICO_TEST_ACCOUNTS` | path to test-accounts JSON; shape in `fixtures/accounts.ts` |
-| `PORTICO_MAILPIT_URL` | captured mail (claim invitations) |
+| `PORTICO_OUTBOX_PATH` | the app's file outbox (`Mail:OutboxPath`): claim invitations are read from it (`lib/outbox.ts`); no mail container |
 | `DATABASE_URL` | audit-row and export-count assertions (privileged, read only) |
-| `PORTICO_STRICT_SURFACES` | `1` = release gate |
+| `PORTICO_STRICT_SURFACES` | `1` = every skip is a failure (manual `strict` run; CI uses the ledger) |
+| `PORTICO_IGNORE_HTTPS_ERRORS` | `1` = accept the self-signed certificate of a locally served app; refused unless the base URL is loopback |
 
 ## Synthetic data
 
@@ -53,3 +54,11 @@ Each spec declares the surfaces it needs (`e2e/flows.ts`). A surface is probed l
 - New flow → add it to `e2e/flows.ts` and one spec under `e2e/flows/` that calls `surfaces.require(FLOWS.Fx.surfaces)`.
 - UI routes → `e2e/routes.ts` only.
 - Open questions for other workstreams → `OPEN-ISSUES.md`.
+
+## Merge checklist: when W2.2 (the public form) lands
+
+The expected-skip ledger was measured on main's app, where the public form does not exist, so the F1, F4 (public half) and F6 specs are listed as skipped. When W2.2 merges:
+
+1. Serve the merged app the way CI does (`bin/serve-app.sh`), run `npx playwright test --project=authz --project=e2e` with `CI=true`, then `npm run skips:write -- test-results/results.json`.
+2. Review the diff of `tests/expected-skips.json`. The skip entries for F1, F4 (public half) and F6 must be gone, and `passes` must now contain F1's tenant test (a registration on the other tenant's host), the same-idempotency-key test and the antiforgery-token test, plus the F6 and `public-form-errors` specs.
+3. `npm run skips:check` fails on a test that passes without being pinned, so a forgotten re-measure cannot go green. Never edit the ledger by hand.

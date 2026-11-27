@@ -4,6 +4,8 @@
  * the Web workstream fixes the real routes (OPEN-ISSUES.md, "UI routes").
  */
 export const ROUTES = {
+  // The page and its multipart form POST share one URL: GET renders the form, POST submits it
+  // (attachments travel as parts of that POST; there is no separate upload endpoint).
   publicForm: (key: string) => `/register/${key}`,
   businessSignIn: '/account/sign-in',
   businessHome: '/account',

@@ -1,0 +1,48 @@
+# Portico local stack. Postgres 16 only by default; the app runs on the host with
+# `dotnet run` so the normal edit/run loop is unchanged.
+#
+#   bin/dev-up.sh                 bring up the database, run setup.sh, start the app
+#   docker compose up -d --wait db    database only
+#   docker compose --profile scanner up -d    add clamd for the W2.2 attachment path
+#
+# Migration 008 refuses to run as anything but a true superuser. The official
+# postgres image's `postgres` role is one, which is why this is a plain container
+# and not a managed service (owner ruling 1).
+services:
+  db:
+    image: postgres:16
+    container_name: portico-db
+    environment:
+      POSTGRES_PASSWORD: ${PGPASSWORD:-postgres}
+      POSTGRES_DB: postgres
+    ports:
+      - "${PGPORT:-5432}:5432"
+    volumes:
+      - portico-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  # Opt-in: `docker compose --profile scanner up -d`. First start downloads the
+  # signature database, so it is not in the default path.
+  clamd:
+    image: clamav/clamav:stable
+    container_name: portico-clamd
+    profiles: ["scanner"]
+    ports:
+      - "${PORTICO_CLAMD_PORT:-3310}:3310"
+    volumes:
+      - portico-clamav:/var/lib/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 120s
+
+volumes:
+  portico-pgdata:
+  portico-clamav:
