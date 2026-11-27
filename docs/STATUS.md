@@ -143,3 +143,21 @@ Confidence:     medium that integration/c6 merges within one cycle of Docker ret
                 stays down past 27 Nov
 Dispatched:     W1 ruling (fail-loud sweep accepted; hold for Docker); W7 rulings applied (a42c564)
 ```
+
+```
+Cycle:          27 Nov, cycle 7 (static-review cycle; Docker still down)
+Gate:           W2.1 round 1 — code complete at f7f30a7: unit 37/112 red (13bcf86) → 113/113 green, 5/5 unit mutants
+                caught, harness 82/82. No DB-backed test has executed. Re-review by a11y, qa and security running.
+                Item 12 payload binding deferred to migration 011 (known medium; key ≥ 22 chars). Rulings: cbe47fa.
+Merged:         nothing since 3de8fbf (docs only: 9d35583, cbe47fa)
+Open:           integration/c6 (W1.1a, W6 guard, W4.1, W7 009): awaiting runs · W1.1b rework · W2.1 re-review ·
+                W2.2 (attachment on the public form, app side, local disk, scan_status 'pending') dispatched
+At risk:        ESCALATION §1.6: Docker down (`open -a Docker`). ESCALATION §1.4: hosting (true superuser),
+                attachment storage/scanner. W2.1 and W1.1b carry a growing unrun DB test backlog; expect first-run fixes.
+Build:          main as last measured (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed, 10 survived,
+                11 inert (not re-measured)
+Demo flows:     0 of 6 passing end to end
+Blocked:        all merges on Docker · W3 on W1.1b · W5 on W3 · W4.2 on W2.1
+Confidence:     LOW for 8 Dec unless Docker returns by 27 Nov
+Dispatched:     3 SME re-reviews of W2.1 · W2.2 app-side attachments (no migrations; contract request if schema needed)
+```
