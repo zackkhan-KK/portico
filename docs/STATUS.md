@@ -184,3 +184,25 @@ Blocked:        W3 on W1.1b · W5 on W3 · W4.2 merge on W2.1 shell
 Confidence:     medium that W2.1 + W4.2 land flows 1, 3, 4 by 2 Dec; LOW for flow 2 by 8 Dec unless W1.1b round 2 lands in one pass
 Dispatched:     W1.1b round 2 · W2.1 DB run + round 2 + token check · W4.2 · W6 evidence fixes
 ```
+
+```
+Cycle:          27 Nov, cycle 9
+Gate:           w7/export-job — PASS. Trial merge f62e3ec: 9 suites exact incl. export_job 29/29, migrate-twice 9/9,
+                dotnet 148/148, harness 88/186 skipped/0, gate 73/79. sme-qa APPROVE (hardening follow-up dispatched).
+                W1.1b run 3 (0561a28, not merged): 9 suites exact incl. sessions_010 121, dotnet 218/218 after 2 real defects
+                fixed red-first (empty password 500; vacuous NewSubmission helper), gate 88/97, 0 inert; round 2 under way.
+Merged:         5584628 w7/export-job (export_job suite + gate coverage)
+Open:           W1.1b round 2 (portico_auth contract + rulings 1-5) · W2.1 first DB run + round 2 · W4.2 split-view queue ·
+                W6 gate evidence fixes · W7 export_job hardening follow-up · W5 prerequisites written (docs/reviews/W5-prerequisites.md)
+At risk:        ESCALATION §1.2 (scope at risk): PILOT-READINESS gap 16 — the manual keyboard and screen-reader passes
+                (~18 h, two sessions) still have no named person. Without them proposal §10's conformance report cannot
+                be issued and flow 6 cannot be claimed. Owner: name a person and book session 1 for after W2.1 + W4.2 merge.
+                Gap 17: RLS trusts app-set identity; owner risk acceptance before real client data.
+                Still open: hosting (true superuser), git remote/CI, attachment storage/scanner, proposal in repo.
+Build:          main 5584628 green — mutants 73/79 killed, 6 survived (contact_segment, outreach_message, outreach_recipient:
+                cut features, NOTES §6), 0 inert, 0 infra (gate 9bd9093a)
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 and its export_job migration contract · W4.2 merge on W2.1 shell
+Confidence:     medium that flows 1, 3, 4 land by 2 Dec; LOW for flow 2 by 8 Dec unless W1.1b round 2 lands in one pass
+Dispatched:     W1.1b round 2 rulings · W7 export_job follow-up
+```
