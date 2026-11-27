@@ -1,0 +1,130 @@
+# Portico on one Linux VM: Docker Compose, four services and named volumes (owner ruling 1, PILOT-READINESS gap 9).
+#   cp deploy/.env.example deploy/.env      # fill in the secrets (git-ignored)
+#   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build --wait
+#
+#   db       Postgres 16. Self-managed, so migrations can run as the real `postgres` superuser. Not published: only the stack reaches it.
+#   migrate  One-shot. The ordered chain (db/migrations/*.sql, 990_role_grants.sql last once it exists), then one password per role.
+#   clamd    ClamAV sidecar. Malware scanning FAILS CLOSED: the app is unhealthy until clamd answers, and a file is never served unscanned.
+#   app      The Portico web app and API. Non-root, read-only root filesystem; writes only /tmp and the three mounted volumes.
+# ONE app instance: the invitation throttle is in memory, so N instances multiply its limits (gap 9a), and the three pools (30 + 10 + 4 = 44) stay inside
+# Postgres' max_connections=100 minus a reserve of 20 (gap 22; deploy/README.md has the arithmetic).
+name: portico
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  db:
+    <<: *restart
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in deploy/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    # PILOT-READINESS gap 22. max_connections is stated, not left to the image's default: App + Auth + Scanner pools (30 + 10 + 4 = 44, set on the app below) plus a
+    # reserve of 20 (superuser_reserved_connections 3, the migration job, pg_dump, an operator's psql, monitoring) stay inside it, which `prove.sh pool-budget` checks.
+    # idle_in_transaction_session_timeout (6 min, above the 300 s body deadline) ends a transaction a dead client left open instead of letting it hold a pool slot and locks.
+    command: ["postgres", "-c", "max_connections=100", "-c", "idle_in_transaction_session_timeout=360000"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks: [internal]
+
+  migrate:
+    image: portico-migrate:${PORTICO_TAG:-local}
+    build:
+      context: ${PORTICO_SRC:-..}
+      dockerfile: deploy/Dockerfile
+      target: migrate
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      PGDATABASE: ${POSTGRES_DB:?set POSTGRES_DB in deploy/.env}
+      PORTICO_APP_PASSWORD: ${PORTICO_APP_PASSWORD:?set PORTICO_APP_PASSWORD in deploy/.env}
+      PORTICO_AUTH_PASSWORD: ${PORTICO_AUTH_PASSWORD:?set PORTICO_AUTH_PASSWORD in deploy/.env}
+      PORTICO_SCANNER_PASSWORD: ${PORTICO_SCANNER_PASSWORD:?set PORTICO_SCANNER_PASSWORD in deploy/.env}
+      PORTICO_SEED_FILES: ${PORTICO_SEED_FILES:-}
+    networks: [internal]
+
+  clamd:
+    <<: *restart
+    image: clamav/clamav-debian:stable
+    volumes:
+      - clamav:/var/lib/clamav
+      # StreamMaxLength equals the attachment cap (10 MB), so a file the app accepts is never one clamd cuts off.
+      - ./clamd.conf:/etc/clamav/clamd.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 120s      # the first start downloads the signature database
+    networks: [internal]
+
+  app:
+    <<: *restart
+    image: portico-app:${PORTICO_TAG:-local}
+    build:
+      context: ${PORTICO_SRC:-..}
+      dockerfile: deploy/Dockerfile
+      target: app
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      clamd: { condition: service_healthy }
+    user: "10001:10001"
+    # A process that is PID 1 ignores signals it has no handler for, so when the app refuses to start (an unhandled exception, then abort()) dotnet as PID 1 never
+    # dies: it spins at 100% CPU and the container stays "running" while serving nothing (found by deploy/proof/prove.sh refuse, deploy/README.md). With an init
+    # process in front it exits (code 134), `restart` retries, and a bad configuration is visible instead of a hung container.
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:${PORTICO_PORT:-8080}:8080"
+    volumes:
+      - attachments:/data/attachments
+      - keys:/data/keys
+      - outbox:/data/outbox
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      # One password per role (never the superuser), and the pool sizes of gap 9a/9b in the connection strings.
+      ConnectionStrings__App: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_app;Password=${PORTICO_APP_PASSWORD};Maximum Pool Size=${PORTICO_APP_POOL:-30}"
+      ConnectionStrings__Auth: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_auth;Password=${PORTICO_AUTH_PASSWORD};Maximum Pool Size=${PORTICO_AUTH_POOL:-10}"
+      ConnectionStrings__Scanner: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_scanner;Password=${PORTICO_SCANNER_PASSWORD};Maximum Pool Size=${PORTICO_SCANNER_POOL:-4}"
+      DataProtection__KeysPath: /data/keys
+      Public__BaseUrlTemplate: "https://{tenant}.${PORTICO_BASE_DOMAIN:?set PORTICO_BASE_DOMAIN in deploy/.env}"
+      Mail__OutboxPath: /data/outbox
+      Attachments__RootPath: /data/attachments
+      Attachments__IpHashKey: ${ATTACHMENTS_IP_HASH_KEY:?set ATTACHMENTS_IP_HASH_KEY in deploy/.env}
+      Scanner__Clamd__Endpoint: tcp://clamd:3310
+      Intake__BodyDeadlineSeconds: ${INTAKE_BODY_DEADLINE_SECONDS:?set INTAKE_BODY_DEADLINE_SECONDS in deploy/.env}
+      # Read by the container health check only.
+      PORTICO_HEALTH_HOST: ${PORTICO_HEALTH_HOST:?set PORTICO_HEALTH_HOST in deploy/.env}
+      PORTICO_REQUIRE_SCANNER: "1"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 15s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
+    networks: [internal]
+
+volumes:
+  pgdata:
+  attachments:
+  keys:
+  outbox:
+  clamav:
+
+networks:
+  internal:
