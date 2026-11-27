@@ -268,7 +268,7 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
   // The key belongs to the first body. A second body under the same key is a different registration pretending to be a retry: it must be
   // refused (409 idempotency_conflict, the API's own refusal) and must write nothing, and the first registration must stay exactly as it was.
   test('the same Idempotency-Key with a DIFFERENT body is refused with 409 and writes no rows', async ({ request, surfaces }) => {
-    await surfaces.require(PUBLIC_WITH_DB);
+    await surfaces.require([...PUBLIC_WITH_DB, 'api:idempotency-conflict']);   // waits on migration 011 (W2); main answers the second body as a replay
     const form = await liveForm(request, FORM);
     const first = syntheticValues(form.fields);
     const second = syntheticValues(form.fields, `${Date.now().toString(36)}y`);
