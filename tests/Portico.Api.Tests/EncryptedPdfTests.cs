@@ -121,6 +121,73 @@ public sealed class EncryptedPdfTests(PorticoFixture fx)
         Assert.Single(Check(lookalike).Accepted);                          // /EncryptMetadata alone is not encryption
     }
 
+    // ---- W2.8: a file that cannot be READ cannot be shown to be unencrypted, so it is refused (fail closed), never waved through ------------------------------------------------
+
+    /// <summary>A seekable stream whose reads fail: the first <paramref name="healthyReads"/> reads work (the type sniff reads the header), the rest throw.</summary>
+    private sealed class FailingStream(byte[] content, Func<Exception> failure, int healthyReads = 0, bool positionSetterFails = false) : Stream
+    {
+        private readonly MemoryStream _inner = new(content);
+        private int _reads;
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => _inner.Length;
+        public override long Position
+        {
+            get => _inner.Position;
+            set { if (positionSetterFails && _reads > healthyReads) throw failure(); _inner.Position = value; }
+        }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) { if (++_reads > healthyReads) throw failure(); return _inner.Read(buffer, offset, count); }
+        public override int Read(Span<byte> buffer) { if (++_reads > healthyReads) throw failure(); return _inner.Read(buffer); }
+        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    public static TheoryData<string> ReadFailures => new() { "io", "not-supported", "disposed", "unauthorized", "invalid-operation", "argument" };
+
+    private static Exception Failure(string kind) => kind switch
+    {
+        "io" => new IOException("the disk went away"),
+        "not-supported" => new NotSupportedException(),
+        "disposed" => new ObjectDisposedException("stream"),
+        "unauthorized" => new UnauthorizedAccessException(),
+        "invalid-operation" => new InvalidOperationException(),
+        _ => new ArgumentException("bad read"),
+    };
+
+    [Theory]
+    [MemberData(nameof(ReadFailures))]
+    public void A_stream_that_cannot_be_read_is_taken_for_encrypted_not_for_clean(string kind)
+    {
+        using var stream = new FailingStream(AttachmentUnitTests.PdfBytes(), () => Failure(kind));
+
+        Assert.True(FileSniffer.IsEncryptedPdf(stream));
+    }
+
+    [Theory]
+    [MemberData(nameof(ReadFailures))]
+    public void And_a_failure_to_put_the_position_back_afterwards_does_not_turn_that_into_an_exception_or_a_pass(string kind)
+    {
+        using var stream = new FailingStream(AttachmentUnitTests.PdfBytes(), () => Failure(kind), positionSetterFails: true);
+
+        Assert.True(FileSniffer.IsEncryptedPdf(stream));
+    }
+
+    [Fact]
+    public void Through_the_checker_a_PDF_whose_second_read_fails_is_refused_with_the_same_message_not_accepted()
+    {
+        var bytes = AttachmentUnitTests.PdfBytes();
+        var opens = 0;                                                      // the type sniff opens the file first (a healthy read), the encryption check opens it again (a failing one)
+        Stream Open() => ++opens == 1 ? new MemoryStream(bytes) : new FailingStream(bytes, () => new IOException("the disk went away"));
+
+        var check = AttachmentChecker.Check(FileField(), [new IncomingFile("doc.pdf", bytes.Length, Open)]);
+
+        Assert.Empty(check.Accepted);
+        Assert.Contains(Message, Assert.Single(check.Errors).Message);
+    }
+
     [Fact]
     public async Task Through_the_public_form_an_encrypted_PDF_is_a_400_with_the_message_on_the_file_field_and_nothing_is_stored()
     {

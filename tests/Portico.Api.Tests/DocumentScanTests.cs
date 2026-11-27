@@ -131,8 +131,9 @@ public sealed class DocumentScanTests(PorticoFixture fx)
     [Fact]
     public async Task An_encrypted_PDF_verdict_from_clamd_is_never_clean_the_download_stays_blocked_and_the_audit_names_it()
     {
-        // The scanner's own fail-closed wall (W2.7): the application's sniffer refuses an /Encrypt entry at upload, but a file that got past it (a spelling it did not know) is
-        // caught by clamd with AlertEncrypted on, which says FOUND for a PDF it cannot open.
+        // The scanner's own fail-closed wall (W2.7): the application's sniffer refuses an /Encrypt entry at upload; this is what the scanner does with the verdict clamd gives for a
+        // password-protected PDF when AlertEncrypted is on (FOUND, so never clean). It does NOT show that clamd catches any spelling the sniffer might miss: that is not proven, only
+        // the one canary PDF is (artifacts/w2/w2.4/final/real-clamd-encrypted.txt), and the scanner's startup canary checks the option is on.
         using var clamd = new FakeClamd { ReplyText = "stream: Heuristics.Encrypted.PDF FOUND" };
         UseClamd(clamd.Endpoint);
         var id = await NewDocumentAsync();

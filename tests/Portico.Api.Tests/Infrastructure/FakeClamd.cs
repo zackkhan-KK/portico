@@ -33,6 +33,8 @@ public sealed class FakeClamd : IDisposable
     public int Connections;
     public string? Command;
     public long PayloadBytes;
+    /// <summary>The bytes of the last stream that arrived whole (up to the terminator): what the daemon was actually asked to scan.</summary>
+    public volatile byte[]? LastPayload;
     public int Chunks;
     public bool SawTerminator;
     public int MaxChunk;
@@ -75,13 +77,15 @@ public sealed class FakeClamd : IDisposable
 
             long received = 0;
             var len = new byte[4];
+            var payload = new MemoryStream();
             while (true)
             {
                 if (!await ReadExactly(stream, len)) return;
                 var size = (len[0] << 24) | (len[1] << 16) | (len[2] << 8) | len[3];
-                if (size == 0) { SawTerminator = true; break; }
+                if (size == 0) { SawTerminator = true; LastPayload = payload.ToArray(); break; }
                 var chunk = new byte[size];
                 if (!await ReadExactly(stream, chunk)) return;
+                payload.Write(chunk);
                 received += size;
                 Interlocked.Add(ref PayloadBytes, size);
                 Interlocked.Increment(ref Chunks);
