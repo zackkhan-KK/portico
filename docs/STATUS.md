@@ -230,3 +230,27 @@ Blocked:        W3 on W1.1b · W5 on W3 plus the export_job migration · W2.2 on
 Confidence:     medium that flows 1, 3, 4, 6 merge by 2 Dec; flow 2 depends on W1.1b round 2 closing this session
 Dispatched:     4 implementation leads · 5 reviewers
 ```
+
+```
+Cycle:          27 Nov, cycle 11
+Gate:           W2.1 — PASS. Reproduced on f28a0ec: 9 suites exact, migrate-twice 9/9, dotnet 450/450, harness 89/195/0,
+                gate 73/79. All three SMEs approve; round-3 tenant-isolation test red-first.
+                W1.1b round 2 — reproduced green on 567f9f9 (10 suites, sessions_010 159, gate 91/97, dotnet 251/251,
+                harness 104/0) but REJECTED: portico_app can still write staff_user (security HIGH); token_consume ABBA
+                and no rollback_010 check (database); grant/limiter reds missing (qa). Round 3 dispatched.
+                W6 flows-contract — qa APPROVE (039509f); merges after W2.2.
+Merged:         60cd2a5 W2.1 (shared shell + public registration)
+Open:           Implementation (4/4): W1.1b round 3 · W2 (011 + W2.2 round 1) · W4.2 round 1 (28 items) ·
+                W6 (CI gate + flows follow-up; gate grant mutants queued)
+                Review: 011 database + security
+At risk:        Gap 17 corrected: the portico_auth split did not stop injection creating a login while staff_user is
+                writable; owner risk acceptance still needed. Gap 14: the proposal is not in the repo.
+                The mutation gate does not mutate grants or EXECUTE; W6 adds that (w6/gate-grants).
+Build:          main b47cb00 green — mutants 73/79 killed, 6 survived (cut features), 0 inert, 0 infra (gate 8fae38da)
+Pushed:         yes, origin/main = this commit
+Demo flows:     0 of 6 passing end to end. Flows 1, 4 and 6 public form on main; flow 3 waits on W4.2; flow 1's
+                attachment waits on W2.2
+Blocked:        W3 on W1.1b · W5 on W3 · W2.2 merge on 011
+Confidence:     medium for flows 1, 3, 4, 6 by 2 Dec; flow 2 needs W1.1b round 3 to land in one pass
+Dispatched:     W1.1b round 3 · gate grant-mutant slice queued to W6 · 011 reviews
+```
