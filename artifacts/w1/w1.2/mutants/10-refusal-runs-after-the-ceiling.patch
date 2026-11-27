@@ -1,5 +1,5 @@
 diff --git a/src/Portico.Api/Infrastructure/Http/ApiRouting.cs b/src/Portico.Api/Infrastructure/Http/ApiRouting.cs
-index 7c0a55d..9a606a7 100644
+index 7c0a55df..561b1421 100644
 --- a/src/Portico.Api/Infrastructure/Http/ApiRouting.cs
 +++ b/src/Portico.Api/Infrastructure/Http/ApiRouting.cs
 @@ -48,9 +48,6 @@ public static class ApiRouting
@@ -12,12 +12,11 @@ index 7c0a55d..9a606a7 100644
              // A ceiling per staff member (default 60 a minute) so the audit rows these routes write cannot be flooded.
              // The middleware has already refused anyone who is not signed-in staff, so the id is always there.
              group.AddEndpointFilter(async (ctx, next) =>
-@@ -63,7 +60,7 @@ public static class ApiRouting
+@@ -63,6 +60,7 @@ public static class ApiRouting
                      return ApiErrors.Of(StatusCodes.Status429TooManyRequests, "rate_limited",
                          "You are making requests faster than this console allows. Wait a moment, then try again. Nothing was changed.");
                  }
--                return await next(ctx);
-+                return await SameOriginWrites.Check(ctx.HttpContext.Request) is { } refusal ? refusal : await next(ctx);
++                if (SameOriginWrites.Check(ctx.HttpContext.Request) is { } refusal) return refusal;   // MUTANT: the origin check now runs AFTER the ceiling
+                 return await next(ctx);
              });
          }
-         group.AddEndpointFilter(async (ctx, next) =>

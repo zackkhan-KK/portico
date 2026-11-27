@@ -47,7 +47,7 @@ M = [
     ('token-split-removed', SO, sub("new[] { ';', ',' }", "new[] { '\\u0001' }"), DL),
     ('token-match-is-a-substring', SO, sub('string.Equals(token, "prefetch", StringComparison.OrdinalIgnoreCase)', 'token.Contains("prefetch", StringComparison.OrdinalIgnoreCase)'),
      'Anything_that_is_not_the_token_prefetch_is_an_ordinary_read'),
-    ('refusal-runs-after-the-ceiling', AR, chain(sub(CHECK, ''), sub(LIMITER_END, "                return await SameOriginWrites.Check(ctx.HttpContext.Request) is { } refusal ? refusal : await next(ctx);\n            });\n        }\n        group.AddEndpointFilter")),
+    ('refusal-runs-after-the-ceiling', AR, chain(sub(CHECK, ''), sub(LIMITER_END, "                if (SameOriginWrites.Check(ctx.HttpContext.Request) is { } refusal) return refusal;   // MUTANT: the origin check now runs AFTER the ceiling\n                return await next(ctx);\n            });\n        }\n        group.AddEndpointFilter")),
      CEIL),
 ]
 rows = []
