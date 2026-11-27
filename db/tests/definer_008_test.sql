@@ -68,6 +68,7 @@ with expected(fn) as (
     'list_tenant_ids()',
     'list_unconsumed_upload_keys(uuid,interval)',
     'delete_unconsumed_upload_keys(uuid,text[],interval)',
+    'known_storage_keys(uuid,text[])',
     'set_document_scan_status(uuid,text,text)'])
 ), actual(fn) as (
   select p.oid::regprocedure::text

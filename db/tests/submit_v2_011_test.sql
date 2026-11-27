@@ -90,6 +90,7 @@ with expected(sig) as (values
   ('list_tenant_ids()'),
   ('list_unconsumed_upload_keys(uuid,interval)'),
   ('delete_unconsumed_upload_keys(uuid,text[],interval)'),
+  ('known_storage_keys(uuid,text[])'),
   ('set_document_scan_status(uuid,text,text)'))
 select s011_true(
   (select count(*) from expected e join pg_proc p on p.oid = to_regprocedure(e.sig)
@@ -97,8 +98,8 @@ select s011_true(
       and pg_get_userbyid(p.proowner) = 'portico_definer'
       and p.proconfig @> array['search_path=pg_catalog, public, pg_temp']
       and has_function_privilege('portico_app', p.oid, 'execute')
-      and not has_function_privilege('public', p.oid, 'execute')) = 6,
-  '[A5] all six functions are security definer, owned by portico_definer, search_path pinned, execute to portico_app only');
+      and not has_function_privilege('public', p.oid, 'execute')) = 7,
+  '[A5] all seven functions are security definer, owned by portico_definer, search_path pinned, execute to portico_app only');
 
 -- ===========================================================================
 -- Fixture documents for the scan-verdict and sweep sections (privileged)
@@ -480,6 +481,99 @@ select s011_like(s011_run(format($q$insert into submission_document (tenant_id, 
 select s011_like(s011_run(format($q$insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum)
                                     values (%L, %L, 'sum.pdf', 'application/pdf', 1, %L, %L)$q$, :'ta', :'sid_ha', 'ok-sum-' || :'slug', repeat('a', 64))),
   'ok', '[L2] and a real SHA-256 is accepted (control)');
+
+-- ===========================================================================
+-- [M] The intent quota (W2.2 round 2, security 3) and known_storage_keys (round 2, security 5)
+-- Fresh tenants of their own, so no other section's intents are counted.
+-- ===========================================================================
+reset role;
+insert into tenant (slug, name) values (:'slug' || '-q1', 'Quota 1'), (:'slug' || '-q2', 'Quota 2'), (:'slug' || '-q3', 'Quota 3');
+select (select id::text from tenant where slug = :'slug' || '-q1') as tq1,
+       (select id::text from tenant where slug = :'slug' || '-q2') as tq2,
+       (select id::text from tenant where slug = :'slug' || '-q3') as tq3 \gset
+
+-- 50 outstanding intents of one source in q1, 5 of them old enough not to count (created more than an hour ago).
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, expires_at)
+select :'tq1'::uuid, 'mq1-' || g || '-' || :'slug', 'application/pdf', 10, 'qip', now() + interval '24 hours' from generate_series(1, 50) g;
+select set_config('app.tenant_id', :'tq1', false), set_config('app.actor_type', '', false);
+set role portico_app;
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'err=53400: upload_quota_exceeded%',
+  '[M1] the 51st outstanding intent of one source in the last hour is refused with 53400 upload_quota_exceeded');
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip-other')), 'ok',
+  '[M2] another source in the same tenant is not affected');
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, null)', :'tq1')), 'ok',
+  '[M3] a caller that does not know the source (null ip_hash) is held to the tenant cap only');
+reset role;
+update upload_intent set consumed_at = now() where storage_key = 'mq1-1-' || :'slug';
+update upload_intent set expires_at = now() + interval '22 hours' where storage_key = 'mq1-2-' || :'slug';
+set role portico_app;
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'ok',
+  '[M4] a consumed intent, or one created more than an hour ago, no longer counts: one slot is free');
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'ok',
+  '[M4] the second freed slot is usable too');
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'err=53400:%',
+  '[M4] and a third is refused: two freed slots, not three');
+
+-- bytes per source: 19 x 10 MiB, then one more 10 MiB reaches 200 MiB exactly (allowed), then one byte over is refused.
+reset role;
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, expires_at)
+select :'tq2'::uuid, 'mq2-' || g || '-' || :'slug', 'application/pdf', 10485760, 'bip', now() + interval '24 hours' from generate_series(1, 19) g;
+select set_config('app.tenant_id', :'tq2', false), set_config('app.actor_type', '', false);
+set role portico_app;
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10485760, %L)', :'tq2', 'bip')), 'ok',
+  '[M5] reaching exactly 200 MiB outstanding for one source is allowed');
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'tq2', 'bip')), 'err=53400:%',
+  '[M5] one byte over 200 MiB is refused');
+
+-- the tenant cap, whoever the sources are: 2000 intents, and 5 GiB.
+reset role;
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, expires_at)
+select :'tq3'::uuid, 'mq3-' || g || '-' || :'slug', 'application/pdf', 10, 'src-' || g, now() + interval '24 hours' from generate_series(1, 2000) g;
+select set_config('app.tenant_id', :'tq3', false), set_config('app.actor_type', '', false);
+set role portico_app;
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq3', 'a-new-source')), 'err=53400:%',
+  '[M6] the 2001st outstanding intent in a tenant is refused, from a source that has none');
+reset role;
+select s011_eq((select count(*) from upload_intent where tenant_id = :'tq3'::uuid), 2000, '[M6] and a refused call left nothing behind');
+update upload_intent set expires_at = now() + interval '22 hours' where tenant_id = :'tq3'::uuid and storage_key like 'mq3-1%';
+set role portico_app;
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq3', 'a-new-source')), 'ok',
+  '[M7] intents created more than an hour ago free the tenant cap');
+
+-- the tenant byte cap, 5 GiB: 511 x 10 MiB, one more reaches it exactly (allowed), one byte over is refused.
+reset role;
+insert into tenant (slug, name) values (:'slug' || '-q4', 'Quota 4');
+select (select id::text from tenant where slug = :'slug' || '-q4') as tq4 \gset
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, expires_at)
+select :'tq4'::uuid, 'mq4-' || g || '-' || :'slug', 'application/pdf', 10485760, 'src-' || g, now() + interval '24 hours' from generate_series(1, 511) g;
+select set_config('app.tenant_id', :'tq4', false), set_config('app.actor_type', '', false);
+set role portico_app;
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10485760, %L)', :'tq4', 'x')), 'ok',
+  '[M7] reaching exactly 5 GiB outstanding in a tenant is allowed');
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'tq4', 'y')), 'err=53400:%',
+  '[M7] one byte over 5 GiB is refused');
+
+-- known_storage_keys: a key the tenant has as an intent or as a document, and nothing else.
+reset role;
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+set role portico_app;
+select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array[:'i_own', 'no/such-key']::text[])), 1,
+  '[M8] known_storage_keys names a key that is a consumed intent and a document, and not one that is neither');
+select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array[]::text[])), 0, '[M8] and an empty list asks nothing');
+select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array['j-pnd-' || :'slug']::text[])), 1,
+  '[M8] a key that is ONLY a document (no intent row) is known');
+select storage_key as m_intent from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'm8iph') \gset
+select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array[:'m_intent']::text[])), 1,
+  '[M8] a key that is ONLY an unconsumed intent (no document) is known');
+select set_config('app.tenant_id', :'tb', false);
+select s011_eq((select count(*) from known_storage_keys(:'tb'::uuid, array[:'i_own']::text[])), 0,
+  '[M9] another tenant asking about the first tenant''s key learns nothing');
+select s011_like(s011_run(format('select 1 from known_storage_keys(%L::uuid, array[''x''])', :'ta')), 'err=%',
+  '[M9] and asking as tenant A while the session is tenant B is refused');
+reset role;
+select s011_true((select has_function_privilege('portico_app', 'known_storage_keys(uuid, text[])', 'execute')
+                  and not has_function_privilege('public', 'known_storage_keys(uuid, text[])', 'execute')),
+  '[M10] known_storage_keys is executable by portico_app and not by PUBLIC');
 
 -- Cleanup.
 delete from tenant where slug like 's011-%';
