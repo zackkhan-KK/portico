@@ -26,12 +26,19 @@ psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$SRC/db/seed/001_lakeforest.sql"
 OTHER="$(cd "$(dirname "$0")/.." && pwd)/tests/fixtures/serve-othercity.sql"
 if [[ -f "$OTHER" ]]; then psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$OTHER"; fi
 psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_app login password '$APP_PW'"
+# Sign-in and claim run on their own login-only role (migration 010), with its own password, different from portico_app's.
+AUTH_PW="portico_auth_serve_pw"
+psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_auth login password '$AUTH_PW'"
 
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/key.pem" -out "$WORK/cert.pem" -days 2 \
   -subj "/CN=lakeforest.localhost" -addext "subjectAltName=DNS:lakeforest.localhost,DNS:othercity.localhost,DNS:localhost" 
 openssl pkcs12 -export -out "$WORK/cert.pfx" -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -passout pass:serve 
 
 export ConnectionStrings__App="Host=${PGHOST:-127.0.0.1};Port=${PGPORT:-5432};Database=$APPDB;Username=portico_app;Password=$APP_PW"
+export ConnectionStrings__Auth="Host=${PGHOST:-127.0.0.1};Port=${PGPORT:-5432};Database=$APPDB;Username=portico_auth;Password=$AUTH_PW"
+# The claim link in an invitation is built from this, never from the request: with the port, so the link opens this app.
+DEFAULT_BASE="https://{tenant}.localhost:$PORT"
+export Public__BaseUrlTemplate="${Public__BaseUrlTemplate:-$DEFAULT_BASE}"
 export Attachments__RootPath="$WORK/attachments"
 export DataProtection__KeysPath="$WORK/keys"
 export ASPNETCORE_ENVIRONMENT="${ASPNETCORE_ENVIRONMENT:-Development}"

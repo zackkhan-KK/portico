@@ -67,6 +67,7 @@ ASPNETCORE_Kestrel__Certificates__Default__Password=e2e \
 DataProtection__KeysPath="$WORK/keys" \
 ConnectionStrings__App="$APP" \
 ConnectionStrings__Auth="$AUTH" \
+Public__BaseUrlTemplate="https://{tenant}.localhost:$PORT" \
 Mail__OutboxPath="$WORK/outbox" \
   dotnet "$WORK/app/Portico.Api.dll" >"$WORK/app.log" 2>&1 &
 APP_PID=$!

@@ -2,6 +2,7 @@ import { test, expect } from '../fixtures/test.ts';
 import { ROUTES } from './routes.ts';
 import { signInBusinessUI } from './helpers.ts';
 import { queryRows } from '../lib/db.ts';
+import { freshTotp } from '../lib/totp.ts';
 
 /**
  * W3.1: the business portal in a real browser (flow 2's business half). Pages are server-rendered and every action is a form POST, so the whole
@@ -187,3 +188,26 @@ test.describe('with JavaScript off', () => {
     }
   });
 });
+
+test.describe('another organisation', () => {
+  test.beforeEach(async ({ surfaces }) => surfaces.require(['api:staff-auth', 'api:staff-businesses', 'env:accounts']));
+
+  test("its staff get the same 404 for this organisation's business as for one that does not exist, on its own host", async ({ playwright, accounts }) => {
+    const base = accounts.otherTenantBaseURL;
+    const ctx = await playwright.request.newContext({ baseURL: base, ignoreHTTPSErrors: true });
+    try {
+      const a = accounts.otherTenantStaffAdmin;
+      expect((await ctx.post('/api/auth/staff/login', { data: { email: a.email, password: a.password } })).status()).toBe(200);
+      expect((await ctx.post('/api/auth/staff/mfa/verify', { data: { code: await freshTotp(a.totpSecret) } })).status()).toBe(204);
+
+      const mine = await ctx.get(`/api/staff/businesses/${accounts.records.ownedBusinessId}`);
+      const absent = await ctx.get('/api/staff/businesses/00000000-0000-4000-8000-000000000000');
+      expect(mine.status()).toBe(404);
+      expect(absent.status()).toBe(404);
+      expect(await mine.text()).toBe(await absent.text());                          // no existence oracle
+    } finally {
+      await ctx.dispose();
+    }
+  });
+});
+

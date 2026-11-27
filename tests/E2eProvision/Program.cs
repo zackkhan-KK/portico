@@ -129,7 +129,13 @@ var ownerAccount = await Account("owner@e2e.lakeforest.test");
 var otherAccount = await Account("other@e2e.lakeforest.test");
 var owned = await Business("E2E Owned Coffee LLC", ownerAccount, "portal");
 var another = await Business("E2E Other Bakery LLC", otherAccount, "portal");
+// The record flow 2 claims: a migrated business with a contact email (an invitation is bound to it), reset to unclaimed on every run:
+// the account a previous claim created is removed (the business loses it on delete, its FK is set null), and open links are cleared.
+const string UnclaimedEmail = "unclaimed@e2e.lakeforest.test";
+await conn.ExecuteAsync("delete from business_account where tenant_id = @lake and email = @email", new { lake, email = UnclaimedEmail });
 var unclaimed = await Business("E2E Unclaimed Consulting", null, "migration");
+await conn.ExecuteAsync("update business set contact_email = @email where id = @unclaimed", new { unclaimed, email = UnclaimedEmail });
+await conn.ExecuteAsync("delete from claim_token where business_id = @unclaimed", new { unclaimed });
 
 // ---- claim invitations, for the /account/claim pages --------------------------------------------
 // Each run mints fresh single-use links (the raw token goes to accounts.json; only its hash is stored, as in
