@@ -55,6 +55,7 @@ public sealed class PorticoFixture : IAsyncLifetime
 
     public StaffSeed LakeViewer { get; private set; } = null!;
     public StaffSeed LakeReviewer { get; private set; } = null!;
+    public StaffSeed LakeAdmin { get; private set; } = null!;
     public StaffSeed LakeLockout { get; private set; } = null!;
     // Dedicated users, so no test can lock, count against, or reset another test's account.
     public StaffSeed LakeWrongPassword { get; private set; } = null!;
@@ -69,6 +70,7 @@ public sealed class PorticoFixture : IAsyncLifetime
     public StaffSeed LakeTimeoutLocked { get; private set; } = null!;
     public StaffSeed LakeWrongCode { get; private set; } = null!;
     public StaffSeed LakeSuspendedVerify { get; private set; } = null!;
+    public StaffSeed LakeSlowHash { get; private set; } = null!;
     public StaffSeed LakeSuspended { get; private set; } = null!;
     public StaffSeed LakeNoMfa { get; private set; } = null!;
     public StaffSeed LakeLockedVerify { get; private set; } = null!;
@@ -110,6 +112,7 @@ public sealed class PorticoFixture : IAsyncLifetime
 
         LakeViewer = await SeedStaffAsync(hasher, totp, LakeForestId, "viewer@lakeforest.test", "staff_viewer");
         LakeReviewer = await SeedStaffAsync(hasher, totp, LakeForestId, "reviewer@lakeforest.test", "staff_reviewer");
+        LakeAdmin = await SeedStaffAsync(hasher, totp, LakeForestId, "admin@lakeforest.test", "staff_admin");
         LakeLockout = await SeedStaffAsync(hasher, totp, LakeForestId, "lockout@lakeforest.test", "staff_viewer");
         LakeWrongPassword = await SeedStaffAsync(hasher, totp, LakeForestId, "wrongpw@lakeforest.test", "staff_viewer");
         LakeNine = await SeedStaffAsync(hasher, totp, LakeForestId, "nine@lakeforest.test", "staff_viewer");
@@ -123,6 +126,7 @@ public sealed class PorticoFixture : IAsyncLifetime
         LakeTimeoutLocked = await SeedStaffAsync(hasher, totp, LakeForestId, "timeoutlocked@lakeforest.test", "staff_viewer");
         LakeWrongCode = await SeedStaffAsync(hasher, totp, LakeForestId, "wrongcode@lakeforest.test", "staff_viewer");
         LakeSuspendedVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "suspendedverify@lakeforest.test", "staff_viewer");
+        LakeSlowHash = await SeedStaffAsync(hasher, totp, LakeForestId, "slowhash@lakeforest.test", "staff_viewer");
         LakeSuspended = await SeedStaffAsync(hasher, totp, LakeForestId, "suspended@lakeforest.test", "staff_viewer");
         LakeNoMfa = await SeedStaffAsync(hasher, totp, LakeForestId, "nomfa@lakeforest.test", "staff_viewer");
         LakeLockedVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "lockedverify@lakeforest.test", "staff_viewer");
@@ -194,6 +198,16 @@ public sealed class PorticoFixture : IAsyncLifetime
             "select id from form_definition where tenant_id = @tenantId and key = @key and is_active order by version desc limit 1", new { tenantId, key });
     }
 
+    /// <summary>A migrated, unclaimed business with a contact address (or none) and NO invitation.</summary>
+    public async Task<Guid> SeedBusinessAsync(Guid tenantId, string legalName, string? contactEmail)
+    {
+        await using var db = await OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<Guid>("""
+            insert into business (tenant_id, legal_name, contact_email, source)
+            values (@tenantId, @legalName, @contactEmail, 'migration') returning id
+            """, new { tenantId, legalName, contactEmail });
+    }
+
     public async Task DisposeAsync()
     {
         if (Factory is not null) await Factory.DisposeAsync();
@@ -245,6 +259,16 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
 {
     private readonly List<string> _logs = [];
 
+    /// <summary>Where this host's file mailer writes (one JSON file per message).</summary>
+    public string OutboxPath { get; } = Path.Combine(Path.GetTempPath(), "portico-outbox-" + Guid.NewGuid().ToString("N"));
+
+    /// <summary>Lets a test replace a service (for example a mailer that fails) before the host starts.</summary>
+    public Action<IServiceCollection>? ExtraServices { get; init; }
+
+    public IReadOnlyList<System.Text.Json.JsonElement> Outbox() =>
+        !Directory.Exists(OutboxPath) ? [] :
+        [.. Directory.GetFiles(OutboxPath, "*.json").Order().Select(f => System.Text.Json.JsonDocument.Parse(File.ReadAllText(f)).RootElement.Clone())];
+
     /// <summary>Every log line the host wrote (category, level, message, exception), for tests about what must never be logged.</summary>
     public IReadOnlyList<string> CapturedLogs() { lock (_logs) return [.. _logs]; }
 
@@ -289,8 +313,11 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
         builder.UseSetting("RateLimit:Auth:AllowDisable", "true");        // needed IN ADDITION to the Testing environment
         builder.UseSetting("DataProtection:AllowEphemeralKeys", "true");  // ditto: no key ring in a test host
         foreach (var (key, value) in settings ?? new Dictionary<string, string>()) builder.UseSetting(key, value);
+        // Every factory writes its mail to its OWN directory, so a test reads exactly what its host sent.
+        builder.UseSetting("Mail:OutboxPath", OutboxPath);
         builder.ConfigureTestServices(services =>
         {
+            ExtraServices?.Invoke(services);
             services.AddSingleton<IEndpointModule, ProbeEndpoints>();
             services.AddTransient<Microsoft.AspNetCore.Hosting.IStartupFilter, TestRemoteIpStartupFilter>();
         });

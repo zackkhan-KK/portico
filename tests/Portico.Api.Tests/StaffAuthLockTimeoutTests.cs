@@ -62,6 +62,7 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
         var referenceBody = await reference.Content.ReadAsStringAsync();
 
         var attemptsBefore = await AttemptRowsAsync(fx.LakeTimeoutLogin);
+        var timeoutsBefore = await AuthAuditQueries.CountAsync(fx, "auth.login_failed", fx.LakeTimeoutLogin.Email, "lock_timeout");
         var stateBefore = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeTimeoutLogin.Id);
 
         var (response, elapsed) = await SendWhileLockHeldAsync(fx.LakeTimeoutLogin,
@@ -75,6 +76,8 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
 
         // Rolled back, not committed: no attempt row, no counter movement.
         Assert.Equal(attemptsBefore, await AttemptRowsAsync(fx.LakeTimeoutLogin));
+        // The timeout IS audited (one row, reason lock_timeout, no lock needed: it is written after the rollback), as the business sign-in does.
+        Assert.Equal(timeoutsBefore + 1, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", fx.LakeTimeoutLogin.Email, "lock_timeout"));
         Assert.Equal(stateBefore, await AuthAuditQueries.StaffStateAsync(fx, fx.LakeTimeoutLogin.Id));
     }
 
@@ -96,6 +99,7 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.Unauthorized, reference.StatusCode);
         var referenceBody = await reference.Content.ReadAsStringAsync();
         var attemptsBefore = await AttemptRowsAsync(fx.LakeTimeoutStatement);
+        var timeoutsBefore = await AuthAuditQueries.CountAsync(fx, "auth.login_failed", fx.LakeTimeoutStatement.Email, "lock_timeout");
 
         var (response, elapsed) = await SendWhileLockHeldAsync(fx.LakeTimeoutStatement,
             async () => (await StaffLogin.PasswordStepAsync(client, fx.LakeTimeoutStatement.Email, PorticoFixture.StaffPassword)).Response);
@@ -106,6 +110,7 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
         Assert.Null(StaffLogin.CookieHeader(response));
         Assert.InRange(elapsed, TimeSpan.FromSeconds(0.7), TimeSpan.FromSeconds(2.6));   // cancelled at 1.0 s, well before the 3 s lock_timeout
         Assert.Equal(attemptsBefore, await AttemptRowsAsync(fx.LakeTimeoutStatement));
+        Assert.Equal(timeoutsBefore + 1, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", fx.LakeTimeoutStatement.Email, "lock_timeout"));
     }
 
     [Fact]
@@ -150,11 +155,12 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
         StaffAuthRejectionTests.AssertNoCookieHeaders(lockedResponse);
         Assert.InRange(elapsed, TimeSpan.FromSeconds(2.5), Ceiling);
 
-        // The timeout path writes NOTHING: the transaction is rolled back, so no login_attempt row and
-        // no audit row (auditing lock timeouts is a decision for a later slice). Stated, and asserted.
+        // The transaction is rolled back, so no login_attempt row and no counter movement; the timeout itself is
+        // audited ONCE, as an mfa_failed with reason lock_timeout (written after the rollback, so it needs no lock).
         Assert.Equal(attemptsBefore, await AttemptRowsAsync(fx.LakeTimeoutVerify));
         Assert.Equal(failedBefore, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email));
-        Assert.Equal(mfaFailedBefore, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email));
+        Assert.Equal(mfaFailedBefore + 1, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email));
+        Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "lock_timeout"));
 
         // The timeout was not a rejection of the credential: once the lock is free the same pending
         // cookie and a current code still sign in.

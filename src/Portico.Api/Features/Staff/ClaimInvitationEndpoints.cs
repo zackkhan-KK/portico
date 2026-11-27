@@ -1,16 +1,20 @@
 // POST /api/staff/businesses/{id}/claim-invitations, reviewer or admin.
 //
-// The database decides who may invite and for what (token_issue, migration 010): the inviting staff
-// member comes from the verified session context, must be active and a reviewer or above, and the business
-// must be in this tenant, unclaimed, and have a contact email. The token is bound to that email, replaces
-// any open invitation for the business, and is audited (claim.invited) inside the function.
+// Runs on the portico_auth connection (AuthDb): token_issue is executable by that role alone, so a compromise of the
+// request path cannot mint a claim link. The database decides who may invite and for what (migration 010): the
+// inviting staff member comes from the context AuthDb established from this request's own session on its own
+// connection, must be active and a reviewer or above, and the business must be in this tenant, unclaimed, and have a
+// contact email. The business row is locked, any open invitation is retired, the token is bound to that address, and
+// claim.invited is audited, all inside the function.
 //
-// The raw token is generated here, hashed before it reaches Postgres, and then exists only in the message
-// handed to IClaimMailer. The response carries the expiry and nothing else.
+// The raw token is generated here, hashed before it reaches Postgres, and then exists only in the message handed to
+// IClaimMailer. The response carries the expiry and nothing else. The message goes to the address token_issue BOUND
+// and returned from the row it locked, never to one this endpoint reads separately, so there is no window in which
+// the link and the address can disagree.
 //
-// Mail is queued before the request commits: a failing mailer throws, the transaction rolls back, and the
-// caller sees a 500 rather than an invitation that was never queued. (If the COMMIT itself fails after a
-// successful queue, the link in the outbox names a token that does not exist, which is harmless.)
+// Mail is sent before the request commits: a failing mailer throws, the transaction rolls back (no token, no audit
+// row) and the caller sees a 500 rather than an invitation that was never sent. (If the COMMIT itself fails after a
+// successful send, the link in the outbox names a token that does not exist, which is harmless.)
 using System.Security.Cryptography;
 using Npgsql;
 using Portico.Api.Infrastructure;
@@ -24,20 +28,19 @@ namespace Portico.Api.Features.Staff;
 
 public sealed class ClaimInvitationEndpoints : IEndpointModule
 {
-    private sealed record Issued(DateTime ExpiresAt, string Email);
+    private sealed record Issued(Guid TokenId, DateTime ExpiresAt, string Email, string LegalName);
 
     public void Map(IEndpointRouteBuilder app)
     {
-        app.MapApiGroup("/api/staff/businesses/{id}/claim-invitations")
-            .MapPost("", CreateAsync)
-            .RequireStaff(StaffRole.Reviewer);
+        var group = app.MapAuthApiGroup("/api/staff/businesses/{id}/claim-invitations");
+        group.MapPost("", CreateAsync).RequireStaff(StaffRole.Reviewer);
     }
 
     private static IResult NotFound() =>
         ApiErrors.Of(StatusCodes.Status404NotFound, "not_found", "No such business record.");
 
     private static async Task<IResult> CreateAsync(
-        string id, HttpContext ctx, RequestDb db, SessionContext session, IClaimMailer mailer, CancellationToken ct)
+        string id, HttpContext ctx, AuthDb db, SessionContext session, IClaimMailer mailer, CancellationToken ct)
     {
         if (!Guid.TryParse(id, out var businessId)) return NotFound();
 
@@ -47,30 +50,27 @@ public sealed class ClaimInvitationEndpoints : IEndpointModule
         try
         {
             issued = await db.QuerySingleOrDefaultAsync<Issued>(
-                "select expires_at, email::text as email from token_issue(@tenantId, 'claim_invitation', @hash, @businessId, null)",
+                "select token_id, expires_at, email::text as email, legal_name from token_issue(@tenantId, 'claim_invitation', @hash, @businessId, null)",
                 new { tenantId = session.TenantId, hash = TokenHash.Of(token), businessId }, ct);
         }
-        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.InsufficientPrivilege or PostgresErrorCodes.InvalidParameterValue)
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.InsufficientPrivilege or PostgresErrorCodes.InvalidParameterValue
+                                           && ex.MessageText is "insufficient_role" or "not_authenticated" or "claim_not_available")
         {
-            await db.RollbackAndRestartAsync(ct);
+            await db.RollbackAndRestartAsync(ct);   // the failed call aborted the transaction
             return ex.MessageText switch
             {
                 "insufficient_role" => ApiErrors.Forbidden(),
                 "not_authenticated" => ApiErrors.Unauthenticated(),
-                "claim_not_available" => NotFound(),   // not in this tenant, already claimed, or no contact email: not distinguished
-                _ => throw,
+                _ => NotFound(),   // not in this tenant, already claimed, or no contact email: not distinguished
             };
         }
         if (issued is null) return NotFound();
 
-        // The name for the message is read as the staff actor (row-level security scopes it to the tenant).
-        var legalName = await db.ExecuteScalarAsync<string>(
-            "select legal_name from business where id = @businessId", new { businessId }, ct) ?? "your business";
+        var expires = DateTime.SpecifyKind(issued.ExpiresAt, DateTimeKind.Utc);
         var link = $"https://{ctx.Request.Host}/account/claim?token={Uri.EscapeDataString(token)}";
+        await mailer.SendAsync(
+            new ClaimInvitationMessage(session.TenantSlug, businessId, issued.Email, issued.LegalName, link, new DateTimeOffset(expires)), ct);
 
-        await mailer.SendAsync(new ClaimInvitationMessage(
-            session.TenantSlug, businessId, issued.Email, legalName, link, new DateTimeOffset(DateTime.SpecifyKind(issued.ExpiresAt, DateTimeKind.Utc))), ct);
-
-        return Results.Json(new { expires_at = DateTime.SpecifyKind(issued.ExpiresAt, DateTimeKind.Utc) }, statusCode: StatusCodes.Status202Accepted);
+        return Results.Json(new { expires_at = expires }, statusCode: StatusCodes.Status202Accepted);
     }
 }

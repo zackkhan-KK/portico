@@ -8,6 +8,7 @@
 // guesses the burst gets are exactly the ten the policy allows, no more.
 using System.Net;
 using Dapper;
+using Microsoft.Extensions.DependencyInjection;
 using Portico.Api.Infrastructure.Auth;
 using Portico.Api.Tests.Infrastructure;
 
@@ -92,18 +93,49 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
     // ---- Burst: exactly the permitted guesses, then locked -----------------------------------
 
-    /// <summary>
-    /// The 20 attempts after the tenth are queued behind the account lock, and the lock is held for the whole
-    /// request (including one Argon2id verification). begin_staff_login now waits at most 3 s (migration 008),
-    /// so on a slow host the tail of a 30-deep burst times out: it gets the same 401 and is recorded as
-    /// NOTHING (rolled back). Every attempt that WAS recorded after the tenth is a 'locked' rejection, so the
-    /// count is between 1 and 20; what must stay exact is the ten guesses and the single lock, asserted by the caller.
-    /// </summary>
-    private static void AssertQueuedAttemptsWereLockedOrTimedOut(long lockedRows, int slow) =>
-        Assert.InRange(lockedRows, Math.Max(0, (Burst - LockThreshold) - slow), Burst - LockThreshold);
+    /// <summary>A password check that takes 1.5 s, so holding the account lock across it is impossible to miss.</summary>
+    private sealed class SlowHasher(IPasswordHasher inner) : IPasswordHasher
+    {
+        public string Hash(string password) => inner.Hash(password);
+        public bool Verify(string password, string storedHash) { Thread.Sleep(1500); return inner.Verify(password, storedHash); }
+    }
 
-    /// <summary>An attempt that took this long waited out begin_staff_login's 3 s lock_timeout (with margin for the response): it timed out and recorded nothing.</summary>
-    private static readonly TimeSpan SlowAttempt = TimeSpan.FromSeconds(2.9);
+    [Fact]
+    public async Task A_slow_password_check_never_holds_the_account_lock_so_a_burst_is_still_exactly_ten_guesses_and_twenty_locked()
+    {
+        // With the hash INSIDE the lock, each attempt would hold it for 1.5 s: the third queued attempt waits out the 3 s
+        // lock_timeout and is recorded as a timeout. Outside the lock the checks run in parallel and nobody waits.
+        using var host = new PorticoApiFactory(fx.AppConnectionString)
+        {
+            ExtraServices = services =>
+            {
+                var real = services.Single(d => d.ServiceType == typeof(IPasswordHasher));
+                services.Remove(real);
+                services.AddSingleton<IPasswordHasher>(sp => new SlowHasher(new Argon2idPasswordHasher()));
+            },
+        };
+        using var client = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false,
+        });
+
+        var statuses = await Task.WhenAll(Enumerable.Range(0, Burst).Select(async i =>
+            (await StaffLogin.PasswordStepAsync(client, fx.LakeSlowHash.Email, $"wrong {i}")).Response.StatusCode));
+        Assert.All(statuses, s => Assert.Equal(HttpStatusCode.Unauthorized, s));
+
+        var state = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeSlowHash.Id);
+        Assert.NotNull(state.LockedUntil);
+        Assert.Equal(LockThreshold, state.FailedLogins);
+        var email = fx.LakeSlowHash.Email;
+        Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "wrong_password"));
+        Assert.Equal(Burst - LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "locked"));
+        Assert.Equal(0, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "lock_timeout"));
+        Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, fx.LakeSlowHash.Id));
+    }
+
+    // The Argon2id hash runs OUTSIDE the per-account lock (two short transactions with the hash between them), so no
+    // queued attempt waits for another's hash and none times out: exactly ten guesses are evaluated, the other twenty
+    // meet an already-locked account, and no lock_timeout is ever audited. The assertions below are EXACT.
 
     [Fact]
     public async Task Parallel_wrong_passwords_get_exactly_ten_guesses_then_the_account_is_locked()
@@ -113,11 +145,9 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var responses = await Task.WhenAll(Enumerable.Range(0, Burst).Select(async i =>
         {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
             var (response, cookie) = await StaffLogin.PasswordStepAsync(client, fx.LakeBurstLogin.Email, $"wrong {i}");
-            return (response.StatusCode, cookie, Slow: clock.Elapsed >= SlowAttempt);
+            return (response.StatusCode, cookie);
         }));
-        var slow = responses.Count(r => r.Slow);
         Assert.All(responses, r => { Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode); Assert.Null(r.cookie); });
 
         var state = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeBurstLogin.Id);
@@ -126,7 +156,8 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var email = fx.LakeBurstLogin.Email;
         Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "wrong_password"));
-        AssertQueuedAttemptsWereLockedOrTimedOut(await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "locked"), slow);
+        Assert.Equal(Burst - LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "locked"));
+        Assert.Equal(0, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "lock_timeout"));
         Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, fx.LakeBurstLogin.Id));
 
         // Locked means locked, even for the correct password, and it says nothing different.
@@ -154,12 +185,10 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var results = await Task.WhenAll(wrong.Select(async code =>
         {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
             var status = (await StaffLogin.VerifyStepAsync(client, pending!, code)).StatusCode;
-            return (Status: status, Slow: clock.Elapsed >= SlowAttempt);
+            return status;
         }));
-        var slow = results.Count(r => r.Slow);
-        Assert.All(results, r => Assert.Equal(HttpStatusCode.Unauthorized, r.Status));
+        Assert.All(results, status => Assert.Equal(HttpStatusCode.Unauthorized, status));
 
         var state = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeBurstVerify.Id);
         Assert.NotNull(state.LockedUntil);
@@ -167,7 +196,8 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var email = fx.LakeBurstVerify.Email;
         Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "wrong_code"));
-        AssertQueuedAttemptsWereLockedOrTimedOut(await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "locked"), slow);
+        Assert.Equal(Burst - LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "locked"));
+        Assert.Equal(0, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "lock_timeout"));
         Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, fx.LakeBurstVerify.Id));
 
         // The right code on the same pending cookie no longer signs in.

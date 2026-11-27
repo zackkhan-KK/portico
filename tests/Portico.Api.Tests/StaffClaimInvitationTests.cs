@@ -1,0 +1,213 @@
+// POST /api/staff/businesses/{id}/claim-invitations
+//   reviewer or admin only; runs on the portico_auth connection (token_issue is executable by that role alone);
+//   the 202 carries the expiry and NOTHING else: the raw token goes to the mailer's outbox and nowhere else;
+//   the message goes to the address token_issue BOUND, never one the endpoint read separately.
+using System.Net;
+using System.Text.Json;
+using Dapper;
+using Microsoft.Extensions.DependencyInjection;
+using Portico.Api.Infrastructure.Auth;
+using Portico.Api.Infrastructure.Mail;
+using Portico.Api.Tests.Infrastructure;
+
+namespace Portico.Api.Tests;
+
+[Collection(PorticoCollection.Name)]
+public sealed class StaffClaimInvitationTests(PorticoFixture fx)
+{
+    private static string Path(Guid businessId) => $"/api/staff/businesses/{businessId}/claim-invitations";
+
+    private static HttpClient Client(PorticoApiFactory factory) =>
+        factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false,
+        });
+
+    private static string TokenFrom(JsonElement message)
+    {
+        var text = message.GetProperty("text").GetString()!;
+        var link = text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Single(l => l.StartsWith("https://", StringComparison.Ordinal));
+        var query = System.Web.HttpUtility.ParseQueryString(new Uri(link).Query);
+        return query["token"]!;
+    }
+
+    private async Task<(long Open, long Total)> TokensAsync(Guid businessId)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.QuerySingleAsync<(long, long)>(
+            "select count(*) filter (where consumed_at is null), count(*) from claim_token where business_id = @businessId", new { businessId });
+    }
+
+    [Theory]
+    [InlineData("reviewer")]
+    [InlineData("admin")]
+    public async Task A_reviewer_or_admin_gets_202_with_only_an_expiry_and_the_mail_names_the_bound_address(string who)
+    {
+        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        var client = Client(host);
+        var email = BusinessLogin.NewEmail("owner");
+        var business = await fx.SeedBusinessAsync(fx.LakeForestId, $"Invite Me {who} Bakery", email);
+        var cookie = await StaffLogin.SignInAsync(client, who == "admin" ? fx.LakeAdmin : fx.LakeReviewer);
+
+        var response = await BusinessLogin.PostAsync(client, Path(business), null, cookie);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(body);
+        Assert.Equal(["expires_at"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToArray());
+        var expires = doc.RootElement.GetProperty("expires_at").GetDateTimeOffset();
+        Assert.InRange(expires, DateTimeOffset.UtcNow.AddHours(23), DateTimeOffset.UtcNow.AddHours(25));
+
+        var message = Assert.Single(host.Outbox());
+        Assert.Equal(email, message.GetProperty("to").GetString());
+        Assert.Contains($"Invite Me {who} Bakery", message.GetProperty("subject").GetString());
+        var token = TokenFrom(message);
+        await using var db = await fx.OpenPrivilegedAsync();
+        var (recipient, hash) = await db.QuerySingleAsync<(string, string)>(
+            "select recipient_email::text, token_hash from claim_token where business_id = @business and consumed_at is null", new { business });
+        Assert.Equal(email, recipient);                       // the mail went to the address the token is bound to
+        Assert.Equal(TokenHash.Of(token), hash);              // and the link in it is the token whose hash is stored
+        Assert.DoesNotContain(token, body);                   // never in the response
+        Assert.Equal(1, await db.ExecuteScalarAsync<long>(
+            "select count(*) from audit_event where tenant_id = @t and action = 'claim.invited' and entity_id = @business and (after->>'invited_by_staff_id') = @staff",
+            new { t = fx.LakeForestId, business, staff = (who == "admin" ? fx.LakeAdmin : fx.LakeReviewer).Id.ToString() }));
+    }
+
+    [Fact]
+    public async Task A_viewer_is_403_a_stranger_is_401_and_neither_creates_a_token_or_a_message()
+    {
+        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        var client = Client(host);
+        var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Nobody Invited Co", BusinessLogin.NewEmail("owner"));
+        var viewer = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+        var account = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("acct"));
+        var (_, businessCookie) = await BusinessLogin.LoginAsync(client, account.Email, PorticoFixture.BusinessPassword);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await BusinessLogin.PostAsync(client, Path(business), null, viewer)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await BusinessLogin.PostAsync(client, Path(business), null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await BusinessLogin.PostAsync(client, Path(business), null, businessCookie)).StatusCode);
+
+        Assert.Equal((0, 0), await TokensAsync(business));
+        Assert.Empty(host.Outbox());
+    }
+
+    [Fact]
+    public async Task Not_found_claimed_without_an_address_and_another_tenants_business_are_the_same_404()
+    {
+        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        var client = Client(host);
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+        // The control: a good business IS invitable here, so the 404s below come from the endpoint, not from a missing route.
+        var good = await fx.SeedBusinessAsync(fx.LakeForestId, "Control Co", BusinessLogin.NewEmail("owner0"));
+        Assert.Equal(HttpStatusCode.Accepted, (await BusinessLogin.PostAsync(client, Path(good), null, cookie)).StatusCode);
+        var sentBefore = host.Outbox().Count;
+        var claimed = await fx.SeedBusinessAsync(fx.LakeForestId, "Already Claimed Co", BusinessLogin.NewEmail("owner"));
+        var account = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("owner2"));
+        await using (var db = await fx.OpenPrivilegedAsync())
+            await db.ExecuteAsync("update business set account_id = @a where id = @b", new { a = account.Id, b = claimed });
+        var noEmail = await fx.SeedBusinessAsync(fx.LakeForestId, "No Address Co", null);
+        var foreign = await fx.SeedBusinessAsync(fx.OtherCityId, "Other City Co", BusinessLogin.NewEmail("owner3"));
+
+        var bodies = new List<string>();
+        foreach (var path in new[] { Path(Guid.NewGuid()), "/api/staff/businesses/not-a-guid/claim-invitations", Path(claimed), Path(noEmail), Path(foreign) })
+        {
+            var response = await BusinessLogin.PostAsync(client, path, null, cookie);
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            bodies.Add(await response.Content.ReadAsStringAsync());
+        }
+        Assert.Single(bodies.Distinct());                 // not an oracle for which of the reasons applied
+        Assert.Equal(sentBefore, host.Outbox().Count);    // none of them sent anything
+        Assert.Equal((0, 0), await TokensAsync(foreign));
+        Assert.Equal((0, 0), await TokensAsync(noEmail));
+    }
+
+    [Fact]
+    public async Task A_second_invitation_retires_the_first_and_only_the_newest_link_works()
+    {
+        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        var client = Client(host);
+        var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Twice Invited Co", BusinessLogin.NewEmail("owner"));
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        Assert.Equal(HttpStatusCode.Accepted, (await BusinessLogin.PostAsync(client, Path(business), null, cookie)).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, (await BusinessLogin.PostAsync(client, Path(business), null, cookie)).StatusCode);
+
+        var messages = host.Outbox();
+        Assert.Equal(2, messages.Count);
+        var first = TokenFrom(messages[0]);
+        var second = TokenFrom(messages[1]);
+        Assert.NotEqual(first, second);
+        Assert.Equal((1, 2), await TokensAsync(business));
+        Assert.Equal(HttpStatusCode.Gone, (await BusinessLogin.PostAsync(client, "/api/auth/business/claim/verify", new { token = first })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await BusinessLogin.PostAsync(client, "/api/auth/business/claim/verify", new { token = second })).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_raw_token_exists_only_in_the_outbox_not_in_the_log_the_audit_trail_or_the_database()
+    {
+        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        var client = Client(host);
+        var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Quiet Invite Co", BusinessLogin.NewEmail("owner"));
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await BusinessLogin.PostAsync(client, Path(business), null, cookie);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var token = TokenFrom(Assert.Single(host.Outbox()));
+
+        var log = string.Join("\n", host.CapturedLogs());
+        Assert.NotEmpty(log);
+        foreach (var secret in new[] { token, Uri.EscapeDataString(token), TokenHash.Of(token) })
+            Assert.DoesNotContain(secret, log);
+        Assert.False(response.Headers.TryGetValues("Location", out _));
+        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+
+        await using var db = await fx.OpenPrivilegedAsync();
+        // The database holds the HASH only, and no audit row carries the token or its hash.
+        Assert.Equal(0, await db.ExecuteScalarAsync<long>(
+            "select count(*) from claim_token where token_hash = @token or recipient_email::text = @token", new { token }));
+        Assert.Equal(0, await db.ExecuteScalarAsync<long>(
+            "select count(*) from audit_event where tenant_id = @t and (coalesce(after::text, '') like '%' || @token || '%' or coalesce(after::text, '') like '%' || @hash || '%' or coalesce(before::text, '') like '%' || @token || '%')",
+            new { t = fx.LakeForestId, token, hash = TokenHash.Of(token) }));
+    }
+
+    private sealed class FailingMailer : IClaimMailer
+    {
+        public Task SendAsync(ClaimInvitationMessage message, CancellationToken ct) => throw new IOException("the mail system is down");
+    }
+
+    [Fact]
+    public async Task A_mailer_that_fails_is_a_500_and_no_invitation_is_left_behind()
+    {
+        using var host = new PorticoApiFactory(fx.AppConnectionString)
+        {
+            ExtraServices = services =>
+            {
+                foreach (var d in services.Where(d => d.ServiceType == typeof(IClaimMailer)).ToList()) services.Remove(d);
+                services.AddSingleton<IClaimMailer, FailingMailer>();
+            },
+        };
+        var client = Client(host);
+        var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Mail Down Co", BusinessLogin.NewEmail("owner"));
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await BusinessLogin.PostAsync(client, Path(business), null, cookie);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal((0, 0), await TokensAsync(business));   // rolled back: nobody was told a link exists that was never sent
+        await using var db = await fx.OpenPrivilegedAsync();
+        Assert.Equal(0, await db.ExecuteScalarAsync<long>(
+            "select count(*) from audit_event where tenant_id = @t and action = 'claim.invited' and entity_id = @business", new { t = fx.LakeForestId, business }));
+    }
+
+    [Fact]
+    public async Task The_invitation_endpoint_runs_on_the_auth_connection_and_mail_is_sent_through_one_interface()
+    {
+        // The architecture rules (ArchitectureTests) forbid RequestDb in an auth-group handler and any other
+        // IClaimMailer implementation: this proves the wiring end to end, that the host resolves exactly one mailer.
+        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        var mailers = host.Services.GetServices<IClaimMailer>().ToList();
+        Assert.Single(mailers);
+        Assert.IsType<FileOutboxClaimMailer>(mailers[0]);
+        await Task.CompletedTask;
+    }
+}
