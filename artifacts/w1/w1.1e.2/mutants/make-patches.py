@@ -128,6 +128,15 @@ M = [
      'An_accepted_scheme_is_lower_case_so_nothing_that_compares_it_exactly_is_surprised'),
     ('header-symmetry-required', CAP, sub('RequireHeaderSymmetry = false', 'RequireHeaderSymmetry = true'),
      'With_two_trusted_hops_and_one_proto_value_the_scheme_comes_from_the_hop_nearest_us_and_the_client_from_the_second'),
+    # ---- W1.1e.3: the cleared defaults, the real environment variables, the Unix socket with HTTP/1 and 2 ----
+    ('known-proxies-not-cleared', CAP, sub('options.KnownProxies.Clear();', '// MUTANT: the framework default (the IPv6 loopback) stays trusted'),
+     'An_IPv6_loopback_peer_that_Http_TrustedProxies_does_not_name_is_not_trusted'),
+    ('known-ip-networks-not-cleared', CAP, sub('options.KnownIPNetworks.Clear();', '// MUTANT: the framework default (127.0.0.0/8) stays trusted'),
+     'A_peer_that_is_not_a_trusted_proxy_saying_https_stays_http_and_the_https_write_is_refused'),
+    ('framework-check-reads-the-wrong-key', FRAMEWORK, sub('config["ForwardedHeaders_Enabled"]', 'config["ForwardedHeaders_EnabledX"]'),
+     'ASPNETCORE_FORWARDEDHEADERS_ENABLED_true_in_a_Production_process_refuses_to_start'),
+    ('tcp-only-factory-binds-everything', CAP, sub('public bool CanBind(EndPoint endpoint) => endpoint is not IPEndPoint;', 'public bool CanBind(EndPoint endpoint) => false;   // MUTANT: it never takes an endpoint, so the socket transport binds the Unix socket'),
+     'A_Unix_socket_asked_for_with_HTTP_1_and_2_is_refused_by_OUR_factory_and_says_not_TCP'),
     # ---- F3: the new capped prefixes ----
     ('account-not-capped', CAP, sub('["/api", "/register", "/account", "/staff"]', '["/api", "/register", "/staff"]'),
      'The_account_and_staff_pages_are_capped_with_the_API_budget'),

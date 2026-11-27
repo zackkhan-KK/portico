@@ -203,7 +203,9 @@ The parked branch `w1.1e.2-prepared` is NOT merged here and not used.
    unread, no database connection and no row. **The table is bounded** (round 2): a sweep drops idle clients (newest upload a minute old) at most once per 10 seconds and
    only when more than 1024 are tracked, and it keeps every client whose window is not over; at most 10 000 clients are tracked by their own key, and past that a new client
    shares one of 64 hashed overflow windows (the design `AuthRateLimiter` uses), so the table cannot grow without limit. **What a flood costs:** memory for a bounded table, and,
-   to honest clients who arrive while it lasts, possible 429s for up to a minute (64 shards of 6 uploads admit at most 384 uploads a minute from everyone past the ceiling).
+   to honest clients who arrive while it lasts, possible 429s for up to a minute (64 shards of 6 uploads admit at most 384 uploads a minute from everyone past the ceiling). **The ceiling's memory scales with `UploadsPerMinute`:** each tracked client keeps at most
+   `UploadsPerMinute` timestamps of 8 bytes, so the worst case is about 10 000 clients x limit x 8 bytes, which is under 1 MB at the default 6 and about 80 MB at the maximum 1000
+   (plus the queues' own overhead): a deployment that raises the limit for a large office accepts that bound.
    **The key is the client the application sees:** the limiter runs after `UsePorticoForwardedHeaders`, so behind a proxy named in `Http:TrustedProxies` two forwarded clients
    have separate budgets and an untrusted peer's spoofed `X-Forwarded-For` does not rotate its key (both pinned in the real pipeline); behind a proxy that is NOT named there,
    everyone is the proxy and shares ONE 6-per-minute budget, which the Production warning at start now says. The default is what a person cannot reach by hand, so the F1 demo
@@ -228,3 +230,15 @@ The parked branch `w1.1e.2-prepared` is NOT merged here and not used.
   `proxy_set_header` line above).
 * One test was corrected after its red commit (the cap-before-rate test names the upload POST's own per-client limit, which is a fixed 2 and not a share of `PerClient`).
 * The HTTP/3-with-a-Unix-socket test accepts either our refusal or Kestrel's own (the exact failure differs by platform), and checks that no socket file was bound.
+
+## W1.1e.3 (small, on top of round 2)
+
+Pins only: every behaviour below already held, so there is no red run; each test is killed by a named mutant (`artifacts/w1/w1.1e.2/mutants/`).
+
+* The REAL environment variables `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` and `ASPNETCORE_ENVIRONMENT=Production`, set for the process and read by `WebApplication.CreateBuilder` as `Program.cs`
+  reads them, make `FrameworkForwardedHeaders.Check` refuse to start (the test runs alone, in a collection that disables parallelism, and restores the variables).
+* A Unix socket with `Http1AndHttp2` must be refused by OUR listener factory with "not TCP" (nothing else can refuse it); the HTTP/3 case may be refused by Kestrel first.
+* `KnownProxies.Clear()` and `KnownIPNetworks.Clear()` each have a named mutant: with the first removed the framework trusts the IPv6 loopback `::1` by default, with the second
+  the IPv4 loopback networks, so a loopback peer would be believed without being named in `Http:TrustedProxies`. Two tests (an IPv4 and an IPv6 loopback peer that is not named)
+  kill them; the IPv6 one needs `::1` like the cap's two-client tests (`PORTICO_ALLOW_NO_IPV6=1` skips it with a ledger line).
+* The ceiling's memory scales with `UploadsPerMinute` (stated in the round 2 notes above: about 80 MB at 1000).
