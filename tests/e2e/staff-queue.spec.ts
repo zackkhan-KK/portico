@@ -443,7 +443,10 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
   test('the status filter is in the address, survives a reload and a copied link, and a fast filter change beats a slow earlier answer', async ({ page, context, as }) => {
     await sessionFor(context, as, 'staff_viewer');
     createSubmission({ tenant: 'lakeforest', businessName: named('Decl A'), status: 'declined', minutesAhead: 50 });
-    createSubmission({ tenant: 'lakeforest', businessName: named('Subm A'), status: 'submitted', minutesAhead: 51 });
+    // The newest row of all, so the unfiltered list certainly returns it. Removed again at the end: it would sit above every later test's rows.
+    const subm = createSubmission({ tenant: 'lakeforest', businessName: named('Subm A'), status: 'submitted', minutesAhead: 5000 });
+    const readsOfSubm = () => queryRows<{ n: number }>(`select count(*)::int n from audit_event where action = 'submission.read' and entity_id = '${subm.id}'`)[0]!.n;
+    try {
 
     // a slow first answer (unfiltered) arrives AFTER the reader has already filtered to Declined
     const release = await hold(page, LIST, { only: (u) => !u.includes('status=') });
@@ -457,6 +460,9 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(queueTable(page).locator('tbody tr').first()).toBeVisible();
     release();
     await page.waitForTimeout(500);   // time for the late answer to land, if the page were going to let it
+    // The page must also have CANCELLED the slow request (abort), not only ignored its answer: a list load is an audited
+    // read, one row per application returned, so an answer nobody will see must not have been read at all.
+    expect(readsOfSubm()).toBe(0);
     await expect(queueTable(page)).toBeVisible();
     const badges = await queueTable(page).locator('tbody td .status').allTextContents();
     expect(badges.length).toBeGreaterThan(0);
@@ -468,6 +474,9 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(page.getByLabel('Status')).toHaveValue('submitted');
     await expect(queueTable(page)).toBeVisible();
     expect(new Set(await queueTable(page).locator('tbody td .status').allTextContents())).toEqual(new Set(['Received']));
+    } finally {
+      clearFixtures();
+    }
   });
 
   test('sixty applications page as fifty then the rest, focus lands on the first new row, and a failed "Show more" keeps what is on screen', async ({ page, context, as, a11y }) => {
