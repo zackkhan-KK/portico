@@ -65,14 +65,14 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
         var ipHash = IpHasher.Hash(ipSecret.Value, session.TenantId, clientIp ?? "unknown");
         var keys = new List<string>();
         var checksums = new List<string>();
-        // One savepoint around everything this request does for its attachments (the intents it issues), so a refusal
-        // later (conflict, stale version, replay, any failure) can roll the intents away with the files.
-        await db.ExecuteAsync("savepoint attachments", null, ct);
+        // 1. Every file onto disk, with NO database connection held: the request has only read so far, so its transaction is ended and the connection goes back to the pool
+        //    while the files are copied and hashed (up to 50 MB each time), and a fresh one is taken for the intents, the places, the submission and the commit. A pool of
+        //    100 is then 100 requests in the database, not 100 requests writing to disk. (The body itself was read long before: antiforgery reads it before the page runs.)
         var staged = new List<StagedFile>();
-        var next = 0;                                                   // the first staged file not yet given a key and a place
+        Exception? failure = null;
+        await db.PauseAsync(ct);
         try
         {
-            // 1. Every file onto disk, before the first intent exists (so before the tenant lock is taken).
             foreach (var file in files)
             {
                 await using var content = file.Open();
@@ -80,7 +80,22 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
                 staged.Add(one);
                 if (one.Length != file.Length) throw new InvalidDataException("The file changed while it was being received.");
             }
+        }
+        catch (Exception e) { failure = e; }
+        try { await db.ResumeAsync(ct); }
+        catch (Exception e) { failure ??= e; }
+        if (failure is not null)
+        {
+            foreach (var one in staged) await store.DiscardAsync(one);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        }
 
+        // One savepoint around everything this request does for its attachments (the intents it issues), so a refusal
+        // later (conflict, stale version, replay, any failure) can roll the intents away with the files.
+        await db.ExecuteAsync("savepoint attachments", null, ct);
+        var next = 0;                                                   // the first staged file not yet given a key and a place
+        try
+        {
             // 2. Now the intents and the final places, quickly: the lock is held from the first of these to the commit.
             for (; next < files.Count; next++)
             {

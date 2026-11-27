@@ -1,10 +1,11 @@
-// PILOT-READINESS gap 22 (W2.4 database review): an upload in flight must not pin a database connection of the application's pool while it is still arriving.
+// PILOT-READINESS gap 22 (W2.4 database review): an upload in flight must not pin a database connection of the application's pool while it is still arriving or being written.
 // The pool of the application login is small (a test makes it 4 and the wait for a connection 3 seconds), twelve visitors upload at once, and the claims are measured on the
-// DATABASE, not inferred from the code:
-//   * while twelve bodies are half sent, the server holds ZERO connections of that login (pg_stat_activity, after the pool's idle connections are cleared);
+// DATABASE (pg_stat_activity: connections of that login that are in a transaction or running something, after the pool's idle connections are cleared), not inferred from the code:
+//   * while twelve bodies are half sent, the server holds ZERO connections of that login (antiforgery reads the whole body before the page, and the page's connection, opens);
 //   * while twelve requests are inside the staging of their files (a gate in the store), it holds zero too: the connection is taken for the intents, the rename, the
-//     submission and the commit, not for the time spent receiving and writing the files;
-//   * and in both, a staff request (which needs a connection of that same pool) completes at once.
+//     submission and the commit, not for the time spent writing the files;
+//   * in both, a staff request (which needs a connection of that same pool) completes at once;
+//   * and a request whose files cannot be written (a full disk) hands its connection back like any other.
 using System.Net;
 using Dapper;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -15,6 +16,29 @@ using Portico.Api.Features.Public.Attachments;
 using Portico.Api.Tests.Infrastructure;
 
 namespace Portico.Api.Tests;
+
+/// <summary>Delays the staging of every file until the gate opens, counts how many requests are inside it, and can be told to fail (a full disk).</summary>
+public sealed class SlowUploadGatedStore(IAttachmentStore inner, TaskCompletionSource gate) : IAttachmentStore
+{
+    public int Staging;
+    public volatile bool Fail;
+    public string Root => inner.Root;
+
+    public async Task<StagedFile> StageAsync(Stream content, CancellationToken ct)
+    {
+        Interlocked.Increment(ref Staging);
+        if (Fail) throw new IOException("the disk is full");
+        await gate.Task.WaitAsync(ct);
+        return await inner.StageAsync(content, ct);
+    }
+
+    public Task CommitAsync(StagedFile staged, Guid tenantId, string storageKey, CancellationToken ct) => inner.CommitAsync(staged, tenantId, storageKey, ct);
+    public Task DiscardAsync(StagedFile staged) => inner.DiscardAsync(staged);
+    public Task DeleteAsync(Guid tenantId, string storageKey) => inner.DeleteAsync(tenantId, storageKey);
+    public Task<int> SweepStagingAsync(TimeSpan olderThan) => inner.SweepStagingAsync(olderThan);
+    public string PathFor(Guid tenantId, string storageKey) => inner.PathFor(tenantId, storageKey);
+    public IEnumerable<StoredFileInfo> EnumerateTenantFiles(Guid tenantId) => inner.EnumerateTenantFiles(tenantId);
+}
 
 [Collection(PorticoCollection.Name)]
 public sealed class SlowUploadConnectionTests(PorticoFixture fx)
@@ -34,9 +58,9 @@ public sealed class SlowUploadConnectionTests(PorticoFixture fx)
         return slug;
     }
 
-    /// <summary>The application's connection string with a pool of 4, a 3 second wait for a connection, and a name only this host's connections carry.</summary>
-    private string SmallPool(string appName) =>
-        new NpgsqlConnectionStringBuilder(fx.AppConnectionString) { MaxPoolSize = PoolSize, Timeout = 3, ApplicationName = appName }.ConnectionString;
+    /// <summary>The application's connection string with a small pool, a 3 second wait for a connection, and a name only this host's connections carry.</summary>
+    private string SmallPool(string appName, int size = PoolSize) =>
+        new NpgsqlConnectionStringBuilder(fx.AppConnectionString) { MaxPoolSize = size, Timeout = 3, ApplicationName = appName }.ConnectionString;
 
     /// <summary>The connections of that login that a request HOLDS: in a transaction or running something. A connection the pool keeps idle (state 'idle', nobody's) is not held by anyone,
     /// and the pool is emptied of those first; one that is returned a moment after the clearing would otherwise be counted as if a request still had it.</summary>
@@ -77,25 +101,11 @@ public sealed class SlowUploadConnectionTests(PorticoFixture fx)
         protected override bool TryComputeLength(out long length) { length = bytes.Length; return true; }
     }
 
-    /// <summary>Delays the staging of every file until the gate opens, and counts how many requests are inside it.</summary>
-    private sealed class GatedStore(IAttachmentStore inner, TaskCompletionSource gate) : IAttachmentStore
+    private static HttpContent WithHeadersOf(HttpContent target, HttpContent source)
     {
-        public int Staging;
-        public string Root => inner.Root;
-
-        public async Task<StagedFile> StageAsync(Stream content, CancellationToken ct)
-        {
-            Interlocked.Increment(ref Staging);
-            await gate.Task.WaitAsync(ct);
-            return await inner.StageAsync(content, ct);
-        }
-
-        public Task CommitAsync(StagedFile staged, Guid tenantId, string storageKey, CancellationToken ct) => inner.CommitAsync(staged, tenantId, storageKey, ct);
-        public Task DiscardAsync(StagedFile staged) => inner.DiscardAsync(staged);
-        public Task DeleteAsync(Guid tenantId, string storageKey) => inner.DeleteAsync(tenantId, storageKey);
-        public Task<int> SweepStagingAsync(TimeSpan olderThan) => inner.SweepStagingAsync(olderThan);
-        public string PathFor(Guid tenantId, string storageKey) => inner.PathFor(tenantId, storageKey);
-        public IEnumerable<StoredFileInfo> EnumerateTenantFiles(Guid tenantId) => inner.EnumerateTenantFiles(tenantId);
+        target.Headers.Clear();
+        foreach (var h in source.Headers) target.Headers.TryAddWithoutValidation(h.Key, h.Value);   // the multipart boundary is in the Content-Type
+        return target;
     }
 
     /// <summary>Watches the application login's connections for a moment, taking the highest count seen. A bound on the observation, not a wait for something to happen.</summary>
@@ -120,6 +130,15 @@ public sealed class SlowUploadConnectionTests(PorticoFixture fx)
         return (response.StatusCode, clock.Elapsed);
     }
 
+    private static WebApplicationFactory<Program> WithStore(PorticoApiFactory baseFactory, Func<SlowUploadGatedStore> make) =>
+        baseFactory.WithWebHostBuilder(b => b.ConfigureServices(s =>
+        {
+            s.RemoveAll<IAttachmentStore>();
+            s.AddSingleton<IAttachmentStore>(_ => make());
+        }));
+
+    private static IAttachmentStore DiskStore() => new LocalDiskAttachmentStore(Path.Combine(Path.GetTempPath(), $"portico-slow-{Guid.NewGuid():N}"), AppContext.BaseDirectory);
+
     [Fact]
     public async Task Twelve_visitors_with_bodies_half_sent_hold_no_application_connection_and_a_staff_request_completes()
     {
@@ -139,7 +158,7 @@ public sealed class SlowUploadConnectionTests(PorticoFixture fx)
 
         var posts = visitors.Select((v, i) => Task.Run(() => v.Page.PostMultipartAsync(v.Client, "/register/docs", new Dictionary<string, string> { ["legal_name"] = $"Slow Visitor {i}" },
             [new UploadPart("f.proof", $"doc{i}.pdf", AttachmentUnitTests.PdfBytes())],
-            wrap: async content => new HalfSentContent(await content.ReadAsByteArrayAsync(), gate, () => Interlocked.Increment(ref halfSent)).WithHeadersOf(content)))).ToList();
+            wrap: async content => WithHeadersOf(new HalfSentContent(await content.ReadAsByteArrayAsync(), gate, () => Interlocked.Increment(ref halfSent)), content)))).ToList();
         try
         {
             var until = DateTime.UtcNow.AddSeconds(20);
@@ -167,12 +186,8 @@ public sealed class SlowUploadConnectionTests(PorticoFixture fx)
         var appName = $"slowstage-{Guid.NewGuid():N}";
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var baseFactory = new PorticoApiFactory(SmallPool(appName));
-        GatedStore? store = null;
-        using var factory = baseFactory.WithWebHostBuilder(b => b.ConfigureServices(s =>
-        {
-            s.RemoveAll<IAttachmentStore>();
-            s.AddSingleton<IAttachmentStore>(sp => store = new GatedStore(new LocalDiskAttachmentStore(Path.Combine(Path.GetTempPath(), $"portico-slowstage-{Guid.NewGuid():N}"), AppContext.BaseDirectory), gate));
-        }));
+        SlowUploadGatedStore? store = null;
+        using var factory = WithStore(baseFactory, () => store = new SlowUploadGatedStore(DiskStore(), gate));
 
         var visitors = new List<(HttpClient Client, RenderedForm Page)>();
         for (var i = 0; i < Uploads; i++)
@@ -202,15 +217,38 @@ public sealed class SlowUploadConnectionTests(PorticoFixture fx)
         var responses = await Task.WhenAll(posts);
         Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
     }
-}
 
-internal static class HttpContentExtensions
-{
-    /// <summary>Copies the headers of the content this one stands in for (the multipart boundary is in its Content-Type).</summary>
-    public static HttpContent WithHeadersOf(this HttpContent target, HttpContent source)
+    [Fact]
+    public async Task A_request_whose_files_cannot_be_written_hands_its_connection_back_and_the_next_one_succeeds()
     {
-        target.Headers.Clear();
-        foreach (var h in source.Headers) target.Headers.TryAddWithoutValidation(h.Key, h.Value);
-        return target;
+        var slug = await NewTenantAsync();
+        var appName = $"slowfail-{Guid.NewGuid():N}";
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.SetResult();
+        using var baseFactory = new PorticoApiFactory(SmallPool(appName, size: 2));
+        SlowUploadGatedStore? store = null;
+        using var factory = WithStore(baseFactory, () => store = new SlowUploadGatedStore(DiskStore(), gate));
+        var client = Client(factory, slug, "198.51.100.200");
+
+        async Task<HttpStatusCode?> PostOneAsync(int i)
+        {
+            var page = await RenderedForm.GetAsync(client, "/register/docs");
+            try
+            {
+                var r = await page.PostMultipartAsync(client, "/register/docs", new Dictionary<string, string> { ["legal_name"] = $"Visitor {i}" }, [new UploadPart("f.proof", $"doc{i}.pdf", AttachmentUnitTests.PdfBytes())]);
+                return r.StatusCode;
+            }
+            catch (Exception e) when (e is IOException or HttpRequestException) { return null; }      // the in-memory server hands an unhandled exception to the caller
+        }
+
+        Assert.Equal(HttpStatusCode.OK, await PostOneAsync(0));                                     // builds the host and the store
+        store!.Fail = true;
+        // More failures than the pool has connections (two): if a failed request kept its connection, the pool would be spent and the next request would time out.
+        for (var i = 1; i <= 5; i++) Assert.NotEqual(HttpStatusCode.OK, await PostOneAsync(i));
+        store.Fail = false;
+
+        Assert.Equal(HttpStatusCode.OK, await PostOneAsync(99));
+        NpgsqlConnection.ClearAllPools();
+        Assert.Equal(0, await HighestAppConnectionsAsync(appName, samples: 5));
     }
 }
