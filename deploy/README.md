@@ -38,6 +38,18 @@ and a body timeout **equal to `INTAKE_BODY_DEADLINE_SECONDS`** (set `PORTICO_BOD
 **The proxy must OVERWRITE inbound `X-Forwarded-*` headers, never append.** The app believes `X-Forwarded-For` from the proxies named in `Http__TrustedProxies__<n>` and from nothing
 else. The reference sets `X-Forwarded-For`, `-Proto` and `-Host` from the connection itself and removes `Forwarded`. Any other proxy you use must do the same.
 
+**Any other proxy must set `X-Forwarded-Proto` too, by overwriting or appending, never by leaving the client's value.** Caddy does it itself (and the reference keeps its explicit
+`header_up X-Forwarded-Proto {scheme}`, which overwrites). For nginx: `proxy_set_header X-Forwarded-For $remote_addr; proxy_set_header X-Forwarded-Proto $scheme; proxy_set_header X-Forwarded-Host $host;`
+(`$remote_addr`, not `$proxy_add_x_forwarded_for`, which appends to what a client sent).
+
+**Static assets and the per-client concurrency cap.** The shared stylesheets and scripts are served at `/assets/portico.css|js` and `/assets/staff.css|js` on main (checked in `Web/WebServices.cs` and
+`Web/StaffUi.cs`), **not under `/staff` or `/account`**, so they do not share the cap that guards those paths. The W1.1e.2 tree has no `/assets` routes at all (it predates them), so this was not
+re-checked there: re-check when the two meet.
+
+**Upload budgets behind the proxy: not proved yet.** W1.1e.2 adds a per-client upload limit keyed on the client address. With `Http:TrustedProxies` wrong or empty every registrant would share
+one budget (an outage); `proof/prove.sh proxy` shows the mechanism for the sign-in limiter on W1.1e (two clients through the proxy get separate budgets; an untrusted proxy shares one), but the
+upload budget itself needs the W1.1e.2 tree (7th upload from client A is 429, client B still succeeds) and is open.
+
 **The trusted proxy is pinned.** `compose.yaml` gives the `edge` network a fixed subnet (172.28.0.0/24, gateway 172.28.0.1). A proxy on the VM reaches the published port, and the app
 sees the bridge gateway, so `PORTICO_TRUSTED_PROXY=172.28.0.1` (required in `deploy/.env`) names exactly that and nothing wider. If the subnet clashes with another on the VM change
 `PORTICO_EDGE_SUBNET`, `PORTICO_EDGE_GATEWAY` and `PORTICO_TRUSTED_PROXY` together. Why it matters: without it every client shares the proxy's address and the per-client limits become

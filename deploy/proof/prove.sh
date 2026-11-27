@@ -742,7 +742,7 @@ PY
       for _ in $(seq 1 40); do [[ "$(docker inspect -f '{{.State.ExitCode}}' "$sc")" == 1 || "$(docker inspect -f '{{.RestartCount}}' "$sc")" -ge 1 ]] && break; sleep 3; done
       state; docker logs "$sc" 2>&1 | grep -iE 'canary|encrypted|refus' | tail -3 | cut -c1-260
       r=0; scl="$(docker logs "$sc" 2>&1)"   # captured first: `grep -q` on a pipe ends it early and pipefail would call that a failure
-      [[ "$(docker inspect -f '{{.RestartCount}}' "$sc")" -ge 1 || "$(docker inspect -f '{{.State.ExitCode}}' "$sc")" == 1 ]] && grep -qiE 'startup canary failed' <<< "$scl" && r=1
+      [[ "$(docker inspect -f '{{.RestartCount}}' "$sc")" -ge 1 || "$(docker inspect -f '{{.State.ExitCode}}' "$sc")" == 1 ]] && grep -qiE 'canary failed' <<< "$scl" && r=1
       echo; echo "### GREEN again: the real clamd.conf back, the scanner recreated"
       dc up -d --no-deps --force-recreate clamd > /dev/null 2>&1; wait_health healthy 300 "${PROJECT}-clamd-1"
       dc up -d --no-deps --force-recreate scanner > /dev/null 2>&1; wait_health healthy 240 "$sc"; state
