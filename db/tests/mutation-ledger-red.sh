@@ -13,8 +13,15 @@
 #   usage: db/tests/mutation-ledger-red.sh <out-dir>   output: <out-dir>/ledger-red.txt (first line: git rev-parse HEAD) and the gate run directories
 # Exit: 0 every case behaved as stated; 1 at least one did not.
 set -u
-cd "$(dirname "$0")/../.."
-OUT=$(mkdir -p "${1:?out dir}" && cd "$1" && pwd)
+# The argument is checked HERE, not inside a command substitution: `${1:?}` in $(...) only kills the subshell, the script carried on and wrote
+# /ledger-red.txt having measured nothing (followup-1 round 1, blocker 3). No argument is a usage error (64), never a pass.
+[[ $# -eq 1 && -n "$1" ]] || { echo "usage: db/tests/mutation-ledger-red.sh <out-dir>   (needs PG*; runs the gate once per case)" >&2; exit 64; }
+mkdir -p "$1" || exit 99
+OUT="$(cd "$1" && pwd)" || exit 99
+[[ -n "$OUT" && "$OUT" != / ]] || { echo "refusing to write into '$OUT'" >&2; exit 99; }
+cd "$(dirname "$0")/../.." || exit 99
+EXPECTED_CASES=8
+ran=0
 T="$(mktemp -d "${TMPDIR:-/tmp}/mledger.XXXXXX")" || exit 99
 REAL=db/tests/mutation-survivors.json
 node -e "
@@ -42,6 +49,7 @@ fails=0
     st=PASS; [[ $rc -eq $want ]] || st=FAIL; grep -q -- "$msg" "$OUT/$name.out" || st=FAIL
     echo "exit=$rc (wanted $want), message '$msg': $st"; echo
     [[ $st == FAIL ]] && echo "$name" >> "$T/failed"
+    ran=$((ran + 1))
   done <<CASES
 (a) a survivor missing from the ledger|a|missing||1|NEW SURVIVOR
 (b) the ledger lists a mutant that is killed|b|killed||1|LISTED BUT NOT A SURVIVOR
@@ -52,7 +60,9 @@ fails=0
 (g) an INERT mutant in the tree (the real ledger would otherwise pass)|g|REAL|--migrations-dir @T/mig-inert|1|INERT
 (h) an INFRA mutant (a suite raises a plain exception)|h|REAL|--setup-file $FIX|3|INFRA
 CASES
-  if [[ -s "$T/failed" ]]; then echo "LEDGER RED PROOF: FAIL ($(tr '\n' ' ' < "$T/failed"))"; else echo "LEDGER RED PROOF: PASS (8 of 8 cases)"; fi
+  if [[ $ran -ne $EXPECTED_CASES ]]; then echo "LEDGER RED PROOF: FAIL (ran $ran of $EXPECTED_CASES cases: nothing measured is not a pass)"; echo "short-run" >> "$T/failed"
+  elif [[ -s "$T/failed" ]]; then echo "LEDGER RED PROOF: FAIL ($(tr '\n' ' ' < "$T/failed"))"
+  else echo "LEDGER RED PROOF: PASS ($ran of $EXPECTED_CASES cases)"; fi
 } > "$OUT/ledger-red.txt" 2>&1
 cat "$OUT/ledger-red.txt"
 [[ -s "$T/failed" ]] && exit 1
