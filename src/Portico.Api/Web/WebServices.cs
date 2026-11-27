@@ -36,6 +36,7 @@ public static class WebServices
         // A body trickled in a byte at a time cannot hold a worker for more than five minutes (see PublicIntakePipeline).
         services.AddRequestTimeouts(o => o.DefaultPolicy = new Microsoft.AspNetCore.Http.Timeouts.RequestTimeoutPolicy { Timeout = TimeSpan.FromMinutes(5) });
         services.AddTransient<Microsoft.AspNetCore.Hosting.IStartupFilter, PublicIntakePipeline>();
+        services.AddSingleton<Portico.Api.Features.Scanning.ScanFailureLedger>();
 
         services.AddSingleton(_ => DesignTokens.LoadEmbedded());
         services.AddSingleton<SiteAssets>();

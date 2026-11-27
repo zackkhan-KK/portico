@@ -1,0 +1,1001 @@
+diff --git a/.github/workflows/portico-tests.yml b/.github/workflows/portico-tests.yml
+index 8abad55..05fad41 100644
+--- a/.github/workflows/portico-tests.yml
++++ b/.github/workflows/portico-tests.yml
+@@ -121,10 +121,10 @@ jobs:
+           run_suite auth_audit_006 auth_audit_006_test.sql 7
+           run_suite staff_login_007 staff_login_007_test.sql 21
+           run_suite definer_008    definer_008_test.sql    105
+-          run_suite sessions_010   sessions_010_test.sql   184
++          run_suite sessions_010   sessions_010_test.sql 186
+           run_suite control_coverage control_coverage_test.sql 187
+           run_suite write_split_009 write_split_009_test.sql 77
+-          run_suite submit_v2_011  submit_v2_011_test.sql  123
++          run_suite submit_v2_011  submit_v2_011_test.sql  134
+           exit "$failed"
+       - name: Rollback of 008 is executable and tested (down file, then the suite must fail on ownership)
+         run: |
+diff --git a/bin/status.sh b/bin/status.sh
+index 7541466..ef5ad57 100755
+--- a/bin/status.sh
++++ b/bin/status.sh
+@@ -111,10 +111,10 @@ if psql -c 'select 1' >/dev/null 2>&1; then
+   run_suite "auth audit 006" db/tests/auth_audit_006_test.sql 7  "" a006
+   run_suite "staff login 007" db/tests/staff_login_007_test.sql 21 "" s007
+   run_suite "definer 008"    db/tests/definer_008_test.sql    105 "" d008
+-  run_suite "sessions 010"   db/tests/sessions_010_test.sql   184 "" s010
++  run_suite "sessions 010"   db/tests/sessions_010_test.sql   186 "" s010
+   run_suite "control coverage" db/tests/control_coverage_test.sql 187 "" cc
+   run_suite "write split 009" db/tests/write_split_009_test.sql 77 "" ws9
+-  run_suite "submit v2 011"   db/tests/submit_v2_011_test.sql   123 "" s011
++  run_suite "submit v2 011"   db/tests/submit_v2_011_test.sql   134 "" s011
+   # A suite file nobody registered here is reported, never silently skipped. Only real
+   # `run_suite "..."` call lines count (anchored at the line start, so a comment or this loop
+   # cannot satisfy it), and the path is matched as a fixed string between spaces.
+diff --git a/db/migrations/011_submit_v2.sql b/db/migrations/011_submit_v2.sql
+index eedb227..e071049 100644
+--- a/db/migrations/011_submit_v2.sql
++++ b/db/migrations/011_submit_v2.sql
+@@ -34,8 +34,19 @@
+ --     (009 let staff insert rows; a born-clean row would skip the scan). public_submit, which runs as the definer, is
+ --     the only writer the application has.
+ --
+--- Definer rules from 008: owned by portico_definer, search_path pinned IN the definition, EXECUTE to portico_app only
+--- and revoked from public. New privileges for portico_definer, each tenant-bounded by a policy (policies are the
++--  8. portico_scanner (NEW; docs/reviews/role-grants-contract.md). A NOLOGIN role (setup.sh grants LOGIN from
++--     PORTICO_SCANNER_PASSWORD) with no table, column or sequence privilege. It is the ONLY role that executes the scan and
++--     sweep functions: set_document_scan_status, list_pending_documents, list_tenant_ids, list_unconsumed_upload_keys,
++--     delete_unconsumed_upload_keys and known_storage_keys. Only the scan and sweep WORKER holds its connection
++--     (ConnectionStrings:Scanner); the request path (portico_app) cannot record a verdict. set_document_scan_status also
++--     checks that the SESSION user is a member of portico_scanner, which set_config cannot forge; the actor check stays as a
++--     tripwire. The request path keeps exactly one new function: delete_own_unconsumed_upload_keys, which removes only intents
++--     INSERTED BY THE CALLING TRANSACTION (a refused request cleaning up after itself).
++--     WHO MAY EXECUTE WHAT is not decided here: db/migrations/990_role_grants.sql pins every list. This file only revokes
++--     EXECUTE from PUBLIC on what it creates (default-deny until 990 runs).
++--
++-- Definer rules from 008: owned by portico_definer, search_path pinned IN the definition, EXECUTE revoked from public
++-- and granted by 990. New privileges for portico_definer, each tenant-bounded by a policy (policies are the
+ -- second wall; every function also checks the tenant itself):
+ --     upload_intent         DELETE                        (the sweep)
+ --     submission_document   SELECT, UPDATE (scan_status)  (the verdict)
+@@ -48,6 +59,37 @@
+ -- 008 privilege matrix and DROPS the two new columns' data.
+ begin;
+ 
++-- ---------------------------------------------------------------------------
++-- portico_scanner: login-only, no table privilege of any kind, member of nothing. Same shape as portico_auth (010).
++-- ---------------------------------------------------------------------------
++do $r$
++begin
++  if not exists (select 1 from pg_roles where rolname = 'portico_scanner') then
++    begin
++      create role portico_scanner nologin nosuperuser nobypassrls nocreaterole nocreatedb noreplication;
++    exception when duplicate_object then
++      null;   -- another database migrating at the same moment created it: the normalising block below handles it
++    end;
++  end if;
++end $r$;
++do $r$
++begin
++  if exists (select 1 from pg_roles where rolname = 'portico_scanner'
++             and (rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication)) then
++    alter role portico_scanner nosuperuser nobypassrls nocreaterole nocreatedb noreplication;
++  end if;
++end $r$;
++do $r$
++declare m record;
++begin
++  for m in select r.rolname from pg_auth_members am join pg_roles r on r.oid = am.roleid where am.member = 'portico_scanner'::regrole loop
++    execute format('revoke %I from portico_scanner', m.rolname);
++  end loop;
++end $r$;
++grant usage on schema public to portico_scanner;
++revoke all on all tables    in schema public from portico_scanner;
++revoke all on all sequences in schema public from portico_scanner;
++
+ -- ---------------------------------------------------------------------------
+ -- Columns and constraints
+ -- ---------------------------------------------------------------------------
+@@ -201,7 +243,6 @@ end $fn$;
+ 
+ alter function issue_upload_intent(uuid, text, bigint, text, text, text) owner to portico_definer;
+ revoke all on function issue_upload_intent(uuid, text, bigint, text, text, text) from public;
+-grant execute on function issue_upload_intent(uuid, text, bigint, text, text, text) to portico_app;
+ 
+ -- ---------------------------------------------------------------------------
+ -- public_submit v2 (nine arguments, four columns back).
+@@ -338,7 +379,6 @@ end $fn$;
+ 
+ alter function public_submit(uuid, text, jsonb, jsonb, text[], text, inet, integer, text) owner to portico_definer;
+ revoke all on function public_submit(uuid, text, jsonb, jsonb, text[], text, inet, integer, text) from public;
+-grant execute on function public_submit(uuid, text, jsonb, jsonb, text[], text, inet, integer, text) to portico_app;
+ 
+ -- ---------------------------------------------------------------------------
+ -- The sweep
+@@ -405,6 +445,11 @@ declare
+   v_outcome   text;
+   v_now       text;
+ begin
++  -- The wall: the LOGIN role of this connection is portico_scanner (or a member). set_config cannot change session_user, so a request
++  -- that has been talked into any actor cannot record a verdict. The actor check below stays as a tripwire.
++  if not pg_has_role(session_user, 'portico_scanner', 'member') then
++    raise exception 'scanner_only' using errcode = '42501';
++  end if;
+   if v_tenant is null then
+     raise exception 'tenant_required' using errcode = '42501';
+   end if;
+@@ -444,8 +489,43 @@ begin
+   return query select v_outcome, v_now;
+ end $fn$;
+ 
++-- The scan worker's queue: the documents of the session tenant still waiting for a verdict, oldest first, with what the worker needs to
++-- find and read the file. Executable by portico_scanner only (990), and it checks that itself.
++create or replace function list_pending_documents(p_tenant uuid)
++returns table (id uuid, storage_key text, byte_size bigint)
++language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $fn$
++begin
++  if not pg_has_role(session_user, 'portico_scanner', 'member') then
++    raise exception 'scanner_only' using errcode = '42501';
++  end if;
++  perform assert_session_tenant(p_tenant);
++  return query
++    select d.id, d.storage_key, d.byte_size
++    from submission_document d
++    where d.tenant_id = p_tenant and d.scan_status = 'pending'
++    order by d.uploaded_at, d.id
++    limit 200;
++end $fn$;
++
++-- A refused request (a replay, a conflict, a stale form) removes the intents IT JUST ISSUED. Only rows inserted by the calling
++-- transaction qualify (created_at = now(), and now() is the transaction's start), so it can never touch an older intent, a consumed one, or another request's.
++-- This is the request path's own cleanup; the sweep's delete_unconsumed_upload_keys belongs to portico_scanner.
++create or replace function delete_own_unconsumed_upload_keys(p_tenant uuid, p_keys text[])
++returns table (storage_key text)
++language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
++begin
++  perform assert_session_tenant(p_tenant);
++  return query
++    delete from upload_intent u
++    where u.tenant_id = p_tenant
++      and u.storage_key = any(p_keys)
++      and u.consumed_at is null
++      and u.created_at = now()                       -- now() is the TRANSACTION's start: only rows this transaction inserted
++    returning u.storage_key;
++end $fn$;
++
+ -- ---------------------------------------------------------------------------
+--- Owners and grants for the new functions: portico_definer owns, portico_app executes, PUBLIC does not.
++-- Owners for the new functions: portico_definer owns, PUBLIC does not execute. WHO executes is pinned in 990.
+ -- ---------------------------------------------------------------------------
+ do $r$
+ declare f regprocedure;
+@@ -455,11 +535,12 @@ begin
+     'list_unconsumed_upload_keys(uuid, interval)'::regprocedure,
+     'delete_unconsumed_upload_keys(uuid, text[], interval)'::regprocedure,
+     'known_storage_keys(uuid, text[])'::regprocedure,
++    'list_pending_documents(uuid)'::regprocedure,
++    'delete_own_unconsumed_upload_keys(uuid, text[])'::regprocedure,
+     'set_document_scan_status(uuid, text, text)'::regprocedure
+   ] loop
+     execute format('alter function %s owner to portico_definer', f);
+     execute format('revoke all on function %s from public', f);
+-    execute format('grant execute on function %s to portico_app', f);
+   end loop;
+ end $r$;
+ 
+diff --git a/db/migrations/990_role_grants.sql b/db/migrations/990_role_grants.sql
+index 3d7591c..10ce470 100644
+--- a/db/migrations/990_role_grants.sql
++++ b/db/migrations/990_role_grants.sql
+@@ -19,6 +19,9 @@
+ --
+ -- WHO MAY EXECUTE WHAT
+ --   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout.
++--   portico_scanner  the scan and sweep WORKER (ConnectionStrings:Scanner), which never serves a request: it records scan verdicts
++--                 (set_document_scan_status, which also checks session_user), lists the pending documents, walks the tenants, and
++--                 runs the intent sweep and the orphan reconcile. The request path cannot record a verdict.
+ --   portico_auth  sign-in and claim: the ONLY role that can execute session_create and token_issue, and the lockout,
+ --                 account-creating and enumeration-capable functions (see 010's header for why).
+ --   nobody        resolve_session (005, retired) and the email-change trigger function.
+@@ -34,8 +37,8 @@ begin
+   if not (select rolsuper from pg_roles where rolname = current_user) then
+     raise exception '990 must run as a superuser (current role: %)', current_user;
+   end if;
+-  if (select count(*) from pg_roles where rolname in ('portico_definer', 'portico_app', 'portico_auth')) <> 3 then
+-    raise exception '990 needs portico_definer, portico_app and portico_auth: apply 002, 008 and 010 first';
++  if (select count(*) from pg_roles where rolname in ('portico_definer', 'portico_app', 'portico_auth', 'portico_scanner')) <> 4 then
++    raise exception '990 needs portico_definer, portico_app, portico_auth and portico_scanner: apply 002, 008, 010 and 011 first';
+   end if;
+ end $r$;
+ 
+@@ -55,9 +58,10 @@ declare
+   pins constant text[][] := array[
+     -- role,           signature
+     ['portico_app',  'get_active_form(uuid,text)'],
+-    ['portico_app',  'issue_upload_intent(uuid,text,bigint,text)'],
++    ['portico_app',  'delete_own_unconsumed_upload_keys(uuid,text[])'],
++    ['portico_app',  'issue_upload_intent(uuid,text,bigint,text,text,text)'],
+     ['portico_app',  'list_active_forms(uuid)'],
+-    ['portico_app',  'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)'],
++    ['portico_app',  'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)'],
+     ['portico_app',  'record_app_auth_event(uuid,text,citext,inet,jsonb)'],
+     ['portico_app',  'resolve_tenant(text)'],
+     ['portico_app',  'session_revoke(uuid,text)'],
+@@ -77,14 +81,20 @@ declare
+     ['portico_auth', 'session_create(uuid,text,inet,text,text)'],
+     ['portico_auth', 'session_validate(uuid,text)'],
+     ['portico_auth', 'token_consume(uuid,text,text,boolean)'],
+-    ['portico_auth', 'token_issue(uuid,text,text,uuid,citext)']
++    ['portico_auth', 'token_issue(uuid,text,text,uuid,citext)'],
++
++    ['portico_scanner', 'delete_unconsumed_upload_keys(uuid,text[],interval)'],
++    ['portico_scanner', 'known_storage_keys(uuid,text[])'],
++    ['portico_scanner', 'list_pending_documents(uuid)'],
++    ['portico_scanner', 'list_tenant_ids()'],
++    ['portico_scanner', 'list_unconsumed_upload_keys(uuid,interval)'],
++    ['portico_scanner', 'set_document_scan_status(uuid,text,text)']
+   ];
+   -- Security-definer functions that NO login role may execute (listed so that "not pinned" is a decision, not an omission).
+   nobody constant text[] := array['resolve_session(uuid,text)', 'invalidate_claim_tokens_on_email_change()'];
+   i int; sig text; p record; r text;
+-  roles text[] := array['portico_app', 'portico_auth'];
++  roles text[] := array['portico_app', 'portico_auth', 'portico_scanner'];
+ begin
+-  if exists (select 1 from pg_roles where rolname = 'portico_scanner') then roles := roles || 'portico_scanner'; end if;
+ 
+   -- 1. Every listed signature must exist.
+   for i in 1 .. array_length(pins, 1) loop
+diff --git a/db/rollback/011_down.sql b/db/rollback/011_down.sql
+index d35fade..15cd91f 100644
+--- a/db/rollback/011_down.sql
++++ b/db/rollback/011_down.sql
+@@ -13,6 +13,9 @@
+ -- WARNING: re-opens the hole 011 closes: a reused idempotency key returns the first submission's reference whatever
+ -- the payload, and an unaudited path to a scan verdict no longer exists (nothing can leave 'pending').
+ --
++-- ORDER (docs/reviews/role-grants-contract.md): 990_down, then THIS file, then 010_down, then 008_down; then re-run the previous 990 of each step
++-- (for this file: db/rollback/990_before_011.sql). portico_scanner, a cluster-wide login role other databases may use, is NOT dropped; this file revokes
++-- nothing from it because 990 does: it holds no table privilege and, after the previous 990, no EXECUTE.
+ -- Tested by db/tests/rollback_011_check.sh. Roll back 011 BEFORE 008.
+ begin;
+ 
+@@ -27,6 +30,8 @@ end $r$;
+ drop function if exists set_document_scan_status(uuid, text, text);
+ drop function if exists delete_unconsumed_upload_keys(uuid, text[], interval);
+ drop function if exists known_storage_keys(uuid, text[]);
++drop function if exists list_pending_documents(uuid);
++drop function if exists delete_own_unconsumed_upload_keys(uuid, text[]);
+ drop function if exists list_unconsumed_upload_keys(uuid, interval);
+ drop function if exists list_tenant_ids();
+ 
+@@ -34,12 +39,18 @@ drop function if exists list_tenant_ids();
+ drop function if exists public_submit(uuid, text, jsonb, jsonb, text[], text, inet, integer, text);
+ drop function if exists issue_upload_intent(uuid, text, bigint, text, text, text);
+ 
+-create or replace function issue_upload_intent(
+-  p_tenant uuid, p_declared_type text, p_max_bytes bigint, p_ip_hash text)
+-returns table (storage_key text, expires_at timestamptz)
+-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
++-- The two definitions below are the EXACT pre-011 ones (pg_get_functiondef of a database built from 001-010), so that rolling back to 009 and
++-- comparing function bodies (rollback_010_check) finds byte-identical text. Regenerate them the same way if 004 to 010 ever change them.
++CREATE OR REPLACE FUNCTION public.issue_upload_intent(p_tenant uuid, p_declared_type text, p_max_bytes bigint, p_ip_hash text)
++ RETURNS TABLE(storage_key text, expires_at timestamp with time zone)
++ LANGUAGE plpgsql
++ SECURITY DEFINER
++ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
++AS $function$
+ declare v_key text;
+ begin
++  perform assert_session_tenant(p_tenant);
++  perform assert_session_tenant(p_tenant);
+   perform assert_session_tenant(p_tenant);
+   if p_declared_type not in (
+     'application/pdf','image/jpeg','image/png',
+@@ -57,18 +68,14 @@ begin
+   values (p_tenant, v_key, p_declared_type, p_max_bytes, p_ip_hash, now() + interval '24 hours');
+ 
+   return query select v_key, (now() + interval '24 hours')::timestamptz;
+-end $fn$;
+-
+-create or replace function public_submit(
+-  p_tenant          uuid,
+-  p_form_key        text,
+-  p_data            jsonb,
+-  p_business        jsonb,
+-  p_storage_keys    text[],
+-  p_idempotency_key text,
+-  p_ip              inet default null)
+-returns table (submission_id uuid, reference text, business_id uuid)
+-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
++end $function$;
++
++CREATE OR REPLACE FUNCTION public.public_submit(p_tenant uuid, p_form_key text, p_data jsonb, p_business jsonb, p_storage_keys text[], p_idempotency_key text, p_ip inet DEFAULT NULL::inet)
++ RETURNS TABLE(submission_id uuid, reference text, business_id uuid)
++ LANGUAGE plpgsql
++ SECURITY DEFINER
++ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
++AS $function$
+ declare
+   v_form        record;
+   v_business_id uuid;
+@@ -79,6 +86,8 @@ declare
+   v_intent      record;
+   v_email       citext;
+ begin
++  perform assert_session_tenant(p_tenant);
++  perform assert_session_tenant(p_tenant);
+   perform assert_session_tenant(p_tenant);
+   if p_idempotency_key is not null then
+     select s.id, s.reference, s.business_id into v_existing
+@@ -99,6 +108,9 @@ begin
+ 
+   v_email := nullif(p_business->>'contact_email', '')::citext;
+ 
++  -- Match an existing unclaimed record on email and legal name, else create.
++  -- Never match a record that already has an owner: a stranger must not be
++  -- able to attach a submission to a claimed business.
+   if v_email is not null then
+     select b.id into v_business_id
+     from business b
+@@ -141,6 +153,7 @@ begin
+           v_email, p_idempotency_key, v_reference)
+   returning id into v_submission;
+ 
++  -- Attach only keys issued to THIS tenant, unconsumed and unexpired.
+   if p_storage_keys is not null then
+     foreach v_key in array p_storage_keys loop
+       select * into v_intent from upload_intent u
+@@ -164,7 +177,7 @@ begin
+           jsonb_build_object('reference', v_reference, 'form', p_form_key), p_ip);
+ 
+   return query select v_submission, v_reference, v_business_id;
+-end $fn$;
++end $function$;
+ 
+ do $r$
+ declare f regprocedure;
+@@ -175,7 +188,11 @@ begin
+   ] loop
+     execute format('alter function %s owner to portico_definer', f);
+     execute format('revoke all on function %s from public', f);
+-    execute format('grant execute on function %s to portico_app', f);
++    -- Who may execute what is 990's: re-run the PREVIOUS 990 (db/rollback/990_before_011.sql) after this file. Where there is NO 990 (the chain is
++    -- being unwound to before 010), the request path gets the old signatures back, as 004 and 008 gave them.
++    if to_regclass('public.role_execute_pin') is null and f in ('issue_upload_intent(uuid,text,bigint,text)'::regprocedure, 'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)'::regprocedure) then
++      execute format('grant execute on function %s to portico_app', f);
++    end if;
+   end loop;
+ end $r$;
+ 
+diff --git a/db/rollback/990_before_011.sql b/db/rollback/990_before_011.sql
+new file mode 100644
+index 0000000..ae8a4cd
+--- /dev/null
++++ b/db/rollback/990_before_011.sql
+@@ -0,0 +1,137 @@
++-- The 990 role-grants file as it was BEFORE 011 (W1.1b, 2be8f1d), kept so the rollback of 011 can restore the previous per-role EXECUTE
++-- lists exactly (docs/reviews/role-grants-contract.md, point 6). Applied by db/tests/rollback_011_check.sh after 011_down.sql; an operator
++-- rolling 011 back by hand does the same: apply 990_down.sql, 011_down.sql, then this file.
++-- ONE LINE DIFFERS from 2be8f1d's file: roles || 'portico_scanner'::text (the unknown-typed literal raises "Array value must start with {" whenever portico_scanner EXISTS, which is
++-- every database after 011; W1.1b's own path for it was never run). Tell W1.1b.
++-- If W1.1b's 990 changes before it merges, REFRESH THIS FILE FROM IT (git show <w1.1b merge>:db/migrations/990_role_grants.sql).
++
++-- Portico 990: the ONLY place the per-role EXECUTE lists are pinned and applied. Runs last (lexical order), on every
++-- migrate, and is idempotent. See docs/reviews/role-grants-contract.md.
++--
++-- WHY A FILE OF ITS OWN. 010 used to pin the lists itself and raise if a named function did not exist. A later migration
++-- that replaces a signature (or adds a function) would make a SECOND apply of the chain abort in 010, and the startup
++-- guard would refuse to boot. Pinning in the newest file fixes that: it always sees the final schema. Every migration
++-- still does `revoke ... from public` on the functions it creates, so the gap between that migration and this file is
++-- default-deny.
++--
++-- WHAT IT DOES, each time it runs
++--   1. Raises if a listed signature does not exist (it is the newest file and must match the schema), and if a
++--      security-definer function in public is listed for NO role and not on the explicit "executable by nobody" list:
++--      a new function must be placed here deliberately.
++--   2. Revokes EXECUTE on every security-definer function in public from PUBLIC, portico_app, portico_auth (and
++--      portico_scanner when it exists).
++--   3. Grants exactly the pinned signatures to each role.
++--   4. Records the pin in role_execute_pin, the single list that DbRoleGuard reads at startup and that sessions_010
++--      [E2]/[E3] compare against. portico_app can read it; nothing but a superuser can write it.
++--
++-- WHO MAY EXECUTE WHAT
++--   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout.
++--   portico_auth  sign-in and claim: the ONLY role that can execute session_create and token_issue, and the lockout,
++--                 account-creating and enumeration-capable functions (see 010's header for why).
++--   nobody        resolve_session (005, retired) and the email-change trigger function.
++--
++-- ADDING OR REPLACING A SECURITY-DEFINER FUNCTION: edit the lists below in the same commit as the migration that does it.
++-- ROLLBACK: db/rollback/990_down.sql drops role_execute_pin and nothing else; roll the migration that changed the lists
++-- back, restore the previous version of this file, and re-run it.
++
++begin;
++
++do $r$
++begin
++  if not (select rolsuper from pg_roles where rolname = current_user) then
++    raise exception '990 must run as a superuser (current role: %)', current_user;
++  end if;
++  if (select count(*) from pg_roles where rolname in ('portico_definer', 'portico_app', 'portico_auth')) <> 3 then
++    raise exception '990 needs portico_definer, portico_app and portico_auth: apply 002, 008 and 010 first';
++  end if;
++end $r$;
++
++create table if not exists role_execute_pin (
++  role_name text not null check (role_name in ('portico_app', 'portico_auth', 'portico_scanner')),
++  signature text not null,
++  primary key (role_name, signature)
++);
++revoke all on role_execute_pin from public;
++revoke all on role_execute_pin from portico_app, portico_auth;
++grant select on role_execute_pin to portico_app;
++-- portico_auth holds NO table privilege of any kind, this one included (DbRoleGuard and sessions_010 [X2] pin that).
++-- The startup guard reads both roles' pins over the portico_app connection.
++
++do $r$
++declare
++  pins constant text[][] := array[
++    -- role,           signature
++    ['portico_app',  'get_active_form(uuid,text)'],
++    ['portico_app',  'issue_upload_intent(uuid,text,bigint,text)'],
++    ['portico_app',  'list_active_forms(uuid)'],
++    ['portico_app',  'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)'],
++    ['portico_app',  'record_app_auth_event(uuid,text,citext,inet,jsonb)'],
++    ['portico_app',  'resolve_tenant(text)'],
++    ['portico_app',  'session_revoke(uuid,text)'],
++    ['portico_app',  'session_revoke_all(uuid,text)'],
++    ['portico_app',  'session_validate(uuid,text)'],
++
++    ['portico_auth', 'begin_business_login(uuid,citext)'],
++    ['portico_auth', 'begin_staff_login(uuid,citext)'],
++    ['portico_auth', 'claim_business(uuid,text)'],
++    ['portico_auth', 'record_auth_event(uuid,text,citext,inet,jsonb)'],
++    ['portico_auth', 'record_business_login_failure(uuid,uuid)'],
++    ['portico_auth', 'record_login_attempt(uuid,text,citext,boolean,inet)'],
++    ['portico_auth', 'record_staff_login_failure(uuid,uuid)'],
++    ['portico_auth', 'register_business_account(uuid,text,text)'],
++    ['portico_auth', 'resolve_business_login(uuid,citext)'],
++    ['portico_auth', 'resolve_staff_login(uuid,citext)'],
++    ['portico_auth', 'session_create(uuid,text,inet,text,text)'],
++    ['portico_auth', 'session_validate(uuid,text)'],
++    ['portico_auth', 'token_consume(uuid,text,text,boolean)'],
++    ['portico_auth', 'token_issue(uuid,text,text,uuid,citext)']
++  ];
++  -- Security-definer functions that NO login role may execute (listed so that "not pinned" is a decision, not an omission).
++  nobody constant text[] := array['resolve_session(uuid,text)', 'invalidate_claim_tokens_on_email_change()'];
++  i int; sig text; p record; r text;
++  roles text[] := array['portico_app', 'portico_auth'];
++begin
++  if exists (select 1 from pg_roles where rolname = 'portico_scanner') then roles := roles || 'portico_scanner'::text; end if;
++
++  -- 1. Every listed signature must exist.
++  for i in 1 .. array_length(pins, 1) loop
++    if to_regprocedure(pins[i][2]) is null then
++      raise exception '990: % is pinned for % but does not exist; edit the lists in 990 together with the migration that changed it', pins[i][2], pins[i][1];
++    end if;
++  end loop;
++  foreach sig in array nobody loop
++    if to_regprocedure(sig) is null then raise exception '990: % is on the executable-by-nobody list but does not exist', sig; end if;
++  end loop;
++
++  -- 1b. No security-definer function may be left out of the decision.
++  for p in
++    select pr.oid::regprocedure::text as sig
++    from pg_proc pr join pg_namespace n on n.oid = pr.pronamespace
++    where n.nspname = 'public' and pr.prosecdef
++  loop
++    if not exists (select 1 from generate_subscripts(pins, 1) g where pins[g][2] = p.sig) and p.sig <> all (nobody) then
++      raise exception '990: security-definer function % is neither pinned to a role nor on the executable-by-nobody list', p.sig;
++    end if;
++  end loop;
++
++  -- 2. Take everything away from everybody, then 3. grant exactly the pin.
++  for p in
++    select pr.oid::regprocedure as fn
++    from pg_proc pr join pg_namespace n on n.oid = pr.pronamespace
++    where n.nspname = 'public' and pr.prosecdef
++  loop
++    execute format('revoke all on function %s from public', p.fn);
++    foreach r in array roles loop execute format('revoke all on function %s from %I', p.fn, r); end loop;
++  end loop;
++  for i in 1 .. array_length(pins, 1) loop
++    execute format('grant execute on function %s to %I', pins[i][2], pins[i][1]);
++  end loop;
++
++  -- 4. The pin, as data.
++  delete from role_execute_pin;
++  for i in 1 .. array_length(pins, 1) loop
++    insert into role_execute_pin (role_name, signature) values (pins[i][1], pins[i][2]);
++  end loop;
++end $r$;
++
++commit;
+diff --git a/db/tests/definer_008_test.sql b/db/tests/definer_008_test.sql
+index afd2f2f..1928518 100644
+--- a/db/tests/definer_008_test.sql
++++ b/db/tests/definer_008_test.sql
+@@ -58,7 +58,7 @@ select pg_temp.s008_assert_true(
+                from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'), 'none'));
+ 
+--- [S1] The security-definer functions in the public schema are EXACTLY these thirty (thirteen from 008, eleven from 010, six from 011):
++-- [S1] The security-definer functions in the public schema are EXACTLY these thirty-one (thirteen from 008, eleven from 010, seven from 011):
+ -- a set equality, so a new definer function fails here until it is listed (and then
+ -- exercised below), and a listed one that disappears fails too.
+ with expected(fn) as (
+@@ -81,6 +81,8 @@ with expected(fn) as (
+     'list_unconsumed_upload_keys(uuid,interval)',
+     'delete_unconsumed_upload_keys(uuid,text[],interval)',
+     'known_storage_keys(uuid,text[])',
++    'list_pending_documents(uuid)',
++    'delete_own_unconsumed_upload_keys(uuid,text[])',
+     'set_document_scan_status(uuid,text,text)',
+     -- 010 (exercised in db/tests/sessions_010_test.sql)
+     'session_create(uuid,text,inet,text,text)',
+@@ -106,7 +108,7 @@ from (
+   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
+ ) x \gset
+ select pg_temp.s008_assert_true(:'s1_diff' = 'none',
+-  '[S1a] the security definer functions are exactly the thirty expected (thirteen from 008, eleven from 010, six from 011); differences: ' || :'s1_diff');
++  '[S1a] the security definer functions are exactly the thirty-one expected (thirteen from 008, eleven from 010, seven from 011); differences: ' || :'s1_diff');
+ 
+ -- [S1c] The three-argument claim_business, which let the caller choose whose account is
+ -- bound (004), no longer exists in any form.
+diff --git a/db/tests/rollback_010_check.sh b/db/tests/rollback_010_check.sh
+index e41626e..c3db625 100755
+--- a/db/tests/rollback_010_check.sh
++++ b/db/tests/rollback_010_check.sh
+@@ -87,7 +87,7 @@ cmp -s "$SNAP/before.txt" "$SNAP/during.txt" && fail "the snapshot did not chang
+ 
+ # 3. down, newest first, each twice
+ # ROLLBACK_FILE_010 overrides 010_down.sql; it exists only to prove this check goes red against a deficient rollback.
+-for down in db/rollback/990_down.sql "${ROLLBACK_FILE_010:-db/rollback/010_down.sql}"; do
++for down in db/rollback/990_down.sql db/rollback/011_down.sql "${ROLLBACK_FILE_010:-db/rollback/010_down.sql}"; do
+   quiet -f "$down" || fail "$down failed"
+   quiet -f "$down" || fail "$down is not idempotent"
+ done
+diff --git a/db/tests/rollback_011_check.sh b/db/tests/rollback_011_check.sh
+index 909776c..2bdc582 100755
+--- a/db/tests/rollback_011_check.sh
++++ b/db/tests/rollback_011_check.sh
+@@ -22,15 +22,28 @@ SUITE=db/tests/submit_v2_011_test.sql
+ fail() { echo "ROLLBACK CHECK FAILED: $*" >&2; exit 1; }
+ q() { psql -X -At -d "$DBN" -c "$1"; }
+ 
+-for f in db/migrations/*.sql; do PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "$f" >/dev/null; done
++# 0. the state BEFORE 011: migrations below 011, then the previous 990. Recorded as data, so the check never hard-codes a count.
++snapshot() { q "select md5(string_agg(p.oid::regprocedure::text || ':' || coalesce(p.proacl::text, '') || ':' || pg_get_userbyid(p.proowner), ',' order by p.oid::regprocedure::text)) || ' ' || count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prosecdef"; }
++for f in db/migrations/*.sql; do
++  [[ "$(basename "$f")" < "011" ]] || continue
++  PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "$f" >/dev/null
++done
++PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/rollback/990_before_011.sql >/dev/null
++state_before="$(snapshot)"
++for f in db/migrations/*.sql; do
++  [[ "$(basename "$f")" < "011" ]] && continue
++  PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "$f" >/dev/null
++done
+ 
+ # 1. control: green before the rollback
+ out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "the suite is not green BEFORE the rollback: $(grep -m1 -E 'FAIL|ERROR' <<< "$out")"
+ before="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
+ 
+ # 2. down, twice
++PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/rollback/990_down.sql
+ PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "${ROLLBACK_FILE:-db/rollback/011_down.sql}"
+ PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "${ROLLBACK_FILE:-db/rollback/011_down.sql}" || fail "011_down.sql is not idempotent"
++PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/rollback/990_before_011.sql
+ 
+ # 3. the suite must now fail, on [A1]
+ set +e
+@@ -46,7 +59,7 @@ for sig in 'issue_upload_intent(uuid,text,bigint,text)' 'public_submit(uuid,text
+     || fail "$sig is not back as a pinned definer function owned by portico_definer, executable by portico_app only"
+ done
+ for sig in 'issue_upload_intent(uuid,text,bigint,text,text,text)' 'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)' 'list_tenant_ids()' \
+-           'list_unconsumed_upload_keys(uuid,interval)' 'delete_unconsumed_upload_keys(uuid,text[],interval)' 'known_storage_keys(uuid,text[])' 'set_document_scan_status(uuid,text,text)'; do
++           'list_unconsumed_upload_keys(uuid,interval)' 'delete_unconsumed_upload_keys(uuid,text[],interval)' 'known_storage_keys(uuid,text[])' 'set_document_scan_status(uuid,text,text)' 'list_pending_documents(uuid)' 'delete_own_unconsumed_upload_keys(uuid,text[])'; do
+   [[ "$(q "select to_regprocedure('$sig') is null")" == t ]] || fail "$sig still exists after the rollback"
+ done
+ [[ "$(q "select count(*) from information_schema.columns where (table_name = 'submission' and column_name = 'payload_hash') or (table_name = 'upload_intent' and column_name in ('filename','checksum'))")" == 0 ]] \
+@@ -61,11 +74,12 @@ done
+   || fail "portico_definer still has DELETE somewhere"
+ [[ "$(q "select has_table_privilege('portico_definer', 'submission_document', 'select') or has_column_privilege('portico_definer', 'submission_document', 'scan_status', 'update')")" == f ]] \
+   || fail "portico_definer still has access to submission_document beyond INSERT"
+-[[ "$(q "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prosecdef")" == 13 ]] \
+-  || fail "the security definer function count is not back to 008's thirteen"
++[[ "$(snapshot)" == "$state_before" ]] \
++  || fail "after 011_down and the previous 990 the definer functions, their owners and their EXECUTE lists are not exactly the state before 011 (before: $state_before; now: $(snapshot))"
+ 
+ # 5. reversible: 011 again, suite green again
+ PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/migrations/011_submit_v2.sql
++PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/migrations/990_role_grants.sql
+ out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "the suite is not green after re-applying 011: $(grep -m1 -E 'FAIL|ERROR' <<< "$out")"
+ after="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
+ [[ "$before" == "$after" ]] || fail "pass count differs after re-applying 011 ($before before, $after after)"
+diff --git a/db/tests/sessions_010_test.sql b/db/tests/sessions_010_test.sql
+index 305bb30..4fc0ffe 100644
+--- a/db/tests/sessions_010_test.sql
++++ b/db/tests/sessions_010_test.sql
+@@ -195,16 +195,16 @@ select pg_temp.s010_true(
+ -- portico_auth serves sign-in and claim (the only role that can mint a session or a claim link).
+ select pg_temp.s010_true(
+   -- the pin IS this literal list (so editing 990 without editing this fails), and the real EXECUTE equals the pin
+-  (select count(*) = 9 and bool_and(signature = any (array[
+-      'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text)', 'list_active_forms(uuid)',
+-      'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)', 'record_app_auth_event(uuid,text,citext,inet,jsonb)',
++  (select count(*) = 10 and bool_and(signature = any (array[
++      'delete_own_unconsumed_upload_keys(uuid,text[])', 'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text,text,text)', 'list_active_forms(uuid)',
++      'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)', 'record_app_auth_event(uuid,text,citext,inet,jsonb)',
+       'resolve_tenant(text)', 'session_revoke(uuid,text)', 'session_revoke_all(uuid,text)', 'session_validate(uuid,text)']))
+    from role_execute_pin where role_name = 'portico_app')
+   and (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
+        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_app', p.oid, 'execute'))
+       = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_app'),
+-  '[E2] portico_app may execute exactly its pinned definer functions (nine)');
++  '[E2] portico_app may execute exactly its pinned definer functions (ten)');
+ select pg_temp.s010_true(
+   (select count(*) = 14 and bool_and(signature = any (array[
+       'begin_business_login(uuid,citext)', 'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)',
+@@ -219,6 +219,24 @@ select pg_temp.s010_true(
+        where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_auth', p.oid, 'execute'))
+       = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_auth'),
+   '[E3] portico_auth may execute exactly its pinned definer functions (fourteen)');
++select pg_temp.s010_true(
++  (select count(*) = 6 and bool_and(signature = any (array[
++      'delete_unconsumed_upload_keys(uuid,text[],interval)', 'known_storage_keys(uuid,text[])', 'list_pending_documents(uuid)',
++      'list_tenant_ids()', 'list_unconsumed_upload_keys(uuid,interval)', 'set_document_scan_status(uuid,text,text)']))
++   from role_execute_pin where role_name = 'portico_scanner')
++  and (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
++       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
++       where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_scanner', p.oid, 'execute'))
++      = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_scanner'),
++  '[E3b] portico_scanner may execute exactly its pinned definer functions (six): the scan and sweep set, and nothing of the request path or of sign-in');
++select pg_temp.s010_true(
++  not exists (select 1 from role_execute_pin where role_name in ('portico_app', 'portico_auth') and signature in
++                ('set_document_scan_status(uuid,text,text)', 'list_pending_documents(uuid)', 'list_tenant_ids()', 'list_unconsumed_upload_keys(uuid,interval)',
++                 'delete_unconsumed_upload_keys(uuid,text[],interval)', 'known_storage_keys(uuid,text[])'))
++  and not exists (select 1 from role_execute_pin where role_name = 'portico_scanner' and signature in
++                ('session_create(uuid,text,inet,text,text)', 'token_issue(uuid,text,text,uuid,citext)', 'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)',
++                 'issue_upload_intent(uuid,text,bigint,text,text,text)', 'session_validate(uuid,text)')),
++  '[E3c] the three exclusive sets do not overlap where they must not: the verdict and the sweep are the scanner''s alone; the scanner mints no session and takes no submission');
+ select pg_temp.s010_true(
+   not exists (select 1 from role_execute_pin where role_name = 'portico_app' and signature in
+                 ('session_create(uuid,text,inet,text,text)', 'token_issue(uuid,text,text,uuid,citext)', 'register_business_account(uuid,text,text)',
+diff --git a/db/tests/submit_v2_011_test.sql b/db/tests/submit_v2_011_test.sql
+index 5a883a8..151e592 100644
+--- a/db/tests/submit_v2_011_test.sql
++++ b/db/tests/submit_v2_011_test.sql
+@@ -22,6 +22,12 @@ begin
+   end loop;
+ end $pre$;
+ 
++-- The scan and sweep functions check session_user (portico_scanner), which SET ROLE does not change. So acting as the scanner is
++-- SET SESSION AUTHORIZATION, and every return to the privileged role resets it first.
++\set to_priv    'reset session authorization; reset role;'
++\set to_scanner 'reset session authorization; reset role; set session authorization portico_scanner;'
++\set to_app     'reset session authorization; reset role; set role portico_app;'
++
+ create or replace function s011_eq(actual bigint, expected bigint, label text) returns void language plpgsql as $fn$
+ begin
+   if actual is distinct from expected then raise exception 'FAIL % : expected %, got %', label, expected, actual; end if;
+@@ -91,15 +97,36 @@ with expected(sig) as (values
+   ('list_unconsumed_upload_keys(uuid,interval)'),
+   ('delete_unconsumed_upload_keys(uuid,text[],interval)'),
+   ('known_storage_keys(uuid,text[])'),
++ ('list_pending_documents(uuid)'),
++ ('delete_own_unconsumed_upload_keys(uuid,text[])'),
+   ('set_document_scan_status(uuid,text,text)'))
+ select s011_true(
+   (select count(*) from expected e join pg_proc p on p.oid = to_regprocedure(e.sig)
+     where p.prosecdef
+       and pg_get_userbyid(p.proowner) = 'portico_definer'
+       and p.proconfig @> array['search_path=pg_catalog, public, pg_temp']
+-      and has_function_privilege('portico_app', p.oid, 'execute')
+-      and not has_function_privilege('public', p.oid, 'execute')) = 7,
+-  '[A5] all seven functions are security definer, owned by portico_definer, search_path pinned, execute to portico_app only');
++      and not has_function_privilege('public', p.oid, 'execute')) = 9,
++  '[A5] all nine functions are security definer, owned by portico_definer, search_path pinned, not executable by PUBLIC');
++select s011_true(
++  (select count(*) from pg_proc p where p.oid in (to_regprocedure('issue_upload_intent(uuid,text,bigint,text,text,text)'),
++         to_regprocedure('public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)'), to_regprocedure('delete_own_unconsumed_upload_keys(uuid,text[])'))
++     and has_function_privilege('portico_app', p.oid, 'execute') and not has_function_privilege('portico_scanner', p.oid, 'execute')) = 3,
++  '[A6] the request path (portico_app) executes the three functions a request calls, and the scanner does not');
++select s011_true(
++  (select count(*) from pg_proc p where p.oid in (to_regprocedure('list_tenant_ids()'), to_regprocedure('list_unconsumed_upload_keys(uuid,interval)'),
++         to_regprocedure('delete_unconsumed_upload_keys(uuid,text[],interval)'), to_regprocedure('known_storage_keys(uuid,text[])'),
++         to_regprocedure('list_pending_documents(uuid)'), to_regprocedure('set_document_scan_status(uuid,text,text)'))
++     and has_function_privilege('portico_scanner', p.oid, 'execute') and not has_function_privilege('portico_app', p.oid, 'execute')) = 6,
++  '[A6] the scan and sweep functions are executable by portico_scanner ONLY: the request path cannot record a verdict or run the sweep');
++select s011_true(
++  (select not rolsuper and not rolbypassrls and not rolcreaterole and not rolcreatedb and not rolreplication from pg_roles where rolname = 'portico_scanner')
++  and not exists (select 1 from pg_auth_members where member = 'portico_scanner'::regrole),
++  '[A7] portico_scanner is unprivileged and a member of no role');
++select s011_eq((select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
++                where n.nspname = 'public' and c.relkind in ('r','v','m','p','f')
++                  and (has_table_privilege('portico_scanner', c.oid, 'select, insert, update, delete, truncate, references, trigger')
++                       or has_any_column_privilege('portico_scanner', c.oid, 'select, insert, update, references'))), 0,
++  '[A7] and it holds no table, view or column privilege of any kind: it reaches data only through the functions');
+ 
+ -- ===========================================================================
+ -- Fixture documents for the scan-verdict and sweep sections (privileged)
+@@ -208,9 +235,9 @@ select set_config('app.tenant_id', :'tb', false);
+ select storage_key as e_other from issue_upload_intent(:'tb'::uuid, 'application/pdf', 10, 'iph') \gset
+ select set_config('app.tenant_id', :'ta', false);
+ select submission_id as sid_e from public_submit(:'ta'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"Sweep E"}'::jsonb, array[:'e_cons']::text[], 'sweep-key-0123456789abcdef', null, 3, repeat('2', 64)) \gset
+-reset role;
++:to_priv
+ update upload_intent set created_at = now() - interval '3 days', expires_at = now() - interval '2 days' where storage_key in (:'e_old', :'e_cons', :'e_other');
+-set role portico_app;
++:to_scanner
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+ 
+ select s011_true(:'e_old' in (select storage_key from list_unconsumed_upload_keys(:'ta'::uuid, interval '0')),
+@@ -228,13 +255,14 @@ select s011_like(s011_run($q$select * from delete_unconsumed_upload_keys(current
+   'ok', '[E6] deleting an empty list is a no-op, not an error');
+ select count(*) as e_deleted from delete_unconsumed_upload_keys(:'ta'::uuid, array[:'e_old', :'e_new', :'e_cons', :'e_other']::text[], interval '0') \gset
+ select s011_eq(:'e_deleted'::bigint, 1, '[E7] of four named keys only the unconsumed, old, own-tenant one is deleted (and reported)');
+-reset role;
++:to_priv
+ select s011_eq((select count(*) from upload_intent where storage_key = :'e_old'), 0, '[E8] the old intent row is gone');
+ select s011_eq((select count(*) from upload_intent where storage_key in (:'e_new', :'e_cons', :'e_other')), 3, '[E8] the recent, the consumed and the other tenant''s are all still there');
+ set role portico_app;
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+ 
+ select s011_like(s011_run($q$delete from upload_intent$q$), 'err=42501%', '[E9] portico_app still cannot delete upload_intent directly');
++:to_scanner
+ select set_config('app.tenant_id', '', false);
+ select s011_eq((select count(*) from list_tenant_ids() where tenant_id in (:'ta'::uuid, :'tb'::uuid)), 2, '[E10] with no tenant in the session list_tenant_ids lists the tenants, for the hourly sweep to walk');
+ select set_config('app.tenant_id', :'ta', false);
+@@ -243,24 +271,25 @@ select s011_eq((select count(*) from list_tenant_ids()), 1, '[E10] with a tenant
+ -- ===========================================================================
+ -- [F] The audited scan verdict
+ -- ===========================================================================
+-reset role;
++:to_priv
+ select id::text as d1 from submission_document where storage_key = :'kd' \gset
+ select id::text as d2 from submission_document where storage_key = :'kd2' \gset
+ select s011_text((select scan_status from submission_document where id = :'d1'::uuid), 'pending', '[F0] the fixture document is pending');
+-set role portico_app;
++:to_scanner
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
+ 
+ select s011_like(s011_run($q$update submission_document set scan_status = 'clean'$q$), 'err=42501%', '[F1] portico_app still cannot set scan_status directly');
++:to_scanner
+ 
+ select outcome as f_out, status as f_status from set_document_scan_status(:'d1'::uuid, 'clean', 'clamd: OK') \gset
+ select s011_text(:'f_out', 'applied', '[F2] pending -> clean is applied');
+ select s011_text(:'f_status', 'clean', '[F2] and reports the new status');
+-reset role;
++:to_priv
+ select s011_text((select scan_status from submission_document where id = :'d1'::uuid), 'clean', '[F3] the row really is clean');
+ select s011_eq((select count(*) from audit_event where entity_id = :'d1'::uuid and action = 'document.scan_status_set'), 1, '[F4] one audit row for the applied verdict');
+ select s011_text((select after->>'detail' from audit_event where entity_id = :'d1'::uuid and action = 'document.scan_status_set'), 'clamd: OK', '[F4] carrying the detail');
+ select s011_text((select actor_type from audit_event where entity_id = :'d1'::uuid and action = 'document.scan_status_set'), 'system', '[F4] as a system actor');
+-set role portico_app;
++:to_scanner
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+ 
+ select outcome as f_out from set_document_scan_status(:'d1'::uuid, 'clean') \gset
+@@ -273,12 +302,12 @@ select outcome as f_out from set_document_scan_status(:'d2'::uuid, 'quarantined'
+ select s011_text(:'f_out', 'rejected_invalid_status', '[F8] an unknown status is refused');
+ select outcome as f_out from set_document_scan_status(gen_random_uuid(), 'clean') \gset
+ select s011_text(:'f_out', 'not_found', '[F9] a document that does not exist is refused');
+-reset role;
++:to_priv
+ select s011_text((select scan_status from submission_document where id = :'d1'::uuid), 'clean', '[F10] after every refusal the status is unchanged');
+ select s011_text((select scan_status from submission_document where id = :'d2'::uuid), 'pending', '[F10] and the untouched document is still pending');
+ select s011_eq((select count(*) from audit_event where entity_id = :'d1'::uuid and action = 'document.scan_status_rejected'), 3, '[F11] every REJECTED call left an audit row (three on d1)');
+ select s011_text((select after->>'outcome' from audit_event where entity_id = :'d1'::uuid and action = 'document.scan_status_rejected' order by id limit 1), 'rejected_terminal', '[F11] saying why');
+-set role portico_app;
++:to_scanner
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+ 
+ -- Terminal states of the other two verdicts, and the other tenant's documents.
+@@ -292,27 +321,55 @@ select outcome as f_out from set_document_scan_status(:'d1'::uuid, 'skipped') \g
+ select s011_text(:'f_out', 'not_found', '[F14] tenant B''s session cannot reach tenant A''s document (it is not even visible)');
+ select set_config('app.tenant_id', :'ta', false);
+ 
+-reset role;
++:to_priv
+ select s011_text((select scan_status from submission_document where id = :'d1'::uuid), 'clean', '[F15] tenant A''s document was not touched by tenant B');
+ set role portico_app;
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', 'business', false), set_config('app.account_id', gen_random_uuid()::text, false);
+ select storage_key as kd3 from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
+ select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
+ select submission_id as sid_f from public_submit(:'ta'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"Verdict F"}'::jsonb, array[:'kd3']::text[], 'verdict-key-0123456789abcd', null, 3, repeat('3', 64)) \gset
+-reset role;
++:to_priv
+ select id::text as d3 from submission_document where storage_key = :'kd3' \gset
+-set role portico_app;
++:to_scanner
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', 'business', false), set_config('app.account_id', gen_random_uuid()::text, false);
+ select outcome as f_out from set_document_scan_status(:'d3'::uuid, 'clean') \gset
+ select s011_text(:'f_out', 'rejected_actor', '[F16] a business actor cannot release a file, even its own');
+ select set_config('app.actor_type', 'staff', false);
+ select outcome as f_out from set_document_scan_status(:'d3'::uuid, 'skipped', 'scanner disabled') \gset
+-select s011_text(:'f_out', 'applied', '[F17] a staff actor can record a verdict (skipped)');
++select s011_text(:'f_out', 'applied', '[F16b] a staff actor on the scanner connection can record a verdict (skipped): the actor check is only a tripwire');
+ select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
+-select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'ok', '[F18] a public (anonymous) session can record a verdict: the scanner runs in the upload request');
++select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'ok', '[F18] the scanner connection has no actor (an anonymous session) and can record a verdict: that is how the worker runs');
++-- The request path (portico_app) may not, whatever actor it is talked into: anonymous, staff or business, each 42501 scanner_only.
++:to_app
++select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
++select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501%', '[F17] an ANONYMOUS request session on portico_app cannot record a verdict (no EXECUTE: the first wall)');
++select set_config('app.actor_type', 'staff', false);
++select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501%', '[F17] a STAFF request session on portico_app cannot record a verdict, whatever set_config says');
++select set_config('app.actor_type', 'business', false), set_config('app.account_id', gen_random_uuid()::text, false);
++select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501%', '[F17] a BUSINESS request session on portico_app cannot record a verdict');
++select s011_like(s011_run($q$select * from list_pending_documents(current_setting('app.tenant_id')::uuid)$q$), 'err=42501%', '[F17] nor read the scan queue');
++-- The SECOND wall, tested on its own: a login that is NOT portico_scanner but DOES hold EXECUTE (a throwaway probe role, granted it here) is still
++-- refused inside the function. (A superuser would pass pg_has_role, so a superuser is not the probe.)
++:to_priv
++do $probe$ begin if not exists (select 1 from pg_roles where rolname = 's011_probe') then create role s011_probe nologin; end if; end $probe$;
++grant usage on schema public to s011_probe;
++grant execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid) to s011_probe;
++set session authorization s011_probe;
++select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', 'staff', false);
++select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501: scanner_only%', '[F17] a session that logged in as anything but portico_scanner is refused INSIDE the function too (session_user, which set_config cannot change), even holding EXECUTE and with a staff actor');
++select s011_like(s011_run($q$select * from list_pending_documents(current_setting('app.tenant_id')::uuid)$q$), 'err=42501: scanner_only%', '[F17] and so is the scan queue');
++:to_priv
++revoke execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid) from s011_probe;
++revoke usage on schema public from s011_probe;
++drop role s011_probe;
++:to_scanner
++:to_scanner
++select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
+ select set_config('app.tenant_id', '', false);
+ select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501%', '[F19] with no tenant in the session the call is refused');
+ 
++:to_priv
++
+ -- ===========================================================================
+ -- [G] The walls the 008 matrix stands on are still where they were
+ -- ===========================================================================
+@@ -392,17 +449,22 @@ select s011_true((select count(*) from upload_intent where tenant_id = :'tb'::uu
+   '[H3] and left every one of tenant B''s');
+ 
+ -- ===========================================================================
+--- [I] Replay cleanup goes through the sweep function, which re-checks consumed_at (review item 2)
++-- [I] A refused request removes only the intents ITS OWN transaction issued (delete_own_unconsumed_upload_keys, review item 2)
+ -- ===========================================================================
+ reset role;
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+ set role portico_app;
+ select storage_key as i_own from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
+ select submission_id as sid_i from public_submit(:'ta'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"Replay I"}'::jsonb, array[:'i_own']::text[], 'replay-i-key-0123456789abc', null, 3, repeat('6', 64)) \gset
++select storage_key as i_older from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
++-- One request = one transaction: a refused request issues its intents and removes them again before it ends.
++begin;
+ select storage_key as i_replay from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
+-select count(*) as i_deleted from delete_unconsumed_upload_keys(:'ta'::uuid, array[:'i_own', :'i_replay']::text[], interval '-1 day') \gset
+-select s011_eq(:'i_deleted'::bigint, 1, '[I1] named with the original''s CONSUMED key, a replay''s cleanup deletes only its own unconsumed intent and reports only that');
+-reset role;
++select count(*) as i_deleted from delete_own_unconsumed_upload_keys(:'ta'::uuid, array[:'i_own', :'i_replay', :'i_older']::text[]) \gset
++commit;
++select s011_eq(:'i_deleted'::bigint, 1, '[I1] named with the original''s CONSUMED key and an intent from an EARLIER request, a replay''s cleanup deletes only what its OWN transaction issued, and reports only that');
++:to_priv
++select s011_eq((select count(*) from upload_intent where storage_key = :'i_older' and consumed_at is null), 1, '[I1] the earlier request''s unconsumed intent is untouched');
+ select s011_eq((select count(*) from upload_intent where storage_key = :'i_own' and consumed_at is not null), 1, '[I2] the original''s consumed intent is intact');
+ select s011_eq((select count(*) from submission_document where storage_key = :'i_own'), 1, '[I2] and so is its document row');
+ set role portico_app;
+@@ -449,26 +511,26 @@ select s011_like(s011_run($q$update submission_document set scan_status = 'clean
+ -- [K] The verdict function: status length, scan_failed, and intents locked in key order (review items 8, 9)
+ -- ===========================================================================
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+-set role portico_app;
++:to_scanner
+ select outcome as k_out from set_document_scan_status(:'d1'::uuid, repeat('x', 500)) \gset
+ select s011_text(:'k_out', 'rejected_invalid_status', '[K1] a 500 character status is refused like any unknown one');
+-reset role;
++:to_priv
+ select s011_true((select max(length(after->>'requested')) from audit_event where entity_id = :'d1'::uuid and after->>'requested' like 'xxxx%') <= 32,
+   '[K1] and the audit row stores at most 32 characters of it');
+-set role portico_app;
++:to_scanner
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+ select outcome as k_out, status as k_status from set_document_scan_status(:'d_failed'::uuid, 'scan_failed', 'unreachable: connection refused') \gset
+ select s011_text(:'k_out', 'scan_failed', '[K2] scan_failed is its own outcome (unreachable, timeout, size exceeded), not a misuse of pending');
+ select s011_text(:'k_status', 'pending', '[K2] and the document stays pending');
+-reset role;
++:to_priv
+ select s011_eq((select count(*) from audit_event where entity_id = :'d_failed'::uuid and action = 'document.scan_failed'), 1, '[K3] with an audit row of its own kind');
+ select s011_text((select after->>'detail' from audit_event where entity_id = :'d_failed'::uuid and action = 'document.scan_failed'), 'unreachable: connection refused', '[K3] carrying the reason');
+ select s011_text((select scan_status from submission_document where id = :'d_failed'::uuid), 'pending', '[K3] the row is still pending');
+-set role portico_app;
++:to_scanner
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+ select outcome as k_out from set_document_scan_status(:'d1'::uuid, 'scan_failed', 'late failure') \gset
+ select s011_text(:'k_out', 'rejected_terminal', '[K4] a scan_failed report about a document that already has a verdict is refused: nothing leaves a terminal state');
+-reset role;
++:to_priv
+ 
+ -- ===========================================================================
+ -- [L] Constraints (review item 10)
+@@ -554,15 +616,16 @@ select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''
+   '[M7] one byte over 5 GiB is refused');
+ 
+ -- known_storage_keys: a key the tenant has as an intent or as a document, and nothing else.
+-reset role;
++:to_priv
+ select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+-set role portico_app;
++:to_app
++select storage_key as m_intent from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'm8iph') \gset
++:to_scanner
+ select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array[:'i_own', 'no/such-key']::text[])), 1,
+   '[M8] known_storage_keys names a key that is a consumed intent and a document, and not one that is neither');
+ select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array[]::text[])), 0, '[M8] and an empty list asks nothing');
+ select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array['j-pnd-' || :'slug']::text[])), 1,
+   '[M8] a key that is ONLY a document (no intent row) is known');
+-select storage_key as m_intent from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'm8iph') \gset
+ select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array[:'m_intent']::text[])), 1,
+   '[M8] a key that is ONLY an unconsumed intent (no document) is known');
+ select set_config('app.tenant_id', :'tb', false);
+@@ -570,10 +633,11 @@ select s011_eq((select count(*) from known_storage_keys(:'tb'::uuid, array[:'i_o
+   '[M9] another tenant asking about the first tenant''s key learns nothing');
+ select s011_like(s011_run(format('select 1 from known_storage_keys(%L::uuid, array[''x''])', :'ta')), 'err=%',
+   '[M9] and asking as tenant A while the session is tenant B is refused');
+-reset role;
+-select s011_true((select has_function_privilege('portico_app', 'known_storage_keys(uuid, text[])', 'execute')
++:to_priv
++select s011_true((select has_function_privilege('portico_scanner', 'known_storage_keys(uuid, text[])', 'execute')
++                  and not has_function_privilege('portico_app', 'known_storage_keys(uuid, text[])', 'execute')
+                   and not has_function_privilege('public', 'known_storage_keys(uuid, text[])', 'execute')),
+-  '[M10] known_storage_keys is executable by portico_app and not by PUBLIC');
++  '[M10] known_storage_keys is executable by portico_scanner only');
+ 
+ -- Cleanup.
+ delete from tenant where slug like 's011-%';
+diff --git a/setup.sh b/setup.sh
+index 3756a93..b767518 100755
+--- a/setup.sh
++++ b/setup.sh
+@@ -29,10 +29,19 @@ if [[ -n "${PORTICO_APP_PASSWORD:-}" && -n "${PORTICO_AUTH_PASSWORD:-}" && "$POR
+   echo "REFUSING: PORTICO_AUTH_PASSWORD equals PORTICO_APP_PASSWORD. The two logins must use different passwords, held by different secrets." >&2
+   exit 2
+ fi
++for pair in "APP:${PORTICO_APP_PASSWORD:-}" "AUTH:${PORTICO_AUTH_PASSWORD:-}"; do
++  if [[ -n "${PORTICO_SCANNER_PASSWORD:-}" && -n "${pair#*:}" && "${pair#*:}" == "$PORTICO_SCANNER_PASSWORD" ]]; then
++    echo "REFUSING: PORTICO_SCANNER_PASSWORD equals PORTICO_${pair%%:*}_PASSWORD. The three logins must use different passwords, held by different secrets." >&2
++    exit 2
++  fi
++done
++if [[ -z "${PORTICO_SCANNER_PASSWORD:-}" ]]; then
++  echo "WARNING: PORTICO_SCANNER_PASSWORD is not set. portico_scanner stays NOLOGIN, so documents are never scanned (they stay pending and blocked) and the sweep does not run: the API refuses to start without ConnectionStrings:Scanner." >&2
++fi
+ if [[ -z "${PORTICO_AUTH_PASSWORD:-}" ]]; then
+   echo "WARNING: PORTICO_AUTH_PASSWORD is not set. portico_auth stays NOLOGIN, so sign-in cannot work: the API refuses to start without ConnectionStrings:Auth." >&2
+ fi
+-export PORTICO_APP_PASSWORD PORTICO_AUTH_PASSWORD 2>/dev/null || true
++export PORTICO_APP_PASSWORD PORTICO_AUTH_PASSWORD PORTICO_SCANNER_PASSWORD 2>/dev/null || true
+ if [[ "${1:-}" == "--check-env" ]]; then echo "environment ok"; exit 0; fi
+ 
+ # Migrations and database housekeeping run at WARNING so "does not exist, skipping"
+@@ -55,10 +64,10 @@ SUITES=(
+   "auth_audit_006|auth_audit_006_test.sql|7|"
+   "staff_login_007|staff_login_007_test.sql|21|"
+   "definer_008|definer_008_test.sql|105|"
+-  "sessions_010|sessions_010_test.sql|184|"
++  "sessions_010|sessions_010_test.sql|186|"
+   "control_coverage|control_coverage_test.sql|187|"
+   "write_split_009|write_split_009_test.sql|77|"
+-  "submit_v2_011|submit_v2_011_test.sql|123|"
++  "submit_v2_011|submit_v2_011_test.sql|134|"
+ )
+ 
+ # Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new
+@@ -105,6 +114,12 @@ if [[ -n "${PORTICO_AUTH_PASSWORD:-}" ]]; then
+   printf '%s\n' '\getenv pw PORTICO_AUTH_PASSWORD' "alter role portico_auth login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -d "$DB"
+   echo "    portico_auth may now log in (password from PORTICO_AUTH_PASSWORD)"
+ fi
++if [[ -n "${PORTICO_SCANNER_PASSWORD:-}" ]]; then
++  # 011 creates portico_scanner as NOLOGIN. It is the login behind ConnectionStrings:Scanner: no table privilege, and the only role
++  # that may record a scan verdict or run the sweep. A DIFFERENT password from the other two logins.
++  printf '%s\n' '\getenv pw PORTICO_SCANNER_PASSWORD' "alter role portico_scanner login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -d "$DB"
++  echo "    portico_scanner may now log in (password from PORTICO_SCANNER_PASSWORD)"
++fi
+ 
+ echo "==> test suites (one database per suite, from migrations)"
+ failed=0

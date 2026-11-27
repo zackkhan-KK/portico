@@ -36,6 +36,7 @@ public sealed class BodyDeadlineTests
         context.Request.Method = "POST";
         context.Request.Path = path;
         context.Request.ContentType = "multipart/form-data; boundary=x";
+        context.Request.ContentLength = 100;                    // a body is DECLARED: that is what the deadline is for
         context.Request.Body = body;
         context.Response.Body = new MemoryStream();
         context.RequestAborted = aborted;

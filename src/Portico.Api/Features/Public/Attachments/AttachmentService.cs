@@ -66,7 +66,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
             await DeleteAsync(new StoredAttachments(keys, checksums, HasSavepoint: true));
             // The database's own backstop (011: 54000 upload_quota_exceeded) is the visitor's "try again later", not a server fault. (Not an SQLSTATE of class 53: Npgsql
             // reads that class as transient and ends the transaction, which would take the savepoint rollback with it.)
-            if (e is PostgresException { SqlState: "54000" }) throw new UploadQuotaException();
+            if (IsUploadQuota(e)) throw new UploadQuotaException();
             throw;
         }
         var stored = new StoredAttachments(keys, checksums, HasSavepoint: true);
@@ -125,10 +125,15 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
         if (ReferenceEquals(_tracked, stored)) _tracked = null;
     }
 
+    /// <summary>The 011 quota: SQLSTATE 54000 AND its message, so another program-limit error is never mistaken for it.</summary>
+    public static bool IsUploadQuota(Exception e) => e is PostgresException { SqlState: "54000", MessageText: "upload_quota_exceeded" };
+
     /// <summary>True when the failure is an ANSWER from the database (it said no, so nothing was committed), however it is wrapped.</summary>
     public static bool IsDefiniteRollback(Exception e) => e switch
     {
-        PostgresException => true,
+        // An ANSWER from a server that is still running a normal statement: severity ERROR, and not a connection failure (class 08) or an
+        // operator intervention (class 57: a shutdown, a terminated backend). Those arrive as FATAL while the commit may or may not have completed.
+        PostgresException pe => pe.Severity == "ERROR" && !pe.SqlState.StartsWith("08", StringComparison.Ordinal) && !pe.SqlState.StartsWith("57", StringComparison.Ordinal),
         AggregateException a => a.InnerExceptions.Any(IsDefiniteRollback),
         _ => e.InnerException is not null && IsDefiniteRollback(e.InnerException),
     };

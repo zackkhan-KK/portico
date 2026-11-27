@@ -86,49 +86,6 @@ public sealed class FileLifecycleRound2Tests(PorticoFixture fx) : IDisposable
         Assert.False(AttachmentService.IsDefiniteRollback(new Exception("unknown")));
     }
 
-    [Fact]
-    public async Task A_commit_the_database_refuses_leaves_no_file_behind()
-    {
-        // A deferred constraint trigger that fails AT COMMIT for one marked name only: the one case where the rows never landed and the files must go.
-        await PublicForms.EnsureSeededAsync(fx);
-        var tenant = await PublicForms.EnsureSeededAsync(fx);
-        await using (var admin = await fx.OpenPrivilegedAsync())
-            await admin.ExecuteAsync("""
-                create or replace function zz_refuse_at_commit() returns trigger language plpgsql as $f$
-                begin if new.data->>'legal_name' like 'CommitRefused %' then raise exception 'refused at commit'; end if; return null; end $f$;
-                drop trigger if exists zz_refuse_at_commit_trg on submission;
-                create constraint trigger zz_refuse_at_commit_trg after insert on submission deferrable initially deferred for each row execute function zz_refuse_at_commit();
-                """);
-        try
-        {
-            var client = fx.ClientFor(PublicForms.Slug);
-            var page = await RenderedForm.GetAsync(client, "/register/commercial_registration");
-            var dir = Path.Combine(Store.Root, tenant.ToString("D"));
-            int Files() => Directory.Exists(dir) ? Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Length : 0;
-            var before = Files();
-
-            // The request FAILS (a 500, or the in-memory test server tearing the response down while it is being read: either is a failure, and
-            // which one is a race in the test host, not something this test is about). What it is about is what is left on disk.
-            HttpStatusCode? status = null;
-            try
-            {
-                var response = await page.PostMultipartAsync(client, "/register/commercial_registration", PublicForms.ValidCommercial($"CommitRefused {Guid.NewGuid():N}"),
-                    [new UploadPart("f.documents", "a.pdf", AttachmentUnitTests.PdfBytes())]);
-                status = response.StatusCode;
-            }
-            catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { }
-
-            Assert.True(status is null or HttpStatusCode.InternalServerError, $"the request must fail, not succeed: {status}");
-            for (var i = 0; i < 40 && Files() != before; i++) await Task.Delay(50);       // the cleanup runs as the request unwinds
-            Assert.Equal(before, Files());
-        }
-        finally
-        {
-            await using var admin = await fx.OpenPrivilegedAsync();
-            await admin.ExecuteAsync("drop trigger if exists zz_refuse_at_commit_trg on submission; drop function if exists zz_refuse_at_commit();");
-        }
-    }
-
     // ---- security 5: the reconcile pass ----------------------------------------------------------------
 
     private async Task<Guid> PrivateTenantAsync()

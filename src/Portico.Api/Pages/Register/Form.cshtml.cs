@@ -189,8 +189,9 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
             // The database's quota on files waiting to be processed: not the visitor's fault, not a server error. Their answers come back.
             IdempotencyKey = key;
             Values = Echo(form.Schema, posted);
-            NoticeTitlePrefix = "Try again later";
-            Notice = "Nothing was saved. Too many files are waiting to be processed right now, so we could not take yours. Please try again later.";
+            NoticeTitlePrefix = "Error: Try again later";
+            Notice = "Nothing was saved. Too many files are waiting to be processed right now, so we could not take yours. Try again in about 5 minutes, and choose your files again: your browser cannot keep them.";
+            Response.Headers.RetryAfter = "300";
             return PageWithStatus(StatusCodes.Status429TooManyRequests);
         }
         try

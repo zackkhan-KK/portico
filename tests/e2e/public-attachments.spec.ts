@@ -167,6 +167,7 @@ test.describe('public form: the file control', () => {
     await expect(page.getByText(/up to 10 MB/)).toBeVisible();
     await expect(page.getByText(/up to 5 files/)).toBeVisible();
     await expect(page.getByRole('link', { name: 'Back to the form' })).toHaveAttribute('href', ROUTES.publicForm(FORM));
+    await expect(page.getByText(/starts a blank form/)).toBeVisible();
     await a11y('413 page');
   });
 
@@ -229,11 +230,29 @@ test.describe('public form: the file control', () => {
     await expect(input).toHaveAttribute('aria-invalid', 'true');
     await input.setInputFiles([]);
     await expect(input).toHaveAttribute('aria-invalid', 'true');                 // required and now empty: still not satisfied
+    // ... and it says WHY, on the input itself (an invalid field with nothing read out about it is worse than none)
+    await expect(page.locator('#field-documents-status')).toHaveText('This field needs a file. Choose one.');
+    expect(await input.getAttribute('aria-describedby')).toContain('field-documents-status');
 
     await input.evaluate((el) => el.removeAttribute('aria-required'));
     await input.setInputFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: mb(11) });
     await input.setInputFiles([]);
     await expect(input).not.toHaveAttribute('aria-invalid', /.*/);               // optional and empty: nothing to fix
+    // the field's red goes with it: a field that is optional and empty is not in error
+    await expect(page.locator('.field--error:has(#field-documents)')).toHaveCount(0);
+  });
+
+  test('clearing the choice on an OPTIONAL field after the server refused it removes the red, the message and aria-invalid', async ({ page, request }) => {
+    await refusedPage(page, request);
+    const input = page.locator(FIELD);
+    await expect(page.locator('.field--error:has(#field-documents)')).toHaveCount(1);
+
+    await input.setInputFiles({ name: 'ok.pdf', mimeType: 'application/pdf', buffer: tinyPdf('ok.pdf').buffer });
+    await input.setInputFiles([]);
+
+    await expect(page.locator('.field--error:has(#field-documents)')).toHaveCount(0);
+    await expect(input).not.toHaveAttribute('aria-invalid', /.*/);
+    await expect(page.locator('#field-documents-error')).toBeHidden();
   });
 
   test('a send that never finishes gives the button back, and says sending again is safe', async ({ page }) => {

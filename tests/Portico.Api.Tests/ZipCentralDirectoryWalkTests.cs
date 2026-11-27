@@ -114,16 +114,15 @@ public sealed class ZipCentralDirectoryWalkTests
     }
 
     [Fact]
-    public void A_decoy_that_is_sound_and_claims_less_is_what_the_framework_reads_too_so_both_see_the_same_directory()
+    public void A_decoy_end_record_that_claims_less_is_refused_because_the_directory_must_end_exactly_where_it_begins()
     {
-        // A sound record at the very end of the file IS the nearest, and the walk is checked against ITS size and offset, so a decoy
-        // pointing at one header declares one entry and walks exactly one: the pre-check and the archive reader agree.
+        // A record at the very end of the file IS the nearest, and it is checked against ITS size and offset. This one points at the first header only, so the
+        // directory it names ends at byte 47, not where the record begins: there is a hole of unexamined bytes, so it is refused (offset + size == record).
         var directory = Enumerable.Range(0, 3).SelectMany(_ => Header("a")).ToArray();
         var decoy = Eocd(1, 47, 0);                                       // one header ("a" = 47 bytes) at offset 0
         var bytes = directory.Concat(Eocd(3, directory.Length, 0, decoy)).ToArray();
 
-        Assert.True(Read(bytes, out var count));
-        Assert.Equal(1, count);
+        Assert.False(Read(bytes, out _));
     }
 
     [Fact]

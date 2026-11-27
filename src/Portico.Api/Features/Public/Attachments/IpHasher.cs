@@ -14,8 +14,21 @@ public static class IpHasher
     public static string Hash(string secret, Guid tenant, string ip)
     {
         var key = Encoding.UTF8.GetBytes(RequireSecret(secret));
-        var data = Encoding.UTF8.GetBytes(tenant.ToString("D") + "|" + ip);
+        var data = Encoding.UTF8.GetBytes(tenant.ToString("D") + "|" + Network(ip));
         return Convert.ToHexString(HMACSHA256.HashData(key, data)).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// The unit of "the same source": an IPv4 address whole, an IPv6 address as its /64 (a visitor holds a whole /64 and can change the rest of the
+    /// address at will, so hashing it whole would give every request a fresh quota). Anything that does not parse is hashed as given.
+    /// </summary>
+    public static string Network(string ip)
+    {
+        if (!System.Net.IPAddress.TryParse(ip, out var address) || address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6 || address.IsIPv4MappedToIPv6)
+            return ip;
+        var bytes = address.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+        return new System.Net.IPAddress(bytes).ToString() + "/64";
     }
 
     public static string RequireSecret(string? secret)

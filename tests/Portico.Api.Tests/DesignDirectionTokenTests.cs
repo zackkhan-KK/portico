@@ -180,6 +180,7 @@ public sealed class DesignDirectionTokenTests
         ["surface", "ink", "text"], ["surface", "ink", "non-text"],
         ["gold", "ink", "text"], ["gold", "ink", "non-text"],
         ["error", "surface", "text"], ["error", "base", "text"], ["error", "error-surface", "text"],
+        ["accent", "error-surface", "non-text"],                         // the focus ring on a field that is in error
         ["border", "surface", "non-text"], ["border", "base", "non-text"],
     ];
 

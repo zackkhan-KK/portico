@@ -22,8 +22,8 @@ public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartu
     {
         var deadline = TimeSpan.FromSeconds(Math.Max(1, configuration.GetValue("Intake:BodyDeadlineSeconds", DefaultBodyDeadlineSeconds)));
         app.UseRequestTimeouts();
-        // Before anything reads a body: the server's own cap for every body that is not multipart, chunked or not.
-        app.Use((context, nextMiddleware) => { LimitNonMultipartBody(context); return nextMiddleware(); });
+        // Before anything reads a body: the server's own cap on EVERY request, chunked or not. Only [RequestSizeLimit] on the form page raises it.
+        app.Use((context, nextMiddleware) => { LimitEveryBody(context); return nextMiddleware(); });
         app.Use((context, nextMiddleware) => AnswerTooLargeAsync(context, () => nextMiddleware(), deadline));
         next(app);
     };
@@ -32,13 +32,13 @@ public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartu
     public const long NonMultipartLimit = RequestTooLargeGuardAttribute.NonMultipartLimit;
 
     /// <summary>
-    /// Caps the request body at 256 KB unless the content type is multipart/form-data. It is the SERVER's limit
+    /// Caps the request body at 256 KB, whatever its content type (the cap is the default; the one page that takes files raises it with
+    /// [RequestSizeLimit], and nothing else can receive more). It is the SERVER's limit
     /// (IHttpMaxRequestBodySizeFeature), so it holds for a chunked body that declares no length, which the declared-length guard cannot see.
     /// It never raises a lower limit, and it leaves a feature that can no longer be changed (the body was already started) alone.
     /// </summary>
-    public static void LimitNonMultipartBody(HttpContext context)
+    public static void LimitEveryBody(HttpContext context)
     {
-        if (IsMultipart(context.Request)) return;
         var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
         if (feature is null || feature.IsReadOnly) return;
         if (feature.MaxRequestBodySize is null || feature.MaxRequestBodySize > NonMultipartLimit) feature.MaxRequestBodySize = NonMultipartLimit;
@@ -102,7 +102,8 @@ public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartu
 
     public static async Task AnswerTooLargeAsync(HttpContext context, Func<Task> next, TimeSpan? bodyDeadline = null)
     {
-        if (HttpMethods.IsPost(context.Request.Method) || HttpMethods.IsPut(context.Request.Method))
+        // Wherever a body is declared (a length above zero, or Transfer-Encoding), whatever the method: a DELETE with a body is a body.
+        if (context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
             context.Request.Body = new LimitWatchingStream(context.Request.Body, context, DateTime.UtcNow + (bodyDeadline ?? TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds)));
 
         try
