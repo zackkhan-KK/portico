@@ -60,6 +60,17 @@ public sealed partial class ArchitectureTests
         Assert.DoesNotContain("public async Task PromoteToVerified", requestDb);
     }
 
+    [Fact]
+    public void The_scan_wake_gap_is_measured_on_the_monotonic_clock_not_the_wall_clock()
+    {
+        // A wall clock steps (NTP, a manual change): a step back would hold every wake for as long as it stepped, and a step forward would drop the coalescing. The gap between two
+        // NOTIFYs is an elapsed time, so it is read from Stopwatch.
+        var code = Regex.Replace(File.ReadAllText(Path.Combine(Root(), "src", "Portico.Api", "Features", "Scanning", "ScanWake.cs")), @"//.*$", "", RegexOptions.Multiline);
+
+        Assert.DoesNotMatch(@"DateTime(Offset)?\.(Utc)?Now|TimeProvider\.System\.GetUtcNow", code);
+        Assert.Contains("Stopwatch.GetTimestamp()", code);
+    }
+
     // The only places that may name AuthDb, AuthDataSource or the keyed service "auth": the portico_auth connection that can
     // mint sessions and claim links. The type and its data source, the route group that opens it, the sign-in endpoints, and
     // the startup guard that checks the connection is what it claims to be. (The staff claim-invitation endpoint joins this

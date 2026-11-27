@@ -129,6 +129,24 @@ public sealed class DocumentScanTests(PorticoFixture fx)
     }
 
     [Fact]
+    public async Task An_encrypted_PDF_verdict_from_clamd_is_never_clean_the_download_stays_blocked_and_the_audit_names_it()
+    {
+        // The scanner's own fail-closed wall (W2.7): the application's sniffer refuses an /Encrypt entry at upload, but a file that got past it (a spelling it did not know) is
+        // caught by clamd with AlertEncrypted on, which says FOUND for a PDF it cannot open.
+        using var clamd = new FakeClamd { ReplyText = "stream: Heuristics.Encrypted.PDF FOUND" };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync();
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        await ScanAsync(id);
+        var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.NotEqual("clean", await StatusAsync(id));
+        Assert.Contains(await AuditAsync(id), a => a.Action == "document.scan_status_set" && a.Detail.Contains("Heuristics.Encrypted.PDF"));
+    }
+
+    [Fact]
     public async Task A_size_exceeded_reply_leaves_the_file_pending_and_the_download_blocked()
     {
         using var clamd = new FakeClamd { ReplyText = "INSTREAM size limit exceeded. ERROR" };

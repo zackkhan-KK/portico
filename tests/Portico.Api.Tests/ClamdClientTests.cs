@@ -192,6 +192,11 @@ public sealed class ClamdClientTests
     [InlineData("stream: ok", ScanVerdict.Failed)]
     [InlineData("INSTREAM size limit exceeded. ERROR", ScanVerdict.Failed)]
     [InlineData("stream: Eicar-Test-Signature FOUND", ScanVerdict.Infected)]
+    // W2.7: with clamd's AlertEncrypted on, a password-protected document is a FOUND, never an OK: it is not released (it is not "infected" in the malware sense; the
+    // status is the one that blocks a download, and the detail says what clamd said).
+    [InlineData("stream: Heuristics.Encrypted.PDF FOUND", ScanVerdict.Infected)]
+    [InlineData("stream: Heuristics.Encrypted.Zip FOUND", ScanVerdict.Infected)]
+    [InlineData("stream: Heuristics.Encrypted.OLE2 FOUND", ScanVerdict.Infected)]
     public void Only_the_exact_reply_stream_colon_OK_is_clean(string reply, ScanVerdict expected)
     {
         Assert.Equal(expected, ClamdClient.Interpret(reply).Verdict);

@@ -44,6 +44,61 @@ public sealed class EncryptedPdfTests(PorticoFixture fx)
     public void The_Encrypt_entry_is_found_however_it_is_followed(string tail) =>
         Assert.Contains(Message, Assert.Single(Check(Encrypted(tail)).Errors).Message);
 
+    // ---- W2.7: a PDF name may be spelled with #xx escapes ("/Encr#79pt" IS /Encrypt to a reader), in any hex case --------------------------------------------------
+
+    [Theory]
+    [InlineData("/Encr#79pt 5 0 R")]                                  // one letter escaped
+    [InlineData("/#45ncrypt 5 0 R")]                                  // the first letter escaped
+    [InlineData("/Encryp#74 5 0 R")]                                  // the last letter escaped, then a space ends the name
+    [InlineData("/E#6Ecrypt 5 0 R")]                                  // hex digits in upper case
+    [InlineData("/E#6ecrypt 5 0 R")]                                  // the same escape in lower case
+    [InlineData("/#45#6e#63#72#79#70#74 5 0 R")]                      // every letter escaped, lower case
+    [InlineData("/#45#6E#63#72#79#70#74 5 0 R")]                      // every letter escaped, upper case
+    [InlineData("/#45#6e#63#72#79#70#74>>")]                          // a delimiter ends the name
+    [InlineData("/Encr#79pt<< /Filter /Standard >>")]
+    [InlineData("/Encr#79pt\n5 0 R")]
+    [InlineData("/Encrypt")]                                          // the name is the last thing in the file (the end of the file ends it)
+    public void An_escaped_spelling_of_the_Encrypt_name_is_found_too(string tail)
+    {
+        var bytes = Encrypted(tail);
+        if (tail == "/Encrypt") bytes = Encoding.ASCII.GetBytes("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R " + tail);   // no byte after the name
+        using var stream = new MemoryStream(bytes);
+
+        Assert.True(FileSniffer.IsEncryptedPdf(stream), tail);
+        Assert.Contains(Message, Assert.Single(Check(bytes).Errors).Message);
+    }
+
+    [Theory]
+    [InlineData("/Encrypt#4Detadata false")]                          // decodes to /EncryptMetadata, another key
+    [InlineData("/Encr#79ptMetadata false")]
+    [InlineData("/Encrypt#20 5 0 R")]                                 // decodes to "Encrypt " (a name with a space in it), not /Encrypt
+    [InlineData("/#45ncrypt#4d")]
+    [InlineData("/Encr#7 5 0 R")]                                     // an escape cut short is not an escape: the name is what is written
+    [InlineData("/Encr#zypt 5 0 R")]                                  // nor is a '#' with no two hex digits after it
+    [InlineData("/Encrypts 5 0 R")]
+    [InlineData("/Encryp#74s 5 0 R")]
+    [InlineData("/Encryp 5 0 R")]
+    public void A_name_that_decodes_to_something_other_than_Encrypt_is_not_it(string tail)
+    {
+        using var stream = new MemoryStream(Encrypted(tail));
+
+        Assert.False(FileSniffer.IsEncryptedPdf(stream), tail);
+        Assert.Single(Check(Encrypted(tail)).Accepted);
+    }
+
+    [Fact]
+    public void An_escaped_Encrypt_name_is_found_wherever_it_falls_including_across_a_64_KB_read_boundary()
+    {
+        const string name = "/#45#6e#63#72#79#70#74";                   // 22 bytes: it can be cut at any of 21 places by a block edge
+        for (var padding = 65500; padding < 65560; padding++)
+        {
+            var bytes = Encoding.ASCII.GetBytes("%PDF-1.7\n" + new string('x', padding) + "\ntrailer\n<< " + name + " 5 0 R >>\n%%EOF\n");
+            using var stream = new MemoryStream(bytes);
+            Assert.True(FileSniffer.IsEncryptedPdf(stream), $"missed at padding {padding}");
+            Assert.Equal(0, stream.Position);
+        }
+    }
+
     [Fact]
     public void The_Encrypt_entry_is_found_wherever_it_falls_in_a_large_file_including_across_a_64_KB_read_boundary()
     {
