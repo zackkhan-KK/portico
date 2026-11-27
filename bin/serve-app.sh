@@ -16,6 +16,9 @@ mkdir -p "$WORK/attachments" "$WORK/keys"
 chmod 700 "$WORK/attachments"
 
 psql -X -q -v ON_ERROR_STOP=1 -c "create database $APPDB" postgres
+# This database exists to be served and tested against, and says so: tests/E2eProvision refuses any database without this
+# comment (it is not enough to set a variable when the provisioner runs).
+psql -X -q -v ON_ERROR_STOP=1 -c "comment on database $APPDB is 'portico:e2e-throwaway'" postgres
 for f in "$SRC"/db/migrations/*.sql; do PGOPTIONS='-c client_min_messages=warning' psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$f"; done
 psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$SRC/db/seed/001_lakeforest.sql"
 # A second tenant (othercity, with its own active forms) so tenant isolation is tested against a database that holds more than one.

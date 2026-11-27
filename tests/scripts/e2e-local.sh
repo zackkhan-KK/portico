@@ -28,15 +28,14 @@ WORK="${E2E_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/portico-e2e.XXXXXX")}"
 mkdir -p "$WORK/keys"
 
 # GUARD (same rule as tests/E2eProvision): this script writes known passwords into a database. It runs only
-# against this machine and only against a throwaway database name, unless PORTICO_E2E_CONFIRM=1 says otherwise.
+# against this machine and only against a database marked as a throwaway.
 case "$PGHOST" in
   127.0.0.1|localhost|::1|/*) ;;
   *) echo "Refusing: PGHOST '$PGHOST' is not this machine." >&2; exit 2 ;;
 esac
-case "$DB" in
-  portico_e2e) ;;
-  *) [[ "${PORTICO_E2E_CONFIRM:-}" == "1" ]] || { echo "Refusing: database '$DB' is not portico_e2e. Create that database for end-to-end runs (DB=portico_e2e ./setup.sh), or set PORTICO_E2E_CONFIRM=1 to say you mean it." >&2; exit 2; } ;;
-esac
+# The database must be one its creator marked as a throwaway (tests/E2eProvision checks the marker and refuses otherwise);
+# the default name is the one setup.sh marks. There is no variable that overrides this.
+
 umask 077   # the accounts file holds passwords and TOTP secrets: this user only
 APP="Host=$PGHOST;Port=$PGPORT;Database=$DB;Username=portico_app;Password=$PORTICO_APP_PASSWORD"
 # The privileged connection string goes to the provisioner through the environment, never through argv.
