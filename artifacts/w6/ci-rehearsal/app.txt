@@ -1,0 +1,118 @@
+49c06a0404957bcf88ac4ccc40b79425b25cea0d
+ci-rehearsal: job app (Demo flows (axe-gated) and role x endpoint matrix); event pull_request; workflow .github/workflows/portico-tests.yml at HEAD; image portico-ci-base:w6-sdk300; job container limited to 2 cpus, 7g memory
+service: postgres:16 (portico-w6ci-app-pg), reached on localhost:5432 from the job container (shared network namespace), ::1 enabled
+Ubuntu 24.04.4 LTS, aarch64, TZ=UTC
+node v24.22.3, npm 11.19.1, dotnet 10.0.300, psql (PostgreSQL) 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1), bash 5.2.21(1)-release, user runner (uid 1001)
+::1 on lo: 1
+job timeout: 30 min
+
+### [1] actions/checkout@v7
+uses actions/checkout@v7: a fresh checkout of 49c06a0 (the tracked files of HEAD in a new git repository)
+-> exit 0, 18 s
+
+### [2] actions/setup-node@v7
+uses actions/setup-node@v7: node 24 -> v24.22.3
+-> exit 0, 0 s
+
+### [3] npm ci
+
+added 10 packages, and audited 11 packages in 677ms
+
+1 package is looking for funding
+  run `npm fund` for details
+
+found 0 vulnerabilities
+
+-> exit 0, 1 s
+
+### [4] npx playwright install --with-deps chromium
+... (550 earlier lines in the full output)
+Setting up xfonts-scalable (1:1.0.3-1.3) ...
+Setting up libatk-bridge2.0-0t64:arm64 (2.52.0-1build1) ...
+Setting up libxmu6:arm64 (2:1.1.3-3build2) ...
+Setting up libglx-mesa0:arm64 (25.2.8-0ubuntu0.24.04.5) ...
+Setting up libglx0:arm64 (1.7.0-1build1) ...
+Setting up libxaw7:arm64 (2:1.0.14-1build2) ...
+Setting up libgl1:arm64 (1.7.0-1build1) ...
+Setting up x11-xkb-utils (7.7+8build2) ...
+Setting up xserver-common (2:21.1.12-1ubuntu1.9) ...
+Setting up xvfb (2:21.1.12-1ubuntu1.9) ...
+Processing triggers for libc-bin (2.39-0ubuntu8.7) ...
+
+-> exit 0, 16 s
+
+### [5] actions/setup-dotnet@v6
+uses actions/setup-dotnet@v6: global.json -> dotnet 10.0.300
+-> exit 0, 0 s
+
+### [6] Tenant hosts
+(runs with real sudo, as on the runner)
+
+127.0.0.1 lakeforest.localhost othercity.localhost
+
+-> exit 0, 0 s
+
+### [7] Build the app
+  Determining projects to restore...
+  Restored /home/runner/work/portico/portico/src/Portico.Api/Portico.Api.csproj (in 391 ms).
+  Portico.Api -> /home/runner/work/portico/portico/src/Portico.Api/bin/Release/net10.0/Portico.Api.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:05.53
+
+-> exit 0, 6 s
+
+### [8] Serve the app (Kestrel over HTTPS, built from this checkout, against this job's postgres)
+the app answers 401 after 4s
+
+-> exit 0, 3 s
+
+### [9] Count probe (the specs count what the app writes)
+UNVERIFIED attachments-root: the app does not log Attachments:RootPath at startup
+UNVERIFIED deadline: the app does not log Intake:BodyDeadlineSeconds at startup
+count probe ok: attachments /home/runner/work/_temp/app/attachments, body deadline unverified, unverified: attachments-root deadline
+
+-> exit 0, 0 s
+
+### [10] Provision test accounts
+/home/runner/work/portico/portico/tests/E2eProvision/Program.cs(169,5): warning CA1416: This call site is reachable on all platforms. 'FileStreamOptions.UnixCreateMode.set' is unsupported on: 'windows'. (https://learn.microsoft.com/dotnet/fundamentals/code-ana
+Provisioned lakeforest (4f387db3-6165-46c2-a895-7bee5b509563) and othercity (4d99f304-a58a-4cac-bee6-8853d015e10f); accounts written to /home/runner/work/_temp/accounts.json
+
+-> exit 0, 6 s
+
+### [11] Authz matrix and demo flows (ledger mode; strict when run manually with strict=true)
+... (291 earlier lines in the full output)
+  ✓  289 [e2e] › e2e/staff-queue.spec.ts:1125:3 › F3 UI: split-view staff queue › a decision answered with 401 does not throw the note away: it is shown to copy, with a way back to sign-in (1.2s)
+  ✓  290 [e2e] › e2e/staff-queue.spec.ts:1149:3 › F3 UI: split-view staff queue › a decision with no note answered with 401 goes straight to sign-in (nothing to keep) (681ms)
+  ✓  291 [e2e] › e2e/staff-queue.spec.ts:1164:3 › F3 UI: split-view staff queue › each action that would lose an unsent decision asks once, not twice (4.7s)
+  ✓  292 [e2e] › e2e/staff-queue.spec.ts:1196:3 › F3 UI: split-view staff queue › after the reader agrees to leave, opening the row they moved to does not ask a second time (1.3s)
+  ✓  293 [e2e] › e2e/staff-queue.spec.ts:1218:3 › F3 UI: split-view staff queue › a note error clears as soon as the note changes (1.3s)
+  ✓  294 [e2e] › e2e/staff-queue.spec.ts:1240:3 › F3 UI: split-view staff queue › a failed forms fetch says so beside the filters with Try again, and never leaves an empty filter without a word (1.2s)
+  -  295 [e2e] › e2e/staff-queue.spec.ts:1259:3 › F3 UI: split-view staff queue › after sign-out the old cookie is refused: sign in, copy the cookie, log out, replay it
+
+  119 skipped
+  176 passed (2.6m)
+::notice title=🎭 Playwright Run Summary::  119 skipped%0A  176 passed (2.6m)
+
+-> exit 0, 158 s
+
+### [12] Expected-skip ledger
+skip ledger: 119 skips listed, 119 skipped in this run; 176 passes pinned, 176 passed (176 passed, 0 failed)
+skip ledger: the skipped set equals the ledger exactly, and every pass is pinned and every pinned pass still passes
+
+-> exit 0, 0 s
+
+### [13] Which specs are waiting on which workstream
+
+-> exit 0, 1 s (continue-on-error)
+
+### [14] actions/upload-artifact@v7
+skipped (if: failure(), job ok)
+
+### [15] actions/upload-artifact@v7
+skipped (if: failure(), job ok)
+
+JOB app: success (216 s of the workflow's 30 min limit)
