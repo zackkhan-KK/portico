@@ -58,7 +58,7 @@ select pg_temp.s008_assert_true(
                from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'), 'none'));
 
--- [S1] The security-definer functions in the public schema are EXACTLY these forty-two (thirteen from 008, eleven from 010, nine from 011, two from 012, seven from 013):
+-- [S1] The security-definer functions in the public schema are EXACTLY these forty-five (thirteen from 008, eleven from 010, nine from 011, two from 012, ten from 013):
 -- a set equality, so a new definer function fails here until it is listed (and then
 -- exercised below), and a listed one that disappears fails too.
 with expected(fn) as (
@@ -108,7 +108,11 @@ with expected(fn) as (
     'export_businesses_page(uuid,uuid,integer,uuid,integer)',
     'export_submissions_page(uuid,uuid,integer,uuid,integer)',
     'export_complete(uuid,uuid,integer,text,bigint)',
-    'export_fail(uuid,uuid,integer,text)'])
+    'export_fail(uuid,uuid,integer,text)',
+    -- 013, export retention (exercised in db/tests/export_retention_013_test.sql)
+    'export_purge_candidates(uuid,integer)',
+    'export_purge_mark(uuid,uuid,boolean)',
+    'export_part_purgeable(uuid,text[])'])
 ), actual(fn) as (
   select p.oid::regprocedure::text
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -121,7 +125,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the forty-two expected (thirteen from 008, eleven from 010, nine from 011, two from 012, seven from 013); differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the forty-five expected (thirteen from 008, eleven from 010, nine from 011, two from 012, ten from 013); differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.
@@ -256,8 +260,8 @@ from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on
 where n.nspname = 'public' and c.relkind = 'r' and a.attnum > 0 and not a.attisdropped
   and has_column_privilege('portico_definer', c.oid, a.attnum, 'update') \gset s5c_
 select pg_temp.s008_assert_true(
-  :'s5c_s5_upd' = 'app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.status, claim_token.consumed_at, export_job.attempts, export_job.completed_at, export_job.failure_code, export_job.lease_until, export_job.opens, export_job.row_count, export_job.status, export_job.storage_key, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, submission_document.scan_status, upload_intent.consumed_at',
-  '[S5] column-level UPDATE is exactly the twenty-three columns listed in the check above (five from 008, nine from 010, one from 011, three from 012, five from 013); got: ' || :'s5c_s5_upd');
+  :'s5c_s5_upd' = 'app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.status, claim_token.consumed_at, export_job.attempts, export_job.completed_at, export_job.failure_code, export_job.lease_until, export_job.opens, export_job.purged_at, export_job.row_count, export_job.status, export_job.storage_key, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, submission_document.scan_status, upload_intent.consumed_at',
+  '[S5] column-level UPDATE is exactly the twenty-four columns listed in the check above (five from 008, nine from 010, one from 011, three from 012, six from 013); got: ' || :'s5c_s5_upd');
 
 -- SELECT on tenant is column level: id, slug, name, branding and nothing else.
 select coalesce(string_agg(a.attname, ', ' order by a.attname), 'none') as s5_ten

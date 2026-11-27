@@ -28,6 +28,12 @@ public interface IExportStore
 
     /// <summary>Begins writing a job's ZIP: a temp file next to the final name. Throws IOException or UnauthorizedAccessException when the store cannot be written.</summary>
     IExportFileWriter BeginWrite(Guid tenant, Guid job, int attempt);
+
+    /// <summary>The names of the files in exports/&lt;tenant&gt;/ (this directory only; none when it is absent or is a link). STUB (W5.3 red).</summary>
+    IReadOnlyList<string> ListFiles(Guid tenant);
+
+    /// <summary>Deletes ONE file of exports/&lt;tenant&gt;/ named exactly &lt;job&gt;.zip or &lt;job&gt;.&lt;attempt&gt;.zip.part. True when a regular file was removed; false when it was absent or refused (a bad name, a link). STUB (W5.3 red).</summary>
+    bool Delete(Guid tenant, string name);
 }
 
 /// <summary>The job's ZIP being written: a temp file next to its final name, visible at its final key only after <see cref="CommitAsync"/> renames it.</summary>
@@ -95,6 +101,10 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
         });
         return new Writer(stream, part, final, directory, ExportFiles.KeyFor(tenant, job));
     }
+
+    public IReadOnlyList<string> ListFiles(Guid tenant) => throw new NotImplementedException("W5.3 red");
+
+    public bool Delete(Guid tenant, string name) => throw new NotImplementedException("W5.3 red");
 
     private void EnsurePrivateDirectory(string path)
     {

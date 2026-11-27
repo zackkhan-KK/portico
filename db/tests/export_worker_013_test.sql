@@ -160,12 +160,12 @@ select ew_text((select string_agg(a.attname, ', ' order by a.attname) from pg_at
   'format, requested_by, scope, tenant_id', '[G1] the definer may INSERT exactly (tenant_id, requested_by, scope, format) into export_job');
 select ew_text((select string_agg(a.attname, ', ' order by a.attname) from pg_attribute a
                 where a.attrelid = 'export_job'::regclass and a.attnum > 0 and not a.attisdropped and has_column_privilege('portico_definer', a.attrelid, a.attnum, 'select')),
-  'attempts, completed_at, created_at, failure_code, format, id, lease_until, opens, requested_by, row_count, scope, status, storage_key, tenant_id',
-  '[G2] the definer may SELECT exactly those fourteen columns of export_job (never filter)');
+  'attempts, completed_at, created_at, failure_code, format, id, lease_until, opens, purged_at, requested_by, row_count, scope, status, storage_key, tenant_id',
+  '[G2] the definer may SELECT exactly those fifteen columns of export_job (never filter)');
 select ew_text((select string_agg(a.attname, ', ' order by a.attname) from pg_attribute a
                 where a.attrelid = 'export_job'::regclass and a.attnum > 0 and not a.attisdropped and has_column_privilege('portico_definer', a.attrelid, a.attnum, 'update')),
-  'attempts, completed_at, failure_code, lease_until, opens, row_count, status, storage_key',
-  '[G3] the definer may UPDATE exactly those eight columns of export_job (never tenant_id, requested_by, scope, format, created_at)');
+  'attempts, completed_at, failure_code, lease_until, opens, purged_at, row_count, status, storage_key',
+  '[G3] the definer may UPDATE exactly those nine columns of export_job (never tenant_id, requested_by, scope, format, created_at)');
 select ew_true(not has_table_privilege('portico_definer', 'export_job', 'select, insert, update, delete'),
   '[G4] the definer holds no table-level privilege on export_job, columns only');
 select ew_text((select string_agg(polname::text || ' ' || polcmd::text || ' ' || case when polpermissive then 'P' else 'R' end, ', ' order by polname) from pg_policy
@@ -188,6 +188,12 @@ select ew_eq((select count(*) from pg_class c join pg_namespace n on n.oid = c.r
               where n.nspname = 'public' and c.relkind = 'r' and (has_table_privilege('portico_scanner', c.oid, 'select, insert, update, delete, truncate, references, trigger')
                                                                    or has_any_column_privilege('portico_scanner', c.oid, 'select, insert, update, references'))), 0,
   '[G9] portico_scanner holds no privilege on any table: the worker reaches data through the seven functions only');
+
+-- [N2] a PLAN REGRESSION fails here: the cursor must stay a plain  id > p_after  range (a coalesce or an OR on p_after inside the query makes the cached plan filter instead of
+-- range-scan: artifacts/w5/w5.2/explain-pages.sh shows the plans). The text of both page functions is checked.
+select ew_true((select bool_and(pg_get_functiondef(p.oid) not like '%> coalesce(p_after%' and pg_get_functiondef(p.oid) not like '%p_after is null%' and pg_get_functiondef(p.oid) like '%> p_after%')
+                from pg_proc p where p.oid in (to_regprocedure('export_businesses_page(uuid,uuid,integer,uuid,integer)'), to_regprocedure('export_submissions_page(uuid,uuid,integer,uuid,integer)'))),
+  '[N2] both page queries compare the cursor as a plain  id > p_after  (no coalesce or "p_after is null" inside the query): the plan stays an index range scan');
 
 -- [A] the page functions' RETURN COLUMNS are the allow-list 012 fixed.
 select ew_text((select string_agg(a.attname, ',' order by a.attnum) from pg_proc p, unnest(p.proargnames, p.proargmodes) with ordinality as a(attname, mode, attnum)
@@ -484,6 +490,24 @@ select ew_ctx(:'tc', 'staff', :'sc');
 select ew_run(format('select * from export_request(%L::uuid, ''full'', ''csv'', 3)', :'tc')) as r \gset
 :to_priv
 select ew_text(:'r', 'ok', '[L2b] and the tenant can still ask: system failures do not count against the cap of 3 (a completed export would)');
+
+-- [L2c] an export the system abandoned AFTER a worker had claimed it (a crash: attempts > 0) does not count either. Tenant D, a cap of 1: request, claim, let the lease run
+-- out; the next request abandons that job (012's rule) and, with the cap at 1, is still allowed. (A job abandoned without ever being claimed still counts: 012's X18.)
+select ew_ctx(:'td', 'staff', :'sd');
+:to_app
+select job_id::text as ld1 from export_request(:'td'::uuid, 'full', 'csv', 1) \gset
+:to_priv
+select ew_ctx(:'td', '');
+:to_scanner
+select attempt as lda1 from export_claim(:'td'::uuid, 60) \gset
+:to_priv
+update export_job set lease_until = now() - interval '1 second' where id = :'ld1'::uuid;
+select ew_ctx(:'td', 'staff', :'sd');
+:to_app
+select ew_run(format('select * from export_request(%L::uuid, ''full'', ''csv'', 1)', :'td')) as r \gset
+:to_priv
+select ew_text(:'r', 'ok', '[L2c] a job abandoned after it was claimed (attempts > 0) does not use up the cap of 1');
+select ew_true((select j.status = 'failed' and j.failure_code = 'abandoned' and j.attempts = 1 from export_job j where j.id = :'ld1'::uuid), '[L2d] and it was abandoned by that request, having run one attempt');
 
 -- ================================================================ cleanup
 delete from audit_event where tenant_id in (:'ta'::uuid, :'tb'::uuid, :'tc'::uuid, :'td'::uuid);

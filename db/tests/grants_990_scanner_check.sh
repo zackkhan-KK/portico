@@ -38,7 +38,7 @@ quiet -f db/migrations/990_role_grants.sql || fail "990 does not apply a third t
 [[ "$(q "select count(*) from pg_roles where rolname = 'portico_scanner'")" == 1 ]] || fail "portico_scanner is gone"
 
 pinned="$(q "select count(*) from role_execute_pin where role_name = 'portico_scanner'")"
-[[ "$pinned" == 14 ]] || fail "the pin gives portico_scanner $pinned functions, not its fourteen (seven scan and sweep functions of 011, seven export worker functions of 013)"
+[[ "$pinned" == 17 ]] || fail "the pin gives portico_scanner $pinned functions, not its seventeen (seven scan and sweep functions of 011, ten export functions of 013: seven worker, three retention)"
 
 # both directions, against the pin itself
 extra="$(q "select string_agg(p.oid::regprocedure::text, ', ' order by 1) from pg_proc p join pg_namespace n on n.oid = p.pronamespace

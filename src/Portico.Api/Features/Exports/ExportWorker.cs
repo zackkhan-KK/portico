@@ -57,6 +57,7 @@ public static class ExportWorkerServices
         services.AddSingleton<IExportStore, LocalExportStore>();
         services.AddHostedService<ExportStoreStartup>();   // Export:StoragePath required outside Development and Testing, a private directory this process owns
         services.AddSingleton<ExportRunner>();
+        services.AddSingleton<ExportPurger>();
         services.AddHostedService<ExportWorker>();
         return services;
     }

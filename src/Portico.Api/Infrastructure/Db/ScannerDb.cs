@@ -54,7 +54,7 @@ public sealed class ScannerDb : RequestDb
 {
     /// <summary>The ONLY files that may name the scanner connection (checked by ArchitectureTests).</summary>
     public static readonly string[] MayName =
-        ["ScannerDb.cs", "DbRoleGuard.cs", "ScanRunner.cs", "ScanWorker.cs", "ScanWakeListener.cs", "UploadSweep.cs", "ExportRunner.cs"];
+        ["ScannerDb.cs", "DbRoleGuard.cs", "ScanRunner.cs", "ScanWorker.cs", "ScanWakeListener.cs", "UploadSweep.cs", "ExportRunner.cs", "ExportPurger.cs"];
 
     internal ScannerDb() { }
 }

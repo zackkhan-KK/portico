@@ -39,6 +39,8 @@ union all
 select 'pol|' || policyname || '|' || cmd || '|' || permissive || '|' || array_to_string(roles, ',') || '|' || coalesce(qual, '') || '|' || coalesce(with_check, '')
 from pg_policies where tablename = 'export_job' and schemaname = 'public'
 union all
+select 'column|' || column_name || '|' || data_type || '|' || is_nullable || '|' || coalesce(column_default, '') from information_schema.columns where table_schema = 'public' and table_name = 'export_job'
+union all
 select 'idx|' || indexname || '|' || indexdef from pg_indexes where schemaname = 'public' and tablename in ('business', 'submission')
 union all
 select 'con|' || conname || '|' || pg_get_constraintdef(oid) from pg_constraint where conrelid = 'export_job'::regclass
