@@ -55,6 +55,10 @@ const EXCLUDED = opt('--jobs', '') ? [] : (EVENT === 'schedule' ? [] : ['ledger-
 const WANT = opt('--jobs', '') ? opt('--jobs', '').split(',').filter(Boolean) : ALL_JOBS.filter((j) => !EXCLUDED.includes(j));
 for (const j of WANT) if (!ALL_JOBS.includes(j)) die(64, `unknown job id "${j}"; the workflow has: ${ALL_JOBS.join(', ')}`);
 if (WANT.length === 0) die(64, 'no jobs to run');
+if (args.includes('--list')) {   // prints what WOULD run (derived from the workflow) and runs nothing: evidence for the default list, never a "green"
+  console.log(`workflow jobs: ${ALL_JOBS.join(' ')}\nwould run: ${WANT.join(' ')}\nexcluded by default: ${EXCLUDED.length ? EXCLUDED.join(' ') : '(none)'}\n(--list ran no job)`);
+  process.exit(0);
+}
 if (UNTIL && LOGS === DEFAULT_LOGS) die(64, '--until stops a job early, so its logs are PARTIAL evidence and must not land in the default logs directory: give an explicit --logs');
 console.log(`ci-rehearsal: jobs ${WANT.join(' ')}; excluded by default: ${EXCLUDED.length ? EXCLUDED.join(' ') : '(none)'}; event ${EVENT}${COLD ? '; COLD caches' : '; warm caches'}`);
 fs.mkdirSync(LOGS, { recursive: true });
@@ -123,6 +127,7 @@ function runJob(id, job, results) {
   const ctx = makeCtx(state);
   log(HEAD);
   log(`ci-rehearsal: job ${id} (${job.name ?? id}); event ${EVENT}; workflow .github/workflows/portico-tests.yml at ${REF === 'HEAD' ? 'HEAD' : `${REF} (the line above is ${REF}'s sha; the runner script is this checkout's ${git('rev-parse', 'HEAD').slice(0, 7)})`}; image ${IMAGE}${NO_IPV6 ? '; NEGATIVE CONTROL: no ::1 in the job container' : ''}${CPUS || MEMORY ? `; job container limited to ${CPUS || 'all'} cpus, ${MEMORY || 'all'} memory` : ''}`);
+  if (REF !== 'HEAD') log(`NOT PART OF THIS BRANCH: this log tests the tree and workflow of ${REF} @ ${HEAD.slice(0, 7)}, not this checkout (the runner script is this checkout's ${git('rev-parse', 'HEAD').slice(0, 7)})`);
   if (WORKFLOW_FILE) log(`WORKFLOW OVERRIDE: ${WORKFLOW_FILE} (sha256 ${WF_SHA}...), not the workflow of ${REF}`);
   for (const nd of assumed) log(`needs.${nd}: ASSUMED success (not run)`);
   const alwaysRun = job.if !== undefined && /always\(\)/.test(String(job.if));
@@ -169,7 +174,8 @@ function runJob(id, job, results) {
       log(`/etc/hosts made to end without a newline: last bytes ${JSON.stringify(inCtr(ctr, 'tail -c 30 /etc/hosts').stdout)}`);
     }
     for (const step of job.steps) {
-      if (UNTIL && n > 0 && String(job.steps[n - 1]?.name ?? '').includes(UNTIL)) {   // --until <name>: stop after the step whose name contains it. The job is PARTIAL, not success.
+      const nameOf = (s) => s.name ?? s.uses ?? String(s.run).split('\n')[0].slice(0, 70);
+      if (UNTIL && n > 0 && nameOf(job.steps[n - 1]).includes(UNTIL)) {   // --until <name>: stop after the step whose name contains it. The job is PARTIAL, not success.
         const g = inCtr(ctr, 'getent ahostsv4 lakeforest.localhost othercity.localhost | awk \'{print $1, $NF}\' | sort -u; tail -n 3 /etc/hosts | cat -A');
         log(`\n### (rehearsal) stopped after "${UNTIL}"; what the tenant hosts resolve to (IPv4) and the end of /etc/hosts:\n${g.stdout.trim()}`);
         state.partial = `stopped after step ${n} "${UNTIL}"`;

@@ -39,6 +39,7 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   // timeout). This fixture used to launch a SECOND Chromium for the probes and close it in its own teardown. That put a cold launch, the probe's first page load and a
   // close inside the 30 s budget of the first test of every worker, and on a loaded machine (a 2 vCPU runner, a shared agent box) it timed out "tearing down the
   // `surfaces` fixture" (a11y-sweep, flaky:1, then skips:check: "A PINNED PASS IS GONE"). Nothing here launches or closes a browser now; each probe closes its own context.
+  // MITIGATED, NOT REPRODUCED: the 30 s timeout never fired on the machine where this was measured, even under heavy CPU load; what was measured is that the first test's cost fell about 7x. If it recurs, look elsewhere.
   surfaces: async ({ request, browser, baseURL }, use, testInfo) => {
     await use({
       require: async (ids) => {
