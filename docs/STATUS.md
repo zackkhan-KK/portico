@@ -161,3 +161,26 @@ Blocked:        all merges on Docker · W3 on W1.1b · W5 on W3 · W4.2 on W2.1
 Confidence:     LOW for 8 Dec unless Docker returns by 27 Nov
 Dispatched:     3 SME re-reviews of W2.1 · W2.2 app-side attachments (no migrations; contract request if schema needed)
 ```
+
+```
+Cycle:          27 Nov, cycle 8 (Docker back; §1.6 closed)
+Gate:           integration/c6 — PASS on run 2 (d0325b3), PostgreSQL 16.15. setup.sh 8 suites exact (10/20/12/7/21/105/181/77)
+                plus rerun; migrations applied twice on one DB, all 8 suites exact; rollback_008/009 ok; dotnet 148/148;
+                harness 88 passed / 186 skipped / 0 failed (skips are e2e specs with no surface yet); gate 71/79.
+                Run 1 (b8160a8) was red 147/148: W4.1 fixture never inserted the cross-tenant row (3 vacuous tests);
+                fixed red→green in 7cbc47e. No product defect.
+Merged:         3968915 integration/c6 = W1.1a (008) + W6 registration guard + W4.1 (staff queue API) + W7 009 (write split)
+Open:           W1.1b round 2 (security + database REJECT; portico_auth login-role contract; docs/reviews/W1.1b-round2.md) ·
+                W2.1 first DB run + round 2 (docs/reviews/W2.1-round2.md; all three SMEs approve statically) ·
+                W4.2 split-view queue UI (flow 3; first priority under DESIGN-DIRECTION) · W6 gate proof-debt
+                (qa APPROVE; evidence fixes, then gate into CI) · W2.2 attachments (after W2.1)
+At risk:        Gap 16 manual keyboard/screen-reader pass: UNASSIGNED (~18 h); escalates under §1.2 at cycle 9 if unnamed.
+                Gap 17 (new): RLS trusts app-set identity; owner risk acceptance before real client data.
+                ESCALATIONS still open: hosting (true superuser), git remote/CI, attachment storage/scanner, proposal in repo.
+Build:          main 3968915 green — mutants 71/79 killed, 8 survived (contact_segment, export_job, outreach_message,
+                outreach_recipient: dated backlog, NOTES §6), 0 inert, 0 infra (gate 9bd9093a, re-measured on main)
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 · W4.2 merge on W2.1 shell
+Confidence:     medium that W2.1 + W4.2 land flows 1, 3, 4 by 2 Dec; LOW for flow 2 by 8 Dec unless W1.1b round 2 lands in one pass
+Dispatched:     W1.1b round 2 · W2.1 DB run + round 2 + token check · W4.2 · W6 evidence fixes
+```
