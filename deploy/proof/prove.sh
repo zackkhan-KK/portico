@@ -306,7 +306,29 @@ case "$step" in
       echo "  scan_status in the database: $(psql_db -c "select scan_status from submission_document where id = '$doc'")"
       echo "  audit rows for this document: $(psql_db -c "select string_agg(action, ', ' order by created_at) from audit_event where entity_id = '$doc'" 2>/dev/null)"
       ok_after=0; [[ "$(jget status <<< "$r")" == 200 && "$(jget is_the_uploaded_file <<< "$r")" == true && "$(psql_db -c "select scan_status from submission_document where id = '$doc'")" == clean ]] && ok_after=1
-      echo; if [[ $fail -eq 0 && $ok_after -eq 1 ]]; then echo "CLAMD DOWN: PASS (clamd stopped before the upload; never served in 12 probes across the down window; scanned clean and served once it returned)"; else echo "CLAMD DOWN: FAIL"; fi
+      echo; [[ $fail -eq 0 ]] && echo "CLAMD DOWN SAFETY: PASS (clamd stopped before the upload; the file was never served: 12 probes across the down window and every probe after it were refused unless the document was clean)" || echo "CLAMD DOWN SAFETY: FAIL (a probe served the file, or served it inconsistently with its scan status)"
+      [[ $ok_after -eq 1 ]] && echo "CLAMD DOWN RECOVERY: PASS (once clamd returned the same file was scanned clean and served)" || echo "CLAMD DOWN RECOVERY: FAIL (clamd is back and healthy but the document ended $(psql_db -c "select scan_status from submission_document where id = '$doc'"), not clean: it is never served, and it never clears)"
+    } 2>&1 | sanitise > "$LOG"
+    finish ;;
+
+  seed-doc)
+    # One uploaded PDF that is scanned CLEAN (clamd up), so the backup and the restore have a real, downloadable file. Its id is kept in $DIR/clean-doc.
+    ensure_env
+    acc="${PROOF_ACCOUNTS:-$DIR/accounts.json}"; base="https://lakeforest.localhost:$PORT"
+    {
+      header
+      echo "clamd: $(docker inspect -f '{{.State.Health.Status}}' "${PROJECT}-clamd-1")"
+      up="$(cd "$ROOT" && node deploy/proof/upload-proof.mjs upload "$base")"; echo "$up" | sed -E 's/"legal_name":"[^"]*",//'
+      legal="$(jget legal_name <<< "$up")"; sha="$(jget sha256 <<< "$up")"
+      doc="$(psql_db -c "select d.id from submission_document d join submission s on s.id = d.submission_id where s.data->>'legal_name' = '${legal//\'/\'\'}'")"
+      echo "document id: $doc"; echo "$doc" > "$DIR/clean-doc"
+      st=000
+      for t in $(seq 0 5 120); do
+        r="$(cd "$ROOT" && node deploy/proof/upload-proof.mjs download "$base" "$acc" "$doc" --sha "$sha")"; st="$(jget status <<< "$r")"
+        echo "  +${t}s: download $st (scan_status $(psql_db -c "select scan_status from submission_document where id = '$doc'"))"
+        [[ "$st" == 200 ]] && break; sleep 5
+      done
+      echo; [[ "$st" == 200 ]] && echo "SEED DOC: PASS (the uploaded file is clean and downloads byte for byte: $(jget is_the_uploaded_file <<< "$r"))" || echo "SEED DOC: FAIL (the file did not become downloadable)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 
@@ -430,7 +452,7 @@ case "$step" in
     acc="${PROOF_ACCOUNTS:-$DIR/accounts.json}"; base="https://lakeforest.localhost:$PORT"
     {
       header
-      doc="$(psql_db -c "select id from submission_document limit 1")"
+      doc="$(cat "$DIR/clean-doc" 2>/dev/null)"; [[ -n "$doc" ]] || doc="$(psql_db -c "select id from submission_document limit 1")"
       [[ -n "$doc" ]] || { echo "RESTORED DOWNLOAD: FAIL (no document row in the restored database)"; exit 0; }
       echo "document in the restored database: $doc (scan_status $(psql_db -c "select scan_status from submission_document where id = '$doc'"))"
       r="$(cd "$ROOT" && node deploy/proof/upload-proof.mjs download "$base" "$acc" "$doc")"
