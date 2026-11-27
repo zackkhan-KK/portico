@@ -1,0 +1,21 @@
+# PROOF OVERLAY, never used in a deployment: it publishes the database, serves the app over HTTPS with a throwaway self-signed certificate (the
+# __Host- cookies and the antiforgery cookie need HTTPS, so the served Playwright specs cannot run over plain HTTP), and loads the same two tenants CI
+# serves (db/seed/001_lakeforest.sql and tests/fixtures/serve-othercity.sql). deploy/proof/prove.sh drives it:
+#   docker compose -p <name> -f deploy/compose.yaml -f deploy/compose.proof.yaml --env-file <env> up -d --wait
+services:
+  db:
+    ports:
+      - "127.0.0.1:${PROOF_DB_PORT:?set PROOF_DB_PORT}:5432"
+  migrate:
+    environment:
+      PORTICO_SEED_FILES: 001_lakeforest.sql:serve-othercity.sql
+    volumes:
+      - ../tests/fixtures/serve-othercity.sql:/seed/serve-othercity.sql:ro
+  app:
+    environment:
+      ASPNETCORE_URLS: https://+:8080
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /certs/cert.pfx
+      ASPNETCORE_Kestrel__Certificates__Default__Password: proof
+      PORTICO_HEALTH_SCHEME: https
+    volumes:
+      - ${PROOF_CERT_DIR:?set PROOF_CERT_DIR}:/certs:ro
