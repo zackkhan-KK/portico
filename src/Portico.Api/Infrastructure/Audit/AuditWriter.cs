@@ -25,6 +25,7 @@ public sealed class AuditWriter(RequestDb db, SessionContext session, IHttpConte
     public readonly record struct Actor(string Type, Guid? Id)
     {
         public static Actor Staff(Guid id) => new("staff", id);
+        public static Actor Business(Guid id) => new("business", id);
         public static readonly Actor System = new("system", null);
     }
 
@@ -83,6 +84,7 @@ public sealed class AuditWriter(RequestDb db, SessionContext session, IHttpConte
         return session.Actor switch
         {
             ActorType.Staff => ("staff", session.StaffId),
+            ActorType.Business => ("business", session.AccountId),
             _ => ("system", null),
         };
     }

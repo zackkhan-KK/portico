@@ -53,6 +53,9 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         var group = app.MapApiGroup("/api/auth/staff");
         group.MapPost("/login", LoginAsync);
         group.MapPost("/mfa/verify", VerifyAsync);
+        group.MapPost("/logout", LogoutAsync);
+
+        app.MapApiGroup("/api/staff/me").MapGet("", MeAsync).RequireStaff(StaffRole.Viewer);
     }
 
     private sealed record StaffAuthRow(
@@ -103,7 +106,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
     private static async Task<IResult> LoginAsync(
         LoginRequest body, HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session,
-        IPasswordHasher hasher, DummyPasswordHash dummy, CancellationToken ct)
+        IPasswordHasher hasher, DummyPasswordHash dummy, AuthRateLimiter limiter, CancellationToken ct)
     {
         var email = body.Email?.Trim() ?? "";
         var password = body.Password ?? "";
@@ -112,6 +115,8 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             hasher.Verify(password.Length <= MaxPasswordLength ? password : "", dummy.Value);
             return InvalidCredentials();
         }
+        if (!limiter.TryAcquireEmail(session.TenantId, email, out var retryAfter))
+            return new RateLimitedResult(retryAfter);
 
         if (!await TryBeginAttemptAsync(db, session.TenantId, email, ct))
         {
@@ -215,24 +220,50 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             return InvalidCode();
         }
 
-        // Password and TOTP are both verified. Only now does this request become the staff actor,
-        // so the sign-in is audited under the staff policy with a real actor_id and the counters
-        // are reset by a plain UPDATE. Never move this above the verification.
+        // Password and TOTP are both verified. Only now does this request become the staff actor, which is
+        // what lets session_create issue a server-side session for exactly this person (the identity comes
+        // from these settings, never from a parameter) and reset the sign-in counters. Never move this
+        // above the verification.
         await RecordAttemptAsync(ctx, db, session.TenantId, email, succeeded: true, ct);
         await db.PromoteToVerifiedStaffAsync(user.Id, ct);
-        await db.ExecuteAsync("""
-            update staff_user set failed_logins = 0, locked_until = null, last_login_at = now()
-            where id = @id and tenant_id = @tenantId
-            """, new { id = user.Id, tenantId = session.TenantId }, ct);
         await audit.WriteAsync("auth.login_succeeded", "staff_user", user.Id,
             actor: AuditWriter.Actor.Staff(user.Id), ct: ct);
 
-        await ctx.SignOutAsync(AuthSchemes.StaffMfaPending);
-        var staffPrincipal = Principal(AuthSchemes.Staff, user.Id, session.TenantId);
-        ((ClaimsIdentity)staffPrincipal.Identity!).AddClaim(new Claim(AuthSchemes.AuthTimeClaim,
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)));
-        await ctx.SignInAsync(AuthSchemes.Staff, staffPrincipal, new AuthenticationProperties { IsPersistent = false });
+        var token = SessionCookie.NewToken();
+        await db.ExecuteScalarAsync<Guid>(
+            "select session_id from session_create(@tenantId, @hash, @ip::inet, @userAgent)",
+            new
+            {
+                tenantId = session.TenantId,
+                hash = SessionCookie.Hash(token),
+                ip = ctx.Connection.RemoteIpAddress?.ToString(),
+                userAgent = ctx.Request.Headers.UserAgent.ToString(),
+            }, ct);
 
+        await ctx.SignOutAsync(AuthSchemes.StaffMfaPending);
+        SessionCookie.Append(ctx.Response, token);
+        return Results.NoContent();
+    }
+
+    public sealed record StaffMe(Guid Id, string DisplayName, string Role, string Tenant);
+
+    private static IResult MeAsync(SessionContext session) =>
+        Results.Ok(new StaffMe(session.StaffId!.Value, session.StaffDisplayName ?? "", StaffRoles.ToDbValue(session.StaffRole!.Value), session.TenantSlug));
+
+    /// <summary>
+    /// Revokes the caller's own session. Idempotent and open to everyone: with no session, or a dead one,
+    /// it is still 204 (and the cookie is cleared). It can revoke only the session the cookie names.
+    /// </summary>
+    internal static async Task<IResult> LogoutAsync(HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session, CancellationToken ct)
+    {
+        var token = SessionCookie.Read(ctx.Request);
+        if (token is not null)
+        {
+            var revoked = await db.ExecuteScalarAsync<bool>(
+                "select session_revoke(@tenantId, @hash)", new { tenantId = session.TenantId, hash = SessionCookie.Hash(token) }, ct);
+            if (revoked) await audit.WriteAuthEventAsync(AuthAuditAction.Logout, null, new { actor = session.IsStaff ? "staff" : "business" }, ct);
+        }
+        SessionCookie.Clear(ctx.Response);
         return Results.NoContent();
     }
 

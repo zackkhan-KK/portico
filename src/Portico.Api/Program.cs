@@ -43,14 +43,13 @@ services.AddSingleton<IPasswordHasher, Argon2idPasswordHasher>();
 services.AddSingleton<DummyPasswordHash>();
 services.AddSingleton<TotpService>();
 
-services.AddAuthentication(AuthSchemes.Staff)
-    .AddCookie(AuthSchemes.Staff, o =>
-    {
-        o.Cookie.Name = "__Host-portico-staff";
-        o.ExpireTimeSpan = TimeSpan.FromMinutes(30);   // idle; absolute lifetime enforced in the middleware
-        o.SlidingExpiration = true;
-        ApiCookie(o);
-    })
+services.AddSingleton(TimeProvider.System);
+services.AddSingleton<AuthRateLimiter>();
+
+// Established sessions are server-side rows (app_session) behind the __Host-portico-session cookie, read by
+// SessionContextMiddleware; they are not an authentication scheme. The only cookie scheme left is the
+// short-lived, data-protected MFA-pending credential.
+services.AddAuthentication(AuthSchemes.StaffMfaPending)
     .AddCookie(AuthSchemes.StaffMfaPending, o =>
     {
         o.Cookie.Name = "__Host-portico-mfa";
@@ -67,11 +66,12 @@ services.ConfigureHttpJsonOptions(o =>
 
 services.AddSingleton<IEndpointModule, StaffAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();
+services.AddSingleton<IEndpointModule, BusinessAuthEndpoints>();
 
 var app = builder.Build();
 
 app.UseExceptionHandler(e => e.Run(ctx => ApiErrors.Internal().ExecuteAsync(ctx)));
-app.UseAuthentication();
+app.UseMiddleware<AuthRateLimitMiddleware>();
 app.UseMiddleware<SessionContextMiddleware>();
 
 foreach (var module in app.Services.GetServices<IEndpointModule>()) module.Map(app);
