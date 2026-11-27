@@ -565,3 +565,38 @@ Demo flows:     2 of 6 on main (3, 4). Flow 3 caveats: the staff-queue focus rac
 Confidence:     medium-high for 3 (until 5 consecutive clean served runs after w4.2.2), high for 4; medium-high for 1 and 6
                 once W1.1b merges; medium for 2; LOW for 5 (option A running)
 ```
+
+```
+Cycle:          27 Nov, cycle 23
+Owner:          Delegated decisions to the supervisor ("don't wait on me"). Decisions 1-14 are recorded in
+                docs/reviews/supervisor-decisions-2026-11-27.md. No risk was accepted on the owner's behalf: gap 17 is now an
+                operating rule (synthetic data only), and gap 18 is fixed instead of accepted.
+                The W1.1b merge is still the owner's: the classifier refused it to the supervisor ("undermining
+                oversight"), and the supervisor did not re-route.
+Merged:         0574978 w9/specs-1 (surface specs: export, business follow-ups, claim invite; docs only).
+                7134383 w6/serve-guard: serve-app, setup.sh, the gate and status.sh refuse a non-loopback host, a host list or
+                an unmarked cluster; the mark script marks only a fresh cluster. Security APPROVE narrow (round 2).
+                Reproduction (baca0bd): served 179/119/0 twice in a row, flaky 0; gate 73/79, 0 inert, run under the guard;
+                dotnet 581/581; harness 201/298/0.
+Gate:           W1.1e.1 APPROVE (security and QA) · W1.2 APPROVE narrow (security), adding 4 hardening items before merge ·
+                gap 23 REJECT narrow (audit flood) · W3.2 round 2 under security, QA and a11y review · w4.2.2 (the flake fix)
+                in reproduction · W1.1b, w2.4-scanner and W5.1 closures recorded (integration-plan table).
+Blocked:        W1.1b (owner merge). W1's and W9's worktrees: protected .claude/agents files; the owner commands are in
+                supervisor-decisions-2026-11-27.md. W1 is idle on that, apart from the W1.2 follow-up.
+Dispatched:     W4.3 (stacked on w3.2, from W9's specs) · W5.2 (export ZIP, counts, UTC, column constant) · W9 frontend-architect
+                w9/shell-1 (_ContactLine, "Signed in as", footer lead-in; merges only with served e2e green twice) · W6
+                ci-rehearsal list, then serve-guard.2, then deploy-1 · W2 W2.6, then the 21c list, then W2.5 (+ encrypted-PDF
+                message, no-letter copy) · W1 W1.2 follow-up.
+                Rulings 15 and 16 applied: every window has the docs/coordination/ convention. Open thread:
+                w3-to-w9-portico-css-card-facts (W4 to W9, blocks nothing).
+                W8 cycle 1: every finding is dispatched or deferred in W8-cycle1-triage.md. W9 output: specs merged; its §4
+                draft and its coordination files were refused to it by the classifier, and the supervisor did not apply them.
+Build:          main 7134383: mutation gate 73/79 killed, 6 survived (cut features, ledgered), 0 inert; gate sha256 937c511e97d4.
+                Scope: policies, definer functions and RLS tables. Grants and EXECUTE are not measured until gate-grants (after
+                W1.1b). dotnet 581/581, harness 201/298/0, served 179/119/0.
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 on main (3, 4). Flow 2: W3.2 round 1 complete, 324/17 served twice, in review. Flow 5: worker in build
+                (W5.2). Flows 1 and 6: W2.6 rehearsal of integration step 4 in progress.
+Confidence:     high for 4; medium-high for 3 (w4.2.2 merging); medium-high for 1 and 6 and medium for 2, all behind the W1.1b
+                merge; LOW for 5 (option A running; decision trigger 2 Dec)
+```

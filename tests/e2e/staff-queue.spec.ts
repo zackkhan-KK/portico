@@ -1004,6 +1004,10 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await page.unroute(DETAIL(fx.id));
 
     await page.goto(ROUTES.staffSubmission(foreign.id));
+    // The list and the not-found pane load side by side. "Back" moves focus to the first row only if the rows are already there; if the
+    // list is still loading it goes to the status filter, which is right for an empty list. Wait for the list to be drawn (its request
+    // answered and its rows rendered), so the click is made in the state this test is about, not in a race with the request.
+    await expect(queueTable(page).locator('a.row-link').first()).toBeVisible();
     await detailPane(page).getByRole('link', { name: 'Back to the applications list' }).click();
     await expect(queueTable(page).locator('a.row-link').first()).toBeFocused();
   });

@@ -386,6 +386,12 @@ sweep() {   # drop every database of THIS run, anchored on the exact prefix
     drop_db "$d"
   done
 }
+# GUARD (bin/throwaway-guard.sh), before the first connection AND before the cleanup trap (a refusal must not run the sweep's SQL on a server it refused): this gate creates and drops
+# databases on whatever PG* points at (a template, one clone per suite and mutant). It runs only against this machine and only against a cluster marked as a throwaway by whoever
+# created it (bin/mark-throwaway-cluster.sh). No variable overrides it.
+. "$ROOT/bin/throwaway-guard.sh"
+throwaway_refuse_unless_loopback
+throwaway_refuse_unless_marked
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM HUP

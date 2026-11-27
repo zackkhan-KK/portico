@@ -1,0 +1,106 @@
+243f66a0bb8c6e9bb4cfefdacb1f32b12c0267fd
+ci-rehearsal: job postgres16 (Migrations, synthetic seed and isolation on PostgreSQL 16); event pull_request; workflow .github/workflows/portico-tests.yml at HEAD; image portico-ci-base:w6-sdk300; job container limited to 2 cpus, 7g memory
+service: postgres:16 (portico-w6ci-postgres16-pg), reached on localhost:5432 from the job container (shared network namespace), ::1 enabled
+caches: WARM (npm, NuGet and Playwright volumes carried over from earlier runs)
+Ubuntu 24.04.4 LTS, aarch64, TZ=UTC
+node v24.22.3, npm 11.19.1, dotnet 10.0.300, psql (PostgreSQL) 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1), bash 5.2.21(1)-release, user runner (uid 1001)
+::1 on lo: 1
+job timeout: 15 min
+
+### [1] actions/checkout@v7
+uses actions/checkout@v7: a fresh checkout of 243f66a (the tracked files of HEAD in a new git repository)
+-> exit 0, 18 s
+
+### [2] actions/setup-node@v7
+uses actions/setup-node@v7: node 24 -> v24.22.3
+-> exit 0, 0 s
+
+### [3] npm ci
+
+added 10 packages, and audited 11 packages in 849ms
+
+1 package is looking for funding
+  run `npm fund` for details
+
+found 0 vulnerabilities
+
+-> exit 0, 1 s
+
+### [4] Mark this job's postgres service as a throwaway
+marked localhost:5432 as a throwaway cluster
+
+-> exit 0, 0 s
+
+### [5] Registration guard (every db suite, Playwright spec and .NET test project is wired into CI)
+registration ok: every db suite, Playwright spec and .NET test project is wired into what CI runs
+
+-> exit 0, 1 s
+
+### [6] DB suites, each on its own database built from migrations (fails the job on any FAIL or count mismatch)
+... (2694 earlier lines in the full output)
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+SUITE export_job: 35/35 ok
+
+-> exit 0, 6 s
+
+### [7] Rollback of 008 is executable and tested (down file, then the suite must fail on ownership)
+rollback_008: down is idempotent, the suite fails on ownership [S1b] after it, nothing left depending on the role, search_path still pinned, 008 re-applies (105 passes)
+
+-> exit 0, 1 s
+
+### [8] Rollback of 009 is executable and tested (down file, then the suite must fail on [B1])
+rollback_009: down is idempotent, the suite fails on [B1] after it, the 002 policies and grants are back, 008's policies untouched, 009 re-applies (77 passes)
+
+-> exit 0, 1 s
+
+### [9] Migrations and Lake Forest seed
+... (34 earlier lines in the full output)
+psql:../db/migrations/009_business_write_split.sql:84: NOTICE:  policy "submission_insert_staff_only" for relation "submission" does not exist, skipping
+psql:../db/migrations/009_business_write_split.sql:88: NOTICE:  policy "submission_update_staff_only" for relation "submission" does not exist, skipping
+psql:../db/migrations/009_business_write_split.sql:94: NOTICE:  policy "submission_delete" for relation "submission" does not exist, skipping
+psql:../db/migrations/009_business_write_split.sql:95: NOTICE:  policy "submission_delete_staff_only" for relation "submission" does not exist, skipping
+psql:../db/migrations/009_business_write_split.sql:105: NOTICE:  policy "submission_document_select" for relation "submission_document" does not exist, skipping
+psql:../db/migrations/009_business_write_split.sql:122: NOTICE:  policy "submission_document_insert" for relation "submission_document" does not exist, skipping
+psql:../db/migrations/009_business_write_split.sql:126: NOTICE:  policy "submission_document_insert_staff_only" for relation "submission_document" does not exist, skipping
+psql:../db/migrations/009_business_write_split.sql:131: NOTICE:  policy "submission_document_update" for relation "submission_document" does not exist, skipping
+psql:../db/migrations/009_business_write_split.sql:132: NOTICE:  policy "submission_document_update_staff_only" for relation "submission_document" does not exist, skipping
+psql:../db/migrations/009_business_write_split.sql:137: NOTICE:  policy "submission_document_delete" for relation "submission_document" does not exist, skipping
+psql:../db/migrations/009_business_write_split.sql:138: NOTICE:  policy "submission_document_delete_staff_only" for relation "submission_document" does not exist, skipping
+
+-> exit 0, 1 s
+
+### [10] Generate the synthetic dataset
+
+> seed:lakeforest
+> node --experimental-strip-types seed/generate-lakeforest.ts --out /home/runner/work/_temp/synthetic.sql
+
+wrote /home/runner/work/_temp/synthetic.sql: 8000 businesses, 3339 submissions, 602 documents on 300 submissions
+
+-> exit 0, 0 s
+
+### [11] Load twice and reconcile counts
+... (10 earlier lines in the full output)
+              set_config              
+--------------------------------------
+ 78b285d8-1028-48ca-b91e-5cb9b6b7a1d1
+(1 row)
+
+ set_config 
+------------
+ staff
+(1 row)
+
+8000 businesses, 300 with attachments, 24+ months, all 5 submission statuses: OK
+
+-> exit 0, 1 s
+
+JOB postgres16: success (38 s of the workflow's 15 min limit)

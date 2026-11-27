@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Portico program status. The supervisor's instrument panel.
-# Read-only: inspects, never changes anything. Run from the repo root.
+# Reads the repository and git; its DATABASE sections create and drop scratch databases, so they run only on a marked throwaway (bin/throwaway-guard.sh) and are otherwise skipped. Run from the repo root.
 #
 #   ./bin/status.sh          full sweep
 #   ./bin/status.sh --brief  headline numbers only
@@ -49,7 +49,13 @@ done
 
 # -------------------------------------------------------------------- database
 sec "DATABASE"
-if command -v psql >/dev/null && psql -c 'select 1' >/dev/null 2>&1; then
+# The database sections CREATE AND DROP scratch databases on whatever PG* points at, so they run only against a marked throwaway on this machine (bin/throwaway-guard.sh; the marker is set by
+# bin/mark-throwaway-cluster.sh on a fresh server). Otherwise they are SKIPPED and the sweep carries on: this script never stops on a refusal.
+. bin/throwaway-guard.sh
+if throwaway_ok; then DB_OK=1; else DB_OK=0; fi
+if [ "$DB_OK" = 0 ]; then
+  echo "database checks   SKIPPED  (PG* does not point at a marked throwaway on this machine: bin/mark-throwaway-cluster.sh on a fresh server; see bin/throwaway-guard.sh)"
+elif command -v psql >/dev/null && psql -c 'select 1' >/dev/null 2>&1; then
   echo "connection        ok  (${PGHOST:-local socket}:${PGPORT:-5432})"
   echo "migrations        $(ls db/migrations/*.sql 2>/dev/null | wc -l | tr -d ' ') files"
   TDB=portico_status_$$
@@ -76,7 +82,7 @@ sec "TESTS"
 # tenant and collides with 001_lakeforest.sql, so the two never share a database.
 # The other suites seed their own fixture tenants. A suite shows N/expected only when
 # psql exits 0 and the count matches exactly; anything else is labelled, never a clean count.
-if psql -c 'select 1' >/dev/null 2>&1; then
+if [ "$DB_OK" = 1 ] && psql -c 'select 1' >/dev/null 2>&1; then
   run_suite(){ # name file expected [extra seed]
     local name="$1" file="$2" expected="$3" extra="${4:-}" tdb="portico_status_t$$_${5:-x}" out rc passes f bad=""
     if [ ! -f "$file" ]; then printf "%-22s %s\n" "$name" "missing ($file)"; return; fi
@@ -122,7 +128,7 @@ if psql -c 'select 1' >/dev/null 2>&1; then
       || printf "%-22s %s\n" "UNREGISTERED SUITE" "$path"
   done
 else
-  echo "db suites         NOT RUN (database unreachable)"
+  echo "db suites         NOT RUN ($([ "$DB_OK" = 0 ] && echo 'not a marked throwaway: see above' || echo 'database unreachable'))"
 fi
 if [ -d tests ] && [ -f tests/package.json ]; then
   SPECS=$(find tests -name '*.spec.ts' 2>/dev/null | wc -l | tr -d ' ')

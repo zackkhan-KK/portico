@@ -29,7 +29,14 @@ cleanup() {
 trap cleanup EXIT
 PGPORT=$(docker port "$NAME" 5432/tcp | head -1 | awk -F: '{print $NF}')
 export PGPORT
-for i in $(seq 1 60); do psql -X -q -d postgres -c 'select 1' >/dev/null 2>&1 && break; sleep 1; done
+[[ "$PGPORT" =~ ^[0-9]+$ ]] || { echo "ledger-run: could not read the container's published port (got '$PGPORT')" >&2; exit 3; }
+ready=""
+for i in $(seq 1 60); do docker exec -e PGPASSWORD="$PGPASSWORD" "$NAME" psql -X -q -U postgres -d postgres -c 'select 1' >/dev/null 2>&1 && { ready=1; break; }; sleep 1; done
+[[ -n "$ready" ]] || { echo "ledger-run: the container $NAME did not answer within 60 s" >&2; exit 3; }
+# This run created the cluster, so it is the one to mark it, and it marks THIS container by `docker exec`, never "whatever answers on PGHOST:PGPORT" (bin/serve-app.sh refuses a server that
+# was not marked as a throwaway: bin/throwaway-guard.sh). The container is fresh by construction (docker run just above).
+. bin/throwaway-guard.sh
+docker exec -e PGPASSWORD="$PGPASSWORD" "$NAME" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres -c "comment on database postgres is '$THROWAWAY_CLUSTER_MARKER'" || exit 3
 export APPDB=portico_ledger
 
 {
