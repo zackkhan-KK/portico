@@ -13,6 +13,7 @@ namespace Portico.Api.Pages.Register;
 public enum RegisterView { Form, NotFound, Unavailable, Received }
 
 [RequestSizeLimit(PostLimitBytes)]
+[RequestTooLargeGuard(PostLimitBytes)]
 public sealed class FormModel(PublicFormService forms) : PublicPageModel
 {
     public const int PostLimitBytes = 256 * 1024;
