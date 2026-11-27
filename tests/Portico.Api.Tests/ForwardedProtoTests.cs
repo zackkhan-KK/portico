@@ -32,13 +32,13 @@ public sealed class ForwardedProtoKestrelTests
         public WebApplication App = null!;
         public int Port;
 
-        public static async Task<Host> StartAsync(IDictionary<string, string?> config)
+        public static async Task<Host> StartAsync(IDictionary<string, string?> config, IPAddress? listen = null)
         {
-            var host = new Host();
+            var host = new Host { Address = listen ?? IPAddress.Loopback };
             var builder = WebApplication.CreateBuilder();
             builder.Logging.ClearProviders();
             builder.Configuration.AddInMemoryCollection(config);
-            builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
+            builder.WebHost.ConfigureKestrel(o => o.Listen(host.Address, 0));
             host.App = builder.Build();
             host.App.UsePorticoForwardedHeaders(builder.Configuration);
             host.App.MapGet("/api/scheme", (HttpContext c) => Results.Text(c.Request.Scheme + "|" + c.Connection.RemoteIpAddress));
@@ -53,7 +53,9 @@ public sealed class ForwardedProtoKestrelTests
             return host;
         }
 
-        public HttpClient Client() => new() { BaseAddress = new Uri($"http://127.0.0.1:{Port}"), Timeout = Bound };
+        public IPAddress Address = IPAddress.Loopback;
+
+        public HttpClient Client() => new() { BaseAddress = new Uri(Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? $"http://[::1]:{Port}" : $"http://127.0.0.1:{Port}"), Timeout = Bound };
         public string Origin(string scheme) => $"{scheme}://127.0.0.1:{Port}";
         public async ValueTask DisposeAsync() => await App.DisposeAsync();
     }
@@ -150,6 +152,32 @@ public sealed class ForwardedProtoKestrelTests
         var seen = await SchemeAsync(host, "https, http", forwardedFor: "203.0.113.9, 127.0.0.1");
 
         Assert.Equal("https|203.0.113.9", seen);
+    }
+
+    // ---- W1.1e.3: the framework's DEFAULT trust (the IPv4 loopback networks and the IPv6 loopback address) is cleared, so a loopback peer is trusted only when it is NAMED ----
+
+    [Fact]
+    public async Task An_IPv6_loopback_peer_that_Http_TrustedProxies_does_not_name_is_not_trusted()
+    {
+        // The framework trusts ::1 by default (KnownProxies) and 127.0.0.0/8 (KnownIPNetworks). Both are cleared here, so the peer ::1 is believed only when it is named.
+        Host host;
+        try { host = await Host.StartAsync(NotTrusted, IPAddress.IPv6Loopback); }
+        catch (Exception) { if (!Ipv6Precondition.CanProceed(false, nameof(An_IPv6_loopback_peer_that_Http_TrustedProxies_does_not_name_is_not_trusted))) return; throw; }
+        await using (host)
+        {
+            Assert.StartsWith("http|", await SchemeAsync(host, "https"));
+            Assert.Equal(HttpStatusCode.Forbidden, await WriteAsync(host, "https", host.Origin("https").Replace("127.0.0.1", "[::1]")));
+        }
+    }
+
+    [Fact]
+    public async Task An_IPv6_loopback_peer_that_IS_named_is_trusted()
+    {
+        Host host;
+        try { host = await Host.StartAsync(new Dictionary<string, string?> { ["Http:TrustedProxies:0"] = "::1" }, IPAddress.IPv6Loopback); }
+        catch (Exception) { if (!Ipv6Precondition.CanProceed(false, nameof(An_IPv6_loopback_peer_that_IS_named_is_trusted))) return; throw; }
+        await using (host)
+            Assert.StartsWith("https|", await SchemeAsync(host, "https"));
     }
 
     // ---- round 2 (security 5): the scheme is lower case, whatever the proxy wrote ----

@@ -377,6 +377,23 @@ public sealed class ConcurrencyCapKestrelTests
     }
 
     [Fact]
+    public async Task A_Unix_socket_asked_for_with_HTTP_1_and_2_is_refused_by_OUR_factory_and_says_not_TCP()
+    {
+        // The HTTP/3 case below may be refused by Kestrel itself before our factory is asked; with HTTP/1 and 2 only, nothing else can refuse it, so the message must be ours.
+        var socket = Path.Combine("/tmp", $"pc{Guid.NewGuid():N}"[..14] + ".sock");
+        try
+        {
+            var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+            {
+                await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), kestrel: o => o.ListenUnixSocket(socket, l => l.Protocols = HttpProtocols.Http1AndHttp2));
+            });
+            Assert.Contains("not TCP", ex.ToString());
+            Assert.False(File.Exists(socket), "a socket file was created: the endpoint was bound");
+        }
+        finally { if (File.Exists(socket)) File.Delete(socket); }
+    }
+
+    [Fact]
     public async Task A_Unix_socket_asked_for_with_HTTP_3_is_refused_too_not_bound_as_a_QUIC_listener()
     {
         // HTTP/3 rides on a different transport (QUIC, a multiplexed listener) than HTTP/1 and 2. Whatever it does on a Unix socket, the endpoint must not come up:

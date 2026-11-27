@@ -21,6 +21,58 @@ using Xunit;
 
 namespace Portico.Api.Tests;
 
+/// <summary>Tests that change the PROCESS environment run alone: no other test class runs while one of them does.</summary>
+[CollectionDefinition("process-environment", DisableParallelization = true)]
+public sealed class ProcessEnvironmentCollection;
+
+/// <summary>W1.1e.3: the REAL environment variables, through the real WebApplication.CreateBuilder, as an operator would set them.</summary>
+[Collection("process-environment")]
+public sealed class FrameworkForwardedHeadersEnvironmentTests
+{
+    private static T WithEnvironment<T>(IDictionary<string, string?> variables, Func<T> body)
+    {
+        var before = variables.Keys.ToDictionary(k => k, k => Environment.GetEnvironmentVariable(k));
+        try
+        {
+            foreach (var (k, v) in variables) Environment.SetEnvironmentVariable(k, v);
+            return body();
+        }
+        finally { foreach (var (k, v) in before) Environment.SetEnvironmentVariable(k, v); }
+    }
+
+    [Fact]
+    public void ASPNETCORE_FORWARDEDHEADERS_ENABLED_true_in_a_Production_process_refuses_to_start()
+    {
+        var ex = WithEnvironment<InvalidOperationException>(
+            new Dictionary<string, string?> { ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"] = "true", ["ASPNETCORE_ENVIRONMENT"] = "Production" },
+            () =>
+            {
+                var builder = WebApplication.CreateBuilder();                       // reads the two variables exactly as Program.cs does
+                Assert.Equal("Production", builder.Environment.EnvironmentName);
+                return Assert.Throws<InvalidOperationException>(() => FrameworkForwardedHeaders.Check(builder.Configuration, builder.Environment));
+            });
+
+        Assert.Contains("ASPNETCORE_FORWARDEDHEADERS_ENABLED", ex.Message);
+    }
+
+    [Fact]
+    public void The_same_variable_in_a_Development_process_is_allowed_and_a_Production_process_without_it_starts()
+    {
+        WithEnvironment<int>(new Dictionary<string, string?> { ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"] = "true", ["ASPNETCORE_ENVIRONMENT"] = "Development" }, () =>
+        {
+            var builder = WebApplication.CreateBuilder();
+            FrameworkForwardedHeaders.Check(builder.Configuration, builder.Environment);
+            return 0;
+        });
+        WithEnvironment<int>(new Dictionary<string, string?> { ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"] = null, ["ASPNETCORE_ENVIRONMENT"] = "Production" }, () =>
+        {
+            var builder = WebApplication.CreateBuilder();
+            FrameworkForwardedHeaders.Check(builder.Configuration, builder.Environment);
+            return 0;
+        });
+    }
+}
+
 public sealed class FrameworkForwardedHeadersTests
 {
     private sealed class Env(string name) : IHostEnvironment
