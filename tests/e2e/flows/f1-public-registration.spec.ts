@@ -265,6 +265,36 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     expect(await second.json()).toEqual(await first.json());
   });
 
+  // The same isolation on the JSON route. A registration is written by two doors (the form page and POST /api/public/submissions); the page test above
+  // cannot see a defect that only one door has. A body posted to othercity's host must be othercity's and absent for lakeforest (followup-1 round 1, item 9).
+  test('a registration POSTed as JSON on the OTHER tenant\'s host belongs to that tenant, and is absent for this one', async ({ request, surfaces, baseURL }) => {
+    await surfaces.require(PUBLIC_WITH_DB);
+    const there = new URL(baseURL!);
+    there.hostname = 'othercity.localhost';
+    const tenantId = (slug: string) => queryRows<{ id: string }>(`select id from tenant where slug = '${slug}'`)[0]?.id;
+    const mine = tenantId(new URL(baseURL!).hostname.split('.')[0]!);
+    const theirs = tenantId('othercity');
+    expect(theirs, 'othercity is seeded in the served database (tests/fixtures/serve-othercity.sql)').toBeDefined();
+    expect(mine).not.toBe(theirs);
+
+    // othercity's own copy of the form (a different title; the same fields), fetched on ITS host
+    const formRes = await request.get(new URL(`/api/public/forms/${FORM}`, there).toString());
+    expect(formRes.status(), 'othercity serves its own form').toBe(200);
+    const body = (await formRes.json()) as Record<string, any>;
+    expect(String(body.title), 'it is the other tenant\'s form').toContain('Other City');
+    const fields = ((body.schema ?? body).sections as { fields: Parameters<typeof syntheticValues>[0] }[]).flatMap((s) => s.fields);
+    const values = syntheticValues(fields);
+    const headers = { 'Idempotency-Key': `e2e-tenant-json-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+    const res = await request.post(new URL('/api/public/submissions', there).toString(), { data: { form: FORM, version: body.version, data: values }, headers });
+    expect(res.status(), 'the JSON registration on othercity\'s host').toBe(201);
+
+    const lit = String(values.legal_name).replace(/'/g, "''");
+    const countFor = (table: 'business' | 'submission', tenant: string) =>
+      queryRows(`select id from ${table} where ${table === 'business' ? 'legal_name' : "data->>'legal_name'"} = '${lit}' and tenant_id = '${tenant}'`).length;
+    expect({ business: countFor('business', theirs!), submission: countFor('submission', theirs!) }, 'rows for othercity').toEqual({ business: 1, submission: 1 });
+    expect({ business: countFor('business', mine!), submission: countFor('submission', mine!) }, 'rows for this tenant').toEqual({ business: 0, submission: 0 });
+  });
+
   // The key belongs to the first body. A second body under the same key is a different registration pretending to be a retry: it must be
   // refused (409 idempotency_conflict, the API's own refusal) and must write nothing, and the first registration must stay exactly as it was.
   test('the same Idempotency-Key with a DIFFERENT body is refused with 409 and writes no rows', async ({ request, surfaces }) => {

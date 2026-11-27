@@ -1,0 +1,40 @@
+--- a/src/Portico.Api/Features/Public/PublicFormService.cs	2026-11-27 00:53:55
++++ b/src/Portico.Api/Features/Public/PublicFormService.cs	2026-11-27 02:23:05
+@@ -97,8 +97,16 @@
+     /// to the savepoint, and the retry finds the winner's committed row (and reports was_created false).
+     /// </summary>
+     public async Task<SubmitResult> SubmitAsync(ActiveForm form, IReadOnlyDictionary<string, object> data, string idempotencyKey,
+-        string? ip, CancellationToken ct, string[]? storageKeys = null, IReadOnlyCollection<string>? fileChecksums = null)
++        string? ip, CancellationToken ct, string[]? storageKeys = null, IReadOnlyCollection<string>? fileChecksums = null, bool jsonRoute = false)
+     {
++        // MUTANT m12: only the JSON route (POST /api/public/submissions) writes the registration for Lake Forest; the form page is untouched.
++        var tenantForWrite = session.TenantId;
++        if (jsonRoute)
++        {
++            await db.ExecuteAsync("select set_config('app.tenant_id', '', true)", null, ct);
++            tenantForWrite = await db.QuerySingleOrDefaultAsync<Guid>("select id from resolve_tenant('lakeforest')", null, ct);
++            await db.ExecuteAsync("select set_config('app.tenant_id', @t, true)", new { t = tenantForWrite.ToString() }, ct);
++        }
+         var business = new Dictionary<string, string>();
+         foreach (var field in form.Schema.Fields)
+         {
+@@ -109,7 +117,7 @@
+ 
+         var args = new
+         {
+-            tenant = session.TenantId,
++            tenant = tenantForWrite,
+             form = form.Key,
+             data = JsonSerializer.Serialize(data),
+             business = JsonSerializer.Serialize(business),
+--- a/src/Portico.Api/Features/Public/PublicFormsEndpoints.cs	2026-11-27 00:53:55
++++ b/src/Portico.Api/Features/Public/PublicFormsEndpoints.cs	2026-11-27 02:23:05
+@@ -120,7 +120,7 @@
+ 
+                 try
+                 {
+-                    var result = await forms.SubmitAsync(form, outcome.Data, idem, PublicFormService.ClientIp(http.Connection.RemoteIpAddress), ct);
++                    var result = await forms.SubmitAsync(form, outcome.Data, idem, PublicFormService.ClientIp(http.Connection.RemoteIpAddress), ct, jsonRoute: true);   // MUTANT m12
+                     return Results.Json(new { reference = result.Reference }, statusCode: StatusCodes.Status201Created);
+                 }
+                 catch (IdempotencyConflictException)
