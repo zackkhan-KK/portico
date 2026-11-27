@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
@@ -29,6 +29,18 @@ test.describe('mutation-ledger-red.sh without something to measure', () => {
 
   test('two arguments are a usage error too', () => {
     expect(run(['a', 'b']).status).toBe(64);
+  });
+
+  // The cases are read from a here-document, so anything inside the loop that reads standard input eats the cases that have not run yet. The run is then SHORT, and a
+  // short run is a failure, whatever the cases that did run said (followup-1 round 2, item 5). LEDGER_RED_GATE stands a stub in for the gate.
+  test('a gate that swallows stdin makes the run short: FAIL, "ran 1 of 9 cases", exit 1', async ({}, testInfo) => {
+    const stub = testInfo.outputPath('swallow-gate.sh');
+    writeFileSync(stub, '#!/usr/bin/env bash\ncat > /dev/null\nexit 0\n');
+    chmodSync(stub, 0o755);
+    const r = run([testInfo.outputPath('out-swallow')], { LEDGER_RED_GATE: stub });
+    expect(r.status, `stdout: ${r.stdout.slice(-400)}`).toBe(1);
+    expect(r.stdout).toContain('LEDGER RED PROOF: FAIL (ran 1 of 9 cases');
+    expect(r.stdout).not.toContain('LEDGER RED PROOF: PASS');
   });
 
   test('cases that cannot run (no database) are a FAIL with a non-zero exit, never a pass', async ({}, testInfo) => {

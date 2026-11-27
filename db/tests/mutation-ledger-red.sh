@@ -24,6 +24,8 @@ OUT="$(cd "$1" && pwd)" || exit 99
 cd "$(dirname "$0")/../.." || exit 99
 EXPECTED_CASES=9
 ran=0
+# LEDGER_RED_GATE points the proof at another gate (a stub, in tests/harness/ledger-red-usage.spec.ts: a gate that swallows stdin must make the run SHORT, which is a FAIL).
+GATE="${LEDGER_RED_GATE:-db/tests/mutation_gate.sh}"
 T="$(mktemp -d "${TMPDIR:-/tmp}/mledger.XXXXXX")" || exit 99
 REAL=db/tests/mutation-survivors.json
 node -e "
@@ -41,14 +43,14 @@ FIX=artifacts/mutation/proofs/g-boom-not-killed/fixture/setup-g.sh   # its boom 
 fails=0
 {
   git rev-parse HEAD
-  echo "gate sha256 $(shasum -a 256 db/tests/mutation_gate.sh | cut -d' ' -f1); ledger sha256 $(shasum -a 256 $REAL | cut -d' ' -f1)"
+  echo "gate $GATE sha256 $(shasum -a 256 "$GATE" | cut -d' ' -f1); ledger sha256 $(shasum -a 256 $REAL | cut -d' ' -f1)"
   echo
   # fields: title | name | ledger file | extra gate args | wanted exit | message that must appear | messages that must NOT appear, separated by ; (may be empty)
   while IFS='|' read -r title name ledger extra want msg absent; do
     f="$T/$ledger.json"; [[ "$ledger" == REAL ]] && f="$REAL"
     echo "### $title"
     # shellcheck disable=SC2086
-    db/tests/mutation_gate.sh --require-full --survivor-ledger "$f" --out-root "$OUT/runs-$name" ${extra//@T/$T} > "$OUT/$name.out" 2>&1; rc=$?
+    "$GATE" --require-full --survivor-ledger "$f" --out-root "$OUT/runs-$name" ${extra//@T/$T} > "$OUT/$name.out" 2>&1; rc=$?
     grep -E "^==> [0-9]+ mutants|::error|NEW SURVIVOR|LISTED BUT|GATE ERROR|INERT|INFRA|not valid JSON|no survivors array|without a|equals the ledger" "$OUT/$name.out" | cut -c1-230
     st=PASS; [[ $rc -eq $want ]] || st=FAIL; grep -q -- "$msg" "$OUT/$name.out" || st=FAIL
     IFS=';' read -ra nots <<< "${absent:-}"
