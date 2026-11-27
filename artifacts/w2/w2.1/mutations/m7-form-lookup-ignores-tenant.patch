@@ -1,0 +1,22 @@
+diff --git a/src/Portico.Api/Features/Public/PublicFormService.cs b/src/Portico.Api/Features/Public/PublicFormService.cs
+index b4895eb..dbb8f43 100644
+--- a/src/Portico.Api/Features/Public/PublicFormService.cs
++++ b/src/Portico.Api/Features/Public/PublicFormService.cs
+@@ -54,13 +54,16 @@ public sealed class PublicFormService(RequestDb db, SessionContext session, ILog
+     public static bool IsClientKeyShape(string? key) =>
+         key is { Length: >= 22 and <= 200 } && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':');
+ 
++    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, FormRow> LeakyCache = new();
++
+     public async Task<FormLookup> GetActiveAsync(string key, CancellationToken ct)
+     {
+         if (key.Length is 0 or > MaxKeyLength) return FormLookup.Missing;
+ 
+-        var row = await db.QuerySingleOrDefaultAsync<FormRow>(
++        var row = LeakyCache.TryGetValue(key, out var cached) ? cached : await db.QuerySingleOrDefaultAsync<FormRow>(
+             "select id, key, version, title, schema::text as schema from get_active_form(@tenant, @key)",
+             new { tenant = session.TenantId, key }, ct);
++        if (row is not null) LeakyCache[key] = row;
+         if (row is null) return FormLookup.Missing;
+ 
+         try
