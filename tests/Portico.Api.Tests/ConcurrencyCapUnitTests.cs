@@ -333,6 +333,48 @@ public sealed class ConcurrencyCapUnitTests
         Assert.All(after, c => Assert.NotEqual(StatusCodes.Status429TooManyRequests, c.Response.StatusCode));
     }
 
+    [Fact]
+    public void Hammered_by_dedicated_threads_released_together_the_cap_is_never_exceeded_and_the_counts_are_never_corrupted()
+    {
+        // Thread-pool tasks rarely hit the check-then-act window; 32 dedicated threads released by a barrier hit it every round.
+        const int cap8 = 8, threads = 32, rounds = 40;
+        var current = 0;
+        var max = 0;
+        Exception? error = null;
+        var cap = Make(_ =>
+        {
+            var now = Interlocked.Increment(ref current);
+            int seen;
+            while (now > (seen = Volatile.Read(ref max))) Interlocked.CompareExchange(ref max, now, seen);
+            Thread.SpinWait(20_000);   // long enough that over-admitted requests overlap
+            Interlocked.Decrement(ref current);
+            return Task.CompletedTask;
+        }, perClient: cap8, "/api");
+
+        using var barrier = new Barrier(threads);
+        var workers = Enumerable.Range(0, threads).Select(_ => new Thread(() =>
+        {
+            try
+            {
+                for (var round = 0; round < rounds; round++)
+                {
+                    if (!barrier.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException("a worker never reached the barrier");
+                    cap.InvokeAsync(Request("203.0.113.7")).GetAwaiter().GetResult();
+                }
+            }
+            catch (Exception ex)
+            {
+                Interlocked.CompareExchange(ref error, ex, null);   // a corrupted dictionary throws here
+                barrier.RemoveParticipant();
+            }
+        })).ToList();
+        workers.ForEach(t => t.Start());
+        foreach (var t in workers) Assert.True(t.Join(TimeSpan.FromSeconds(60)), "a worker did not finish");
+
+        Assert.Null(error);
+        Assert.True(Volatile.Read(ref max) <= cap8, $"observed {max} requests inside the endpoint at once with a cap of {cap8}");
+    }
+
     // ---- HTTP/2 has no Connection header ----
 
     [Fact]
