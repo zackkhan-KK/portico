@@ -5,7 +5,8 @@ import { ROUTES } from './routes.ts';
 import { signInStaffUI } from './helpers.ts';
 import { freshTotp } from '../lib/totp.ts';
 import { queryRows } from '../lib/db.ts';
-import { clearFixtures, createSubmission, touchSubmission } from '../lib/db-write.ts';
+import { addDocument, clearFixtures, createSubmission, touchSubmission } from '../lib/db-write.ts';
+import { readFileSync } from 'node:fs';
 import type { Role } from '../authz/matrix.ts';
 
 /**
@@ -351,6 +352,90 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
       await a11y(`decision refused ${status}`);
     });
   }
+
+  // ---- attachments: only a file that has passed the virus scan can be downloaded -----------------------
+  // Attachments are stored 'pending' and nothing marks them clean until the owner chooses a scanner.
+
+  test('attachments are listed in plain words, and only a clean file offers a download', async ({ page, context, as, a11y }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Files'), minutesAhead: 35 });
+    addDocument(fx.id, 'pending-lease.pdf', 'pending');
+    const clean = addDocument(fx.id, 'clean-insurance.pdf', 'clean', 3 * 1024);
+    addDocument(fx.id, 'blocked-scan.pdf', 'infected');
+    addDocument(fx.id, 'unscanned-form.pdf', 'skipped');
+
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const docs = page.getByRole('region', { name: 'Application details' }).getByRole('list', { name: 'Documents' });
+    await expect(docs.getByRole('listitem')).toHaveCount(4);
+    const item = (name: string) => docs.getByRole('listitem').filter({ hasText: name });
+
+    await expect(item('pending-lease.pdf')).toContainText('Awaiting virus scan');
+    await expect(item('pending-lease.pdf')).toContainText('application/pdf');
+    await expect(item('pending-lease.pdf')).toContainText('2 KB');
+    await expect(item('pending-lease.pdf')).toContainText('Download unavailable');
+    await expect(item('pending-lease.pdf')).toContainText('awaiting a virus scan');
+    await expect(item('clean-insurance.pdf')).toContainText('Clean');
+    await expect(item('clean-insurance.pdf')).toContainText('3 KB');
+    await expect(item('blocked-scan.pdf')).toContainText('Blocked');
+    await expect(item('blocked-scan.pdf')).toContainText('Download unavailable');
+    await expect(item('unscanned-form.pdf')).toContainText('Not scanned');
+
+    // exactly one working download, the clean file's, named in words; the others are text with the reason
+    await expect(docs.getByRole('link')).toHaveCount(1);
+    await expect(docs.getByRole('link', { name: 'Download clean-insurance.pdf' })).toHaveAttribute(
+      'href', `/api/staff/submissions/${fx.id}/documents/${clean}/download`);
+    await expect(docs.getByRole('button')).toHaveCount(0);   // nothing is an icon-only or a pretend control
+    await a11y('documents: awaiting scan, clean, blocked, not scanned');
+  });
+
+  test('a file that has not passed the scan cannot be downloaded through the API: 409 with an error body, never a stream', async ({ as }) => {
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Files API'), minutesAhead: 36 });
+    const ids = {
+      pending: addDocument(fx.id, 'api-pending.pdf', 'pending'),
+      infected: addDocument(fx.id, 'api-blocked.pdf', 'infected'),
+      skipped: addDocument(fx.id, 'api-unscanned.pdf', 'skipped'),
+    };
+    const api = await as('staff_viewer');
+
+    for (const [scan, id] of Object.entries(ids)) {
+      const res = await api.get(`/api/staff/submissions/${fx.id}/documents/${id}/download`);
+      expect(res.status(), scan).toBe(409);
+      expect(res.headers()['content-type'], scan).toMatch(/application\/json/);
+      expect(res.headers()['content-disposition'], scan).toBeUndefined();
+      expect(((await res.json()) as { error: { code: string } }).error.code, scan).toBe('document_not_clean');
+    }
+  });
+
+  test('a clean file downloads from the pane, and a refusal is said in words, never as a bare status', async ({ page, context, as, a11y }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Files UI'), minutesAhead: 37 });
+    const clean = addDocument(fx.id, 'insurance.pdf', 'clean');
+    const url = new RegExp(`/api/staff/submissions/${fx.id}/documents/${clean}/download$`);
+    const bytes = Buffer.from('%PDF-1.4 the bytes the reviewer asked for\n');
+    await page.route(url, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/octet-stream', headers: { 'content-disposition': 'attachment; filename="insurance.pdf"' }, body: bytes }));
+
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = page.getByRole('region', { name: 'Application details' });
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      detail.getByRole('link', { name: 'Download insurance.pdf' }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe('insurance.pdf');
+    expect(readFileSync((await download.path())!)).toEqual(bytes);
+
+    await page.unroute(url);
+    await page.route(url, (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'downloads_unavailable', message: "File downloads aren't switched on yet. Nothing was changed. Ask an administrator to switch them on." } }),
+      }));
+    await detail.getByRole('link', { name: 'Download insurance.pdf' }).click();
+    await expect(detail.getByRole('alert')).toContainText("File downloads aren't switched on yet");
+    await expect(page.locator('main')).not.toContainText(/\b503\b|downloads_unavailable/);
+    await a11y('document download refused');
+  });
 
   test('a session that has ended sends the reviewer back to sign-in', async ({ page, context, as }) => {
     await sessionFor(context, as, 'staff_viewer');

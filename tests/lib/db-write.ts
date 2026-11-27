@@ -63,3 +63,18 @@ export function clearFixtures(): void {
 export function touchSubmission(id: string): void {
   execSql(`update submission set status = status where id = '${id}'`);
 }
+
+/** Attach a file record to a submission. The bytes are not in any store: only the row the pane lists. */
+export function addDocument(
+  submissionId: string,
+  filename: string,
+  scan: 'pending' | 'clean' | 'infected' | 'skipped',
+  bytes = 2048,
+): string {
+  if (!/^[A-Za-z0-9 ._-]+$/.test(filename)) throw new Error(`unsafe fixture file name: ${filename}`);
+  return scalarSql(`
+    insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum, scan_status)
+    select tenant_id, id, '${filename}', 'application/pdf', ${bytes}, 'e2e/' || gen_random_uuid()::text, 'sha256:e2e', '${scan}'
+    from submission where id = '${submissionId}'
+    returning id`);
+}

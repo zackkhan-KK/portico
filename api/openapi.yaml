@@ -235,6 +235,40 @@ paths:
         "412": { $ref: "#/components/responses/Error" }
         "428": { $ref: "#/components/responses/Error" }
 
+  /api/staff/submissions/{id}/documents/{documentId}/download:
+    get:
+      tags: [staff]
+      summary: Download one attached file, only if it has passed the virus scan
+      description: >
+        Min role staff_viewer (reading a submission already includes its files). A file is downloaded ONLY when
+        its scan_status is clean. Attachments are stored pending and nothing marks them clean until a scanner is
+        chosen, so today every real file is refused. A pending, infected or skipped file is answered 409
+        document_not_clean with a JSON error body; storage is never asked for it and no byte is sent. A clean file
+        is returned as application/octet-stream with Content-Disposition attachment and X-Content-Type-Options
+        nosniff, never rendered inline. Every successful download writes a submission_document.downloaded audit
+        row in the same transaction, before any byte is returned; if the audit write fails the response is 500 and
+        nothing is sent. A document in another organisation, or one that does not belong to the submission in the
+        path, is 404 not_found, identical to an id that does not exist. While no document storage is registered a
+        clean file is answered 503 downloads_unavailable (downloads stay off rather than guess a path).
+        Every code: 401 unauthenticated, 403 forbidden, 404 not_found or document_missing (storage no longer holds
+        the file), 409 document_not_clean, 503 downloads_unavailable.
+      x-error-codes:
+        "401": [unauthenticated]
+        "403": [forbidden]
+        "404": [not_found, document_missing]
+        "409": [document_not_clean]
+        "503": [downloads_unavailable]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: documentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "The file's bytes, as an attachment. Only for a clean file." }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
   /api/staff/businesses:
     get:
       tags: [staff]
@@ -330,7 +364,7 @@ components:
     SubmissionDocument:
       type: object
       description: Metadata only. File bytes and storage keys are never returned.
-      required: [id, filename, content_type, byte_size, scan_status, uploaded_at]
+      required: [id, filename, content_type, byte_size, scan_status, uploaded_at, downloadable]
       properties:
         id: { type: string, format: uuid }
         filename: { type: string }
@@ -338,6 +372,11 @@ components:
         byte_size: { type: integer, format: int64 }
         scan_status: { type: string, enum: [pending, clean, infected, skipped] }
         uploaded_at: { type: string, format: date-time }
+        downloadable:
+          type: boolean
+          description: >
+            True only when scan_status is clean. The download endpoint enforces the same rule itself; this
+            field lets a client show the right control without holding a copy of the rule.
     SubmissionDetail:
       allOf:
         - { $ref: "#/components/schemas/SubmissionSummary" }

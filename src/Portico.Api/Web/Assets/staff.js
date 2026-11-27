@@ -31,11 +31,19 @@
     declined: { button: 'Decline', verb: 'declined the application' },
   };
 
+  // A file is downloadable only when the API says so (downloadable, i.e. scan_status 'clean'); the API refuses
+  // every other download itself. These are the words for each state and the reason a download is off.
   var SCAN_LABEL = {
-    pending: 'Scan pending',
-    clean: 'Scanned, no problems found',
-    infected: 'The scan found a problem. Do not open this file.',
+    pending: 'Awaiting virus scan',
+    clean: 'Clean',
+    infected: 'Blocked',
     skipped: 'Not scanned',
+  };
+
+  var DOWNLOAD_OFF = {
+    pending: 'the file is awaiting a virus scan',
+    infected: 'the virus scan blocked this file',
+    skipped: "this file wasn't scanned",
   };
 
   // ---- small helpers --------------------------------------------------------------------------
@@ -530,13 +538,58 @@
       if (docs.length === 0) {
         content = h('p', null, 'No documents were attached.');
       } else {
-        content = h('div', null,
-          h('ul', { class: 'docs', 'aria-labelledby': 'h-documents' }, docs.map(function (doc) {
-            return h('li', null, h('strong', null, doc.filename), ' — ', doc.content_type + ', ' + size(doc.byte_size) + '. ' + (SCAN_LABEL[doc.scan_status] || ''));
-          })),
-          h('p', { class: 'hint' }, "Files can't be opened from this view yet."));
+        content = h('ul', { class: 'docs', 'aria-labelledby': 'h-documents' }, docs.map(function (doc) {
+          return documentItem(d, doc);
+        }));
       }
       return h('section', { 'aria-labelledby': 'h-documents' }, h('h3', { id: 'h-documents' }, 'Documents'), content);
+    }
+
+    function documentItem(d, doc) {
+      var item = h('li');
+      var action;
+      if (doc.downloadable) {
+        // A real link with words, so a screen reader hears the file's name and the link works as a link.
+        var href = '/api/staff/submissions/' + encodeURIComponent(d.id) + '/documents/' + encodeURIComponent(doc.id) + '/download';
+        action = h('a', { href: href, class: 'doc-download' }, 'Download', h('span', { class: 'visually-hidden' }, ' ' + doc.filename));
+        action.addEventListener('click', function (e) { e.preventDefault(); download(doc, href, item); });
+      } else {
+        action = h('span', { class: 'doc-off' }, 'Download unavailable: ' + (DOWNLOAD_OFF[doc.scan_status] || 'the file has not been cleared') + '.');
+      }
+      item.append(
+        h('p', null, h('strong', null, doc.filename), ' — ' + doc.content_type + ', ' + size(doc.byte_size)),
+        h('p', null, h('span', { class: 'status' }, SCAN_LABEL[doc.scan_status] || doc.scan_status), ' ', action));
+      return item;
+    }
+
+    /**
+     * Fetch the file and hand it to the browser as a download, so a refusal can be said in words here instead of
+     * replacing the page with an error body. Nothing is ever opened inline.
+     */
+    function download(doc, href, item) {
+      var old = item.querySelector('.alert');
+      if (old) old.remove();
+      function refuse(text) {
+        item.append(h('div', { class: 'alert', role: 'alert' }, h('p', null, text)));
+      }
+      fetch(href, { credentials: 'same-origin', cache: 'no-store' }).then(function (res) {
+        if (res.status === 401) return endSession();
+        if (res.ok) {
+          return res.blob().then(function (blob) {
+            var url = URL.createObjectURL(blob);
+            var a = h('a', { href: url, download: doc.filename });
+            document.body.append(a);
+            a.click();
+            a.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+          });
+        }
+        return res.json().then(
+          function (data) { refuse(data && data.error && data.error.message ? data.error.message : "We couldn't download this file. Nothing was changed. Try again."); },
+          function () { refuse("We couldn't download this file. Nothing was changed. Try again."); });
+      }, function () {
+        refuse("We couldn't reach the server to download this file. Check your connection and try again.");
+      });
     }
 
     function historySection(d) {
