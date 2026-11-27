@@ -42,6 +42,7 @@ public sealed class ClamdClientTests
     [InlineData("")]
     [InlineData("stream: something nobody expected")]
     [InlineData("stream: OK but not at the end FOUND")]   // contains both words: FOUND wins, never clean
+    [InlineData("stream: Foo.Bar FOUND and then more text")]   // FOUND in the MIDDLE of a reply: still never clean
     public async Task Any_other_reply_is_not_clean(string reply)
     {
         using var clamd = new FakeClamd { ReplyText = reply };
