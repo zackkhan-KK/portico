@@ -124,7 +124,7 @@ public sealed class EncryptedPdfTests(PorticoFixture fx)
     // ---- W2.8: a file that cannot be READ cannot be shown to be unencrypted, so it is refused (fail closed), never waved through ------------------------------------------------
 
     /// <summary>A seekable stream whose reads fail: the first <paramref name="healthyReads"/> reads work (the type sniff reads the header), the rest throw.</summary>
-    private sealed class FailingStream(byte[] content, Func<Exception> failure, int healthyReads = 0, bool positionSetterFails = false) : Stream
+    private sealed class FailingStream(byte[] content, Func<Exception> failure, int healthyReads = 0, bool positionSetterFails = false, bool positionGetterFails = false) : Stream
     {
         private readonly MemoryStream _inner = new(content);
         private int _reads;
@@ -134,7 +134,7 @@ public sealed class EncryptedPdfTests(PorticoFixture fx)
         public override long Length => _inner.Length;
         public override long Position
         {
-            get => _inner.Position;
+            get => positionGetterFails ? throw failure() : _inner.Position;
             set { if (positionSetterFails && _reads > healthyReads) throw failure(); _inner.Position = value; }
         }
         public override void Flush() { }
@@ -171,6 +171,14 @@ public sealed class EncryptedPdfTests(PorticoFixture fx)
     public void And_a_failure_to_put_the_position_back_afterwards_does_not_turn_that_into_an_exception_or_a_pass(string kind)
     {
         using var stream = new FailingStream(AttachmentUnitTests.PdfBytes(), () => Failure(kind), positionSetterFails: true);
+
+        Assert.True(FileSniffer.IsEncryptedPdf(stream));
+    }
+
+    [Fact]
+    public void A_stream_whose_position_cannot_even_be_read_is_taken_for_encrypted_too()
+    {
+        using var stream = new FailingStream(AttachmentUnitTests.PdfBytes(), () => new IOException("no position"), positionGetterFails: true);
 
         Assert.True(FileSniffer.IsEncryptedPdf(stream));
     }

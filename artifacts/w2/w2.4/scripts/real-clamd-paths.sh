@@ -16,6 +16,7 @@ mkdir -p "$OUT"
 export APPDB="w24_clamd_$$"
 export PORTICO_BODY_DEADLINE_SECONDS=20
 export Scanner__Clamd__Endpoint="tcp://127.0.0.1:${CLAMD_PORT:-55310}"
+export Scanner__Clamd__EncryptedCanary=true      # the scanner process checks at start that this clamd has AlertEncrypted (W2.8); the rig runs Development, where it is opt-in
 export Scanner__Clamd__TimeoutSeconds=5
 export Scanner__Worker__IntervalSeconds=3
 export PORTICO_BASE_URL="https://lakeforest.localhost:$PORT"

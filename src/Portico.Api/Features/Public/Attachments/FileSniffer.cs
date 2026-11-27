@@ -44,7 +44,9 @@ public static class FileSniffer
     /// </summary>
     public static bool IsEncryptedPdf(Stream s)
     {
-        var origin = s.Position;
+        long origin;
+        try { origin = s.Position; }
+        catch (Exception e) when (IsReadFailure(e)) { return true; }
         try
         {
             s.Position = 0;
@@ -60,9 +62,18 @@ public static class FileSniffer
             }
             return HasEncryptName(new ReadOnlySpan<byte>(buffer, 0, carried), atEnd: true);     // what was held back: the file is over, so a name there is complete
         }
-        catch (Exception e) when (e is IOException or NotSupportedException or ObjectDisposedException) { return false; }
-        finally { s.Position = origin; }
+        // FAIL CLOSED: a file that cannot be read cannot be shown to be unencrypted, so it is taken for encrypted (refused, with the same message), never waved through.
+        catch (Exception e) when (IsReadFailure(e)) { return true; }
+        finally
+        {
+            try { s.Position = origin; }
+            catch (Exception e) when (IsReadFailure(e)) { }            // the position is a courtesy; the verdict was already reached (and a failure here must not replace it)
+        }
     }
+
+    /// <summary>What a failing read or seek of an upload's stream can throw. Anything else (an out-of-memory, a bug) is not swallowed here.</summary>
+    private static bool IsReadFailure(Exception e) =>
+        e is IOException or NotSupportedException or ObjectDisposedException or UnauthorizedAccessException or InvalidOperationException or ArgumentException;
 
     /// <summary>The most raw bytes /Encrypt can take when every letter is escaped: '/' + 7 x "#xx" + the byte that ends it (23), rounded up. A block keeps this many from its tail.</summary>
     private const int CarriedBytes = 32;

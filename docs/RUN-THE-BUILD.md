@@ -107,11 +107,24 @@ A password-protected PDF can never be released: nothing can look inside it. Two 
 
 1. **The application** refuses an `/Encrypt` entry on upload (message on the file field: "This PDF is password-protected. Upload a copy without a password."), whatever
    spelling of the name the file uses (`#xx` escapes included). Nothing of the file is stored.
-2. **clamd** must run with **`AlertEncrypted yes`** in `clamd.conf` (`AlertEncrypted` covers PDFs and Office documents; `AlertEncryptedArchive` is not needed, the form takes no
-   archive). With it, clamd answers a PDF it cannot open `stream: Heuristics.Encrypted.PDF FOUND`, which the scanner records as a verdict that is never clean (the document is blocked
+2. **clamd** must run with **`AlertEncrypted yes`** in `clamd.conf` (it covers PDFs and zip-based documents, Word files included: see below).
+   With it, clamd answers a PDF it cannot open `stream: Heuristics.Encrypted.PDF FOUND`, which the scanner records as a verdict that is never clean (the document is blocked
    and the audit row carries clamd's words). Without it clamd answers `stream: OK`, and the scanner would release a file it never read. In the `clamav/clamav-debian` image set
    `CLAMD_CONF_AlertEncrypted=yes` in the scanner's clamd service environment; the local rig starts its container with `-e CLAMD_CONF_AlertEncrypted=yes`
    (`artifacts/w2/w2.4/scripts/real-clamd-encrypted.sh` checks the answer from the real daemon and exits non-zero if the option is off).
+
+   Keep **`ScanPDF yes`** (clamd's default) beside it: the encrypted-document verdict is reached by clamd's PDF parser, so with `ScanPDF no` clamd never looks at the file and answers
+   `OK`. `ScanArchive yes` (also the default) likewise has to stay on for Word documents (they are zip files).
+
+   **The scanner checks this itself at start.** Before it touches the database it streams a small generated password-protected PDF to clamd (`ScanCanary`) and refuses to start
+   (exit 1, the reason on stderr, naming `AlertEncrypted` and `ScanPDF`) unless clamd calls it an encrypted document. Outside Development and Testing the check always runs, and a
+   setting that turns it off is ignored. In Development and Testing it runs only with `Scanner__Clamd__EncryptedCanary=true`. clamd must be up first: the check does not wait for it
+   (an unreachable clamd refuses too), so start clamd healthy before the scanner (compose `depends_on` with a healthcheck) and let the supervisor restart the scanner until it is.
+
+   **Encrypted parts of a Word document need no further setting.** `AlertEncrypted` is the umbrella for `AlertEncryptedArchive` (zip, 7zip, rar) and `AlertEncryptedDoc` (pdf); proved
+   against the real daemon with only `AlertEncrypted` set: a `.docx` with one encrypted part and a `.docx` whose body part is encrypted both answer
+   `stream: Heuristics.Encrypted.Zip FOUND`, and the same document with nothing encrypted answers `stream: OK`
+   (`artifacts/w2/w2.4/final/real-clamd-encrypted-docx.txt`, from `scripts/real-clamd-encrypted-docx.sh`). `AlertEncryptedArchive yes` is therefore not set.
 
 **Accepted limit: an owner-password-only PDF is refused too.** A PDF with an owner password and an EMPTY user password opens in any reader without a prompt, but it carries
 `/Encrypt` like every protected PDF, so the application refuses it with the same message (the applicant is told to upload a copy without a password, which they can do by printing

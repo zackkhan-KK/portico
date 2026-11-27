@@ -71,15 +71,45 @@ public static class ScannerHost
     }
 }
 
-/// <summary>Resolves what the scanner cannot run without, at startup and in plain sight: the clamd endpoint (required outside Development and Testing) and the attachment root.</summary>
+/// <summary>
+/// Resolves what the scanner cannot run without, at startup and in plain sight: the clamd endpoint (required outside Development and Testing), the attachment root, and the
+/// ENCRYPTED-DOCUMENT CANARY: a generated password-protected PDF is streamed to clamd, and the scanner refuses to start unless clamd calls it an encrypted document (it does so only
+/// with AlertEncrypted on; without it clamd says OK and the scanner would release a file nobody could read). It runs before any database connection.
+///   * Outside Development and Testing it always runs; a setting that turns it off there is ignored (a flag alone relaxes nothing).
+///   * In Development and Testing it runs only when Scanner:Clamd:EncryptedCanary=true, so rigs and tests with no real clamd still start.
+///   * Only an Infected verdict whose clamd text says "Encrypted" passes: another FOUND proves nothing about the option, and an OK, an error, a size reply or an unreachable clamd refuse.
+///     (clamd is expected to be up when the scanner starts; a supervisor restarts the scanner until it is.)
+/// </summary>
 public sealed class ScannerStartupCheck(IServiceProvider services, ILogger<ScannerStartupCheck> log) : IHostedService
 {
-    public Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
         _ = services.GetRequiredService<ClamdEndpointProvider>();       // throws, naming Scanner:Clamd:Endpoint, if it is missing or malformed
         var store = services.GetRequiredService<IAttachmentStore>();    // throws, naming Attachments:RootPath, if it is missing, inside the content root, or not 0700
         log.LogInformation("Portico scanner process: Attachments:RootPath={Root}", store.Root);
-        return Task.CompletedTask;
+        if (CanaryRuns()) await RunCanaryAsync(cancellationToken);
+    }
+
+    private bool CanaryRuns()
+    {
+        var env = services.GetRequiredService<IHostEnvironment>();
+        if (!env.IsDevelopment() && !env.IsEnvironment("Testing")) return true;
+        return services.GetRequiredService<IConfiguration>().GetValue("Scanner:Clamd:EncryptedCanary", false);
+    }
+
+    private async Task RunCanaryAsync(CancellationToken ct)
+    {
+        using var canary = new MemoryStream(ScanCanary.EncryptedPdf());
+        var result = await services.GetRequiredService<ClamdClient>().ScanAsync(canary, ct);
+        if (result.Verdict == ScanVerdict.Infected && result.Detail.Contains("Encrypted", StringComparison.OrdinalIgnoreCase))
+        {
+            log.LogInformation("Scanner startup canary passed: clamd calls a password-protected PDF an encrypted document ({Reply})", result.Detail);
+            return;
+        }
+        throw new InvalidOperationException(
+            "Refusing to start the scanner: its startup canary failed. A generated password-protected PDF was sent to clamd and clamd did not call it an encrypted document " +
+            $"(it said: {(result.Detail.Length == 0 ? "nothing" : result.Detail)}). clamd must run with AlertEncrypted yes (and ScanPDF yes, its default) in clamd.conf, " +
+            "or it answers OK for a PDF it cannot open and the scanner would release it. See docs/RUN-THE-BUILD.md, \"ClamAV and password-protected documents\".");
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

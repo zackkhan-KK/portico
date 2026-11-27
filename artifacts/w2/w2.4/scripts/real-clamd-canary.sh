@@ -17,7 +17,7 @@ run() { # run <label> <port>
   local status=$?
   echo "== $1 (clamd on port $2): exit $status"
   echo "-- stderr:"; cut -c1-300 "$work/err.txt" | head -6
-  echo "-- stdout (canary lines):"; grep -i "canary" "$work/out.txt" | cut -c1-300
+  echo "-- stdout (canary lines):"; grep -i "startup canary" "$work/out.txt" | cut -c1-300
   RUN_STATUS=$status; RUN_ERR="$(cat "$work/err.txt")"; RUN_OUT="$(cat "$work/out.txt")"
 }
 ok=1

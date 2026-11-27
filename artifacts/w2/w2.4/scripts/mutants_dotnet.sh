@@ -153,6 +153,23 @@ python3 $M $IN 'seconds > MaxBodyDeadlineSeconds)' 'seconds >= MaxBodyDeadlineSe
 python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs 'if (encrypted)' 'if (false)' $O/dotnet-g21f-encrypted-pdf-accepted.txt "gap 21f: an encrypted PDF is accepted" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF 'if (matched >= EncryptName.Length || decoded != EncryptName[matched]) return false;' 'if (matched >= EncryptName.Length) return true; if (decoded != EncryptName[matched]) return false;' $O/dotnet-g21f-longer-key-taken-for-encrypt.txt "gap 21f: /EncryptMetadata is taken for /Encrypt (the name is not read whole)" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF 'carried = Math.Min(span.Length, CarriedBytes);' 'carried = 0;' $O/dotnet-g21f-key-split-across-blocks.txt "gap 21f: a name split across two 64 KB reads is missed" dotnet "$F~EncryptedPdfTests"
+# ---- W2.8: fail closed on a read error, the startup canary ----
+SCH2=src/Portico.Api/Features/Scanning/ScannerHost.cs
+python3 $M $SNF 'never waved through.
+        catch (Exception e) when (IsReadFailure(e)) { return true; }' 'never waved through.
+        catch (Exception e) when (IsReadFailure(e)) { return false; }' $O/dotnet-w28-read-error-passes-as-unencrypted.txt "W2.8: a read error while looking for /Encrypt means unencrypted (the old behaviour)" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF 'try { origin = s.Position; }
+        catch (Exception e) when (IsReadFailure(e)) { return true; }' 'try { origin = s.Position; }
+        catch (Exception e) when (IsReadFailure(e)) { return false; }' $O/dotnet-w28-position-error-passes-as-unencrypted.txt "W2.8: a stream whose position cannot be read counts as unencrypted" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF 'try { s.Position = origin; }
+            catch (Exception e) when (IsReadFailure(e)) { }' 's.Position = origin;' $O/dotnet-w28-position-restore-failure-escapes.txt "W2.8: a failure to put the position back replaces the verdict with an exception" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF 'or UnauthorizedAccessException or InvalidOperationException or ArgumentException;' 'or InvalidOperationException or ArgumentException;' $O/dotnet-w28-unauthorized-read-not-failed-closed.txt "W2.8: an UnauthorizedAccessException while reading is not failed closed" dotnet "$F~EncryptedPdfTests"
+python3 $M $SCH2 'if (CanaryRuns()) await RunCanaryAsync(cancellationToken);' '/* MUTANT: no canary */' $O/dotnet-w28-no-startup-canary.txt "W2.8: the scanner has no startup canary" dotnet "$F~ScannerCanaryTests"
+python3 $M $SCH2 'if (!env.IsDevelopment() && !env.IsEnvironment("Testing")) return true;' '/* MUTANT: the canary is opt-in everywhere */' $O/dotnet-w28-canary-opt-in-in-production.txt "W2.8: the canary is opt-in outside Development and Testing too (a setting can turn it off)" dotnet "$F~ScannerCanaryTests"
+python3 $M $SCH2 'GetValue("Scanner:Clamd:EncryptedCanary", false)' 'GetValue("Scanner:Clamd:EncryptedCanary", true)' $O/dotnet-w28-canary-on-by-default-in-testing.txt "W2.8: the canary runs in Testing without being asked (every rig needs a real clamd)" dotnet "$F~ScannerCanaryTests"
+python3 $M $SCH2 'if (result.Verdict == ScanVerdict.Infected && result.Detail.Contains("Encrypted", StringComparison.OrdinalIgnoreCase))' 'if (result.Verdict == ScanVerdict.Infected)' $O/dotnet-w28-canary-passes-any-found.txt "W2.8: the canary passes on any FOUND, not an encrypted-document one" dotnet "$F~ScannerCanaryTests"
+python3 $M $SCH2 'if (result.Verdict == ScanVerdict.Infected && result.Detail.Contains("Encrypted", StringComparison.OrdinalIgnoreCase))' 'if (result.Verdict != ScanVerdict.Failed)' $O/dotnet-w28-canary-passes-an-ok.txt "W2.8: the canary passes when clamd says OK" dotnet "$F~ScannerCanaryTests"
+python3 $M src/Portico.Api/Features/Scanning/ScanCanary.cs '/Encrypt 4 0 R' '/Encrypts 4 0 R' $O/dotnet-w28-canary-has-no-encrypt-entry.txt "W2.8: the canary PDF carries no /Encrypt entry" dotnet "$F~ScannerCanaryTests"
 # ---- W2.7: escaped names, the clamd wall, the membership guard, the wake clock ----
 python3 $M $SNF 'decoded = (byte)(high * 16 + low);' 'decoded = b;' $O/dotnet-w27-hash-escape-not-decoded.txt "W2.7: a #xx escape in a name is not decoded (/Encr#79pt is missed)" dotnet "$F~EncryptedPdfTests"
 python3 $M $SNF 'used = 3;' 'used = 1;' $O/dotnet-w27-hash-escape-one-byte-wide.txt "W2.7: a #xx escape is stepped over as one byte, not three" dotnet "$F~EncryptedPdfTests"
