@@ -188,7 +188,11 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
         var user = await ResolveAsync(db, session.TenantId, email, ct);
 
-        // Every rejection of a pending credential is audited with its reason, then the credential is dropped.
+        // Every rejection of a VALID pending credential is audited with its reason (the audit row is
+        // where the difference lives), and answered with the SAME 401 invalid_code and the SAME headers
+        // as a wrong code or a lock-wait timeout: no Set-Cookie at all, so the pending cookie simply runs
+        // out its own 5 minutes. Whoever holds the password therefore cannot tell "locked", "suspended"
+        // or "contended" from "wrong code" by the body, the status or the cookie.
         string? rejection = null;
         if (user is null) rejection = "unknown_account";
         else if (user.Id != staffId) rejection = "identity_mismatch";
@@ -202,8 +206,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
                 await RecordWhileLockedAsync(ctx, db, audit, session.TenantId, email, AuthAuditAction.MfaFailed, ct);
             else
                 await audit.WriteAuthEventAsync(AuthAuditAction.MfaFailed, email, new { reason = rejection }, ct);
-            await ctx.SignOutAsync(AuthSchemes.StaffMfaPending);
-            return ApiErrors.Unauthenticated();
+            return InvalidCode();
         }
 
         if (!TotpService.Verify(totp.UnprotectSecret(user!.MfaSecret!), body.Code?.Trim() ?? "", DateTimeOffset.UtcNow))

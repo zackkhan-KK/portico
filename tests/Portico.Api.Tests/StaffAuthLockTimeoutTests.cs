@@ -108,34 +108,57 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task Verify_that_times_out_waiting_for_the_account_lock_looks_exactly_like_a_wrong_code_and_keeps_the_pending_cookie()
+    public async Task Verify_that_times_out_waiting_for_the_account_lock_is_the_same_invalid_code_as_wrong_code_and_locked_with_no_cookie_change_and_no_audit_row()
     {
         var client = fx.ClientFor("lakeforest");
         var (step1, pending) = await StaffLogin.PasswordStepAsync(client, fx.LakeTimeoutVerify.Email, PorticoFixture.StaffPassword);
         Assert.Equal(HttpStatusCode.OK, step1.StatusCode);
         Assert.NotNull(pending);
 
-        // The reference: a real wrong code on this pending cookie.
-        var wrong = StaffLogin.CurrentCode(fx.LakeTimeoutVerify) == "000000" ? "111111" : "000000";
-        var reference = await StaffLogin.VerifyStepAsync(client, pending!, wrong);
-        Assert.Equal(HttpStatusCode.Unauthorized, reference.StatusCode);
-        var referenceBody = await reference.Content.ReadAsStringAsync();
-        Assert.Equal("invalid_code", await StaffBusinessesTests.ErrorCode(reference));
+        // Reference 1: a real wrong code (on another account's pending cookie, so this one is untouched).
+        var (_, wrongPending) = await StaffLogin.PasswordStepAsync(client, fx.LakeWrongCode.Email, PorticoFixture.StaffPassword);
+        var wrongCode = StaffLogin.CurrentCode(fx.LakeWrongCode) == "000000" ? "111111" : "000000";
+        var wrongResponse = await StaffLogin.VerifyStepAsync(client, wrongPending!, wrongCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, wrongResponse.StatusCode);
+        Assert.Equal("invalid_code", await StaffBusinessesTests.ErrorCode(wrongResponse));
+
+        // Reference 2: a real LOCKED account (correct code, locked_until in the future).
+        var (_, lockedPending) = await StaffLogin.PasswordStepAsync(client, fx.LakeTimeoutLocked.Email, PorticoFixture.StaffPassword);
+        await using (var db = await fx.OpenPrivilegedAsync())
+            await db.ExecuteAsync("update staff_user set locked_until = now() + interval '15 minutes' where id = @id", new { id = fx.LakeTimeoutLocked.Id });
+        var lockedResponse = await StaffLogin.VerifyStepAsync(client, lockedPending!, StaffLogin.CurrentCode(fx.LakeTimeoutLocked));
+        Assert.Equal(HttpStatusCode.Unauthorized, lockedResponse.StatusCode);
+
+        var email = fx.LakeTimeoutVerify.Email;
         var attemptsBefore = await AttemptRowsAsync(fx.LakeTimeoutVerify);
+        var failedBefore = await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email);
+        var mfaFailedBefore = await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email);
 
         var (response, elapsed) = await SendWhileLockHeldAsync(fx.LakeTimeoutVerify,
             () => StaffLogin.VerifyStepAsync(client, pending!, StaffLogin.CurrentCode(fx.LakeTimeoutVerify)));
 
-        Assert.NotEqual(HttpStatusCode.InternalServerError, response.StatusCode);
-        Assert.Equal(reference.StatusCode, response.StatusCode);
-        Assert.Equal(referenceBody, await response.Content.ReadAsStringAsync());
-        Assert.Null(StaffLogin.CookieHeader(response));                 // no session granted, pending cookie not cleared
+        // Identical to a wrong code AND to a locked account: status, body, headers.
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Equal(await wrongResponse.Content.ReadAsStringAsync(), body);
+        Assert.Equal(await lockedResponse.Content.ReadAsStringAsync(), body);
+        // RAW headers: no Set-Cookie at all, so the pending cookie is neither cleared nor reissued
+        // (StaffLogin.CookieHeader drops "name=" values, which is exactly how a cleared cookie looks).
+        StaffAuthRejectionTests.AssertNoCookieHeaders(response);
+        StaffAuthRejectionTests.AssertNoCookieHeaders(wrongResponse);
+        StaffAuthRejectionTests.AssertNoCookieHeaders(lockedResponse);
         Assert.InRange(elapsed, TimeSpan.FromSeconds(2.5), Ceiling);
-        Assert.Equal(attemptsBefore, await AttemptRowsAsync(fx.LakeTimeoutVerify));
 
-        // The timeout was not a rejection of the credential: once the lock is free the same
-        // pending cookie and a current code still sign in.
+        // The timeout path writes NOTHING: the transaction is rolled back, so no login_attempt row and
+        // no audit row (auditing lock timeouts is a decision for a later slice). Stated, and asserted.
+        Assert.Equal(attemptsBefore, await AttemptRowsAsync(fx.LakeTimeoutVerify));
+        Assert.Equal(failedBefore, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email));
+        Assert.Equal(mfaFailedBefore, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email));
+
+        // The timeout was not a rejection of the credential: once the lock is free the same pending
+        // cookie and a current code still sign in.
         var retry = await StaffLogin.VerifyStepAsync(client, pending!, StaffLogin.CurrentCode(fx.LakeTimeoutVerify));
         Assert.Equal(HttpStatusCode.NoContent, retry.StatusCode);
     }
+
 }

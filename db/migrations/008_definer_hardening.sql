@@ -30,7 +30,8 @@
 --      with it. 004 itself is NOT edited (applied migrations are immutable). It also
 --      repeats assert_session_tenant three times and sets search_path = public; the
 --      two-argument definition below replaces all of that. Re-running 004 alone would
---      recreate the old function, which is why 008 is always run last.
+--      recreate the old function, so the migration loop (001, 002, ... in order) is the
+--      only supported way to apply these.
 --
 -- WHY THE POLICIES ARE NOT `using (true)`: portico_definer is NOLOGIN, so it cannot
 -- be reached except by the functions that run as it. Even so, every policy but one
@@ -60,23 +61,35 @@
 --   * be added to db/tests/definer_008_test.sql (the expected list in S1) AND exercised
 --     there as portico_app against real rows. The suite fails until it is.
 --
--- REQUIRES A TRUE SUPERUSER. It creates a role, changes function owners and revokes a
--- database privilege, and the first statement refuses to run for anyone else (a role that
--- merely has CREATEROLE, or membership of portico_definer, is not enough). On a managed
--- Postgres service whose "admin" user is not a real superuser (RDS rds_superuser, Cloud
--- SQL cloudsqlsuperuser, Azure azure_pg_admin) this migration will stop at that guard;
--- the owner change would then have to be made by the provider's break-glass superuser or
--- by granting portico_definer to the admin role first. That is a deployment decision, not
--- something this file works around.
+-- A TRUE-SUPERUSER HOST IS A HARD DEPLOYMENT REQUIREMENT. This migration creates a role,
+-- changes function owners and revokes a database privilege, and its first statement
+-- refuses to run for anyone else: a role that merely has CREATEROLE, or is the "admin"
+-- user of a managed Postgres service (RDS rds_superuser, Cloud SQL cloudsqlsuperuser,
+-- Azure azure_pg_admin), is not enough and will stop at that guard. There is no
+-- workaround inside this file, and granting portico_definer to such a role is NOT one:
+-- it would make that role a member of the definer, which this file refuses. Run Portico
+-- where migrations can run as a real superuser.
 --
--- Policies are created or altered in place (no drop), so re-running is a no-op.
--- NOTE: re-running 003-007 after this file resets search_path and lock_timeout on
--- the functions they redefine (CREATE OR REPLACE replaces the whole definition);
--- run 008 last, as the migration loop does, and it puts them back.
+-- ORDER. 008 must run before any later migration that adds definer grants; each later
+-- migration owns its own grants and updates the suite's S1 (function list) and S5
+-- (privilege matrix). Re-running 003-007 after this file resets search_path and
+-- lock_timeout on the functions they redefine (CREATE OR REPLACE replaces the whole
+-- definition), so the migration loop in filename order is the only supported way to apply
+-- them: 008 then puts them back.
+--
+-- RE-RUNNING. Policies are created, or altered in place when they exist. ALTER POLICY
+-- cannot change a policy's command or whether it is permissive or restrictive, so if an
+-- earlier draft left one of these in a different shape the file STOPS with an error that
+-- names it, instead of keeping it silently. (A sweep that drops every policy whose only
+-- role is portico_definer and recreates them is deliberately not done here; whoever has
+-- a database carrying such a draft drops that one policy and re-runs.)
 --
 -- ROLLBACK: db/rollback/008_down.sql (executable, idempotent, tested by
--- db/tests/rollback_008_check.sh). It never resets search_path, and it does not restore
--- the three-argument claim_business, which is the exploit.
+-- db/tests/rollback_008_check.sh). ROLL BACK 009+ FIRST: it refuses to run while
+-- portico_definer owns anything that is not one of 008's thirteen functions. It never
+-- resets search_path, and it does not restore the three-argument claim_business, which is
+-- the exploit. A role is cluster-wide, so portico_definer itself is dropped only when no
+-- other database in the cluster still depends on it.
 
 begin;
 
@@ -105,9 +118,19 @@ begin
   if pg_has_role('portico_app', 'portico_definer', 'member') then
     raise exception 'portico_app must not be a member of portico_definer';
   end if;
+  -- And the definer must not inherit anything: it is a member of no role at all.
+  if exists (select 1 from pg_auth_members m
+             where m.member = (select oid from pg_roles where rolname = 'portico_definer')) then
+    raise exception 'portico_definer must not be a member of any role (it would inherit that role''s privileges)';
+  end if;
 end $r$;
 
 grant usage on schema public to portico_definer;
+
+-- Nobody creates objects in public: not PUBLIC, and not the application role (PG 15+ already
+-- withholds CREATE from PUBLIC; this states it and fixes older or upgraded clusters).
+revoke create on schema public from public;
+revoke create on schema public from portico_app;
 
 -- ---------------------------------------------------------------------------
 -- 1b. claim_business(p_tenant, p_token_hash). The account is NEVER a parameter: it is the
@@ -143,6 +166,11 @@ begin
 
   select * into v_biz from business b
   where b.id = v_token.business_id and b.tenant_id = p_tenant for update;
+  -- A token whose business is not in this tenant (or is gone) is not a claim token here. Without
+  -- this, v_biz is NULL, the bind below updates nothing, and the token is still consumed.
+  if not found then
+    raise exception 'claim_token_invalid' using errcode = '22023';
+  end if;
 
   if v_biz.account_id is not null then
     raise exception 'business_already_claimed' using errcode = '22023';
@@ -277,9 +305,16 @@ begin
       ('audit_event',        'insert', null,    t)      -- which actor_types: see the restrictive policy below
     ) as v(tbl, cmd, using_expr, check_expr)
   loop
+    -- ALTER POLICY cannot change a policy's command or permissive/restrictive. If an earlier
+    -- draft left one of these with a different shape, stop rather than keep it silently.
     if exists (select 1 from pg_policies
-               where schemaname = 'public' and tablename = p.tbl
-                 and policyname = 'definer_' || p.cmd) then
+               where schemaname = 'public' and tablename = p.tbl and policyname = 'definer_' || p.cmd
+                 and (cmd <> upper(p.cmd) or permissive <> 'PERMISSIVE')) then
+      raise exception 'policy % on % exists with a different command or kind; drop it and re-run (it cannot be altered into shape)',
+        'definer_' || p.cmd, p.tbl;
+    end if;
+    if exists (select 1 from pg_policies
+               where schemaname = 'public' and tablename = p.tbl and policyname = 'definer_' || p.cmd) then
       execute format('alter policy %I on %I to portico_definer%s%s',
                      'definer_' || p.cmd, p.tbl,
                      case when p.using_expr is null then '' else ' using (' || p.using_expr || ')' end,
@@ -323,6 +358,12 @@ begin
       ('business', 'definer_update_account_in_tenant', 'update', 'true', acct_in_tenant)
     ) as v(tbl, polname, cmd, using_expr, check_expr)
   loop
+    if exists (select 1 from pg_policies
+               where schemaname = 'public' and tablename = p.tbl and policyname = p.polname
+                 and (cmd <> upper(p.cmd) or permissive <> 'RESTRICTIVE')) then
+      raise exception 'policy % on % exists with a different command or kind; drop it and re-run (it cannot be altered into shape)',
+        p.polname, p.tbl;
+    end if;
     if exists (select 1 from pg_policies
                where schemaname = 'public' and tablename = p.tbl and policyname = p.polname) then
       execute format('alter policy %I on %I to portico_definer%s with check (%s)',
