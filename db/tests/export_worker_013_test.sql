@@ -68,6 +68,17 @@ exception when others then
   return 'err=' || sqlstate || ': ' || sqlerrm;
 end $fn$;
 
+-- The single text value a statement returns, or 'err=<sqlstate>: <message>' (so a repeated call that RAISES is a named failure of the assertion that reads it).
+create function ew_val(p_sql text)
+returns text language plpgsql as $fn$
+declare r text;
+begin
+  execute p_sql into r;
+  return r;
+exception when others then
+  return 'err=' || sqlstate || ': ' || sqlerrm;
+end $fn$;
+
 -- ---------------------------------------------------------------- fixture (superuser)
 delete from tenant where slug like 'ew-%';
 select 'ew-' || substr(md5(random()::text), 1, 8) as slug \gset
@@ -346,7 +357,7 @@ select ew_text(:'r', 'err=22023: export_lease_lost', '[D5] an OLD attempt cannot
 select ew_run(format('select export_complete(%L::uuid, gen_random_uuid(), 3, %L, 8)', :'ta', :'key_a')) as r \gset
 select ew_text(:'r', 'err=22023: export_%', '[D6] an unknown job is refused');
 select export_complete(:'ta'::uuid, :'ja'::uuid, 3, :'key_a', 8) as d_first \gset
-select export_complete(:'ta'::uuid, :'ja'::uuid, 3, :'key_a', 8) as d_second \gset
+select ew_val(format('select export_complete(%L::uuid, %L::uuid, 3, %L, 8)', :'ta', :'ja', :'key_a')) as d_second \gset
 :to_priv
 select ew_text(:'d_first', 'completed', '[D7] the holder completes the job with the derived key and a row count');
 select ew_true((select j.status = 'complete' and j.storage_key = :'key_a' and j.row_count = 8 and j.completed_at is not null and j.lease_until is null and j.failure_code is null from export_job j where j.id = :'ja'::uuid),
@@ -384,7 +395,7 @@ select ew_text(:'r', 'err=22023: export_bad_code', '[X2] a worker cannot name a 
 select ew_run(format('select export_fail(%L::uuid, %L::uuid, %s, %L)', :'ta', :'jx', :'ax' + 1, 'internal')) as r \gset
 select ew_text(:'r', 'err=22023: export_lease_lost', '[X3] a wrong attempt cannot fail the job');
 select export_fail(:'ta'::uuid, :'jx'::uuid, :'ax'::integer, 'storage_error') as x_first \gset
-select export_fail(:'ta'::uuid, :'jx'::uuid, :'ax'::integer, 'storage_error') as x_second \gset
+select ew_val(format('select export_fail(%L::uuid, %L::uuid, %s, %L)', :'ta', :'jx', :'ax', 'storage_error')) as x_second \gset
 :to_priv
 select ew_text(:'x_first', 'failed', '[X4] the holder fails the job with a code');
 select ew_true((select j.status = 'failed' and j.failure_code = 'storage_error' and j.lease_until is null and j.storage_key is null from export_job j where j.id = :'jx'::uuid), '[X5] the row says failed / storage_error, no lease, no key');
