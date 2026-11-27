@@ -68,7 +68,7 @@ public sealed class PublicAttachmentRound2Tests(PorticoFixture fx)
         // The two classes that used 'brandtown' made it differently (one with branding, one without) and kept whichever got
         // there first. The helper makes the branding a property of the tenant, however the row came to exist.
         await using (var db = await fx.OpenPrivilegedAsync())
-            await db.ExecuteAsync("insert into tenant (slug, name) values ('brandtown', 'Town of Brand') on conflict (slug) do update set branding = null");
+            await db.ExecuteAsync("insert into tenant (slug, name) values ('brandtown', 'Town of Brand') on conflict (slug) do update set branding = '{}'::jsonb");
 
         var brand = await PublicForms.EnsureBrandTenantAsync(fx);
 

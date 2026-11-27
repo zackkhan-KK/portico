@@ -418,6 +418,7 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
             Assert.Equal(HttpStatusCode.OK, first.StatusCode);
 
             await using (var admin = await fx.OpenPrivilegedAsync()) await admin.ExecuteAsync("delete from zz_intent_delete_log");
+            var unconsumedBefore = await UnconsumedIntentsAsync(tenant);   // other tests leave intents in this shared tenant: compare, never assume zero
             var second = await page.PostMultipartAsync(client, Commercial, fields, [Pdf("one.pdf")]);   // an identical replay: refused, healthy
             Assert.Equal(HttpStatusCode.OK, second.StatusCode);
 
@@ -425,7 +426,7 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
             var deletes = (await check.QueryAsync<string>("select statement from zz_intent_delete_log where tenant_id = @tenant", new { tenant })).ToList();
             Assert.Single(deletes);                                                  // the replay's one intent
             Assert.Contains("delete_unconsumed_upload_keys", deletes[0]);            // removed by that function, not by a rollback
-            Assert.Equal(0, await UnconsumedIntentsAsync(tenant));
+            Assert.Equal(unconsumedBefore, await UnconsumedIntentsAsync(tenant));
         }
         finally
         {
