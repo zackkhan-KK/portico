@@ -22,7 +22,8 @@ Earlier STATUS blocks called every branch below "approved". That was false. A br
 | w1.1e | after W1.1e.1 | round 2 REJECT narrow (de6254d) | W1.1e.1 (re-cut, ruling 11(c)), then a security review of only that diff |
 | w2.4-scanner | 64ce45d (code) | database APPROVE and security APPROVE with conditions (round 5); **QA round-5 closure APPROVE**; gap 22 security APPROVE (round 6) | the gap 21c rework (W2.4-21c-round1.md: security and QA REJECT narrow), then the step-4 merge train |
 | w5.1 | 895b78e, plus gap 23 after review | api and security APPROVE (round 3); **database APPROVE (round 4, closure)** | review of gap 23 (94bd965) when W1 hands it back; merge to-dos in W5.1-round4.md (the definer column pin; re-measure definer_008 and sessions_010) |
-| w3.2 | — | round 1 REJECT narrow from all four reviewers | W4's rework |
+| w3.2 | bab2a6a | **round 2 APPROVE** (security, QA, a11y/frontend); the 5 pre-merge items checked by the supervisor | step 5: main's serve-app guard lines kept; branch scripts mark their containers; two clean served runs on the merged tree |
+| w5.2 | 4c476e70 (on w5.1 + w2.4-scanner, base 81bba6b) | **database APPROVE (round 2)**, security APPROVE (round 1) | step 6, after step 4; compare its MERGE-RESOLUTIONS.md with this plan; its measured counts replace the plan's (portico_app 13, scanner 14, S1a 42, S4c 36, S5c 23, export_job 122, export_worker_013 103) |
 
 ## Order
 
