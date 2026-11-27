@@ -68,8 +68,8 @@ Either provide a read-only DB role for tests, or add a staff audit endpoint.
 The contract only has `POST /api/staff/exports` → 202, so F5 goes through the UI.
 
 **11. Registration letter has no endpoint** (owner: API, Web)
-`home_occupancy.on_accepted.generate_document` exists as data only. F4 expects a
-"registration letter" PDF link on the accepted submission.
+`home_occupancy.on_accepted.generate_document` exists as data only. No branch has an endpoint or a link for it. The charter's six flows do not include it
+("the second form type with no form-specific code"), so F4 stops at the reviewer decision and no longer asserts a letter. Reopen this item if the owner puts the letter back in scope.
 
 ## P2
 
