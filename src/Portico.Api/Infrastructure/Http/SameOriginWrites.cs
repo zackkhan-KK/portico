@@ -12,6 +12,7 @@
 //     Origin, when sent, must equal this request's origin
 //       A foreign read is refused BEFORE the per-staff ceiling counts it and before anything is read or audited, so a page
 //       on another tenant's host cannot spend a staff member's quota or fill the audit log with their reads.
+//     Sec-Purpose, Purpose or X-Moz with the token "prefetch"   refused: the browser fetched it ahead of a click, so nobody asked for it (W1.2; reads only)
 //   neither header (a script, curl, a test client)           allowed: a cross-site BROWSER request always sends one
 //
 // Returns null when the request may go on, or the refusal. This file is the one copy.
@@ -42,9 +43,27 @@ public static class SameOriginWrites
 
         var siteOk = fetchSite.Length == 0 || fetchSite == "same-origin" || (read && fetchSite == "none");
         var originOk = origin.Length == 0 || string.Equals(origin, thisOrigin, StringComparison.OrdinalIgnoreCase);
-        return siteOk && originOk
+        // A PREFETCH is a read the browser makes AHEAD of a click, when a page asks it to (<link rel=prefetch>, speculation rules). It is same-origin, so the
+        // two checks above let it through, and it would spend what a read spends (the per-staff ceiling, an audit row, a download) for a request nobody made.
+        // Reads only: a write is never speculative.
+        var prefetch = read && IsPrefetch(request);
+        return siteOk && originOk && !prefetch
             ? null
             : Http.ApiErrors.Of(StatusCodes.Status403Forbidden, "cross_site_request",
                 "This request didn't come from this site, so it was refused. Nothing was changed.");
+    }
+
+    // The three spellings a browser uses: Sec-Purpose (current; "prefetch" or "prefetch;prerender"), Purpose (older Chrome and Safari) and X-Moz (Firefox).
+    // Each value is split into its tokens on ';' and ',' and a token is matched WHOLE, ignoring case and padding: "prefetch" and "prerender;prefetch" count,
+    // "prefetching" does not.
+    private static readonly string[] PurposeHeaders = ["Sec-Purpose", "Purpose", "X-Moz"];
+
+    private static bool IsPrefetch(HttpRequest request)
+    {
+        foreach (var header in PurposeHeaders)
+            foreach (var value in request.Headers[header])
+                foreach (var token in (value ?? "").Split(new[] { ';', ',' }, StringSplitOptions.TrimEntries))
+                    if (string.Equals(token, "prefetch", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 }

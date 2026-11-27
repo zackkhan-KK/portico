@@ -1,0 +1,22 @@
+diff --git a/src/Portico.Api/Infrastructure/Http/ApiRouting.cs b/src/Portico.Api/Infrastructure/Http/ApiRouting.cs
+index 7c0a55df..561b1421 100644
+--- a/src/Portico.Api/Infrastructure/Http/ApiRouting.cs
++++ b/src/Portico.Api/Infrastructure/Http/ApiRouting.cs
+@@ -48,9 +48,6 @@ public static class ApiRouting
+             // Tenants are sibling subdomains of one site, so SameSite cookies do not keep one tenant's pages from
+             // making a browser send a staff cookie to another's. Every write under /api/staff must be JSON and must
+             // say it came from this origin (see SameOriginWrites).
+-            group.AddEndpointFilter(async (ctx, next) =>
+-                SameOriginWrites.Check(ctx.HttpContext.Request) ?? await next(ctx));
+-
+             // A ceiling per staff member (default 60 a minute) so the audit rows these routes write cannot be flooded.
+             // The middleware has already refused anyone who is not signed-in staff, so the id is always there.
+             group.AddEndpointFilter(async (ctx, next) =>
+@@ -63,6 +60,7 @@ public static class ApiRouting
+                     return ApiErrors.Of(StatusCodes.Status429TooManyRequests, "rate_limited",
+                         "You are making requests faster than this console allows. Wait a moment, then try again. Nothing was changed.");
+                 }
++                if (SameOriginWrites.Check(ctx.HttpContext.Request) is { } refusal) return refusal;   // MUTANT: the origin check now runs AFTER the ceiling
+                 return await next(ctx);
+             });
+         }
