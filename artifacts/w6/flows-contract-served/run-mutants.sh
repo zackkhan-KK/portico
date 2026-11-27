@@ -45,6 +45,12 @@ for name in "${NAMES[@]}"; do
   {
     git -C "$REPO" rev-parse HEAD   # first line of every record: the commit of the specs that ran (APP_REF names the app export they ran against)
     echo "mutant $name; app: ${APP_REF:-unnamed export}"
+    # provenance: the sha256 of everything this record depends on, so a record can be tied to the exact files that produced it
+    for f in tests/e2e/flows/f1-public-registration.spec.ts tests/e2e/flows/f4-second-form-type.spec.ts tests/e2e/flows/f6-screen-reader.spec.ts tests/authz/matrix.spec.ts \
+             tests/fixtures/surfaces.ts tests/e2e/helpers.ts artifacts/w6/flows-contract-served/run-mutants.sh bin/serve-app.sh; do
+      echo "sha256 $(shasum -a 256 "$REPO/$f" | cut -d' ' -f1)  $f"
+    done
+    if [[ "$name" != pristine ]]; then echo "sha256 $(shasum -a 256 "$HERE/mutants/$name.patch" | cut -d' ' -f1)  artifacts/w6/flows-contract-served/mutants/$name.patch"; fi
     grep -E "^\s+(✓|✘)" "$raw" | sed -E 's/ \([0-9.]+m?s\)//'
     echo
     echo "first error lines of each red test:"

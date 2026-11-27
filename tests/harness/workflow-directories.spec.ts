@@ -17,7 +17,8 @@ const topLevelEntries = finder.topLevelEntries as (root: string) => string[];
 
 type Step = { name?: string; run?: string; 'working-directory'?: string };
 type Job = { defaults?: { run?: { 'working-directory'?: string } }; steps?: Step[] };
-const wf = parse(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'portico-tests.yml'), 'utf8')) as {
+// WORKFLOW_FILE points the spec at another copy of the workflow (used to record the red run against the workflow as it was before the count-probe fix).
+const wf = parse(readFileSync(process.env.WORKFLOW_FILE ?? join(REPO_ROOT, '.github', 'workflows', 'portico-tests.yml'), 'utf8')) as {
   defaults?: { run?: { 'working-directory'?: string } };
   jobs: Record<string, Job>;
 };
