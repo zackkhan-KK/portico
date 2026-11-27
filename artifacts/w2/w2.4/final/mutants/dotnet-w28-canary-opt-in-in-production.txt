@@ -1,45 +1,68 @@
-9622c6295bb2ba7feb8c8b02aa54e30f272ad304
+b602d5ce453ea0acc01326ed69b0557f5627f233
 git status --porcelain (untracked files included, the output directory excluded): clean
-command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerCanaryTests"
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerCanaryTests|FullyQualifiedName~ScanCanaryGateTests"
 mutant: W2.8: the canary is opt-in outside Development and Testing too (a setting can turn it off)
-files: src/Portico.Api/Features/Scanning/ScannerHost.cs
+files: src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
 
 --- patch ---
-diff --git a/src/Portico.Api/Features/Scanning/ScannerHost.cs b/src/Portico.Api/Features/Scanning/ScannerHost.cs
-index 4d3fe5bc..d3e2b571 100644
---- a/src/Portico.Api/Features/Scanning/ScannerHost.cs
-+++ b/src/Portico.Api/Features/Scanning/ScannerHost.cs
-@@ -93,7 +93,7 @@ public sealed class ScannerStartupCheck(IServiceProvider services, ILogger<Scann
-     private bool CanaryRuns()
-     {
-         var env = services.GetRequiredService<IHostEnvironment>();
--        if (!env.IsDevelopment() && !env.IsEnvironment("Testing")) return true;
-+        /* MUTANT: the canary is opt-in everywhere */
-         return services.GetRequiredService<IConfiguration>().GetValue("Scanner:Clamd:EncryptedCanary", false);
-     }
+diff --git a/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs b/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
+index a9226b38..c1d1bb43 100644
+--- a/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
++++ b/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
+@@ -26,7 +26,7 @@ public sealed class ScanCanaryGate(ClamdClient clamd, IConfiguration config, IHo
+     private string _reason = "the canaries have not been run yet";
+ 
+     /// <summary>Always on outside Development and Testing; there, only when Scanner:Clamd:EncryptedCanary is true.</summary>
+-    public bool Enabled => (!env.IsDevelopment() && !env.IsEnvironment("Testing")) || config.GetValue("Scanner:Clamd:EncryptedCanary", false);
++    public bool Enabled => false || config.GetValue("Scanner:Clamd:EncryptedCanary", false);
+ 
+     private TimeSpan Interval => TimeSpan.FromSeconds(Math.Max(1, config.GetValue("Scanner:Clamd:CanaryIntervalSeconds", DefaultIntervalSeconds)));
  
 
 --- result ---
-  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "INSTREAM size limit exceeded. ERROR") [2 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: lstat() failed. ERROR") [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "") [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.A_clamd_that_cannot_be_reached_refuses_the_start_and_says_so [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_starts_when_clamd_calls_the_canary_an_encrypted_PDF_and_was_sent_exactly_the_canary [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_refuses_to_start_when_clamd_answers_OK_and_says_which_clamd_settings_to_check [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.A_setting_that_turns_the_canary_off_relaxes_nothing_outside_Development_and_Testing [< 1 ms]
-Failed!  - Failed:     8, Passed:     6, Skipped:     0, Total:    14, Duration: 74 ms - Portico.Api.Tests.dll (net10.0)
-[xUnit.net 00:00:00.27]     Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: lstat() failed. ERROR") [FAIL]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Win.Trojan.Encrypted FOUND") [2 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Heuristics.Encrypted.Zip FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Doc.Dropper.Encrypted.PDF FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Heuristics.Encrypted.PDF FOUND and more") [2 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: lstat() failed. ERROR") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "Heuristics.Encrypted.PDF FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "INSTREAM size limit exceeded. ERROR") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_archive_canary_refuses_too(reply: "stream: Win.Trojan.Encrypted FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_archive_canary_refuses_too(reply: "stream: Heuristics.Encrypted.PDF FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_archive_canary_refuses_too(reply: "stream: Heuristics.Encrypted.Zip FOUND and more") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_archive_canary_refuses_too(reply: "") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_archive_canary_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_archive_canary_refuses_too(reply: "INSTREAM size limit exceeded. ERROR") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_starts_when_clamd_calls_both_canaries_encrypted_and_was_sent_exactly_those_two_files [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.The_scanner_refuses_to_start_when_clamd_answers_OK_to_the_archive_canary_even_though_the_PDF_canary_passed [< 1 ms]
+     at Portico.Api.Tests.ScannerCanaryTests.The_scanner_refuses_to_start_when_clamd_answers_OK_to_the_archive_canary_even_though_the_PDF_canary_passed() in /Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a11055030d52e27c8/tests/Portico.Api.Tes
+  Failed Portico.Api.Tests.ScannerCanaryTests.A_clamd_that_cannot_be_reached_refuses_the_start_and_says_so [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.The_scanner_refuses_to_start_when_clamd_answers_OK_to_the_PDF_canary_and_names_the_clamd_settings_and_what_clamd_said [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.A_setting_that_turns_the_canary_off_relaxes_nothing_outside_Development_and_Testing [1 ms]
+  Failed Portico.Api.Tests.ScanCanaryGateTests.An_old_answer_is_not_trusted_even_inside_one_pass_the_canary_is_asked_again_once_the_interval_has_passed [173 ms]
+     at Portico.Api.Tests.ScanCanaryGateTests.An_old_answer_is_not_trusted_even_inside_one_pass_the_canary_is_asked_again_once_the_interval_has_passed() in /Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a11055030d52e27c8/tests/Portico.Api.Test
+  Failed Portico.Api.Tests.ScanCanaryGateTests.A_clamd_restarted_with_the_option_off_between_passes_releases_nothing_the_next_pass_pauses_and_the_file_stays_pending [76 ms]
+  Failed Portico.Api.Tests.ScanCanaryGateTests.A_clamd_connection_failure_inside_a_pass_makes_the_next_document_wait_for_a_fresh_canary [69 ms]
+  Failed Portico.Api.Tests.ScanCanaryGateTests.When_clamd_comes_back_with_the_option_off_scanning_stays_paused [136 ms]
+  Failed Portico.Api.Tests.ScanCanaryGateTests.Inside_the_interval_with_no_failure_the_canary_is_not_asked_again_for_every_document [101 ms]
+  Failed Portico.Api.Tests.ScanCanaryGateTests.While_clamd_answers_both_canaries_correctly_documents_are_scanned_and_cleared_as_before [34 ms]
+  Failed Portico.Api.Tests.ScanCanaryGateTests.A_setting_that_switches_the_canary_off_relaxes_nothing_outside_Development_and_Testing [32 ms]
+Failed!  - Failed:    27, Passed:    10, Skipped:     0, Total:    37, Duration: 7 s - Portico.Api.Tests.dll (net10.0)
+[xUnit.net 00:00:00.27]     Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: lstat() failed. ERROR") [FAIL]
+[xUnit.net 00:00:00.28]     Portico.Api.Tests.ScannerCanaryTests.The_scanner_refuses_to_start_when_clamd_answers_OK_to_the_archive_canary_even_though_the_PDF_canary_passed [FAIL]
+[xUnit.net 00:00:06.97]     Portico.Api.Tests.ScanCanaryGateTests.An_old_answer_is_not_trusted_even_inside_one_pass_the_canary_is_asked_again_once_the_interval_has_passed [FAIL]
 
-failing tests named: 8
-  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "INSTREAM size limit exceeded. ERROR") [2 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: lstat() failed. ERROR") [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "") [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.A_clamd_that_cannot_be_reached_refuses_the_start_and_says_so [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_starts_when_clamd_calls_the_canary_an_encrypted_PDF_and_was_sent_exactly_the_canary [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_refuses_to_start_when_clamd_answers_OK_and_says_which_clamd_settings_to_check [< 1 ms]
-  Failed Portico.Api.Tests.ScannerCanaryTests.A_setting_that_turns_the_canary_off_relaxes_nothing_outside_Development_and_Testing [< 1 ms]
+failing tests named: 27
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Win.Trojan.Encrypted FOUND") [2 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Heuristics.Encrypted.Zip FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Doc.Dropper.Encrypted.PDF FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Heuristics.Encrypted.PDF FOUND and more") [2 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: lstat() failed. ERROR") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "Heuristics.Encrypted.PDF FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "") [< 1 ms]
 
 verdict: KILLED
 tree after the restore: clean

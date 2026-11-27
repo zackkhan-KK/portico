@@ -1,17 +1,21 @@
-9622c6295bb2ba7feb8c8b02aa54e30f272ad304
+b602d5ce453ea0acc01326ed69b0557f5627f233
 git status --porcelain (untracked files included, the output directory excluded): clean
-command: bash artifacts/w2/w2.4/scripts/real-clamd-canary.sh  (the scanner process against a clamd WITHOUT AlertEncrypted: exits 1 with the canary's reason; against one WITH it: gets past the canary)
+command: bash artifacts/w2/w2.4/scripts/real-clamd-canary.sh  (the scanner process against three real clamd daemons: without AlertEncrypted it exits 1 naming AlertEncrypted and ScanPDF with 'it said: stream: OK'; with AlertEncrypted but ScanArchive no it exits 1 naming ScanArchive; configured as the docs say it gets past both canaries; containers portico-w24-clamd 55310, portico-w28-clamd-off 55311, portico-w29-clamd-noarc 55313)
 
 == clamd WITHOUT AlertEncrypted (clamd on port 55311): exit 1
 -- stderr:
-Refusing to start the scanner: its startup canary failed. A generated password-protected PDF was sent to clamd and clamd did not call it an encrypted document (it said: stream: OK). clamd must run with AlertEncrypted yes (and ScanPDF yes, its default) in clamd.conf, or it answers OK for a PDF it can
+Refusing to start the scanner: the PDF canary failed: clamd did not call a password-protected PDF a Heuristics.Encrypted.PDF (it said: stream: OK). clamd must run with AlertEncrypted yes and ScanPDF yes in clamd.conf. Without it clamd answers OK for a file it cannot open and the scanner would releas
 -- stdout (canary lines):
-      System.InvalidOperationException: Refusing to start the scanner: its startup canary failed. A generated password-protected PDF was sent to clamd and clamd did not call it an encrypted document (it said: stream: OK). clamd must run with AlertEncrypted yes (and ScanPDF yes, its default) in clamd
-OK: refused to start, reason names AlertEncrypted
-== clamd WITH AlertEncrypted (clamd on port 55310): exit 1
+OK: refused to start; the reason names AlertEncrypted and ScanPDF and says 'it said: stream: OK'
+== clamd with AlertEncrypted but WITHOUT archive scanning (ScanArchive no) (clamd on port 55313): exit 1
+-- stderr:
+Refusing to start the scanner: the archive canary failed: clamd did not call a ZipCrypto zip a Heuristics.Encrypted.Zip (it said: stream: OK). clamd must run with AlertEncrypted yes and ScanArchive yes, and not AlertEncryptedArchive no, in clamd.conf. Without it clamd answers OK for a file it cannot
+-- stdout (canary lines):
+OK: refused to start; the reason names ScanArchive and says 'it said: stream: OK'
+== clamd WITH AlertEncrypted and archive scanning (clamd on port 55310): exit 1
 -- stderr:
 Failed to connect to 127.0.0.1:1
 Connection refused
 -- stdout (canary lines):
-      Scanner startup canary passed: clamd calls a password-protected PDF an encrypted document (stream: Heuristics.Encrypted.PDF FOUND)
-OK: got past the canary
+      Scanner startup canary passed: clamd calls a password-protected PDF and a ZipCrypto zip encrypted documents
+OK: got past both canaries

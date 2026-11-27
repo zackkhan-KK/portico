@@ -1,30 +1,40 @@
-9622c6295bb2ba7feb8c8b02aa54e30f272ad304
+b602d5ce453ea0acc01326ed69b0557f5627f233
 git status --porcelain (untracked files included, the output directory excluded): clean
 command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerCanaryTests"
-mutant: W2.8: the canary passes on any FOUND, not an encrypted-document one
-files: src/Portico.Api/Features/Scanning/ScannerHost.cs
+mutant: W2.8: the PDF canary passes on any FOUND, not the encrypted-PDF heuristic
+files: src/Portico.Api/Features/Scanning/ScanCanary.cs
 
 --- patch ---
-diff --git a/src/Portico.Api/Features/Scanning/ScannerHost.cs b/src/Portico.Api/Features/Scanning/ScannerHost.cs
-index 4d3fe5bc..9cc343ec 100644
---- a/src/Portico.Api/Features/Scanning/ScannerHost.cs
-+++ b/src/Portico.Api/Features/Scanning/ScannerHost.cs
-@@ -101,7 +101,7 @@ public sealed class ScannerStartupCheck(IServiceProvider services, ILogger<Scann
-     {
-         using var canary = new MemoryStream(ScanCanary.EncryptedPdf());
-         var result = await services.GetRequiredService<ClamdClient>().ScanAsync(canary, ct);
--        if (result.Verdict == ScanVerdict.Infected && result.Detail.Contains("Encrypted", StringComparison.OrdinalIgnoreCase))
-+        if (result.Verdict == ScanVerdict.Infected)
-         {
-             log.LogInformation("Scanner startup canary passed: clamd calls a password-protected PDF an encrypted document ({Reply})", result.Detail);
-             return;
+diff --git a/src/Portico.Api/Features/Scanning/ScanCanary.cs b/src/Portico.Api/Features/Scanning/ScanCanary.cs
+index feb01912..09571f30 100644
+--- a/src/Portico.Api/Features/Scanning/ScanCanary.cs
++++ b/src/Portico.Api/Features/Scanning/ScanCanary.cs
+@@ -26,7 +26,7 @@ public static class ScanCanary
+     /// <summary>The same for the archive canary.</summary>
+     public const string ZipAnswer = "stream: Heuristics.Encrypted.Zip FOUND";
+ 
+-    public static bool AnswersEncryptedPdf(ScanResult r) => r.Verdict == ScanVerdict.Infected && string.Equals(r.Detail, PdfAnswer, StringComparison.Ordinal);
++    public static bool AnswersEncryptedPdf(ScanResult r) => r.Verdict == ScanVerdict.Infected;
+ 
+     public static bool AnswersEncryptedZip(ScanResult r) => r.Verdict == ScanVerdict.Infected && string.Equals(r.Detail, ZipAnswer, StringComparison.Ordinal);
+ 
 
 --- result ---
-  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [5 ms]
-Failed!  - Failed:     1, Passed:    13, Skipped:     0, Total:    14, Duration: 61 ms - Portico.Api.Tests.dll (net10.0)
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Win.Trojan.Encrypted FOUND") [4 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Heuristics.Encrypted.Zip FOUND") [2 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Doc.Dropper.Encrypted.PDF FOUND") [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Heuristics.Encrypted.PDF FOUND and more") [2 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "Heuristics.Encrypted.PDF FOUND") [1 ms]
+Failed!  - Failed:     6, Passed:    22, Skipped:     0, Total:    28, Duration: 250 ms - Portico.Api.Tests.dll (net10.0)
 
-failing tests named: 1
-  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [5 ms]
+failing tests named: 6
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Win.Trojan.Encrypted FOUND") [4 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Heuristics.Encrypted.Zip FOUND") [2 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Doc.Dropper.Encrypted.PDF FOUND") [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Heuristics.Encrypted.PDF FOUND and more") [2 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_to_the_PDF_canary_refuses_too(reply: "Heuristics.Encrypted.PDF FOUND") [1 ms]
 
 verdict: KILLED
 tree after the restore: clean

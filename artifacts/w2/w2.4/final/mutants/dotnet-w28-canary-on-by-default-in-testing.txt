@@ -1,31 +1,33 @@
-9622c6295bb2ba7feb8c8b02aa54e30f272ad304
+b602d5ce453ea0acc01326ed69b0557f5627f233
 git status --porcelain (untracked files included, the output directory excluded): clean
-command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerCanaryTests"
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerCanaryTests|FullyQualifiedName~ScanCanaryGateTests"
 mutant: W2.8: the canary runs in Testing without being asked (every rig needs a real clamd)
-files: src/Portico.Api/Features/Scanning/ScannerHost.cs
+files: src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
 
 --- patch ---
-diff --git a/src/Portico.Api/Features/Scanning/ScannerHost.cs b/src/Portico.Api/Features/Scanning/ScannerHost.cs
-index 4d3fe5bc..5ff094fd 100644
---- a/src/Portico.Api/Features/Scanning/ScannerHost.cs
-+++ b/src/Portico.Api/Features/Scanning/ScannerHost.cs
-@@ -94,7 +94,7 @@ public sealed class ScannerStartupCheck(IServiceProvider services, ILogger<Scann
-     {
-         var env = services.GetRequiredService<IHostEnvironment>();
-         if (!env.IsDevelopment() && !env.IsEnvironment("Testing")) return true;
--        return services.GetRequiredService<IConfiguration>().GetValue("Scanner:Clamd:EncryptedCanary", false);
-+        return services.GetRequiredService<IConfiguration>().GetValue("Scanner:Clamd:EncryptedCanary", true);
-     }
+diff --git a/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs b/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
+index a9226b38..34b70670 100644
+--- a/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
++++ b/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
+@@ -26,7 +26,7 @@ public sealed class ScanCanaryGate(ClamdClient clamd, IConfiguration config, IHo
+     private string _reason = "the canaries have not been run yet";
  
-     private async Task RunCanaryAsync(CancellationToken ct)
+     /// <summary>Always on outside Development and Testing; there, only when Scanner:Clamd:EncryptedCanary is true.</summary>
+-    public bool Enabled => (!env.IsDevelopment() && !env.IsEnvironment("Testing")) || config.GetValue("Scanner:Clamd:EncryptedCanary", false);
++    public bool Enabled => (!env.IsDevelopment() && !env.IsEnvironment("Testing")) || config.GetValue("Scanner:Clamd:EncryptedCanary", true);
+ 
+     private TimeSpan Interval => TimeSpan.FromSeconds(Math.Max(1, config.GetValue("Scanner:Clamd:CanaryIntervalSeconds", DefaultIntervalSeconds)));
+ 
 
 --- result ---
   Failed Portico.Api.Tests.ScannerCanaryTests.In_Testing_the_canary_does_not_run_unless_asked_for_so_a_rig_without_clamd_still_starts [5 ms]
-Actual:   System.InvalidOperationException: Refusing to start the scanner: its startup canary failed. A generated password-protected PDF was sent to clamd and clamd did not call it an encrypted document (it said: stream: OK). clamd must run with AlertEncrypted
-Failed!  - Failed:     1, Passed:    13, Skipped:     0, Total:    14, Duration: 90 ms - Portico.Api.Tests.dll (net10.0)
+Actual:   System.InvalidOperationException: Refusing to start the scanner: the PDF canary failed: clamd did not call a password-protected PDF a Heuristics.Encrypted.PDF (it said: stream: OK). clamd must run with AlertEncrypted yes and ScanPDF yes in clamd.conf
+  Failed Portico.Api.Tests.ScanCanaryGateTests.In_Testing_the_gate_is_off_unless_asked_for_so_no_canary_is_sent_and_documents_are_scanned_as_they_always_were [34 ms]
+Failed!  - Failed:     2, Passed:    35, Skipped:     0, Total:    37, Duration: 7 s - Portico.Api.Tests.dll (net10.0)
 
-failing tests named: 1
+failing tests named: 2
   Failed Portico.Api.Tests.ScannerCanaryTests.In_Testing_the_canary_does_not_run_unless_asked_for_so_a_rig_without_clamd_still_starts [5 ms]
+  Failed Portico.Api.Tests.ScanCanaryGateTests.In_Testing_the_gate_is_off_unless_asked_for_so_no_canary_is_sent_and_documents_are_scanned_as_they_always_were [34 ms]
 
 verdict: KILLED
 tree after the restore: clean

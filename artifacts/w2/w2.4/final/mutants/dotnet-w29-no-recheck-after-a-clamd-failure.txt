@@ -1,0 +1,30 @@
+b602d5ce453ea0acc01326ed69b0557f5627f233
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScanCanaryGateTests"
+mutant: W2.9: a clamd connection failure does not make the next document wait for a fresh canary
+files: src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs b/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
+index a9226b38..51a9ec2c 100644
+--- a/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
++++ b/src/Portico.Api/Features/Scanning/ScanCanaryGate.cs
+@@ -46,7 +46,7 @@ public sealed class ScanCanaryGate(ClamdClient clamd, IConfiguration config, IHo
+         try
+         {
+             var stale = !_everChecked || _time.GetElapsedTime(_checkedAt) >= Interval;
+-            if (!atPassStart && !_dirty && !stale) return _passing;
++            if (!atPassStart && !stale) return _passing;
+             var wasPassing = _passing;
+             var outcome = await CheckAsync(ct);
+             _dirty = false;
+
+--- result ---
+  Failed Portico.Api.Tests.ScanCanaryGateTests.A_clamd_connection_failure_inside_a_pass_makes_the_next_document_wait_for_a_fresh_canary [94 ms]
+Failed!  - Failed:     1, Passed:     8, Skipped:     0, Total:     9, Duration: 782 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.ScanCanaryGateTests.A_clamd_connection_failure_inside_a_pass_makes_the_next_document_wait_for_a_fresh_canary [94 ms]
+
+verdict: KILLED
+tree after the restore: clean

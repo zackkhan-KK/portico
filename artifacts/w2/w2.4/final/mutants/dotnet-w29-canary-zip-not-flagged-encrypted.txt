@@ -1,0 +1,38 @@
+b602d5ce453ea0acc01326ed69b0557f5627f233
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerCanaryTests|FullyQualifiedName~EncryptedZipTests"
+mutant: W2.9: the archive canary's central directory entry does not carry the encrypted flag
+files: src/Portico.Api/Features/Scanning/ZipCryptoZip.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ZipCryptoZip.cs b/src/Portico.Api/Features/Scanning/ZipCryptoZip.cs
+index fa66b523..4d256b37 100644
+--- a/src/Portico.Api/Features/Scanning/ZipCryptoZip.cs
++++ b/src/Portico.Api/Features/Scanning/ZipCryptoZip.cs
+@@ -111,7 +111,7 @@ public static class ZipCryptoZip
+             BinaryPrimitives.WriteUInt32LittleEndian(header, 0x02014B50);
+             BinaryPrimitives.WriteUInt16LittleEndian(header[4..], 20);                              // version made by
+             BinaryPrimitives.WriteUInt16LittleEndian(header[6..], 20);                              // version needed
+-            BinaryPrimitives.WriteUInt16LittleEndian(header[8..], (ushort)(part.Encrypted ? 1 : 0));
++            BinaryPrimitives.WriteUInt16LittleEndian(header[8..], 0);
+             BinaryPrimitives.WriteUInt16LittleEndian(header[10..], 0);
+             BinaryPrimitives.WriteUInt16LittleEndian(header[12..], DosTime);
+             BinaryPrimitives.WriteUInt16LittleEndian(header[14..], DosDate);
+
+--- result ---
+  Failed Portico.Api.Tests.EncryptedZipTests.A_Word_document_with_one_encrypted_part_is_read_as_encrypted_by_the_central_directory_and_the_framework [8 ms]
+  Failed Portico.Api.Tests.EncryptedZipTests.A_Word_document_with_an_encrypted_part_is_not_a_Word_document_to_the_sniffer [4 ms]
+  Failed Portico.Api.Tests.EncryptedZipTests.An_encrypted_body_part_is_refused_too_not_only_an_extra_part [8 ms]
+  Failed Portico.Api.Tests.EncryptedZipTests.Through_the_checker_the_visitor_is_told_the_file_is_password_protected_on_the_file_field_and_nothing_is_accepted [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.The_archive_canary_is_a_tiny_ZipCrypto_zip_that_the_framework_and_the_central_directory_both_call_encrypted [< 1 ms]
+Failed!  - Failed:     5, Passed:    30, Skipped:     0, Total:    35, Duration: 277 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 5
+  Failed Portico.Api.Tests.EncryptedZipTests.A_Word_document_with_one_encrypted_part_is_read_as_encrypted_by_the_central_directory_and_the_framework [8 ms]
+  Failed Portico.Api.Tests.EncryptedZipTests.A_Word_document_with_an_encrypted_part_is_not_a_Word_document_to_the_sniffer [4 ms]
+  Failed Portico.Api.Tests.EncryptedZipTests.An_encrypted_body_part_is_refused_too_not_only_an_extra_part [8 ms]
+  Failed Portico.Api.Tests.EncryptedZipTests.Through_the_checker_the_visitor_is_told_the_file_is_password_protected_on_the_file_field_and_nothing_is_accepted [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.The_archive_canary_is_a_tiny_ZipCrypto_zip_that_the_framework_and_the_central_directory_both_call_encrypted [< 1 ms]
+
+verdict: KILLED
+tree after the restore: clean

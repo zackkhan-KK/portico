@@ -1,4 +1,4 @@
-9622c6295bb2ba7feb8c8b02aa54e30f272ad304
+b602d5ce453ea0acc01326ed69b0557f5627f233
 git status --porcelain (untracked files included, the output directory excluded): clean
 command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~EncryptedPdfTests"
 mutant: W2.8: a read error while looking for /Encrypt means unencrypted (the old behaviour)
@@ -6,20 +6,21 @@ files: src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
 
 --- patch ---
 diff --git a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
-index e082c63e..a7131037 100644
+index edd05943..e1ff134c 100644
 --- a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
 +++ b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
-@@ -63,7 +63,7 @@ public static class FileSniffer
-             return HasEncryptName(new ReadOnlySpan<byte>(buffer, 0, carried), atEnd: true);     // what was held back: the file is over, so a name there is complete
+@@ -77,7 +77,7 @@ public static class FileSniffer
+                 ? PdfEncryption.Encrypted : PdfEncryption.None;
          }
-         // FAIL CLOSED: a file that cannot be read cannot be shown to be unencrypted, so it is taken for encrypted (refused, with the same message), never waved through.
--        catch (Exception e) when (IsReadFailure(e)) { return true; }
-+        catch (Exception e) when (IsReadFailure(e)) { return false; }
+         // FAIL CLOSED: a file that cannot be read cannot be shown to be unencrypted, so it is never waved through.
+-        catch (Exception e) when (IsReadFailure(e)) { failureKind = e.GetType().Name; return PdfEncryption.Unreadable; }
++        catch (Exception e) when (IsReadFailure(e)) { failureKind = e.GetType().Name; return PdfEncryption.None; }
          finally
          {
              try { s.Position = origin; }
 
 --- result ---
+  Failed Portico.Api.Tests.EncryptedPdfTests.Through_the_checker_a_PDF_whose_second_read_fails_is_refused_as_unreadable_not_as_password_protected_and_not_accepted [3 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.And_a_failure_to_put_the_position_back_afterwards_does_not_turn_that_into_an_exception_or_a_pass(kind: "invalid-operation") [< 1 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.And_a_failure_to_put_the_position_back_afterwards_does_not_turn_that_into_an_exception_or_a_pass(kind: "argument") [< 1 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.And_a_failure_to_put_the_position_back_afterwards_does_not_turn_that_into_an_exception_or_a_pass(kind: "unauthorized") [< 1 ms]
@@ -32,10 +33,12 @@ index e082c63e..a7131037 100644
   Failed Portico.Api.Tests.EncryptedPdfTests.A_stream_that_cannot_be_read_is_taken_for_encrypted_not_for_clean(kind: "argument") [< 1 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.A_stream_that_cannot_be_read_is_taken_for_encrypted_not_for_clean(kind: "disposed") [< 1 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.A_stream_that_cannot_be_read_is_taken_for_encrypted_not_for_clean(kind: "invalid-operation") [< 1 ms]
-  Failed Portico.Api.Tests.EncryptedPdfTests.Through_the_checker_a_PDF_whose_second_read_fails_is_refused_with_the_same_message_not_accepted [1 ms]
-Failed!  - Failed:    13, Passed:    29, Skipped:     0, Total:    42, Duration: 248 ms - Portico.Api.Tests.dll (net10.0)
+  Failed Portico.Api.Tests.EncryptedPdfTests.CheckPdfEncryption_tells_a_password_from_a_read_failure_from_neither [1 ms]
+  Failed Portico.Api.Tests.EncryptedPdfTests.An_unreadable_file_is_logged_as_a_warning_that_names_no_file_and_carries_no_exception_text [1 ms]
+Failed!  - Failed:    15, Passed:    30, Skipped:     0, Total:    45, Duration: 275 ms - Portico.Api.Tests.dll (net10.0)
 
-failing tests named: 13
+failing tests named: 15
+  Failed Portico.Api.Tests.EncryptedPdfTests.Through_the_checker_a_PDF_whose_second_read_fails_is_refused_as_unreadable_not_as_password_protected_and_not_accepted [3 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.And_a_failure_to_put_the_position_back_afterwards_does_not_turn_that_into_an_exception_or_a_pass(kind: "invalid-operation") [< 1 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.And_a_failure_to_put_the_position_back_afterwards_does_not_turn_that_into_an_exception_or_a_pass(kind: "argument") [< 1 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.And_a_failure_to_put_the_position_back_afterwards_does_not_turn_that_into_an_exception_or_a_pass(kind: "unauthorized") [< 1 ms]
@@ -43,7 +46,6 @@ failing tests named: 13
   Failed Portico.Api.Tests.EncryptedPdfTests.And_a_failure_to_put_the_position_back_afterwards_does_not_turn_that_into_an_exception_or_a_pass(kind: "not-supported") [< 1 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.And_a_failure_to_put_the_position_back_afterwards_does_not_turn_that_into_an_exception_or_a_pass(kind: "io") [< 1 ms]
   Failed Portico.Api.Tests.EncryptedPdfTests.A_stream_that_cannot_be_read_is_taken_for_encrypted_not_for_clean(kind: "not-supported") [< 1 ms]
-  Failed Portico.Api.Tests.EncryptedPdfTests.A_stream_that_cannot_be_read_is_taken_for_encrypted_not_for_clean(kind: "io") [< 1 ms]
 
 verdict: KILLED
 tree after the restore: clean

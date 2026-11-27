@@ -1,0 +1,30 @@
+b602d5ce453ea0acc01326ed69b0557f5627f233
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScanCanaryGateTests"
+mutant: W2.9: the runner never tells the gate that clamd failed
+files: src/Portico.Api/Features/Scanning/ScanRunner.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanRunner.cs b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+index ecfe4525..ec1add13 100644
+--- a/src/Portico.Api/Features/Scanning/ScanRunner.cs
++++ b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+@@ -132,7 +132,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
+                          : result.Detail.StartsWith("timeout", StringComparison.Ordinal) ? FailureKind.Timeout
+                          : result.Detail.StartsWith("file_missing", StringComparison.Ordinal) ? FailureKind.Missing : FailureKind.Outage;
+                 // A clamd that did not answer (down, reset, timed out, empty): it may have been restarted, so the next document waits for a fresh canary.
+-                if (allowed && kind is FailureKind.Outage or FailureKind.Timeout) _gate?.ClamdFailed();
++                { }
+                 var counts = ledger.Record(doc.Id, kind);
+                 if (kind == FailureKind.Timeout) timedOut.Add((doc, tenant, counts, result.Detail));
+                 if (kind == FailureKind.Missing && (counts.Missing >= ScanFailureLedger.MissingGiveUpAfter
+
+--- result ---
+  Failed Portico.Api.Tests.ScanCanaryGateTests.A_clamd_connection_failure_inside_a_pass_makes_the_next_document_wait_for_a_fresh_canary [58 ms]
+Failed!  - Failed:     1, Passed:     8, Skipped:     0, Total:     9, Duration: 731 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.ScanCanaryGateTests.A_clamd_connection_failure_inside_a_pass_makes_the_next_document_wait_for_a_fresh_canary [58 ms]
+
+verdict: KILLED
+tree after the restore: clean
