@@ -49,6 +49,7 @@ public static class WebServices
         services.AddHostedService<AttachmentStoreGuard>();
         services.AddScoped<AttachmentService>();
         services.AddSingleton<UploadSweep>();
+        services.AddHostedService<UploadSweepService>();
 
         // The scanner. Scanner:Clamd:Endpoint is tcp://host:port (the default, so the same setting works against a local
         // clamd and the Compose sidecar) or unix:///path. Its StreamMaxLength must equal AttachmentRules.HardMaxBytes. A

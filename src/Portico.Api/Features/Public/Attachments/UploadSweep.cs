@@ -1,15 +1,106 @@
-// STUB for the red run. Replaced by the real sweep in the next commit.
+// The hourly sweep for uploads nobody finished (011 request C; W2.2 review item 2).
+//
+// An upload_intent is issued, its file stored, and public_submit consumes it, all inside one request. One that is still
+// unconsumed an hour later belongs to a request that died or was refused, so its row and its file are orphans.
+//
+// ORDER, which is the point: the ROW is deleted first (delete_unconsumed_upload_keys returns the keys it removed), and
+// only for those keys the FILE is deleted after. The database therefore never names a file that is gone, and a crash
+// between the two leaves an unreferenced file (harmless, and found next hour by _staging age or left for a later sweep),
+// never a row pointing at nothing.
+//
+// It runs outside any request, so it does what the session-context middleware does by hand: no tenant in the session to
+// list the tenants (list_tenant_ids), then a transaction per tenant with that tenant set and no actor. portico_app only.
+using Microsoft.Extensions.Hosting;
+using Npgsql;
+using Dapper;
+
 namespace Portico.Api.Features.Public.Attachments;
 
 public sealed record SweepResult(int IntentsDeleted, int FilesDeleted, int StagingDeleted);
 
-public sealed class UploadSweep
+public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore store, ILogger<UploadSweep> log)
 {
-    public Task<SweepResult> RunOnceAsync(CancellationToken ct) => Task.FromResult(new SweepResult(0, 0, 0));
+    public static readonly TimeSpan IntentAge = TimeSpan.FromHours(1);
+    public static readonly TimeSpan StagingAge = TimeSpan.FromHours(1);
+
+    public async Task<SweepResult> RunOnceAsync(CancellationToken ct)
+    {
+        int intents = 0, files = 0;
+        foreach (var tenant in await ListTenantsAsync(ct))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var keys = await DeleteRowsAsync(tenant, ct);
+                intents += keys.Count;
+                // Only now that the rows are committed gone.
+                foreach (var key in keys)
+                {
+                    try { if (File.Exists(store.PathFor(tenant, key))) { await store.DeleteAsync(tenant, key); files++; } }
+                    catch (Exception e) { log.LogWarning(e, "Sweep could not delete the file for an intent it deleted: {Key}", key); }
+                }
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                log.LogError(e, "Upload sweep failed for tenant {Tenant}; the next run retries", tenant);
+            }
+        }
+
+        var staging = await store.SweepStagingAsync(StagingAge);
+        if (intents + files + staging > 0)
+            log.LogInformation("Upload sweep: {Intents} intents, {Files} files, {Staging} staging files removed", intents, files, staging);
+        return new SweepResult(intents, files, staging);
+    }
+
+    private async Task<List<Guid>> ListTenantsAsync(CancellationToken ct)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        // With NO tenant in the session the definer's tenant policy admits every row: this is the one place that is needed.
+        var ids = (await conn.QueryAsync<Guid>("select tenant_id from list_tenant_ids()", transaction: tx)).ToList();
+        await tx.CommitAsync(ct);
+        return ids;
+    }
+
+    private async Task<List<string>> DeleteRowsAsync(Guid tenant, CancellationToken ct)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        await conn.ExecuteAsync(
+            "select set_config('app.tenant_id', @tenant, true), set_config('app.actor_type', '', true), set_config('app.account_id', '', true)",
+            new { tenant = tenant.ToString() }, tx);
+
+        var age = IntentAge;
+        var listed = (await conn.QueryAsync<string>(
+            "select storage_key from list_unconsumed_upload_keys(@tenant, @age)", new { tenant, age }, tx)).ToList();
+        if (listed.Count == 0) { await tx.CommitAsync(ct); return []; }
+
+        var deleted = (await conn.QueryAsync<string>(
+            "select storage_key from delete_unconsumed_upload_keys(@tenant, @keys::text[], @age)", new { tenant, keys = listed.ToArray(), age }, tx)).ToList();
+        await tx.CommitAsync(ct);                // the rows are gone for good before any file is touched
+        return deleted;
+    }
 }
 
-public sealed class UploadSweepService
+/// <summary>Runs the sweep every hour. The first run is delayed so it never competes with start-up or a test.</summary>
+public sealed class UploadSweepService(UploadSweep sweep, ILogger<UploadSweepService> log) : BackgroundService
 {
-    public static readonly TimeSpan Interval = TimeSpan.Zero;
-    public static readonly TimeSpan FirstRunDelay = TimeSpan.Zero;
+    public static readonly TimeSpan Interval = TimeSpan.FromHours(1);
+    public static readonly TimeSpan FirstRunDelay = TimeSpan.FromMinutes(5);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await Task.Delay(FirstRunDelay, stoppingToken);
+            using var timer = new PeriodicTimer(Interval);
+            do
+            {
+                try { await sweep.RunOnceAsync(stoppingToken); }
+                catch (Exception e) when (e is not OperationCanceledException) { log.LogError(e, "Upload sweep run failed"); }
+            }
+            while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+        catch (OperationCanceledException) { /* shutting down */ }
+    }
 }

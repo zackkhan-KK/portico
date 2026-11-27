@@ -28,6 +28,9 @@ public interface IAttachmentStore
     Task DiscardAsync(StagedFile staged);
     Task DeleteAsync(Guid tenantId, string storageKey);
 
+    /// <summary>Removes staging files older than the age (a request died mid-upload). Returns how many.</summary>
+    Task<int> SweepStagingAsync(TimeSpan olderThan);
+
     /// <summary>The path for a key. Throws ArgumentException for any key the database does not issue.</summary>
     string PathFor(Guid tenantId, string storageKey);
 }
@@ -105,6 +108,24 @@ public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
     {
         TryDelete(PathFor(tenantId, storageKey));
         return Task.CompletedTask;
+    }
+
+    public Task<int> SweepStagingAsync(TimeSpan olderThan)
+    {
+        var cutoff = DateTime.UtcNow - olderThan;
+        var removed = 0;
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(Root, StagingDir)))
+        {
+            if (!StagingIdPattern().IsMatch(Path.GetFileName(file))) continue;      // only names this store issued
+            try
+            {
+                if (File.GetLastWriteTimeUtc(file) >= cutoff) continue;
+                File.Delete(file);
+                removed++;
+            }
+            catch (IOException) { /* in use or already gone: next run */ }
+        }
+        return Task.FromResult(removed);
     }
 
     public string PathFor(Guid tenantId, string storageKey)
