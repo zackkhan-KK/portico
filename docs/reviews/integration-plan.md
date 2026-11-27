@@ -40,7 +40,14 @@ Each step regenerates the skip ledger, and the diff is reviewed.
    - The "opens no database connection" check clears the pools first (`NpgsqlConnection.ClearAllPools()`) or counts through a data-source wrapper.
    - `run-evidence.sh` gets `set -o pipefail`, so a failed build stops the run.
    - The route-table test runs once on the merged tree. Any W2 route it flags is a decision, not a failure to silence.
-4. **Flow 1, the integrated W2 line** (w2.4-scanner after round 5). Database's merge mechanics:
+4. **Flow 1, the integrated W2 line** (w2.4-scanner 25644d8, round 5 APPROVED by database, security and QA). QA residuals, done at this merge:
+   - re-run W2's e2e and e2e mutants through main's `bin/serve-app.sh` and `bin/count-probe.sh` (or `bin/ci-local.sh`), recording their sha256;
+   - relabel the ZIP entry-count survivor `EQUIVALENT (unreachable under the walk's invariants)`, and optionally add a walk-versus-ZipArchive count test;
+   - `mutate.py` counts KILLED only with a named failing test.
+
+   W2's gap-22 slice (reading the form before opening the connection) lands on this line before the merge if ready.
+
+   Database's merge mechanics:
    - 990: keep W2's static `roles := array[...]`, and delete line 87 (`array_append`); `grep -c array_append` gives 0. `990_before_011.sql` stays W1's 212465d file, sha-pinned. If W1.1b lands at another commit, refresh the copy and the constant together.
    - `grants_990_scanner_check.sh`: take W2's rewrite, and W2's wording in setup.sh and CI.
    - `TenantPageModel.cs`: take W2's whole file, a superset with `DeleteTrackedAsync`.

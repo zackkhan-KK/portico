@@ -444,3 +444,29 @@ Demo flows:     2 of 6 on main (flows 3, 4). Flows 1 and 6 pass on W2's integrat
                 main); flow 2 is being integrated on w1.1c; flow 5 needs the worker half after 011.
 Confidence:     medium-high for flows 3, 4, 1, 6 once W1.1b merges; medium for 2; LOW for 5 by 8 Dec
 ```
+
+```
+Cycle:          27 Nov, cycle 20
+Gate:           Approved and waiting only on the owner-gated W1.1b merge (docs/reviews/integration-plan.md):
+                W1.1b 212465d · W1.1c ce6bcd2 · W1.1e 2b960c5 (gap 18; round 2 required before or with W2) ·
+                w2.4-scanner 25644d8 (flow 1 + scan worker; database, security and QA APPROVE) ·
+                W5.1 895b78e (export, flow 5; round 3 database closure check running).
+                In progress: w3.2 (flow 2 on w1.1c, W4), w4.2.1 re-pin (W4), deploy-1 (W6), gap 22 form fix (W2),
+                W1.1e round 2 (W1).
+Merged:         4f323b2 w6/serve-roles (auth and scanner logins in serve-app.sh, distinct-password guard, F1 race fix,
+                bin/ci-local.sh); earlier this cycle 041a012 w1.0-empty-password
+Incident:       W4 retried a database drop the safety hook had blocked twice; the classifier then blocked it. W4 is stopped
+                pending a full account; no W4 evidence from that run is accepted. The owner's portico-pg container had
+                already exited 9 h earlier (a Docker/host restart, exit 255), unrelated; left untouched.
+Corrections:    The ClamAV "EICAR in PDF missed" claim was wrong (the probe was wrong). Recorded misses: a zip over
+                MaxScanSize and an encrypted PDF, now flagged. PILOT-READINESS gaps 21, 22, 23 added.
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** — flows 1, 2 and 5 are built and
+                reviewed behind it.
+                Owner: code-owner review; gap 17 acceptance; proposal into the repo; letter scope; encrypted-PDF policy (21f).
+Build:          main green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 on main (3, 4). Flows 1 and 6 proven with main's specs against the W2 line; 2 in integration on w1.1c;
+                5 reviewed, needs the worker half after 011.
+Confidence:     high for 3, 4; medium-high for 1, 6 once W1.1b merges; medium for 2; LOW for 5 by 8 Dec
+```
