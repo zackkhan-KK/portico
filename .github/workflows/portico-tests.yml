@@ -232,8 +232,11 @@ jobs:
           # The leading newline is on purpose: runners have shipped an /etc/hosts whose last line has no newline (actions/runner-images #12192, and #15347 on the AWS-hosted
           # runners since GitHub's multi-cloud compute), and a bare `echo >>` then glues this entry onto that line, so the tenant hosts silently do not resolve.
           printf '\n127.0.0.1 lakeforest.localhost othercity.localhost\n' | sudo tee -a /etc/hosts
-          # Fail HERE, with the file in the log, not 4 minutes later as "ENOTFOUND" in a spec.
-          getent hosts lakeforest.localhost othercity.localhost || { echo "::error::the tenant hosts do not resolve; /etc/hosts is:"; cat -A /etc/hosts; exit 1; }
+          # Fail HERE, with the file in the log, not minutes later in a spec. Resolving is not enough: the glued line ("172.17.0.5 <hostname>127.0.0.1 lakeforest.localhost ...")
+          # still RESOLVES lakeforest.localhost, to the machine's own non-loopback address, where the app (bound to localhost) does not answer. Both names must be 127.0.0.1.
+          for h in lakeforest.localhost othercity.localhost; do
+            [ "$(getent hosts "$h" | awk 'NR==1{print $1}')" = 127.0.0.1 ] || { echo "::error::$h does not resolve to 127.0.0.1; /etc/hosts is:"; cat -A /etc/hosts; exit 1; }
+          done
       # bin/serve-app.sh creates a database and sets role passwords, and refuses a server that was not marked as a throwaway by whoever created it (bin/throwaway-guard.sh). This
       # job created this service container for this run, so this step is where it is marked. PGHOST is localhost (the job env above); the helper refuses anything else.
       - name: Mark this job's postgres service as a throwaway
