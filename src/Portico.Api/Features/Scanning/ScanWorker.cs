@@ -54,6 +54,9 @@ public sealed class ScanWorker(
 
     public bool Enabled => config.GetValue("Scanner:Worker:Enabled", !env.IsEnvironment("Testing"));
 
+    /// <summary>STUB (round 5).</summary>
+    public static TimeSpan GapRemaining(DateTime lastPassStart, DateTime now) => TimeSpan.Zero;
+
     /// <summary>The next wait after a failed pass: 5 s, then double, never more than 5 minutes.</summary>
     public static TimeSpan NextBackoff(TimeSpan? previous) =>
         previous is null ? MinBackoff : TimeSpan.FromTicks(Math.Min(previous.Value.Ticks * 2, MaxBackoff.Ticks));

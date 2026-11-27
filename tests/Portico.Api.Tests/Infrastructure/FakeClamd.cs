@@ -24,6 +24,12 @@ public sealed class FakeClamd : IDisposable
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
     public string Endpoint => $"tcp://127.0.0.1:{Port}";
 
+    /// <summary>A stream longer than this (per connection) is never answered: one document hangs the daemon while the others scan fine.</summary>
+    public long HangIfStreamOver { get; set; } = long.MaxValue;
+    /// <summary>While set and not completed, a reply waits at the gate (after the whole stream arrived): a latch, so a test decides WHEN scans overlap instead of sleeping for it.</summary>
+    public TaskCompletionSource? ReplyGate { get; set; }
+    /// <summary>How many connections have sent their whole stream and are waiting at the gate.</summary>
+    public int AtGate;
     public int Connections;
     public string? Command;
     public long PayloadBytes;
@@ -67,6 +73,7 @@ public sealed class FakeClamd : IDisposable
             }
             Command = Encoding.ASCII.GetString(command.ToArray());
 
+            long received = 0;
             var len = new byte[4];
             while (true)
             {
@@ -75,10 +82,15 @@ public sealed class FakeClamd : IDisposable
                 if (size == 0) { SawTerminator = true; break; }
                 var chunk = new byte[size];
                 if (!await ReadExactly(stream, chunk)) return;
+                received += size;
                 Interlocked.Add(ref PayloadBytes, size);
                 Interlocked.Increment(ref Chunks);
                 MaxChunk = Math.Max(MaxChunk, size);
             }
+
+            if (received > HangIfStreamOver) { await Task.Delay(Timeout.Infinite, _stop.Token); return; }
+            var gate = ReplyGate;
+            if (gate is not null) { Interlocked.Increment(ref AtGate); await gate.Task.WaitAsync(_stop.Token); }
 
             switch (Behaviour)
             {

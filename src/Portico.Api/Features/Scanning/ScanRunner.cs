@@ -23,7 +23,7 @@ namespace Portico.Api.Features.Scanning;
 public sealed record PendingDocument(Guid Id, string StorageKey, long ByteSize, string Checksum, DateTime UploadedAt);
 
 /// <summary>Narrows a pass to one tenant and/or one document (an operator's one-off, and the tests); nothing narrows the hosted worker's.</summary>
-public sealed record ScanScope(Guid? Tenant = null, Guid? Document = null);
+public sealed record ScanScope(Guid? Tenant = null, Guid? Document = null, IReadOnlyList<Guid>? Tenants = null);
 
 /// <summary>What one pass did. MoreWaiting means a bound was reached with documents still pending.</summary>
 public sealed record ScanPass(int Examined, int Clean, int Infected, int Failed, int Skipped, int LostRace, bool MoreWaiting);
@@ -42,7 +42,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         int examined = 0, clean = 0, infected = 0, failed = 0, skipped = 0, lost = 0;
         var more = false;
 
-        foreach (var tenant in (await ListTenantsAsync(ct)).Where(t => scope?.Tenant is null || t == scope.Tenant))
+        foreach (var tenant in (await ListTenantsAsync(ct)).Where(t => (scope?.Tenant is null || t == scope.Tenant) && (scope?.Tenants is null || scope.Tenants.Contains(t))))
         {
             ct.ThrowIfCancellationRequested();
             if (examined >= MaxPerPass) { more = true; break; }

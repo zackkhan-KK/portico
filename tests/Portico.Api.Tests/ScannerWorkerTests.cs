@@ -141,6 +141,9 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
         var served = await SendAsync(fx.LakeViewer, HttpMethod.Get, $"/api/staff/documents/{id}/download");
         Assert.Equal(HttpStatusCode.Forbidden, served.StatusCode);
         Assert.Contains("document.scan_failed", await AuditActionsAsync(id));
+        await using var db = await fx.OpenPrivilegedAsync();
+        var detail = await db.ExecuteScalarAsync<string>("select after->>'detail' from audit_event where entity_id = @id and action = 'document.scan_failed'", new { id });
+        Assert.StartsWith("unreachable", detail);                                    // the row says WHY: a daemon that could not be reached, not some other failure
     }
 
     [Fact]

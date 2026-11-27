@@ -324,8 +324,18 @@ internal sealed class TestRemoteIpStartupFilter : Microsoft.AspNetCore.Hosting.I
     {
         app.Use(async (ctx, nxt) =>
         {
-            if (ctx.Request.Headers.TryGetValue("X-Test-Remote-Ip", out var value) && System.Net.IPAddress.TryParse(value.ToString(), out var ip))
-                ctx.Connection.RemoteIpAddress = ip;
+            // The in-memory server has no client address. A request that does not say otherwise comes from a fresh address of its own (10.x.x.x), as real visitors do, so the
+            // per-source upload cap (and the shared "unknown" source of a request with no address at all) is never used up by the rest of the suite. "none" really means none.
+            if (ctx.Request.Headers.TryGetValue("X-Test-Remote-Ip", out var value))
+            {
+                if (value.ToString() == "none") ctx.Connection.RemoteIpAddress = null;
+                else if (System.Net.IPAddress.TryParse(value.ToString(), out var ip)) ctx.Connection.RemoteIpAddress = ip;
+            }
+            else
+            {
+                var b = System.Security.Cryptography.RandomNumberGenerator.GetBytes(3);
+                ctx.Connection.RemoteIpAddress = new System.Net.IPAddress([10, b[0], b[1], b[2]]);
+            }
             await nxt();
         });
         next(app);
