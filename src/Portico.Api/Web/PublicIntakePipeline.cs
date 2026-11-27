@@ -13,14 +13,18 @@ using Portico.Api.Infrastructure.Http;
 
 namespace Portico.Api.Web;
 
-public sealed class PublicIntakePipeline : IStartupFilter
+public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartupFilter
 {
+    /// <summary>The longest a request's whole BODY may take to arrive. Intake:BodyDeadlineSeconds overrides it (the e2e run uses a short one).</summary>
+    public const int DefaultBodyDeadlineSeconds = 300;
+
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
     {
+        var deadline = TimeSpan.FromSeconds(Math.Max(1, configuration.GetValue("Intake:BodyDeadlineSeconds", DefaultBodyDeadlineSeconds)));
         app.UseRequestTimeouts();
         // Before anything reads a body: the server's own cap for every body that is not multipart, chunked or not.
         app.Use((context, nextMiddleware) => { LimitNonMultipartBody(context); return nextMiddleware(); });
-        app.Use((context, nextMiddleware) => AnswerTooLargeAsync(context, () => nextMiddleware()));
+        app.Use((context, nextMiddleware) => AnswerTooLargeAsync(context, () => nextMiddleware(), deadline));
         next(app);
     };
 
@@ -50,12 +54,31 @@ public sealed class PublicIntakePipeline : IStartupFilter
     /// Needed because the exception does not always reach the handler below: the antiforgery filter reads the form first,
     /// catches whatever the read throws and answers a bare 400. Seen on a real Kestrel with a chunked 57 MB body.
     /// </summary>
-    private sealed class LimitWatchingStream(Stream inner, HttpContext context) : Stream
+    private const string TimedOutKey = "Portico.RequestBodyDeadlinePassed";
+
+    /// <summary>
+    /// Passes reads through and notes, on the request, that (a) the server's size limit was hit while the body was being read, or (b) the whole
+    /// body took longer than its deadline. Needed because neither failure reaches the handler below: the antiforgery filter reads the form first,
+    /// catches whatever the read throws and answers a bare 400 (seen on a real Kestrel with a chunked 57 MB body); and the framework's request
+    /// timeout never fired for a body arriving at 300 bytes a second (seen on a real Kestrel, 360 s). The deadline covers the whole body, not each read.
+    /// </summary>
+    private sealed class LimitWatchingStream(Stream inner, HttpContext context, DateTime deadlineUtc) : Stream
     {
-        private async ValueTask<int> WatchAsync(Func<ValueTask<int>> read)
+        private async ValueTask<int> WatchAsync(Func<CancellationToken, ValueTask<int>> read, CancellationToken ct)
         {
-            try { return await read(); }
+            var remaining = deadlineUtc - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero) throw TimedOut();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(remaining);
+            try { return await read(cts.Token); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && cts.IsCancellationRequested) { throw TimedOut(); }
             catch (BadHttpRequestException e) when (e.StatusCode == StatusCodes.Status413PayloadTooLarge) { context.Items[TrippedKey] = true; throw; }
+        }
+
+        private BadHttpRequestException TimedOut()
+        {
+            context.Items[TimedOutKey] = true;
+            return new BadHttpRequestException("The request body took too long to arrive.", StatusCodes.Status408RequestTimeout);
         }
 
         public override bool CanRead => inner.CanRead;
@@ -66,20 +89,21 @@ public sealed class PublicIntakePipeline : IStartupFilter
         public override void Flush() => inner.Flush();
         public override int Read(byte[] buffer, int offset, int count)
         {
+            if (DateTime.UtcNow >= deadlineUtc) throw TimedOut();
             try { return inner.Read(buffer, offset, count); }
             catch (BadHttpRequestException e) when (e.StatusCode == StatusCodes.Status413PayloadTooLarge) { context.Items[TrippedKey] = true; throw; }
         }
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => WatchAsync(() => new ValueTask<int>(inner.ReadAsync(buffer, offset, count, ct))).AsTask();
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => WatchAsync(() => inner.ReadAsync(buffer, ct));
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => WatchAsync(t => new ValueTask<int>(inner.ReadAsync(buffer, offset, count, t)), ct).AsTask();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => WatchAsync(t => inner.ReadAsync(buffer, t), ct);
         public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
-    public static async Task AnswerTooLargeAsync(HttpContext context, Func<Task> next)
+    public static async Task AnswerTooLargeAsync(HttpContext context, Func<Task> next, TimeSpan? bodyDeadline = null)
     {
         if (HttpMethods.IsPost(context.Request.Method) || HttpMethods.IsPut(context.Request.Method))
-            context.Request.Body = new LimitWatchingStream(context.Request.Body, context);
+            context.Request.Body = new LimitWatchingStream(context.Request.Body, context, DateTime.UtcNow + (bodyDeadline ?? TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds)));
 
         try
         {
@@ -90,17 +114,40 @@ public sealed class PublicIntakePipeline : IStartupFilter
             await WriteTooLargeAsync(context);
             return;
         }
+        catch (BadHttpRequestException e) when (e.StatusCode == StatusCodes.Status408RequestTimeout && !context.Response.HasStarted)
+        {
+            await WriteTimedOutAsync(context);
+            return;
+        }
         catch (BadHttpRequestException e) when (!context.Response.HasStarted)
         {
             context.Response.StatusCode = e.StatusCode;
             return;
         }
 
-        // The limit tripped while something read the body and that something turned it into its own answer (a bare 400).
+        if (context.Response.HasStarted) return;
+        // The limit tripped (or the deadline passed) while something read the body and that something turned it into its own answer (a bare 400).
         // A bare 413 (no body) is the framework's own answer to the same trip, from an endpoint that read the body itself: dress that too.
         var bare413 = context.Response.StatusCode == StatusCodes.Status413PayloadTooLarge && context.Response.ContentType is null && context.Response.ContentLength is null;
-        if (context.Items.ContainsKey(TrippedKey) && !context.Response.HasStarted && (context.Response.StatusCode != StatusCodes.Status413PayloadTooLarge || bare413))
+        if (context.Items.ContainsKey(TimedOutKey) && context.Response.StatusCode != StatusCodes.Status408RequestTimeout) { await WriteTimedOutAsync(context); return; }
+        if (context.Items.ContainsKey(TrippedKey) && (context.Response.StatusCode != StatusCodes.Status413PayloadTooLarge || bare413))
             await WriteTooLargeAsync(context);
+    }
+
+    private static async Task WriteTimedOutAsync(HttpContext context)
+    {
+        context.Response.Clear();
+        context.Response.StatusCode = StatusCodes.Status408RequestTimeout;
+        context.Response.Headers.Connection = "close";
+        if (context.Request.Path.StartsWithSegments("/api"))
+        {
+            await ApiErrors.Of(StatusCodes.Status408RequestTimeout, "request_timeout", "The request body took too long to arrive.").ExecuteAsync(context);
+            return;
+        }
+        var assets = context.RequestServices.GetRequiredService<SiteAssets>();
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.ContentType = "text/html; charset=utf-8";
+        await context.Response.WriteAsync(RequestTooLargeGuardAttribute.TimedOutPage(assets.CssUrl));
     }
 
     private static async Task WriteTooLargeAsync(HttpContext context)

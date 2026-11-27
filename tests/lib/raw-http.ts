@@ -92,7 +92,7 @@ function once(
 }
 
 /** Sends a declared-length body one byte per second and reports how the server ended it. Resolves with the seconds it took. */
-export function slowBody(baseURL: string, ignoreHTTPSErrors: boolean, path: string, giveUpAfterMs = 40_000): Promise<{ closedAfterSeconds: number; firstLine: string; cutOff: boolean }> {
+export function slowBody(baseURL: string, ignoreHTTPSErrors: boolean, path: string, giveUpAfterMs = 40_000, bytesPerSecond = 1): Promise<{ closedAfterSeconds: number; firstLine: string; cutOff: boolean }> {
   const t = target(baseURL, ignoreHTTPSErrors);
   return new Promise((resolve) => {
     const started = Date.now();
@@ -106,11 +106,17 @@ export function slowBody(baseURL: string, ignoreHTTPSErrors: boolean, path: stri
       socket.destroy();
       resolve({ closedAfterSeconds: Math.round((Date.now() - started) / 1000), firstLine: answer.split('\r\n')[0] ?? '', cutOff });
     };
-    const onConnect = () => socket.write(`POST ${path} HTTP/1.1\r\nHost: ${t.hostHeader}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 204800\r\n\r\n`);
+    // A multipart body that has begun a file part, so the bytes that follow are file content the server keeps reading for (not a malformed body it can refuse at once).
+    const onConnect = () => {
+      socket.write(`POST ${path} HTTP/1.1\r\nHost: ${t.hostHeader}\r\nContent-Type: multipart/form-data; boundary=drip\r\nContent-Length: 10485760\r\n\r\n`);
+      socket.write('--drip\r\nContent-Disposition: form-data; name="f.documents"; filename="slow.pdf"\r\nContent-Type: application/pdf\r\n\r\n');
+    };
     const socket: net.Socket = t.secure
       ? tls.connect({ host: t.host, port: t.port, rejectUnauthorized: t.rejectUnauthorized, servername: t.servername }, onConnect)
       : net.connect({ host: t.host, port: t.port }, onConnect);
-    const timer = setInterval(() => { if (!socket.destroyed) socket.write('a'); }, 1000);
+    // bytesPerSecond in ten bursts a second, so a rate above Kestrel's 240 B/s floor really is above it at every moment
+    const burst = Buffer.alloc(Math.max(1, Math.round(bytesPerSecond / (bytesPerSecond >= 10 ? 10 : 1))), 0x61);
+    const timer = setInterval(() => { if (!socket.destroyed) socket.write(burst); }, bytesPerSecond >= 10 ? 100 : 1000);
     const giveUp = setTimeout(() => done(false), giveUpAfterMs);
     socket.on('data', (d) => (answer += d.toString('latin1')));
     socket.on('close', () => done(true));

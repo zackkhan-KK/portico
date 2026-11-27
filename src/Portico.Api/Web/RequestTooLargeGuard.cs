@@ -55,6 +55,26 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
             ? $"{bytes / 1_048_576} MB"
             : $"{Math.Max(1, bytes / 1024)} KB";
 
+    public static string TimedOutPage(string cssUrl) => $"""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="robots" content="noindex">
+        <title>Error: Sending took too long</title>
+        <link rel="stylesheet" href="{WebUtility.HtmlEncode(cssUrl)}">
+        </head>
+        <body>
+        <main id="main" class="wrap" tabindex="-1">
+        <h1>Sending took too long</h1>
+        <p>Nothing was saved. The form and its files were still arriving when we stopped waiting, usually because the connection is slow.</p>
+        <p>Go back and send the form again. If you attached large files, try a faster connection or fewer files.</p>
+        </main>
+        </body>
+        </html>
+        """;
+
     public static string Page(string cssUrl, string limit) => $"""
         <!DOCTYPE html>
         <html lang="en">

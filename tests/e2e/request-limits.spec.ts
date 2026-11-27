@@ -142,6 +142,20 @@ test.describe('public form: request limits on the served app', () => {
     expect(result.closedAfterSeconds).toBeLessThan(30);
   });
 
+  test('a body dripped at about 300 bytes a second (above Kestrel\'s own floor) is ended by the body deadline', async ({ baseURL }, testInfo) => {
+    // The framework's request timeout did not end this in 360 s on a real Kestrel (round 2, item 6); the pipeline's own deadline does.
+    // PORTICO_BODY_DEADLINE_SECONDS is the app's Intake:BodyDeadlineSeconds (default 300), so a CI app may run with a short one.
+    const deadline = Number(process.env.PORTICO_BODY_DEADLINE_SECONDS ?? 300);
+    test.setTimeout((deadline + 90) * 1000);
+    const { baseURL: base, insecure } = await run(testInfo, baseURL);
+
+    const result = await slowBody(base, insecure, PATH, (deadline + 60) * 1000, 300);
+
+    expect(result.cutOff, `the server held a 300 B/s body open for ${result.closedAfterSeconds} s`).toBe(true);
+    expect(result.closedAfterSeconds).toBeGreaterThanOrEqual(Math.min(deadline - 5, 240));
+    expect(result.closedAfterSeconds).toBeLessThanOrEqual(deadline + 30);
+  });
+
   test('five files of exactly 10 MB each, a valid form, are accepted: 200, five document rows and five files', async ({ baseURL, request }, testInfo) => {
     test.setTimeout(120_000);
     const { baseURL: base, insecure } = await run(testInfo, baseURL);

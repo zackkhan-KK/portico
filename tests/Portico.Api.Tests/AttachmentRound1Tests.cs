@@ -223,6 +223,7 @@ public sealed class AttachmentRound1Tests : IDisposable
     public void A_request_timeout_of_five_minutes_is_configured_and_its_middleware_is_in_the_pipeline_without_touching_Program()
     {
         var services = new ServiceCollection().AddOptions().AddLogging().AddDataProtection().Services;
+        services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
         services.AddPorticoWeb();
         var sp = services.BuildServiceProvider();
 
