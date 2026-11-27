@@ -29,10 +29,11 @@ public sealed class PoolDefaultsTests
     }
 
     [Fact]
-    public void The_two_default_pools_together_fit_a_default_postgres_server_with_room_for_a_second_instance_and_admin_sessions()
+    public void The_two_default_pools_together_are_at_most_sixty_so_ONE_instance_fits_a_default_server()
     {
-        // max_connections is 100 by default (3 reserved for superusers): 2 x (40 + 20) = 120 would not fit, so the defaults are a deliberate
-        // choice. One instance at 60 leaves room for operators and migrations; running two instances means lowering these in the string.
+        // max_connections is 100 by default (3 reserved for superusers). 40 + 20 = 60 leaves room for operators, migrations and the
+        // worker. It does NOT leave room for a second instance: two instances need smaller pools in the connection strings
+        // (PILOT-READINESS gap 9). The throttle is also per instance, so one instance is the deployment requirement for now.
         Assert.True(PoolDefaults.AppMaxPoolSize + PoolDefaults.AuthMaxPoolSize <= 60);
     }
 

@@ -23,6 +23,9 @@ public interface IEndpointModule
     void Map(IEndpointRouteBuilder app);
 }
 
+/// <summary>Endpoint metadata: the least staff role that may call the endpoint (set by RequireStaff).</summary>
+public sealed record RequiresStaffRole(StaffRole Minimum);
+
 public static class ApiRouting
 {
     public static RouteGroupBuilder MapApiGroup(this IEndpointRouteBuilder app, string prefix)
@@ -47,8 +50,10 @@ public static class ApiRouting
         group.AddEndpointFilter(async (ctx, next) =>
         {
             var result = await next(ctx);
+            // Commit AND give the connection back before the result is written: a client that reads its response slowly must not
+            // keep a portico_app connection checked out for as long as it likes.
             var db = ctx.HttpContext.RequestServices.GetRequiredService<RequestDb>();
-            await db.CommitAsync(ctx.HttpContext.RequestAborted);
+            await db.CommitAndReleaseAsync(ctx.HttpContext.RequestAborted);
             return result;
         });
         return group;
@@ -71,6 +76,15 @@ public static class ApiRouting
             headers.CacheControl = "no-store";
             headers["Referrer-Policy"] = "no-referrer";
 
+            // The role gate comes FIRST, before any connection work: a caller the endpoint will refuse (not staff, below the
+            // minimum) must not cost a portico_auth connection or a throttle slot. RequireStaff left its minimum as endpoint metadata.
+            if (ctx.HttpContext.GetEndpoint()?.Metadata.GetMetadata<RequiresStaffRole>() is { } requirement)
+            {
+                var caller = ctx.HttpContext.RequestServices.GetRequiredService<SessionContext>();
+                if (!caller.IsStaff || caller.StaffRole is not { } callerRole) return Http.ApiErrors.Unauthenticated();
+                if (callerRole < requirement.Minimum) return Http.ApiErrors.Forbidden();
+            }
+
             // The middleware's own transaction (portico_app) has done its job: it resolved the tenant and validated the
             // cookie, and session_validate may have touched app_session.last_seen_at, a ROW LOCK held until commit.
             // AuthDb validates the same cookie on its own connection and would wait on that lock for the whole
@@ -91,6 +105,9 @@ public static class ApiRouting
     public static TBuilder RequireStaff<TBuilder>(this TBuilder builder, StaffRole minimum)
         where TBuilder : IEndpointConventionBuilder
     {
+        // The minimum is also endpoint METADATA: MapAuthApiGroup reads it to refuse before opening a connection, and an
+        // architecture test checks every /api/staff route carries the minimum api/openapi.yaml (x-min-role) says.
+        builder.Add(b => b.Metadata.Add(new RequiresStaffRole(minimum)));
         builder.AddEndpointFilter(async (ctx, next) =>
         {
             var session = ctx.HttpContext.RequestServices.GetRequiredService<SessionContext>();

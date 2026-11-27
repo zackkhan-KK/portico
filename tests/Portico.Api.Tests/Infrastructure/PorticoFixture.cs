@@ -89,6 +89,9 @@ public sealed class PorticoFixture : IAsyncLifetime
             foreach (var file in Directory.GetFiles(Path.Combine(root, "db", "migrations"), "*.sql").Order())
                 await db.ExecuteAsync(await File.ReadAllTextAsync(file));
 
+            // Throwaway login roles a killed earlier run may have left in this cluster (OutOfConnectionsRealDriverTests).
+            await db.ExecuteAsync("do $$ declare r record; begin for r in select rolname from pg_roles where rolname like 'w11c\\_limit\\_%' loop "
+                                  + "execute format('drop role %I', r.rolname); end loop; end $$");
             await db.ExecuteAsync($"alter role portico_app login password '{AppPassword}'");
             await db.ExecuteAsync($"alter role portico_auth login password '{AuthPassword}'");
             await db.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(root, "db", "seed", "000_test_fixture.sql")));

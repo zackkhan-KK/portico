@@ -68,7 +68,7 @@ public sealed class SlowBodyTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task A_sign_in_body_over_four_kilobytes_is_413_before_any_connection_is_used()
+    public async Task A_sign_in_body_over_four_kilobytes_is_413()
     {
         using var host = new PorticoApiFactory(SmallPool);
         using var client = ClientFor(host);
@@ -99,7 +99,7 @@ public sealed class SlowBodyTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task A_body_that_takes_longer_than_the_read_timeout_is_408_and_uses_no_connection()
+    public async Task A_body_that_takes_longer_than_the_read_timeout_is_408_with_no_cookie()
     {
         using var host = new PorticoApiFactory(SmallPool, new Dictionary<string, string> { ["Http:BodyReadTimeoutSeconds"] = "1" });
         using var client = ClientFor(host);

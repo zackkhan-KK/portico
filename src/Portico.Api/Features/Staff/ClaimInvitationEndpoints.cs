@@ -70,17 +70,23 @@ public sealed class ClaimInvitationEndpoints : IEndpointModule
         // refuse anyway (not staff, not reviewer) cannot reach here with a valid slot taken: a slot is only held by an attempt
         // that ends in a sent invitation, and is given back otherwise.
         if (session.StaffId is not { } staffId) return ApiErrors.Unauthenticated();
-        if (throttle.TryAcquire(session.TenantId, staffId, businessId) is { } wait) return ApiErrors.RetryLater(ctx, wait);
+        var acquisition = throttle.TryAcquire(session.TenantId, staffId, businessId);
+        if (acquisition.Slot is not { } slot) return ApiErrors.RetryLater(ctx, acquisition.RetryAfter);
         var sent = false;
         try
         {
             var result = await IssueAndSendAsync(businessId, db, session, mailer, urls, ct);
             sent = result.Sent;
+            // The mail is in the outbox: the owner now holds a link to this token. From here the commit must not depend on the
+            // client staying connected. The group's commit uses RequestAborted, and a client that disconnects between the mail
+            // and that commit would roll the token back while the link stands (the owner holds a dead link and the previous one
+            // is un-retired). Commit now, with no cancellation; the group's later commit is then a no-op.
+            if (sent) await db.CommitAsync(CancellationToken.None);
             return result.Response;
         }
         finally
         {
-            if (!sent) throttle.Release(session.TenantId, staffId, businessId);
+            if (!sent) throttle.Release(slot);
         }
     }
 

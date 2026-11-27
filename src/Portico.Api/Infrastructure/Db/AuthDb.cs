@@ -27,7 +27,7 @@ public static class AuthDataSource
     public const string Key = "auth";
 }
 
-public sealed class AuthDb : RequestDb
+public class AuthDb : RequestDb
 {
     private readonly NpgsqlDataSource _source;
     private readonly SessionContext _session;
@@ -45,7 +45,7 @@ public sealed class AuthDb : RequestDb
     }
 
     /// <summary>Opens the transaction on portico_auth and establishes tenant and actor on it. Called by MapAuthApiGroup.</summary>
-    internal async Task OpenAsync(HttpContext ctx, CancellationToken ct)
+    internal virtual async Task OpenAsync(HttpContext ctx, CancellationToken ct)
     {
         if (!_session.IsEstablished) throw new InvalidOperationException("AuthDb needs the tenant the session-context middleware resolved.");
         await BeginAsync(_source, ct);

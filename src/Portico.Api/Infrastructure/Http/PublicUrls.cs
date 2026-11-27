@@ -8,7 +8,8 @@
 //   2. where links we mail point. A claim link is a one-time bearer credential; built from Request.Host it would follow
 //      whatever name a caller put in the header, so a forged Host got the real owner mailed a link to the attacker.
 //
-// Outside Development and Testing the template is required (startup refuses without it) and must be https.
+// Outside Development and Testing the template is required (startup refuses without it), must be https, and its base domain must
+// have at least two labels (a load balancer health check that sends a bare or single-label Host gets 400 invalid_host: see PILOT-READINESS gap 9).
 // Development and Testing default to https://{tenant}.localhost.
 using System.Text.RegularExpressions;
 
@@ -45,6 +46,9 @@ public sealed partial class PublicUrls
         var scheme = m.Groups["scheme"].Value.ToLowerInvariant();
         if (scheme != "https" && !local)
             throw new InvalidOperationException($"{Key} must be https outside Development and Testing. Got: {template}");
+        if (!local && !m.Groups["domain"].Value.Contains('.'))
+            throw new InvalidOperationException(
+                $"{Key} needs a base domain of at least two labels (portico.app, not portico) outside Development and Testing. Got: {template}");
         var port = m.Groups["port"].Success ? ":" + m.Groups["port"].Value : "";
         return new PublicUrls(scheme, m.Groups["domain"].Value.ToLowerInvariant(), port);
     }

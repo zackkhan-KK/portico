@@ -71,7 +71,12 @@ public sealed class InvitationThrottleTests(PorticoFixture fx)
     [Fact]
     public async Task The_cooldown_is_per_business_and_ends()
     {
-        using var host = Host(fx, cooldownSeconds: "2");
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        using var host = Host(fx, cooldownSeconds: "600", extraServices: services =>
+        {
+            services.Remove(services.Single(d => d.ServiceType == typeof(TimeProvider)));
+            services.AddSingleton<TimeProvider>(clock);
+        });
         var client = Client(host);
         var a = await fx.SeedBusinessAsync(fx.LakeForestId, "Cooldown A Co", BusinessLogin.NewEmail("a"));
         var b = await fx.SeedBusinessAsync(fx.LakeForestId, "Cooldown B Co", BusinessLogin.NewEmail("b"));
@@ -81,7 +86,7 @@ public sealed class InvitationThrottleTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.Accepted, (await BusinessLogin.PostAsync(client, Path(b), null, cookie)).StatusCode);   // another business is not held up
         Assert.Equal(HttpStatusCode.TooManyRequests, (await BusinessLogin.PostAsync(client, Path(a), null, cookie)).StatusCode);
 
-        await Task.Delay(TimeSpan.FromSeconds(2.3));
+        clock.Advance(TimeSpan.FromSeconds(601));                                                                           // no sleeping: the clock is the test's
         Assert.Equal(HttpStatusCode.Accepted, (await BusinessLogin.PostAsync(client, Path(a), null, cookie)).StatusCode);   // the cooldown ended
         var tokens = await TokensAsync(a);
         Assert.Equal((1L, 2L), (tokens.Open, tokens.Total));       // and re-inviting then retired the old link, as it should

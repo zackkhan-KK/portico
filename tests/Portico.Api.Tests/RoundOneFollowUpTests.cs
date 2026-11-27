@@ -179,35 +179,4 @@ public sealed class RoundOneFollowUpTests(PorticoFixture fx)
         public string ContentRootPath { get; set; } = "/";
         public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = new Microsoft.Extensions.FileProviders.NullFileProvider();
     }
-
-    // ---- security 6 / QA 4: Release gives back the slot of ITS OWN attempt, not the newest one ----
-
-    private sealed class ManualTime(DateTimeOffset start) : TimeProvider
-    {
-        private DateTimeOffset _now = start;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Advance(TimeSpan by) => _now += by;
-    }
-
-    [Fact]
-    public void Releasing_one_attempt_keeps_the_slot_of_the_other_one()
-    {
-        var clock = new ManualTime(DateTimeOffset.Parse("2026-11-27T10:00:00Z"));
-        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Invitations:PerBusinessCooldownSeconds"] = "0", ["Invitations:PerStaffPerHour"] = "2",
-        }).Build();
-        var throttle = new InvitationThrottle(config, clock);
-        var tenant = Guid.NewGuid(); var staff = Guid.NewGuid();
-        var (b1, b2, b3, b4) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
-
-        Assert.Null(throttle.TryAcquire(tenant, staff, b1));          // t0:     attempt 1 takes a slot
-        clock.Advance(TimeSpan.FromMinutes(30));
-        Assert.Null(throttle.TryAcquire(tenant, staff, b2));          // t0+30m: attempt 2 takes a slot
-        throttle.Release(tenant, staff, b1);                          // attempt 1 failed: ITS slot (the older one) goes back
-
-        clock.Advance(TimeSpan.FromMinutes(31));                      // t0+61m: attempt 1's hour is over, attempt 2's is not
-        Assert.Null(throttle.TryAcquire(tenant, staff, b3));          // one slot free (cap 2, attempt 2 still counts)
-        Assert.NotNull(throttle.TryAcquire(tenant, staff, b4));       // and now the cap is reached: attempt 2 must still be counted
-    }
 }
