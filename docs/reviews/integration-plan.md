@@ -25,7 +25,11 @@ Each step regenerates the skip ledger, and the diff is reviewed.
    - `Connection: close` on the 413;
    - `Http:BodyLimits:/api/public/submissions=262144`.
    - Take main's `EmptyPasswordTests.cs`? No: take W1.1c's whole file, which is a superset.
-3. **W1.1e** (gap 18), after its round 1.
+3. **W1.1e** (gap 18; w1.1e 2b960c5, QA APPROVE, security pending). At the merge:
+   - The IPv6-loopback precondition gets an explicit `PORTICO_ALLOW_NO_IPV6=1` opt-out, which turns it into a ledgered skip. The README names the CI image and confirms it has `::1`.
+   - The "opens no database connection" check clears the pools first (`NpgsqlConnection.ClearAllPools()`) or counts through a data-source wrapper.
+   - `run-evidence.sh` gets `set -o pipefail`, so a failed build stops the run.
+   - The route-table test runs once on the merged tree. Any W2 route it flags is a decision, not a failure to silence.
 4. **Flow 1, the integrated W2 line** (w2.4-scanner after round 5). Database's merge mechanics:
    - 990: keep W2's static `roles := array[...]`, and delete line 87 (`array_append`); `grep -c array_append` gives 0. `990_before_011.sql` stays W1's 212465d file, sha-pinned. If W1.1b lands at another commit, refresh the copy and the constant together.
    - `grants_990_scanner_check.sh`: take W2's rewrite, and W2's wording in setup.sh and CI.
