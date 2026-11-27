@@ -412,6 +412,9 @@ public sealed class ConcurrencyCapUnitTests
     [InlineData("::/0")]
     [InlineData("2000::/3")]
     [InlineData("2001::/31")]
+    [InlineData("::ffff:0:0/96")]           // the whole IPv4 internet, written as IPv4-mapped IPv6
+    [InlineData("::ffff:0:0/100")]          // the same as an IPv4 /4
+    [InlineData("::/64")]                    // an IPv6 range that contains the IPv4-mapped space
     public void A_range_broader_than_slash_8_or_slash_32_is_refused(string range) =>
         Assert.Contains("Http:TrustedProxies", Assert.Throws<InvalidOperationException>(() => Forwarded(("Http:TrustedProxies:0", range))).Message);
 
@@ -421,6 +424,7 @@ public sealed class ConcurrencyCapUnitTests
     [InlineData("10.1.2.3/32")]
     [InlineData("2001:db8::/32")]
     [InlineData("2001:db8::1")]
+    [InlineData("::ffff:10.0.0.0/104")]     // the IPv4-mapped spelling of 10.0.0.0/8
     public void The_broadest_allowed_ranges_and_single_addresses_are_accepted(string range) =>
         Forwarded(("Http:TrustedProxies:0", range));
 
@@ -460,16 +464,22 @@ public sealed class ConcurrencyCapUnitTests
         await Task.WhenAll(held, outsideTask);
         Assert.NotEqual(StatusCodes.Status429TooManyRequests, outside.Response.StatusCode);        // a path outside the prefixes is not capped
 
-        var defaults = new ConcurrencyCapMiddleware(async _ => await new TaskCompletionSource().Task,
+        var gate2 = new TaskCompletionSource();
+        var defaults = new ConcurrencyCapMiddleware(async _ => await gate2.Task,
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Http:Concurrency:PerClient"] = "1" }).Build());
-        _ = defaults.InvokeAsync(Request("203.0.113.9", "/api/a"));
+        var apiHeld = defaults.InvokeAsync(Request("203.0.113.9", "/api/a"));
         await Task.Delay(30);
         var apiAgain = Request("203.0.113.9", "/api/b");
-        var regAgain = Request("203.0.113.9", "/register/x");
         await defaults.InvokeAsync(apiAgain).WaitAsync(Bound);
-        await defaults.InvokeAsync(regAgain).WaitAsync(Bound);
-        Assert.Equal(StatusCodes.Status429TooManyRequests, apiAgain.Response.StatusCode);          // no configuration: /api is capped
-        Assert.NotEqual(StatusCodes.Status429TooManyRequests, regAgain.Response.StatusCode);       // /register has twice the budget when the defaults are used: ONE held request is not its limit
+        Assert.Equal(StatusCodes.Status429TooManyRequests, apiAgain.Response.StatusCode);          // no configuration: /api is capped at PerClient
+
+        var regHeld = defaults.InvokeAsync(Request("203.0.113.9", "/register/x"));                   // admitted: /register has TWICE the /api budget by default
+        await Task.Delay(30);
+        var regOver = Request("203.0.113.9", "/register/y");
+        await defaults.InvokeAsync(regOver).WaitAsync(Bound);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, regOver.Response.StatusCode);           // ...and is capped at twice PerClient
+        gate2.SetResult();
+        await Task.WhenAll(apiHeld, regHeld).WaitAsync(Bound);
     }
 
     [Theory]

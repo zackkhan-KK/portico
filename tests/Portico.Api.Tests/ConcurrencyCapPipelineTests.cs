@@ -55,8 +55,15 @@ public sealed class ConcurrencyCapPipelineTests(PorticoFixture fx)
         Assert.Contains("retry_later", await second.Content.ReadAsStringAsync());
         ProbeHold.Gate.SetResult();
         using (var done = await held.WaitAsync(Bound)) Assert.Equal(HttpStatusCode.OK, done.StatusCode);
-        using var third = await client.GetAsync("/api/staff/me");
-        Assert.Equal(HttpStatusCode.Unauthorized, third.StatusCode);   // admitted: it reached the real endpoint, which asks who you are
+        // The server gives the slot back just after the response is written, so the client may be a moment ahead of it: look for a short while.
+        HttpStatusCode status = HttpStatusCode.TooManyRequests;
+        for (var i = 0; i < 40 && status == HttpStatusCode.TooManyRequests; i++)
+        {
+            if (i > 0) await Task.Delay(25);
+            using var third = await client.GetAsync("/api/staff/me");
+            status = third.StatusCode;
+        }
+        Assert.Equal(HttpStatusCode.Unauthorized, status);   // admitted: it reached the real endpoint, which asks who you are
     }
 
     [Fact]

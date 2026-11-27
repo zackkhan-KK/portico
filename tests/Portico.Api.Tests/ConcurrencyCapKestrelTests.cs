@@ -43,8 +43,9 @@ public sealed class ConcurrencyCapKestrelTests
             builder.WebHost.ConfigureKestrel(o =>
             {
                 if (unixSocket is null) o.ListenAnyIP(0, l => l.Protocols = protocols);   // dual-stack: 127.0.0.1 and ::1 are different clients
-                else o.ListenUnixSocket(unixSocket);
             });
+            // A Unix socket the way an operator asks for one: a Kestrel endpoint in configuration (Kestrel does not list code-configured endpoints as addresses).
+            if (unixSocket is not null) builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Kestrel:Endpoints:Sock:Url"] = $"http://unix:{unixSocket}" });
             builder.Services.AddHostedService<TcpListenerGuard>();   // the same startup refusal the real host has
             host.App = builder.Build();
             host.App.UsePorticoForwardedHeaders(builder.Configuration);
