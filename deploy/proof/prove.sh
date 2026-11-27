@@ -115,7 +115,7 @@ case "$step" in
     {
       header
       echo "### from clean: down -v, then up -d --build --wait"
-      dc down -v --remove-orphans 2>&1 | tail -3
+      dc --profile '*' down -v --remove-orphans 2>&1 | tail -3
       dc up -d --build --wait 2>&1 | grep -E "Healthy|Started|Exited|Error|error|unhealthy" | sort -u
       echo; echo "### services"; dc ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}'
       echo; echo "### migrate"; dc logs migrate 2>&1 | sed 's/^migrate-1  | //'
@@ -365,7 +365,7 @@ case "$step" in
       reds=0
       for mode in rows md5 att; do
         dst="$DIR/doctored-$mode"; rm -rf "$dst"; doctor "$mode" "$bk" "$dst"
-        echo; echo "-- doctored: $mode"; dc down -v --remove-orphans > /dev/null 2>&1
+        echo; echo "-- doctored: $mode"; dc --profile '*' down -v --remove-orphans > /dev/null 2>&1
         out="$(restore "$dst")"; rc=$?
         echo "$out" | grep -E "DIFFER|RESTORE (VERIFIED|FAILED)|straight after|stopped before" | cut -c1-200 | head -6; echo "restore exit code: $rc"
         if [[ $rc -ne 0 ]] && grep -q "DIFFER" <<< "$out"; then echo "refused, with DIFFER"; else echo "NOT REFUSED"; reds=$((reds + 1)); fi
@@ -374,7 +374,7 @@ case "$step" in
       echo; [[ $reds -eq 0 ]] && echo "RESTORE RED: PASS (all three doctored backups exit non-zero and say DIFFER; the rows and schema ones stop before the migration job)" || echo "RESTORE RED: FAIL ($reds doctored backup(s) were not refused)"
 
       echo; echo "### GREEN: the real backup, restored into a fresh stack"
-      dc down -v --remove-orphans > /dev/null 2>&1
+      dc --profile '*' down -v --remove-orphans > /dev/null 2>&1
       echo "volumes left in this project: $(docker volume ls --filter "label=com.docker.compose.project=$PROJECT" -q | wc -l | tr -d ' ')"
       restore "$bk" > "$DIR/restore.out"; rc=$?; cat "$DIR/restore.out"; echo "restore exit code: $rc"
       grep -q "^RESTORE VERIFIED" "$DIR/restore.out" && [[ $rc -eq 0 ]] && echo "RESTORE: PASS" || echo "RESTORE: FAIL"
@@ -394,7 +394,7 @@ case "$step" in
       echo "### the database of the running stack has tables: refused (never drops)"
       out="$(PORTICO_BACKUP_IDENTITY="$kd/data.key" PORTICO_KEYRING_IDENTITY="$kd/keyring.key" "$ROOT/deploy/restore.sh" "$bk" 2>&1)"; rc=$?; echo "$out" | tail -2 | cut -c1-200; echo "exit $rc"; [[ $rc -ne 0 ]] || bad=$((bad + 1))
       echo; echo "### a stack with an EMPTY database but NON-EMPTY volumes: refused with the volume named, and nothing changed"
-      dc down -v --remove-orphans > /dev/null 2>&1; dc up -d --wait db > /dev/null 2>&1; dc up --no-start app > /dev/null 2>&1
+      dc --profile '*' down -v --remove-orphans > /dev/null 2>&1; dc up -d --wait db > /dev/null 2>&1; dc up --no-start app > /dev/null 2>&1
       docker run --rm --network none -v "${PROJECT}_attachments:/data" --entrypoint sh "postgres:16@sha256:e17e86066e5ef83e0952a9347f5c792b7ece00972e2aa787a6986f471b3dd3d5" -c 'echo leftover > /data/leftover.txt'
       out="$(PORTICO_BACKUP_IDENTITY="$kd/data.key" PORTICO_KEYRING_IDENTITY="$kd/keyring.key" "$ROOT/deploy/restore.sh" "$bk" 2>&1)"; rc=$?; echo "$out" | tail -2 | cut -c1-220; echo "exit $rc"
       [[ $rc -ne 0 ]] && grep -q "not empty" <<< "$out" && grep -q "force-volumes" <<< "$out" || bad=$((bad + 1))
@@ -693,7 +693,7 @@ case "$step" in
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 
-  down) dc down -v --remove-orphans 2>&1 | tail -3 ;;
+  down) dc --profile '*' down -v --remove-orphans 2>&1 | tail -3 ;;
 
   *) sed -n '2,16p' "$0"; exit 64 ;;
 esac
