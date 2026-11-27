@@ -156,22 +156,35 @@ jobs:
 
   app:
     name: Demo flows (axe-gated) and role x endpoint matrix
-    # The condition lives on the JOB, not in env (owner ruling 9.1). With no server configured the job does not run, and the
-    # `gate` job sees "skipped" and goes red: a job that did not run must look like a job that did not run. Until CI serves the
-    # app itself this keeps `gate` red on purpose; protection is not enabled yet, so it blocks nobody.
-    if: vars.PORTICO_WEB_SERVER_CMD != ''
+    # CI serves the app itself (owner ruling 9.2, step 2): Kestrel over HTTPS against this job's postgres service. There is no
+    # repository variable to forget and no job-level condition, so the job always runs and always serves. The expected-skip ledger
+    # (tests/expected-skips.json, ruling 5) replaces the old strict-mode clause: the skipped set must equal the ledger exactly.
     needs: harness
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # Set these as repository variables once the app can be started in CI.
-      PORTICO_BASE_URL: ${{ vars.PORTICO_BASE_URL }}
-      PORTICO_WEB_SERVER_CMD: ${{ vars.PORTICO_WEB_SERVER_CMD }}
-      PORTICO_MAILPIT_URL: ${{ vars.PORTICO_MAILPIT_URL }}
-      PORTICO_TEST_ACCOUNTS: ${{ vars.PORTICO_TEST_ACCOUNTS }}
-      DATABASE_URL: ${{ secrets.PORTICO_TEST_DATABASE_URL }}
-      # Release gate: on main and tags a missing surface fails instead of skipping.
-      PORTICO_STRICT_SURFACES: ${{ (inputs.strict || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && vars.PORTICO_WEB_SERVER_CMD != '' && '1' || '' }}
+      # Where the app is served and what it is served against. PGHOST/PGUSER/PGPASSWORD are the superuser the serve script uses to
+      # build the database; the app itself connects as portico_app. DATABASE_URL is the same database, read-only use by the specs.
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      APPDB: portico_ci_app
+      PORTICO_PORT: '7443'
+      PORTICO_BASE_URL: https://lakeforest.localhost:7443
+      # The certificate is self-signed. The switch only works against a loopback base URL (tests/lib/paths.ts refuses anything else).
+      PORTICO_IGNORE_HTTPS_ERRORS: '1'
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/portico_ci_app
+      # Ledger mode by default (surfaces that are not built yet skip, and the skipped set must equal the ledger). A manual run with
+      # strict=true turns every skip into a failure instead and does not check the ledger.
+      PORTICO_STRICT_SURFACES: ${{ inputs.strict && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -181,7 +194,41 @@ jobs:
           cache-dependency-path: tests/package-lock.json
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test --project=authz --project=e2e
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      # Node resolves names with the system resolver, which does not know *.localhost on a runner; Chromium does. Tenant is the first
+      # DNS label of the host, so the two seeded tenants get their names here.
+      - name: Tenant hosts
+        run: echo "127.0.0.1 lakeforest.localhost othercity.localhost" | sudo tee -a /etc/hosts
+      - name: Serve the app (Kestrel over HTTPS, built from this checkout, against this job's postgres)
+        working-directory: .
+        run: |
+          nohup bin/serve-app.sh "$GITHUB_WORKSPACE" "$PORTICO_PORT" "$RUNNER_TEMP/app" > "$RUNNER_TEMP/app.log" 2>&1 &
+          for i in $(seq 1 240); do
+            code="$(curl -sk -o /dev/null -w '%{http_code}' "$PORTICO_BASE_URL/api/staff/submissions" || true)"
+            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "the app answers $code after ${i}s"; exit 0; fi
+            sleep 1
+          done
+          echo "::error::the app did not start within 240 s"
+          tail -60 "$RUNNER_TEMP/app.log"
+          exit 1
+      # STUB until W4.2 merges: tests/E2eProvision is W4.2's account provisioner (loopback and an allow-listed database only). The step is
+      # behind the same kind of surface check as every spec: it runs only when the project exists AND the repository variable
+      # PORTICO_PROVISION_ACCOUNTS is '1'. The command line below is ASSUMED, not verified: check it against W4.2's README, then set the
+      # variable. Until then no accounts are provisioned, every spec that needs them skips, and the ledger says so (Platform/DevOps).
+      - name: Provision test accounts (stub for W4.2, unverified command line)
+        if: hashFiles('tests/E2eProvision/*.csproj') != '' && vars.PORTICO_PROVISION_ACCOUNTS == '1'
+        working-directory: .
+        run: |
+          dotnet run --project tests/E2eProvision -- --out "$RUNNER_TEMP/accounts.json"
+          echo "PORTICO_TEST_ACCOUNTS=$RUNNER_TEMP/accounts.json" >> "$GITHUB_ENV"
+      - name: Authz matrix and demo flows (ledger mode; strict when run manually with strict=true)
+        run: npx playwright test --project=authz --project=e2e
+      # The skipped set must equal tests/expected-skips.json exactly, both ways. Runs after a failed run too, so both reports show.
+      - name: Expected-skip ledger
+        if: (success() || failure()) && !inputs.strict && hashFiles('tests/test-results/results.json') != ''
+        run: npm run -s skips:check -- test-results/results.json
       - name: Which specs are waiting on which workstream
         if: always()
         run: npm run -s waiting -- test-results/results.json >> "$GITHUB_STEP_SUMMARY"
@@ -192,6 +239,12 @@ jobs:
         with:
           name: app-report
           path: tests/playwright-report
+          retention-days: 3
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-log
+          path: ${{ runner.temp }}/app.log
           retention-days: 3
 
   # Every RLS policy, security-definer function and RLS table is neutered one at a time on its own database, and every registered
