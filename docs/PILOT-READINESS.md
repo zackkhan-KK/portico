@@ -33,6 +33,7 @@ Every figure below was measured on `main` and is backed by `artifacts/`.
 | 12 | **The 8,000-record migration** has a generator for synthetic data only. The client's real data path and claim invitations (mail) are not built. | Blocking for a pilot | W3, W5 | Later |
 | 13 | **Rate limiting and lock-timeout auditing.** Login is DoS-able by one email address; this is known and deferred. | High before public exposure | W1.1b | Next |
 | 15 | **A business can approve its own registration** and rewrite or delete its documents, including setting `scan_status='clean'`, with no audit row. `submission_access` and `submission_document_access` (002) are `FOR ALL` with a business branch. Found by sme-security on 26 Nov, and verified unchanged since 002. | Blocking (authorization, non-negotiable) | W7 round 2 (migration 009) | Dispatched |
+| 16 | **No manual screen-reader pass.** Flow 6 is automated with axe and focus assertions only. Real NVDA and JAWS (on Windows) and VoiceOver (macOS and iOS) need a person. iOS may not announce the error summary after a failed submit. | High for flow 6 | Owner (a person with a Windows machine) | Needed before 8 Dec |
 | 14 | **Proposal and build contract absent from the repo.** Charter escalation 3 (proposal §5, §9, §14) cannot be checked. | Unknown | Owner | **Escalation** |
 
 Out of the demo, recorded as debt in NOTES §6: segments, export jobs as a feature, outreach.
