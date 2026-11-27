@@ -14,6 +14,7 @@ HERE = 'artifacts/w1/w1.1e.2/mutants'
 CAP = 'src/Portico.Api/Infrastructure/Http/ConcurrencyCap.cs'
 RATE = 'src/Portico.Api/Infrastructure/Http/UploadRateLimit.cs'
 PROGRAM = 'src/Portico.Api/Program.cs'
+FRAMEWORK = 'src/Portico.Api/Infrastructure/Http/FrameworkForwardedHeaders.cs'
 
 
 def sub(old, new, count=1):
@@ -49,7 +50,7 @@ M = [
     ('proto-defaults-to-https', CAP, sub('        app.UseForwardedHeaders(options);\n',
      '        app.UseForwardedHeaders(options);\n        app.Use((ctx, next) => { if (!ctx.Request.Headers.ContainsKey("X-Forwarded-Proto")) ctx.Request.Scheme = "https"; return next(ctx); });   // MUTANT\n'),
      'With_no_header_a_trusted_proxy_changes_nothing'),
-    ('proto-any-scheme-believed', CAP, sub(SCHEME_CHECK, 'if (false)   // MUTANT: any scheme-shaped token from a trusted proxy'),
+    ('proto-any-scheme-believed', CAP, sub('else ctx.Request.Scheme = ctx.Items[SchemeBeforeForwarding] as string ?? "http";', '// MUTANT: any scheme-shaped token from a trusted proxy is kept'),
      'A_value_that_is_not_http_or_https_is_not_believed_even_from_a_trusted_proxy'),
     ('forward-limit-ignored', CAP, sub('ForwardLimit = forwardLimit,', 'ForwardLimit = 1,'),
      'With_two_trusted_hops_the_proto_and_the_client_address_come_from_the_same_hop'),
@@ -83,7 +84,7 @@ M = [
      'The_refusal_is_a_429_in_plain_words_with_Retry_After_and_the_endpoint_is_not_reached'),
     ('rate-connection-close-dropped', RATE, sub('if (HttpProtocol.IsHttp10(ctx.Request.Protocol) || HttpProtocol.IsHttp11(ctx.Request.Protocol)) ctx.Response.Headers.Connection = "close";', '// MUTANT: no Connection: close'),
      'A_refused_request_does_not_read_its_body_and_on_HTTP_1_closes_the_connection'),
-    ('rate-never-forgets-idle', RATE, sub('if (_clients.Count > PruneAbove) Prune(now);', '// MUTANT: idle clients are never swept'),
+    ('rate-never-forgets-idle', RATE, sub('if (_clients.Count > PruneAbove && now >= _nextSweep)', 'if (false)   // MUTANT: idle clients are never swept'),
      'A_client_that_has_been_quiet_for_a_minute_is_forgotten'),
     ('rate-setting-unvalidated', RATE, sub('else if (!(int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out _limit) && _limit is >= 1 and <= MaxPerMinute))',
      'else if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out _limit))'),
@@ -92,6 +93,41 @@ M = [
      'The_real_pipeline_refuses_the_third_upload_in_a_minute_in_plain_words_and_writes_no_row'),
     ('rate-before-the-cap', PROGRAM, rate_before_cap,
      'A_request_the_cap_refused_did_not_spend_the_rate_budget'),
+    # ---- round 2: the table is bounded (security 1, QA 4) ----
+    ('rate-sweep-every-request', RATE, sub('if (_clients.Count > PruneAbove && now >= _nextSweep)', 'if (_clients.Count > PruneAbove)   // MUTANT: the table is walked on every request'),
+     'A_flood_of_live_distinct_clients_keeps_the_table_within_the_ceiling_and_sweeps_at_most_once_in_the_interval'),
+    ('rate-sweep-drops-active-clients', RATE, sub('if (client.Admitted.Count == 0 || SecondsSince(client.Newest, now) >= Window.TotalSeconds) (idle ??= []).Add(key);',
+     '(idle ??= []).Add(key);   // MUTANT: the sweep drops every client, active ones included'),
+     'A_client_that_exhausted_its_limit_is_still_refused_after_a_flood_forces_a_sweep'),
+    ('rate-no-ceiling', RATE, sub('if (_clients.Count >= MaxClients)', 'if (false)   // MUTANT: no ceiling'),
+     'A_flood_of_live_distinct_clients_keeps_the_table_within_the_ceiling_and_sweeps_at_most_once_in_the_interval'),
+    ('rate-overflow-not-shared', RATE, sub('key = $"overflow:{(uint)StringComparer.Ordinal.GetHashCode(key) % OverflowShards}";', 'key = $"overflow:{key}";   // MUTANT: every overflow client its own entry'),
+     'A_flood_of_live_distinct_clients_keeps_the_table_within_the_ceiling_and_sweeps_at_most_once_in_the_interval'),
+    ('rate-lock-removed', RATE, sub('        lock (_gate)\n        {\n            if (_clients.Count > PruneAbove', '        // MUTANT: no lock\n        {\n            if (_clients.Count > PruneAbove'),
+     'Two_hundred_parallel_requests_from_one_client_admit_exactly_the_limit'),
+    ('rate-boundary-exclusive', RATE, sub('SecondsSince(client.Admitted.Peek(), now) >= Window.TotalSeconds) client.Admitted.Dequeue();', 'SecondsSince(client.Admitted.Peek(), now) > Window.TotalSeconds) client.Admitted.Dequeue();'),
+     'A_slot_frees_at_exactly_sixty_seconds_and_not_a_millisecond_before'),
+    ('advisory-silent-about-uploads', CAP, sub('ONE upload budget of {UploadsPerMinute} per minute', 'ONE budget of {UploadsPerMinute}'),
+     'The_Production_warning_names_the_upload_budget_everyone_behind_the_proxy_would_share'),
+    # ---- round 2: the rate key is the forwarded client (security 2) ----
+    ('rate-before-forwarded-headers', PROGRAM, lambda s: sub('app.UseMiddleware<UploadRateLimitMiddleware>();', '/* MUTANT: moved before the forwarded headers */')(
+        sub('app.UsePorticoForwardedHeaders(builder.Configuration);', 'app.UseMiddleware<UploadRateLimitMiddleware>();\napp.UsePorticoForwardedHeaders(builder.Configuration);')(s)),
+     'Behind_a_trusted_proxy_two_forwarded_clients_have_separate_upload_budgets'),
+    # ---- round 2: the framework switch (security 3) ----
+    ('framework-check-call-deleted', PROGRAM, sub('FrameworkForwardedHeaders.Check(builder.Configuration, builder.Environment);', '/* MUTANT: the check is deleted */'),
+     'The_real_Program_makes_the_check_before_it_builds_the_host'),
+    ('framework-check-always-allows', FRAMEWORK, sub('if (env.IsDevelopment() || env.IsEnvironment("Testing")) return;', 'return;   // MUTANT'),
+     'Outside_Development_and_Testing_the_switch_refuses_to_start'),
+    ('framework-check-case-sensitive', FRAMEWORK, sub('"true", StringComparison.OrdinalIgnoreCase', '"true", StringComparison.Ordinal'),
+     'Every_spelling_the_framework_reads_is_refused'),
+    ('framework-check-allowed-in-production', FRAMEWORK, sub('if (env.IsDevelopment() || env.IsEnvironment("Testing")) return;', 'if (env.IsDevelopment() || env.IsEnvironment("Testing") || env.IsProduction()) return;'),
+     'Outside_Development_and_Testing_the_switch_refuses_to_start'),
+    # ---- round 2: the scheme and the header counts (security 4, 5) ----
+    ('proto-not-lowercased', CAP, sub('if (string.Equals(scheme, "https", StringComparison.OrdinalIgnoreCase)) ctx.Request.Scheme = "https";\n            else if (string.Equals(scheme, "http", StringComparison.OrdinalIgnoreCase)) ctx.Request.Scheme = "http";',
+     'if (string.Equals(scheme, "https", StringComparison.OrdinalIgnoreCase) || string.Equals(scheme, "http", StringComparison.OrdinalIgnoreCase)) { }   // MUTANT: kept as written'),
+     'An_accepted_scheme_is_lower_case_so_nothing_that_compares_it_exactly_is_surprised'),
+    ('header-symmetry-required', CAP, sub('RequireHeaderSymmetry = false', 'RequireHeaderSymmetry = true'),
+     'With_two_trusted_hops_and_one_proto_value_the_scheme_comes_from_the_hop_nearest_us_and_the_client_from_the_second'),
     # ---- F3: the new capped prefixes ----
     ('account-not-capped', CAP, sub('["/api", "/register", "/account", "/staff"]', '["/api", "/register", "/staff"]'),
      'The_account_and_staff_pages_are_capped_with_the_API_budget'),
