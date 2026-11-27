@@ -13,7 +13,14 @@
 # PORTICO_TESTS_DIR_FOR_SELFTEST overrides the suite directory. It exists only to prove
 # the failure path against a doctored copy; setting it prints a warning.
 set -euo pipefail
+# GUARD (bin/throwaway-guard.sh): this script drops and creates databases (portico and one per suite) and sets the portico_app password on whatever PG* points at. It runs only against
+# this machine and only against a cluster marked as a throwaway by whoever created it: `bin/mark-throwaway-cluster.sh` on a Postgres you just started (it refuses a cluster that is
+# not fresh, so a developer's own Postgres with other databases cannot be marked: use a throwaway container). No variable overrides it. PGHOST must be set.
+. "$(dirname "${BASH_SOURCE[0]}")/bin/throwaway-guard.sh"
+throwaway_refuse_unless_loopback
+throwaway_refuse_unless_marked
 DB="${DB:-portico}"
+throwaway_refuse_unless_db_name "$DB"
 TESTS_DIR="db/tests"
 if [[ -n "${PORTICO_TESTS_DIR_FOR_SELFTEST:-}" ]]; then
   TESTS_DIR="$PORTICO_TESTS_DIR_FOR_SELFTEST"

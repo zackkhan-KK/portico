@@ -1,66 +1,85 @@
 #!/usr/bin/env bash
-# The serve-app.sh guard, red then green, against a throwaway Postgres this script starts (docker run --rm, named portico-w6guard-<pid>, published on 0.0.0.0 so that the machine's
-# LAN address reaches it: that is the "non-loopback PGHOST" case) and removes at the end. No other container is touched.
-#   artifacts/w6/serve-guard/scripts/guard-proof.sh <old|new> <out file>
-#   old  = bin/serve-app.sh as main has it (git show main:...): the RED record, every case proceeds to `create database` and `alter role`
-#   new  = bin/serve-app.sh of this checkout: cases A-E exit 2 before any SQL that changes anything, F (marked, loopback) serves
-# The first line of the record is `git rev-parse HEAD`.
+# The throwaway guard, red then green, against a throwaway Postgres this script starts (docker run --rm, named portico-w6guard-<pid>) and removes at the end. It is published on 127.0.0.1 and on
+# this machine's LAN address ONLY (never 0.0.0.0), on the same random port, with a random password; the LAN address is the "non-loopback PGHOST". No other container is touched.
+#   artifacts/w6/serve-guard/scripts/guard-proof.sh <old | prev:<ref> | new> <out file>
+#   old        = the tree before any guard (the merge base with main): the RED record, everything proceeds
+#   prev:<ref> = the tree of <ref> (the first guard, before round 1): the RED record for the cases round 1 added (host list with a socket arm, a non-fresh cluster, ...)
+#   new        = this checkout's HEAD (committed): the GREEN record
+# Every script runs from `git archive <tree>` extracted under a temp directory, so what ran is exactly what that commit holds. The first line of the record is `git rev-parse HEAD`.
 set -u
 cd "$(dirname "$0")/../../../.." || exit 1
-which="${1:?old|new}"; OUT="${2:?out file}"
-T="$(mktemp -d "${TMPDIR:-/tmp}/guard-proof.XXXXXX")"
-if [[ "$which" == old ]]; then git show "$(git merge-base main HEAD):bin/serve-app.sh" > "$T/serve-app.sh"; else cp bin/serve-app.sh "$T/serve-app.sh"; cp bin/throwaway-guard.sh "$T/"; fi
-chmod +x "$T/serve-app.sh"
-NAME="portico-w6guard-$$"; PW="guard-$$-pw"
+mode="${1:?old | prev:<ref> | new}"; OUT="${2:?out file}"
+case "$mode" in old) TREE_REF="$(git merge-base main HEAD)" ;; prev:*) TREE_REF="$(git rev-parse "${mode#prev:}")" ;; new) TREE_REF="$(git rev-parse HEAD)"; [[ -z "$(git status --porcelain -- bin setup.sh db/tests)" ]] || { echo "commit first: the tree under test is HEAD" >&2; exit 2; } ;; *) echo "bad mode" >&2; exit 64 ;; esac
+T="$(mktemp -d "${TMPDIR:-/tmp}/guard-proof.XXXXXX")"; TREE="$T/tree"; mkdir -p "$TREE"
+git archive "$TREE_REF" | tar -x -C "$TREE"
+NAME="portico-w6guard-$$"; PW="$(openssl rand -hex 16)"
 LAN="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
-docker run -d --rm --name "$NAME" -p 0.0.0.0::5432 -e POSTGRES_PASSWORD="$PW" postgres:16 > /dev/null || exit 3
+[[ -n "$LAN" ]] || { echo "no LAN address found" >&2; exit 3; }
+PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+docker run -d --rm --name "$NAME" -p "127.0.0.1:$PORT:5432" -p "$LAN:$PORT:5432" -e POSTGRES_PASSWORD="$PW" postgres:16 > /dev/null || exit 3
 trap 'docker stop "$NAME" > /dev/null 2>&1' EXIT
-PORT="$(docker port "$NAME" 5432/tcp | head -1 | awk -F: '{print $NF}')"
 for _ in $(seq 1 60); do docker exec "$NAME" pg_isready -q -U postgres 2>/dev/null && break; sleep 1; done
 sleep 2
-kill_tree() { local p=$1 c; for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$c"; done; kill "$p" 2>/dev/null; return 0; }   # only the PIDs this script started
 q() { docker exec -e PGPASSWORD="$PW" "$NAME" psql -X -At -U postgres -d postgres -c "$1"; }
-state() { echo "   server state: databases=[$(q "select string_agg(datname, ',' order by datname) from pg_database where datname like 'guard\_%' or datname like 'portico\_%'")] portico roles=[$(q "select coalesce(string_agg(rolname, ',' order by rolname), '') from pg_roles where rolname like 'portico\_%'")]"; }
-# one case: name, then the environment as `VAR=value` words; runs the script from the checkout and stops it as soon as it has either refused or got as far as printing "database ..." (it then serves forever)
+kill_tree() { local p=$1 c; for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$c"; done; kill "$p" 2>/dev/null; return 0; }   # only the PIDs this script started
+state() { echo "   server state: databases=[$(q "select coalesce(string_agg(datname, ',' order by datname), '') from pg_database where datname not in ('postgres','template0','template1')")] portico roles=[$(q "select coalesce(string_agg(rolname, ',' order by rolname), '') from pg_roles where rolname like 'portico\_%'")] marker=[$(q "select coalesce(shobj_description(oid,'pg_database'),'') from pg_database where datname='postgres'")]"; }
+drop_all() { for d in $(q "select datname from pg_database where datname not in ('postgres','template0','template1')"); do docker exec -e PGPASSWORD="$PW" "$NAME" dropdb -U postgres --force "$d" 2>/dev/null; done; }
+# run a script from the tree with an environment; stop it once it has either exited or created a database (it then serves or runs for minutes). $1 name, $2 what to wait for, then env words, then `--`, then the command.
 run_case() {
-  local name="$1"; shift
-  local log="$T/$name.log" db="guard_$(echo "$name" | tr 'A-Z-' 'a-z_')_$$"
-  echo; echo "### case $name: $*"
-  ( cd "$PWD" && env PGUSER=postgres PGPASSWORD="$PW" PGPORT="$PORT" APPDB="$db" "$@" "$T/serve-app.sh" "$PWD" 7491 "$T/work-$name" > "$log" 2>&1 ) &
+  local name="$1" waitfor="$2"; shift 2
+  local envw=(); while [[ "$1" != -- ]]; do envw+=("$1"); shift; done; shift
+  local log="$T/$(echo "$name" | tr 'A-Z-' 'a-z_').log" db="guard_$(echo "$name" | tr 'A-Z-' 'a-z_')_$$"
+  echo; echo "### case $name: ${envw[*]-} -- $*"
+  ( cd "$TREE" && env PGUSER=postgres PGPASSWORD="$PW" PGPORT="$PORT" APPDB="$db" ${envw[@]+"${envw[@]}"} "$@" > "$log" 2>&1 ) &
   local pid=$! i
-  for i in $(seq 1 90); do
+  for i in $(seq 1 120); do
     kill -0 "$pid" 2>/dev/null || break
-    grep -q "^database " "$log" && break
+    [[ "$(q "select count(*) from pg_database where datname not in ('postgres','template0','template1') and datname ~ '$waitfor'")" -gt 0 ]] && break
     sleep 1
   done
   if kill -0 "$pid" 2>/dev/null; then
-    # it got as far as serving: stop it (the process group of this subshell child and its dotnet)
     kill_tree "$pid"; wait "$pid" 2>/dev/null
-    echo "   RESULT: PROCEEDED (it created $db and altered the roles; first lines: $(head -c 160 "$log" | head -1))"
+    echo "   RESULT: PROCEEDED (it got as far as creating a database)"
   else
     wait "$pid" 2>/dev/null; local rc=$?
-    echo "   RESULT: exit $rc; $(grep -m1 -E 'Refusing|ERROR' "$log" | cut -c1-200)"
+    echo "   RESULT: exit $rc; $(grep -m1 -E 'Refusing|ERROR|SKIPPED|not fresh|already marked|marked ' "$log" | cut -c1-210)"
   fi
   state
+  sleep 1; drop_all
+}
+mark_loopback() {  # the helper of this tree, through loopback
+  if [[ -x "$TREE/bin/mark-throwaway-cluster.sh" ]]; then ( cd "$TREE" && PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD="$PW" PGPORT="$PORT" bin/mark-throwaway-cluster.sh 2>&1 | cut -c1-210 ); echo "   exit=${PIPESTATUS[0]}"
+  else q "comment on database postgres is 'portico:e2e-throwaway-cluster'" > /dev/null; echo "   (this tree has no helper: marked by psql)"; fi
 }
 {
   git rev-parse HEAD
-  echo "script under test: $which ($([[ $which == old ]] && echo "main's bin/serve-app.sh, no guard" || echo "this checkout's bin/serve-app.sh + bin/throwaway-guard.sh")); sha256 $(shasum -a 256 "$T/serve-app.sh" | cut -d' ' -f1)"
-  echo "server: docker run --rm postgres:16 on port $PORT, reachable on 127.0.0.1 and on this machine's address ${LAN:-?}; initial $(q "select 'databases=' || count(*) from pg_database")"
+  echo "tree under test: $mode = $TREE_REF; serve-app.sh sha256 $(shasum -a 256 "$TREE/bin/serve-app.sh" | cut -d' ' -f1); guard $([[ -f $TREE/bin/throwaway-guard.sh ]] && shasum -a 256 "$TREE/bin/throwaway-guard.sh" | cut -d' ' -f1 || echo 'absent')"
+  echo "server: docker run --rm postgres:16, published on 127.0.0.1:$PORT and $LAN:$PORT only, random password; initial databases=$(q "select count(*) from pg_database")"
   state
-  run_case A-non-loopback-host        PGHOST="$LAN"
-  run_case B-unmarked-loopback        PGHOST=127.0.0.1
-  run_case C-hostaddr-elsewhere       PGHOST=127.0.0.1 PGHOSTADDR="$LAN"
-  run_case D-pgservice                PGHOST=127.0.0.1 PGSERVICE=anything
-  run_case E-host-list                PGHOST="127.0.0.1,$LAN"
-  echo; echo "### mark the cluster (bin/mark-throwaway-cluster.sh, loopback)"
-  if [[ "$which" == new ]]; then
-    PGHOST="$LAN" PGUSER=postgres PGPASSWORD="$PW" PGPORT="$PORT" bin/mark-throwaway-cluster.sh 2>&1 | head -2
-    echo "(marking through the non-loopback address must refuse, so the marker is set through loopback)"
-    PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD="$PW" PGPORT="$PORT" bin/mark-throwaway-cluster.sh 2>&1 | head -2
-  else
-    q "comment on database postgres is 'portico:e2e-throwaway-cluster'"; echo "marked (psql directly: the old tree has no helper)"
-  fi
-  run_case F-marked-loopback          PGHOST=127.0.0.1
-  run_case G-marked-but-non-loopback  PGHOST="$LAN"
+  S="bin/serve-app.sh"; W="$T/work"
+  run_case A-non-loopback-host      '^guard_'  PGHOST="$LAN"                              -- "$S" "$TREE" 7491 "$W-a"
+  run_case B-unmarked-loopback      '^guard_'  PGHOST=127.0.0.1                           -- "$S" "$TREE" 7491 "$W-b"
+  run_case C-hostaddr-elsewhere     '^guard_'  PGHOST=127.0.0.1 PGHOSTADDR="$LAN"         -- "$S" "$TREE" 7491 "$W-c"
+  run_case D-pgservice              '^guard_'  PGHOST=127.0.0.1 PGSERVICE=anything        -- "$S" "$TREE" 7491 "$W-d"
+  run_case E-host-list              '^guard_'  PGHOST="127.0.0.1,$LAN"                    -- "$S" "$TREE" 7491 "$W-e"
+  run_case H-socket-arm-host-list   '^guard_'  PGHOST="/nonexistent,$LAN"                 -- "$S" "$TREE" 7491 "$W-h"
+  run_case I-pghost-unset           '^guard_'  PGHOST=                                    -- "$S" "$TREE" 7491 "$W-i"
+  run_case K-bad-database-name      '.'        PGHOST=127.0.0.1 APPDB='x;y'               -- "$S" "$TREE" 7491 "$W-k"
+  echo; echo "### the other scripts that create and drop databases, on the UNMARKED cluster"
+  run_case L-setup-sh               '^portico'  PGHOST=127.0.0.1 DB=portico_guard          -- ./setup.sh
+  run_case M-mutation-gate          '^mg_'      PGHOST=127.0.0.1                           -- db/tests/mutation_gate.sh --require-full --out-root "$T/mg"
+  run_case N-status-sh              '^portico_status' PGHOST=127.0.0.1                     -- bin/status.sh --brief
+  echo; echo "### J: a cluster that is NOT fresh (a database with data in it) must not be markable"
+  docker exec -e PGPASSWORD="$PW" "$NAME" createdb -U postgres customer_records; q "select 1" > /dev/null
+  mark_loopback; state
+  docker exec -e PGPASSWORD="$PW" "$NAME" dropdb -U postgres --force customer_records
+  echo; echo "### mark the now-fresh cluster through loopback (and again: it is idempotent)"
+  mark_loopback; mark_loopback; state
+  echo "(marking through the LAN address must refuse)"
+  ( cd "$TREE" && PGHOST="$LAN" PGUSER=postgres PGPASSWORD="$PW" PGPORT="$PORT" bin/mark-throwaway-cluster.sh 2>&1 | cut -c1-200; true ) 2>&1 | head -2
+  run_case F-marked-loopback        '^guard_'   PGHOST=127.0.0.1                           -- "$S" "$TREE" 7491 "$W-f"
+  run_case G-marked-non-loopback    '^guard_'   PGHOST="$LAN"                              -- "$S" "$TREE" 7491 "$W-g"
+  run_case H2-marked-socket-arm     '^guard_'   PGHOST="/nonexistent,$LAN"                 -- "$S" "$TREE" 7491 "$W-h2"
+  run_case L2-setup-sh-marked       '^portico'  PGHOST=127.0.0.1 DB=portico_guard          -- ./setup.sh
+  run_case M2-mutation-gate-marked  '^mg_'      PGHOST=127.0.0.1                           -- db/tests/mutation_gate.sh --require-full --out-root "$T/mg2"
 } 2>&1 | tee "$OUT"

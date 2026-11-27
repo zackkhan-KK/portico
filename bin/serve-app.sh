@@ -9,12 +9,14 @@
 # Needs: psql, openssl, dotnet. The app role portico_app gets a password only here (environment provisioning).
 set -euo pipefail
 # GUARD, before anything else (bin/throwaway-guard.sh): this script runs `create database` and `alter role ... password` on whatever PG* points at. It refuses a connection that is not
-# to this machine, and a cluster that was not marked as a throwaway by whoever created it (bin/mark-throwaway-cluster.sh). No variable overrides either.
+# to this machine (a convenience: a port-forward makes 127.0.0.1 remote) and, THE CONTROL, a cluster that was not marked as a throwaway by whoever created it and that
+# bin/mark-throwaway-cluster.sh found fresh. No variable overrides either. PGHOST must be set.
 . "$(dirname "${BASH_SOURCE[0]}")/throwaway-guard.sh"
 throwaway_refuse_unless_loopback
 throwaway_refuse_unless_marked
 SRC="${1:?checkout dir}"; PORT="${2:?port}"; WORK="${3:-$(mktemp -d "${TMPDIR:-/tmp}/portico-serve.XXXXXX")}"
 APPDB="${APPDB:-portico_serve_$$}"
+throwaway_refuse_unless_db_name "$APPDB"          # it goes into SQL unquoted
 APP_PW="portico_app_serve_pw"
 mkdir -p "$WORK/attachments" "$WORK/keys"
 # W2.2's app refuses to start unless the attachment root is mode 0700 (owner only). Harmless for an app that has no attachments yet.
