@@ -143,4 +143,19 @@ public sealed class Round4SecurityTests
         // Building the ZipArchive on this file allocates about 76 MB (150 000 entries); a refusal from the tail alone allocates a few KB.
         Assert.True(allocated < 10_000_000, $"the sniffer allocated {allocated:N0} bytes: it built the archive");
     }
+
+    // ---- security 10: the severity is read from the INVARIANT field, never the localized one ----------------------------------------------------------------
+
+    [Theory]
+    [InlineData("ERREUR", "ERROR", "23505", true)]        // a French server's ERROR: the localized text differs, the invariant one does not
+    [InlineData("FEHLER", "ERROR", "40001", true)]
+    [InlineData("ERROR", "FATAL", "XX000", false)]        // a localized word that LOOKS like ERROR on a FATAL answer is not a definite rollback
+    [InlineData("FATAL", "FATAL", "57P01", false)]
+    [InlineData("ERROR", "ERROR", "08006", false)]        // a connection failure, whatever the severity
+    public void IsDefiniteRollback_reads_the_invariant_severity(string localized, string invariant, string sqlState, bool expected)
+    {
+        var e = new Npgsql.PostgresException("boom", localized, invariant, sqlState);
+
+        Assert.Equal(expected, AttachmentService.IsDefiniteRollback(e));
+    }
 }

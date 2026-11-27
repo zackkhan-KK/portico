@@ -148,7 +148,7 @@ public sealed class Round3QaTests(PorticoFixture fx)
     [Fact]
     public async Task A_commit_the_database_refuses_removes_the_file_that_was_written_and_a_control_post_keeps_its_file()
     {
-        var (client, store, _) = await RecordingClientAsync();
+        var (client, store, tenant) = await RecordingClientAsync();
         await InstallCommitTriggerAsync("zz_refuse_at_commit", "if new.data->>'legal_name' like 'CommitRefused %' then raise exception 'refused at commit'; end if;");
         try
         {
@@ -158,14 +158,21 @@ public sealed class Round3QaTests(PorticoFixture fx)
             Assert.Single(store.Committed);
             Assert.Empty(store.Deleted);
 
-            var refused = await PostAsync(client, $"CommitRefused {Guid.NewGuid():N}");
+            var refusedName = $"CommitRefused {Guid.NewGuid():N}";
+            var refused = await PostAsync(client, refusedName);
 
             Assert.True(refused is null or HttpStatusCode.InternalServerError, $"the request must fail: {refused}");
             Assert.Equal(2, store.Committed.Count);                                     // the file WAS written before the commit refused it ...
             var written = store.Committed[1];
-            for (var i = 0; i < 60 && !store.Deleted.Contains(written); i++) await Task.Delay(50);
-            Assert.Contains(written, store.Deleted);                                    // ... and was removed again
+            // ... and removed again: the condition is awaited, not a fixed number of milliseconds
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (File.Exists(store.PathFor(tenant, written)) && DateTime.UtcNow < deadline) await Task.Delay(25);
+            Assert.False(File.Exists(store.PathFor(tenant, written)), "the file of the refused commit is still on disk");
+            Assert.Contains(written, store.Deleted);
+            Assert.True(File.Exists(store.PathFor(tenant, store.Committed[0])), "the control post's file must still be there: only the refused one is removed");
             Assert.DoesNotContain(store.Committed[0], store.Deleted);                   // and only that one
+            await using var admin = await fx.OpenPrivilegedAsync();
+            Assert.Equal(0, await admin.ExecuteScalarAsync<long>("select count(*) from submission where data->>'legal_name' = @n", new { n = refusedName }));   // nothing was committed
         }
         finally { await RemoveCommitTriggerAsync("zz_refuse_at_commit"); }
     }
@@ -175,16 +182,22 @@ public sealed class Round3QaTests(PorticoFixture fx)
     {
         // The connection is killed AT commit: the application cannot know whether the rows landed. Removing the files could orphan real documents,
         // so they stay; the reconcile pass (which asks the database) decides later.
-        var (client, store, _) = await RecordingClientAsync();
+        var (client, store, tenant) = await RecordingClientAsync();
         await InstallCommitTriggerAsync("zz_lose_at_commit", "if new.data->>'legal_name' like 'CommitLost %' then perform pg_terminate_backend(pg_backend_pid()); end if;");
         try
         {
-            var lost = await PostAsync(client, $"CommitLost {Guid.NewGuid():N}");
+            var lostName = $"CommitLost {Guid.NewGuid():N}";
+            var lost = await PostAsync(client, lostName);
 
             Assert.True(lost is null or HttpStatusCode.InternalServerError, $"the request must fail: {lost}");
             Assert.Single(store.Committed);
-            await Task.Delay(500);                                                      // long enough for any cleanup to have run
+            // No fixed wait for "any cleanup to have run": a LATER request through the same host is the barrier. By the time it has been answered, everything the
+            // lost request could have scheduled has had its turn, and a cleanup that was going to run would have run.
+            Assert.Equal(HttpStatusCode.OK, await PostAsync(client, $"CommitFine {Guid.NewGuid():N}"));
             Assert.Empty(store.Deleted);
+            Assert.True(File.Exists(store.PathFor(tenant, store.Committed[0])), "the file of a commit whose outcome is unknown must stay on disk");
+            await using var admin = await fx.OpenPrivilegedAsync();
+            Assert.Equal(0, await admin.ExecuteScalarAsync<long>("select count(*) from submission where data->>'legal_name' = @n", new { n = lostName }));      // the rows are absent
         }
         finally { await RemoveCommitTriggerAsync("zz_lose_at_commit"); }
     }
