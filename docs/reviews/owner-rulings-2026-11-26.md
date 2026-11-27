@@ -427,3 +427,85 @@ Section 6 stands in full. The five that never merge on trust stay non-negotiable
 the mutation gate stays the arbiter of whether a wall is load-bearing, and "rounds
 are expected, two rounds on a hardening slice is the review working" remains true.
 None of the above is licence to merge weaker work faster.
+
+---
+
+## 12. Standing order: continuous operation, zero idle. Supersedes section 3's parallelism cap.
+
+Owner directive, 26 Nov: run the workstreams continuously, at their limit, without
+pause. Agents do not tire, so the only thing "non-stop" can mean is that no
+workstream is ever idle and no slice ever waits on something already decided. Two
+workstreams are idle right now and both have dispatchable work in front of them.
+
+### 12.1 Parallelism cap lifted
+
+Charter section 3 says three at a time, never six. That is replaced: **every
+workstream holding an unblocked slice runs concurrently.** The only remaining limit
+is the supervisor's own reproduction and review throughput, which it manages by
+reviewing in arrival order rather than batching cycles. Section 3's ordering table
+still governs which gate unblocks what; it no longer governs how many run.
+
+### 12.2 Pipelining is now required, not optional
+
+No agent waits on a verdict. The moment a slice goes to review, its workstream gets
+its next slice dispatched. An agent idle pending review is a dispatch failure.
+
+### 12.3 Dispatch now: W3 stops waiting on W1.1b
+
+W3 has been blocked on W1.1b for three cycles. It should not be. The session
+contract is already decided and written down: `W1.1b-round2.md` contract rulings 1
+to 5 pin `token_issue`'s return shape, which endpoints move to `AuthDb`, the
+per-role EXECUTE lists, and that `AuthDb` subclasses `RequestDb` on a second keyed
+data source resolving `session_validate` on its own connection.
+
+W3 starts now against that contract rather than against merged code: the business
+portal surfaces, the claim verify and complete screens, the endpoints shaped for
+`AuthDb`, and its own tests with session state stubbed. It rebases onto 010 when
+W1.1b merges.
+
+If the contract shifts under W3, the supervisor absorbs the integration cost. That
+cost is smaller than leaving the longest chain in the build, W1.1b to W3 to flow 2,
+idle for another three cycles. Flow 2 is the flow most likely to miss 8 Dec and this
+is the only lever on it that does not involve cutting scope.
+
+### 12.4 Dispatch now: W5 starts on its own prerequisites
+
+`W5-prerequisites.md` opens by saying W5 starts by turning its five findings into a
+migration contract. That task needs nothing from W3. Dispatch it now:
+
+- the migration contract for `export_request()`, the policy narrowing on
+  `export_job` in the shape 009 used for `submission`, audit rows on every state
+  change, tenant-scoped short-lived downloads, and the `staff_admin` role gate
+  enforced in the database;
+- rewrite `[P1]`, `[P2]` and `[P3]` in `export_job_test.sql` red first against the
+  current migration, deleting none of them, per that file's own instruction.
+
+Only the download surface needs an upstream workstream. The contract and the test
+rewrite are independent and are roughly a slice of work sitting untouched.
+
+### 12.5 Split W2.1 so W4.2 can merge
+
+W4.2 is built and its merge is gated on the W2.1 shell. W2.1 is at round 3,
+pre-merge. Merge the shell the moment the shell alone is mergeable, separately from
+the remainder of W2.1 if that is what it takes. Holding a built workstream behind an
+unrelated round is pure idle.
+
+### 12.6 No cycle ends without a Dispatched line
+
+Section 7 already says this. It is now a hard stop rather than guidance. A cycle
+that ends with any unblocked workstream undispatched is an incomplete cycle, and the
+supervisor restarts it rather than writing it up.
+
+Do not pause for owner input on anything outside the six section 1 escalations.
+Write the status, dispatch, keep going.
+
+### 12.7 What does not change, and will not
+
+Section 6 in full. The five that never merge on trust, the mutation gate as the only
+arbiter of whether a wall is load-bearing, red first with the red log committed.
+
+The pace increases by removing idle time and dependency stalls. It does not increase
+by lowering the evidence bar, and no reading of this ruling or of the owner's
+directive authorises that. A control waved through on 27 Nov that fails on 7 Dec
+costs more than the days it saved, because on 7 Dec there is no time left to fix it.
+Speed here comes from never waiting, not from trusting.
