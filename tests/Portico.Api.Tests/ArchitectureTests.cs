@@ -202,7 +202,7 @@ public sealed partial class ArchitectureTests
 
         Assert.True(offenders.Count == 0, "These files name the scanner connection but may not: " + string.Join(", ", offenders));
         // ... and the list itself is the worker, its work, and the guard that checks the connection: it cannot quietly grow.
-        Assert.Equal(["DbRoleGuard.cs", "ScanRunner.cs", "ScanWakeListener.cs", "ScanWorker.cs", "ScannerDb.cs", "UploadSweep.cs"], allowed.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(["DbRoleGuard.cs", "ExportRunner.cs", "ScanRunner.cs", "ScanWakeListener.cs", "ScanWorker.cs", "ScannerDb.cs", "UploadSweep.cs"], allowed.Order(StringComparer.Ordinal).ToArray());
     }
 
     [Fact]

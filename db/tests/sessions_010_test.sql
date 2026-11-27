@@ -222,15 +222,18 @@ select pg_temp.s010_true(
       = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_auth'),
   '[E3] portico_auth may execute exactly its pinned definer functions (fourteen)');
 select pg_temp.s010_true(
-  (select count(*) = 7 and bool_and(signature = any (array[
+  (select count(*) = 14 and bool_and(signature = any (array[
       'delete_unconsumed_upload_keys(uuid,text[],interval)', 'known_storage_keys(uuid,text[])', 'list_pending_documents(uuid,timestamp with time zone,uuid)',
-      'list_tenants_with_pending()', 'list_tenant_ids()', 'list_unconsumed_upload_keys(uuid,interval)', 'set_document_scan_status(uuid,text,text)']))
+      'list_tenants_with_pending()', 'list_tenant_ids()', 'list_unconsumed_upload_keys(uuid,interval)', 'set_document_scan_status(uuid,text,text)',
+      'export_tenants_with_work()', 'export_claim(uuid,integer)', 'export_renew_lease(uuid,uuid,integer,integer)',
+      'export_businesses_page(uuid,uuid,integer,uuid,integer)', 'export_submissions_page(uuid,uuid,integer,uuid,integer)',
+      'export_complete(uuid,uuid,integer,text,bigint)', 'export_fail(uuid,uuid,integer,text)']))
    from role_execute_pin where role_name = 'portico_scanner')
   and (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_scanner', p.oid, 'execute'))
       = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_scanner'),
-  '[E3b] portico_scanner may execute exactly its pinned definer functions (seven): the scan and sweep set, and nothing of the request path or of sign-in');
+  '[E3b] portico_scanner may execute exactly its pinned definer functions (fourteen): the scan and sweep set (seven) and the export worker set (seven), and nothing of the request path or of sign-in');
 select pg_temp.s010_true(
   not exists (select 1 from role_execute_pin where role_name in ('portico_app', 'portico_auth') and signature in
                 ('set_document_scan_status(uuid,text,text)', 'list_pending_documents(uuid,timestamp with time zone,uuid)', 'list_tenant_ids()', 'list_tenants_with_pending()', 'list_unconsumed_upload_keys(uuid,interval)',

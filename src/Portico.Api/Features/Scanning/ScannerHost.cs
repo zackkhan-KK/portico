@@ -6,6 +6,7 @@
 //     interval, and checks before it does anything that its login is portico_scanner with exactly its pinned privileges (ScannerRoleGuard).
 //   * It shares the attachment root (a volume the web process also mounts) and reaches clamd; Scanner:Clamd:Endpoint is required outside Development and Testing.
 using Microsoft.Extensions.Hosting;
+using Portico.Api.Features.Exports;
 using Portico.Api.Features.Public.Attachments;
 using Portico.Api.Infrastructure.Db;
 
@@ -28,6 +29,7 @@ public static class ScannerHost
         services.AddHostedService<ScannerStartupCheck>();
         services.AddHostedService<ScannerRoleGuard>();
         services.AddPorticoScanner();
+        services.AddPorticoExportWorker();   // the export worker (flow 5) runs in this process too: same login, same role guard
         return builder.Build();
     }
 

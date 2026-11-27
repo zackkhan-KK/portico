@@ -69,6 +69,7 @@ SUITES=(
   "write_split_009|write_split_009_test.sql|77|"
   "submit_v2_011|submit_v2_011_test.sql|187|"
   "export_job|export_job_test.sql|122|"
+  "export_worker_013|export_worker_013_test.sql|97|"
 )
 
 # Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new
@@ -233,7 +234,7 @@ else
 fi
 
 # 990 with portico_scanner PRESENT (db/tests/grants_990_scanner_check.sh): the whole chain and 990 three times, on a cluster where a later
-# migration has already created the role, and the role left holding exactly its pinned seven. Own database; the role is cluster-wide, so this is a
+# migration has already created the role, and the role left holding exactly its pinned fourteen. Own database; the role is cluster-wide, so this is a
 # shell check run sequentially, not a suite.
 gdb="${DB}_t_grants_990"
 recreate "$gdb"
@@ -242,7 +243,7 @@ g990_out="$(db/tests/grants_990_scanner_check.sh "$gdb" 2>&1)"
 g990_status=$?
 set -e
 if [[ $g990_status -eq 0 ]]; then
-  summary+=("$(printf '  %-16s %s' grants_990 'applies three times with portico_scanner present; exactly its pinned seven')")
+  summary+=("$(printf '  %-16s %s' grants_990 'applies three times with portico_scanner present; exactly its pinned fourteen')")
 else
   failed=1
   summary+=("$(printf '  %-16s %s' grants_990 'FAILED')")
@@ -281,6 +282,39 @@ else
   summary+=("$(printf '  %-16s %s' export_012 'FAILED')")
   echo "---- export_012: output (database $edb kept for inspection) ----" >&2
   echo "$export012_out" >&2
+fi
+
+# Rollback of 013 (db/tests/rollback_013_check.sh): the chain before 013, then 013 and 990 twice (worker suite green), 013_down twice, a snapshot of the definer's grants,
+# the export_job policies, the worker functions and the pin IDENTICAL to the one before, then re-apply and green again.
+rdb13="${DB}_t_rollback_013"
+recreate "$rdb13"
+set +e
+rollback13_out="$(db/tests/rollback_013_check.sh "$rdb13" 2>&1)"
+rollback13_status=$?
+set -e
+if [[ $rollback13_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' rollback_013 'restores the pre-013 state exactly; 013 re-applies')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' rollback_013 'FAILED')")
+  echo "---- rollback_013: output (database $rdb13 kept for inspection) ----" >&2
+  echo "$rollback13_out" >&2
+fi
+
+# 013 with TWO SESSIONS (db/tests/export_worker_013_check.sh): a locked job is skipped, never claimed twice; a cap of 1 holds with the first job completed between two requests.
+wdb="${DB}_t_export_013"
+recreate "$wdb"
+set +e
+export013_out="$(db/tests/export_worker_013_check.sh "$wdb" 2>&1)"
+export013_status=$?
+set -e
+if [[ $export013_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' export_013 'one claim per job (queued and expired); the cap holds across a completion')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' export_013 'FAILED')")
+  echo "---- export_013: output (database $wdb kept for inspection) ----" >&2
+  echo "$export013_out" >&2
 fi
 
 echo

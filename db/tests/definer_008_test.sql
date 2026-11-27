@@ -58,7 +58,7 @@ select pg_temp.s008_assert_true(
                from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'), 'none'));
 
--- [S1] The security-definer functions in the public schema are EXACTLY these thirty-five (thirteen from 008, eleven from 010, nine from 011, two from 012):
+-- [S1] The security-definer functions in the public schema are EXACTLY these forty-two (thirteen from 008, eleven from 010, nine from 011, two from 012, seven from 013):
 -- a set equality, so a new definer function fails here until it is listed (and then
 -- exercised below), and a listed one that disappears fails too.
 with expected(fn) as (
@@ -100,7 +100,15 @@ with expected(fn) as (
     'record_app_auth_event(uuid,text,citext,inet,jsonb)',
     -- 012 (exercised in db/tests/export_job_test.sql)
     'export_request(uuid,text,text,integer)',
-    'export_download_open(uuid,uuid,integer)'])
+    'export_download_open(uuid,uuid,integer)',
+    -- 013 (the export worker; exercised in db/tests/export_worker_013_test.sql)
+    'export_tenants_with_work()',
+    'export_claim(uuid,integer)',
+    'export_renew_lease(uuid,uuid,integer,integer)',
+    'export_businesses_page(uuid,uuid,integer,uuid,integer)',
+    'export_submissions_page(uuid,uuid,integer,uuid,integer)',
+    'export_complete(uuid,uuid,integer,text,bigint)',
+    'export_fail(uuid,uuid,integer,text)'])
 ), actual(fn) as (
   select p.oid::regprocedure::text
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -113,7 +121,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the thirty-five expected (thirteen from 008, eleven from 010, nine from 011, two from 012); differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the forty-two expected (thirteen from 008, eleven from 010, nine from 011, two from 012, seven from 013); differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.
@@ -179,7 +187,7 @@ from (
      'upload_intent.definer_update UPDATE PERMISSIVE', 'app_session.definer_select SELECT PERMISSIVE', 'login_attempt.definer_select SELECT PERMISSIVE',
      'login_attempt.definer_insert INSERT PERMISSIVE', 'audit_event.definer_insert INSERT PERMISSIVE',
      'audit_event.definer_insert_actor_type INSERT RESTRICTIVE', 'business.definer_insert_account_in_tenant INSERT RESTRICTIVE',
-     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE', 'app_session.definer_insert INSERT PERMISSIVE', 'app_session.definer_update UPDATE PERMISSIVE', 'business_account.definer_insert INSERT PERMISSIVE', 'business_account.definer_update UPDATE PERMISSIVE', 'claim_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_select SELECT PERMISSIVE', 'auth_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_update UPDATE PERMISSIVE']) as e)
+     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE', 'app_session.definer_insert INSERT PERMISSIVE', 'app_session.definer_update UPDATE PERMISSIVE', 'business_account.definer_insert INSERT PERMISSIVE', 'business_account.definer_update UPDATE PERMISSIVE', 'claim_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_select SELECT PERMISSIVE', 'auth_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_update UPDATE PERMISSIVE', 'export_job.definer_select SELECT PERMISSIVE', 'export_job.definer_update UPDATE PERMISSIVE']) as e)
   union all
   (select 'MISSING ' || e from unnest(array[
      'tenant.definer_select SELECT PERMISSIVE', 'staff_user.definer_select SELECT PERMISSIVE', 'staff_user.definer_update UPDATE PERMISSIVE',
@@ -190,7 +198,7 @@ from (
      'upload_intent.definer_update UPDATE PERMISSIVE', 'app_session.definer_select SELECT PERMISSIVE', 'login_attempt.definer_select SELECT PERMISSIVE',
      'login_attempt.definer_insert INSERT PERMISSIVE', 'audit_event.definer_insert INSERT PERMISSIVE',
      'audit_event.definer_insert_actor_type INSERT RESTRICTIVE', 'business.definer_insert_account_in_tenant INSERT RESTRICTIVE',
-     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE', 'app_session.definer_insert INSERT PERMISSIVE', 'app_session.definer_update UPDATE PERMISSIVE', 'business_account.definer_insert INSERT PERMISSIVE', 'business_account.definer_update UPDATE PERMISSIVE', 'claim_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_select SELECT PERMISSIVE', 'auth_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_update UPDATE PERMISSIVE']) as e
+     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE', 'app_session.definer_insert INSERT PERMISSIVE', 'app_session.definer_update UPDATE PERMISSIVE', 'business_account.definer_insert INSERT PERMISSIVE', 'business_account.definer_update UPDATE PERMISSIVE', 'claim_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_select SELECT PERMISSIVE', 'auth_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_update UPDATE PERMISSIVE', 'export_job.definer_select SELECT PERMISSIVE', 'export_job.definer_update UPDATE PERMISSIVE']) as e
    where e not in (
      select format('%s.%s %s %s', c.relname, pol.polname,
                  case pol.polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' else '*' end,
@@ -199,7 +207,7 @@ from (
      where n.nspname = 'public' and pol.polroles = array[(select oid from pg_roles where rolname = 'portico_definer')]::oid[]))
 ) x \gset
 select pg_temp.s008_assert_true(:'s4c_diff' = 'none',
-  '[S4c] the definer policies are exactly the 34 expected (table, name, command, kind); differences: ' || :'s4c_diff');
+  '[S4c] the definer policies are exactly the 36 expected (table, name, command, kind); differences: ' || :'s4c_diff');
 
 -- [S5] The definer role's privileges are EXACTLY the intended matrix. Table level
 -- first (select, insert), over every table in public so a new table with an
@@ -248,8 +256,8 @@ from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on
 where n.nspname = 'public' and c.relkind = 'r' and a.attnum > 0 and not a.attisdropped
   and has_column_privilege('portico_definer', c.oid, a.attnum, 'update') \gset s5c_
 select pg_temp.s008_assert_true(
-  :'s5c_s5_upd' = 'app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.status, claim_token.consumed_at, export_job.failure_code, export_job.opens, export_job.status, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, submission_document.scan_status, upload_intent.consumed_at',
-  '[S5] column-level UPDATE is exactly the eighteen columns listed in the check above (five from 008, nine from 010, one from 011, three from 012); got: ' || :'s5c_s5_upd');
+  :'s5c_s5_upd' = 'app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.status, claim_token.consumed_at, export_job.attempts, export_job.completed_at, export_job.failure_code, export_job.lease_until, export_job.opens, export_job.row_count, export_job.status, export_job.storage_key, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, submission_document.scan_status, upload_intent.consumed_at',
+  '[S5] column-level UPDATE is exactly the twenty-three columns listed in the check above (five from 008, nine from 010, one from 011, three from 012, five from 013); got: ' || :'s5c_s5_upd');
 
 -- SELECT on tenant is column level: id, slug, name, branding and nothing else.
 select coalesce(string_agg(a.attname, ', ' order by a.attname), 'none') as s5_ten

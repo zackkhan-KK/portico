@@ -327,6 +327,14 @@ public sealed class ScannerRoleGuard(ScannerDataSource source, ILogger<ScannerRo
     public static readonly string[] ExpectedExecute =
     [
         "delete_unconsumed_upload_keys(uuid,text[],interval)",
+        // 013, the export worker (the same process, the same login)
+        "export_businesses_page(uuid,uuid,integer,uuid,integer)",
+        "export_claim(uuid,integer)",
+        "export_complete(uuid,uuid,integer,text,bigint)",
+        "export_fail(uuid,uuid,integer,text)",
+        "export_renew_lease(uuid,uuid,integer,integer)",
+        "export_submissions_page(uuid,uuid,integer,uuid,integer)",
+        "export_tenants_with_work()",
         "known_storage_keys(uuid,text[])",
         "list_pending_documents(uuid,timestamp with time zone,uuid)",
         "list_tenant_ids()",

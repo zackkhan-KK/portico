@@ -14,6 +14,27 @@ public interface IExportStore
 {
     /// <summary>The file for <paramref name="key"/> opened for reading, or null if the key is malformed, belongs to another tenant, passes through a link, or the file is not there.</summary>
     Stream? OpenRead(Guid tenant, string key);
+
+    /// <summary>Begins writing a job's ZIP. STUB (W5.2 red): not written yet.</summary>
+    IExportFileWriter BeginWrite(Guid tenant, Guid job);
+}
+
+/// <summary>The job's ZIP being written: a temp file next to its final name, visible at its final key only after <see cref="CommitAsync"/> renames it.</summary>
+public interface IExportFileWriter : IAsyncDisposable
+{
+    Stream Stream { get; }
+    string Key { get; }
+    Task CommitAsync(CancellationToken ct);
+}
+
+public static class ExportFiles
+{
+    public const string Businesses = "businesses.csv";
+    public const string Submissions = "submissions.csv";
+    public const string Manifest = "manifest.csv";
+
+    /// <summary>exports/&lt;tenant&gt;/&lt;job&gt;.zip: the one shape export_complete accepts and the store reads.</summary>
+    public static string KeyFor(Guid tenant, Guid job) => $"exports/{tenant}/{job}.zip";
 }
 
 public sealed partial class LocalExportStore(IConfiguration config, IHostEnvironment env) : IExportStore
@@ -38,6 +59,8 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
         if (!full.StartsWith(_root + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return null;
         return new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
     }
+
+    public IExportFileWriter BeginWrite(Guid tenant, Guid job) => throw new NotImplementedException("W5.2 red: the export store does not write yet");
 
     [GeneratedRegex(@"\Aexports/(?<tenant>[0-9a-fA-F-]{36})/[0-9a-fA-F-]{36}\.csv\z")]
     private static partial Regex KeyPattern();

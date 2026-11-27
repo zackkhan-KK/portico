@@ -9,7 +9,7 @@
 #      fact 012 changes: portico_app's and portico_definer's privileges on export_job (table and column level), export_job's columns,
 #      constraints and indexes, the export functions, and the role_execute_pin rows;
 #   2. apply 012 and the CURRENT 990 TWICE, and run export_job_test green (control, and "migrate twice stays green");
-#   3. run 012_down twice (idempotent), then 990_before_012 (twice) as the rollback chain does;
+#   3. run 013_down (the chain's newest), 012_down twice (idempotent), then 990_before_012 (twice) as the rollback chain does;
 #   4. the snapshot taken again must be IDENTICAL: the 002 grants are back, no export function, none of 012's columns, no index, no
 #      check, and the pin rows are the old ones; and the guard's own question has a clean answer (every pinned signature exists, and
 #      portico_app's EXECUTE set equals its pin);
@@ -60,8 +60,8 @@ suite_passes() {
 }
 
 # 0. db/rollback/990_before_012.sql IS the current 990 minus its two export pin lines (a mechanical diff, so the two cannot drift apart)
-diff <(grep -v "^    \['portico_app',  'export_" db/migrations/990_role_grants.sql) <(sed '1,3d' db/rollback/990_before_012.sql) > "$SNAP/990diff.txt" \
-  || fail "db/rollback/990_before_012.sql is not the current 990 minus the two export pin lines: $(head -6 "$SNAP/990diff.txt" | tr '\n' ' ')"
+diff <(grep -v "^    \['portico_[a-z]*', *'export_" db/migrations/990_role_grants.sql) <(sed '1,3d' db/rollback/990_before_012.sql) > "$SNAP/990diff.txt" \
+  || fail "db/rollback/990_before_012.sql is not the current 990 minus the export pin lines (012's two and 013's seven): $(head -6 "$SNAP/990diff.txt" | tr '\n' ' ')"
 
 # 1. before 012
 for f in db/migrations/*.sql; do
@@ -76,7 +76,7 @@ grep -q '^pin|' "$SNAP/before.txt" || fail "the snapshot before 012 has no pin r
 
 # 2. 012 and the current 990, TWICE, and the suite green
 for round in 1 2; do
-  for f in db/migrations/012_*.sql db/migrations/990_*.sql; do quiet -f "$f"; done
+  for f in db/migrations/012_*.sql db/migrations/013_*.sql db/migrations/990_*.sql; do quiet -f "$f"; done
 done
 before="$(suite_passes 'after applying 012 and 990 twice')"
 snapshot > "$SNAP/during.txt"
@@ -84,6 +84,7 @@ cmp -s "$SNAP/before.txt" "$SNAP/during.txt" && fail "the snapshot did not chang
 
 # 3. down, twice, then the previous 990 (twice), as the rollback chain does
 down="${ROLLBACK_FILE_012:-db/rollback/012_down.sql}"
+quiet -f db/rollback/013_down.sql || fail "013_down.sql failed (the chain's newest rollback runs first)"
 quiet -f "$down" || fail "$down failed"
 quiet -f "$down" || fail "$down is not idempotent"
 # The down file ALONE must remove 012's pin rows: re-running 990_before_012 rebuilds the whole pin table and would hide a down file that
@@ -111,6 +112,7 @@ quiet -f db/migrations/012_export.sql
   || fail "the one-shot cleanup did not run again after a down and a re-apply (the down must reset it by dropping its marker)"
 [[ "$(q "select count(*) from export_migration_marker where name = 'legacy_cleanup'")" == 1 ]] || fail "the cleanup's marker is not back after the re-apply"
 quiet -c "delete from tenant where slug = 'rb-legacy'"
+quiet -f db/migrations/013_export_worker.sql
 quiet -f db/migrations/990_role_grants.sql
 after="$(suite_passes 'after re-applying 012 and 990')"
 [[ "$before" == "$after" ]] || fail "pass count differs after re-applying ($before before, $after after)"

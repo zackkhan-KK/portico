@@ -43,7 +43,8 @@ out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "the suit
 before="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
 
 # 2. down, twice
-# Newest first (docs/reviews/W5.1-round3.md): 012_down, 990_down, 011_down, then the previous 990.
+# Newest first (docs/reviews/W5.1-round3.md): 013_down, 012_down, 990_down, 011_down, then the previous 990.
+PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/rollback/013_down.sql
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/rollback/012_down.sql
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/rollback/990_down.sql
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "${ROLLBACK_FILE:-db/rollback/011_down.sql}"
@@ -89,6 +90,7 @@ done
 # 5. reversible: 011 again, suite green again
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/migrations/011_submit_v2.sql
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/migrations/012_export.sql
+PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/migrations/013_export_worker.sql
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/migrations/990_role_grants.sql
 out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "the suite is not green after re-applying 011: $(grep -m1 -E 'FAIL|ERROR' <<< "$out")"
 after="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
