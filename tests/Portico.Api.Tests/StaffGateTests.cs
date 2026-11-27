@@ -115,7 +115,6 @@ public sealed class StaffGateTests(PorticoFixture fx)
     private static readonly Dictionary<(string, string), string> KnownUnbuilt = new()
     {
         [("GET", "/api/staff/businesses/{}")] = "business detail: W3/W4 staff pages",
-        [("POST", "/api/staff/exports")] = "export request: W5.1 API half",
     };
 
     [Fact]

@@ -421,15 +421,71 @@ paths:
   /api/staff/exports:
     post:
       tags: [staff]
-      summary: Request an export
+      operationId: exportCreate
+      summary: Request a full export
       x-min-role: staff_admin
       security: [{ staffSession: [] }]
       description: >
-        Min role staff_admin. Scope businesses | submissions | documents | full.
-        Format csv | json | zip. No row cap, no fee. CSV is UTF-8 with a BOM so
-        Excel renders accented characters correctly. Backs the Data Portability
+        Min role staff_admin. Only a full export in CSV is available: the body is optional and may carry `scope: full` and `format: csv`;
+        any other value, and any unknown member, is 400. The requester is always the signed-in admin (the body cannot name one). Idempotent:
+        while the tenant has an open export (queued, or running with a live lease) a repeat returns THAT job with `already_open: true`
+        and writes no second job. A job queued for more than 15 minutes, or running with an expired lease, is abandoned and replaced.
+        At most 3 NEW exports per tenant per 24 hours (configurable), then 429 `retry_later` with `Retry-After`; refusals are audited
+        (`export.request_refused`). CSV is UTF-8 with a BOM so Excel renders accented characters correctly. Backs the Data Portability
         Commitment, which is a contractual term, so this must stay self-service.
-      responses: { "202": { description: Export queued } }
+      requestBody:
+        required: false
+        content: { application/json: { schema: { $ref: "#/components/schemas/ExportCreate" } } }
+      responses:
+        "202":
+          description: The export is queued (or the one already open is returned)
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExportAccepted" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
+  /api/staff/exports/{id}:
+    get:
+      tags: [staff]
+      operationId: exportGet
+      summary: The status of an export
+      x-min-role: staff_viewer
+      security: [{ staffSession: [] }]
+      description: >
+        Min role staff_viewer (any staff role). The status columns only: never a storage key, an attempt count or a lease. A job that does
+        not exist and a job in another tenant are the same 404.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200":
+          description: The export's status
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExportStatus" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/staff/exports/{id}/download:
+    post:
+      tags: [staff]
+      operationId: exportDownload
+      summary: Download a finished export
+      x-min-role: staff_admin
+      security: [{ staffSession: [] }]
+      description: >
+        Min role staff_admin. The database opens the download (role, tenant, status, key prefix, completion time), the transaction is
+        committed, and only then does the file stream, as an attachment with `Cache-Control: no-store`. The storage key is never in a
+        response. An export that does not exist, belongs to another tenant, or is not complete is the same 404; one completed more than
+        an hour ago is 410 `export_expired`; more than 5 opens of one job is 429 `retry_later`. Every open is audited
+        (`export.downloaded`) and every refusal too (`export.download_refused`). Nothing is complete until the export worker exists.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200":
+          description: The CSV file
+          content: { text/csv: { schema: { type: string, format: binary } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/staff/businesses/{id}/claim-invitations:
     post:
@@ -511,6 +567,7 @@ components:
                 - payload_too_large
                 - request_timeout
                 - retry_later
+                - export_expired
                 - not_found
                 - internal_error
                 - temporarily_unavailable
@@ -567,6 +624,31 @@ components:
           minLength: 12
           maxLength: 1024
           description: Required unless the caller already has a business session.
+    ExportCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        scope: { type: string, enum: [full] }
+        format: { type: string, enum: [csv] }
+    ExportAccepted:
+      type: object
+      required: [id, status, already_open]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, running] }
+        already_open: { type: boolean }
+    ExportStatus:
+      type: object
+      required: [id, scope, format, status, row_count, created_at, completed_at, failure_code]
+      properties:
+        id: { type: string, format: uuid }
+        scope: { type: string }
+        format: { type: string }
+        status: { type: string, enum: [queued, running, complete, failed] }
+        row_count: { type: [integer, "null"] }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: [string, "null"], format: date-time }
+        failure_code: { type: [string, "null"], enum: [storage_error, source_error, attempts_exhausted, internal, legacy, abandoned, null] }
     ClaimInvitationAccepted:
       type: object
       required: [expires_at]

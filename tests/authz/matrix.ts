@@ -96,6 +96,8 @@ export const MATRIX: Record<string, MatrixRow> = {
   },
   'GET /api/staff/businesses': { expect: staff(200, 200, 200) },
   'GET /api/staff/businesses/{id}': { params: { id: 'anyBusinessId' }, expect: staff(200, 200, 200) },
-  'POST /api/staff/exports': { body: { scope: 'businesses', format: 'csv' }, expect: staff(403, 403, 202) },
+  'POST /api/staff/exports': { body: { scope: 'full', format: 'csv' }, expect: staff(403, 403, 202), why: 'only a full CSV export exists; admin only' },
+  'GET /api/staff/exports/{id}': { params: { id: { literal: '00000000-0000-4000-8000-000000000000' } }, expect: staff(404, 404, 404), why: 'any staff role may read status; this job does not exist, so 404 for all three' },
+  'POST /api/staff/exports/{id}/download': { params: { id: { literal: '00000000-0000-4000-8000-000000000000' } }, expect: staff(403, 403, 404), why: 'admin only; this job does not exist, so the admin gets the uniform 404' },
   'POST /api/staff/businesses/{id}/claim-invitations': { params: { id: 'unclaimedBusinessId' }, expect: staff(403, 202, 202), why: 'reviewer and admin; a viewer is 403' },
 };
