@@ -1,0 +1,17 @@
+# PROOF OVERLAY, never used in a deployment: the app serves HTTPS itself with a throwaway self-signed certificate and the proof proxy is switched off. Used (after compose.proof.yaml)
+# ONLY for source trees that cannot sit behind a TLS proxy yet: they do not honour X-Forwarded-Proto, so behind a plain-HTTP hop every form page answers 500 ("the antiforgery system has
+# AntiforgeryOptions.Cookie.SecurePolicy = Always, but the current request is not an SSL request": PILOT-READINESS gap 24, measured by `prove.sh proxy-form`). The __Host- cookies and
+# the antiforgery cookie need HTTPS, so the served Playwright specs for those trees are run this way. A tree that honours it (W1.1e on) is proved through the proxy instead.
+services:
+  proxy:
+    profiles: ["not-in-this-topology"]
+  app:
+    ports: !override
+      - "127.0.0.1:${PROOF_TLS_PORT:?set PROOF_TLS_PORT}:8080"
+    environment:
+      ASPNETCORE_URLS: https://+:8080
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /certs/cert.pfx
+      ASPNETCORE_Kestrel__Certificates__Default__Password: proof
+      PORTICO_HEALTH_SCHEME: https
+    volumes:
+      - ${PROOF_CERT_DIR:?set PROOF_CERT_DIR}:/certs:ro

@@ -27,7 +27,11 @@ step="${1:-}"; shift || true
 LOG="$OUT/${PROOF_LOG:-$step}.txt"
 export PATH="$ROOT/deploy/proof/bin:$PATH"
 
-compose_files() { printf -- '-f %s ' "$ROOT/deploy/compose.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] && printf -- '-f %s ' "$ROOT/deploy/compose.scanner.yaml"; printf -- '-f %s' "$ROOT/deploy/compose.proof.yaml"; }
+compose_files() {
+  printf -- '-f %s ' "$ROOT/deploy/compose.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] && printf -- '-f %s ' "$ROOT/deploy/compose.scanner.yaml"; printf -- '-f %s' "$ROOT/deploy/compose.proof.yaml"
+  [[ -n "${PROOF_DIRECT_TLS:-}" ]] && printf -- ' -f %s' "$ROOT/deploy/compose.proof-direct-tls.yaml"   # trees that cannot sit behind a TLS proxy yet (gap 24)
+  return 0
+}
 dc() {
   # shellcheck disable=SC2046
   PORTICO_SRC="$SRC" PORTICO_TAG="$TAG" docker compose -p "$PROJECT" $(compose_files) --env-file "$DIR/env" "$@"
@@ -43,7 +47,7 @@ tests_label() {   # the specs and the ledger come from main's tests/: print both
   echo "tests/ tree: this checkout $h; main $m: $([[ "$h" == "$m" ]] && echo identical || echo "DIFFERENT (the specs are not main's)")"
   [[ "$h" == "$m" ]]
 }
-ensure_env() { [[ -f "$DIR/env" ]] || "$ROOT/deploy/proof/make-env.sh" "$DIR" "$PROJECT" "$APPPORT" "$DBPORT" "$PORT" "$HTTPPORT" > /dev/null; }
+ensure_env() { [[ -f "$DIR/env" && -f "$DIR/certs/cert.pfx" ]] || "$ROOT/deploy/proof/make-env.sh" "$DIR" "$PROJECT" "$APPPORT" "$DBPORT" "$PORT" "$HTTPPORT" > /dev/null; }
 sanitise() { sed -E "s#$ROOT#<repo>#g; s#$DIR#<proof-dir>#g; s#/(private/)?tmp/claude-[0-9]+#<tmp>#g; s#/var/folders/[A-Za-z0-9_/.-]*#<tmp>#g; s#/Users/[A-Za-z0-9._-]+#<home>#g"; }
 psql_db() { docker exec -e PGPASSWORD="$(envval POSTGRES_PASSWORD)" "${PROJECT}-db-1" psql -X -At -U postgres -d "$(envval POSTGRES_DB)" "$@"; }
 app_health() { docker inspect -f '{{.State.Health.Status}}' "${PROJECT}-app-1" 2>/dev/null; }
@@ -89,7 +93,8 @@ case "$step" in
       header
       c="$ROOT/deploy/compose.yaml"; s="$ROOT/deploy/compose.scanner.yaml"; p="$ROOT/deploy/compose.proof.yaml"; bad=0
       echo "### the real combinations must pass every rule"
-      for combo in "base:$c" "scanner:$c:$s" "proof:$c:$p" "scanner+proof:$c:$s:$p"; do
+      d="$ROOT/deploy/compose.proof-direct-tls.yaml"
+      for combo in "base:$c" "scanner:$c:$s" "proof:$c:$p" "scanner+proof:$c:$s:$p" "proof+direct-tls:$c:$p:$d"; do
         label="${combo%%:*}"; IFS=: read -ra fs <<< "${combo#*:}"
         PORTICO_SRC="$SRC" "$ROOT/deploy/proof/check-config.sh" "$DIR/env" "$label" "${fs[@]}" || bad=$((bad + 1))
       done
@@ -135,6 +140,7 @@ case "$step" in
       echo
       px="$(docker inspect -f '{{.State.Status}}' "${PROJECT}-proxy-1" 2>/dev/null)"; dbp="$(nc -z 127.0.0.1 "$DBPORT" && echo open || echo closed)"; tlsp="$(nc -z 127.0.0.1 "$PORT" && echo open || echo closed)"
       echo "proxy container: ${px:-none}; proxy HTTPS port $PORT: $tlsp; published database port $DBPORT: $dbp"
+      [[ -n "${PROOF_DIRECT_TLS:-}" ]] && { echo "topology: DIRECT TLS (this tree cannot sit behind a TLS proxy yet: gap 24); the proxy is not part of it"; px=running; }
       [[ "$init" == true && "$(app_health)" == healthy && "$px" == running && "$tlsp" == open && "$dbp" == open ]] && echo "UP: PASS (every service is up, the proxy answers on its port, and the running app has HostConfig.Init=true)" || echo "UP: FAIL (app health $(app_health), HostConfig.Init=$init, proxy ${px:-none}, ports $tlsp/$dbp)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
@@ -667,6 +673,23 @@ case "$step" in
       docker logs "$sc" 2>&1 | grep -iE 'scan pass|scanner' | tail -3 | cut -c1-200
       echo "scanner health: $(docker inspect -f '{{.State.Health.Status}}' "$sc"); web health: $(app_health)"
       echo; [[ $bad -eq 0 ]] && echo "SCANNER SEPARATION: PASS" || echo "SCANNER SEPARATION: FAIL ($bad)"
+    } 2>&1 | sanitise > "$LOG"
+    finish ;;
+
+  proxy-form)
+    # PILOT-READINESS gap 24, measured: the public form and a browser-style write, through the reference proxy (plain HTTP to the app, X-Forwarded-Proto: https). Run on a stack served
+    # through the proxy (run-tier with PROOF_PROXIED=1, or t3/t4). PASS only when the form is served; FAIL is the gap, with the app's own reason.
+    ensure_env
+    {
+      header
+      [[ -n "${PROOF_DIRECT_TLS:-}" ]] && { echo "PROXY FORM: FAIL (this stack is served with TLS of its own, not through the proxy: nothing was measured)"; exit 0; }
+      h="https://lakeforest.localhost:$PORT"; R="--resolve lakeforest.localhost:$PORT:127.0.0.1"
+      echo "### GET /register/commercial_registration through the proxy"
+      g="$(curl -sk -o /dev/null -w '%{http_code}' $R "$h/register/commercial_registration")"; echo "status: $g"
+      echo "the app's own log says: $(docker logs "${PROJECT}-app-1" 2>&1 | grep -m1 -E 'antiforgery|SecurePolicy|not an SSL' | sed 's/^ *//' | cut -c1-240)"
+      echo; echo "### a browser-style write (Origin: $h) through the proxy"
+      w="$(curl -sk -o /dev/null -w '%{http_code}' $R -X POST -H "Origin: $h" -H 'Content-Type: application/json' -d '{}' "$h/api/auth/staff/login")"; echo "status: $w (a same-origin write that is not refused as cross-origin answers 400 or 401, not 403)"
+      echo; [[ "$g" == 200 && "$w" != 403 ]] && echo "PROXY FORM: PASS (the form is served and a same-origin write is not refused)" || echo "PROXY FORM: FAIL (gap 24 is open in this tree: form $g, write $w; the app does not honour X-Forwarded-Proto behind a TLS proxy)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 

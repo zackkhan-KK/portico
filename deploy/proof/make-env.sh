@@ -33,6 +33,9 @@ EOF
 if [[ ! -f "$dir/certs/cert.pem" ]]; then
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$dir/certs/key.pem" -out "$dir/certs/cert.pem" -days 2 -subj "/CN=lakeforest.localhost" \
     -addext "subjectAltName=DNS:*.localhost,DNS:localhost,DNS:lakeforest.localhost,DNS:othercity.localhost" 2>/dev/null
-  chmod 644 "$dir/certs/cert.pem" "$dir/certs/key.pem"; chmod 755 "$dir/certs"   # the proxy container reads them as its own user
 fi
+if [[ ! -f "$dir/certs/cert.pfx" ]]; then
+  openssl pkcs12 -export -out "$dir/certs/cert.pfx" -inkey "$dir/certs/key.pem" -in "$dir/certs/cert.pem" -passout pass:proof   # for the direct-TLS overlay (Kestrel wants a PFX)
+fi
+chmod 644 "$dir/certs/cert.pem" "$dir/certs/key.pem" "$dir/certs/cert.pfx"; chmod 755 "$dir/certs"   # the containers read them as their own users
 echo "wrote $dir/env and $dir/certs (project $project, app 127.0.0.1:$port, tls proxy 127.0.0.1:$tlsport, http 127.0.0.1:$httpport, db 127.0.0.1:$dbport)"
