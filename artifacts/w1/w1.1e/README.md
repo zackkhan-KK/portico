@@ -76,11 +76,69 @@ test `A_refused_oversized_POST_never_meets_the_body_guard_and_opens_no_database_
 The in-flight count of a client is shared across all prefixes; each prefix admits a request only while the count is below its own limit, so the
 most one client can hold is the largest limit (20 of the 40-connection pool with the defaults).
 
-A listener that is not TCP (a Unix socket or pipe, asked for in `urls` or in a `Kestrel:Endpoints:*:Url`) refuses to start: no peer address, one
-key for every client. Endpoints configured in code (`ListenUnixSocket`) are NOT visible to the guard (Kestrel does not list them as addresses).
+A listener that is not TCP (a Unix socket or pipe, however it is asked for: `urls`, `Kestrel:Endpoints:*:Url` or `ListenUnixSocket` in code) refuses to
+start: no peer address, one key for every client. Round 1 did this with a startup guard that could not see code-configured endpoints; round 2 replaced it
+with a `ConfigureEndpointDefaults` check that runs at bind time for every endpoint (see below).
 
 ## Merge-time check
 
 `ConcurrencyCapPipelineTests.Every_route_the_host_serves_is_inside_a_capped_prefix_or_on_the_reviewed_list` enumerates the route table of the
 real host and fails on any route outside the capped prefixes that is not on its (empty) reviewed list. When W2's `/register/*` routes arrive it
 checks them too; a route outside `/api` and `/register` must either be capped or listed there with a reason.
+
+---
+
+# Round 2 (docs/reviews/integration-plan.md step 3, and QA's three)
+
+Everything above still holds except where this section says otherwise. Same pattern: red first, every log made by a committed script whose first
+line is the full HEAD, and a script that refuses a dirty `src/`, `tests/` or `db/`.
+
+| Log | Made by |
+| --- | --- |
+| `round2-red-focused.log` (HEAD 399bae1: the round 2 tests over compile-only stubs) | `run-evidence.sh round2-red-focused "FullyQualifiedName~ConcurrencyCap"` |
+| `round2-green-focused.log`, `round2-full-forward.log`, `round2-full-reverse.log` (HEAD 2de48cd) | `run-evidence.sh <name> [filter] [reverse]` |
+| `round2-mutants.log` (29 mutants, each killed by its named test) | `MUTANT_LOG=artifacts/w1/w1.1e/round2-mutants.log run-mutants.sh` |
+| `round2-mutants-lock-removed-x5.log` | `MUTANT_RUNS=5 MUTANT_LOG=... run-mutants.sh lock-removed` |
+
+`run-evidence.sh` now has `set -uo pipefail`, runs the build FIRST and stops with exit 7 and a log that says "BUILD FAILED: nothing was tested" when it
+does not build (QA 3: a failed build used to leave the previous binary to be tested). It exports `PORTICO_SKIP_LEDGER` and copies the skip ledger into the
+END of the log: `# skips: none` means the tests that need `::1` really ran.
+
+## What round 2 changed
+
+* `/register` is a FIXED 4 per client and the upload POST (`/api/public/submissions`) a FIXED 2, whatever `PerClient` is. `Limits` may name any path under a
+  capped prefix; the longest wins. `/api` stays a quarter of the pool (10).
+* A GLOBAL in-flight ceiling on uploads (default 16, `Http:Concurrency:GlobalLimits:<path>`), shed with 503 `temporarily_unavailable` and Retry-After: the
+  service is full, the client did nothing wrong. The per-client check comes first, and a shed request takes no per-client slot.
+* A limit above the app pool (the connection string's `Maximum Pool Size`, else 40) refuses to start unless `Http:Concurrency:AllowAbovePool=true`. The test
+  fixture sets it (its one peer must never be capped); a deployment that sets it is saying so on purpose.
+* Configured `Prefixes` only ADD to `/api` and `/register`. A list that replaced them would un-cap the API by omission. (The route-table test from round 1
+  stays: it is the other half, for a route outside both.) The path is canonicalised before matching, so `//api/x` is `/api/x`: proven on real Kestrel with
+  absolute URIs (a relative `//api/x` is a network-path reference to a host named `api`, which is what the first draft of that test sent).
+* The CIDR guard refuses every form of the four IPv6 transition ranges (2001::/32 Teredo, 2002::/16 6to4, 64:ff9b::/96 and 64:ff9b:1::/48 NAT64), including a
+  single address or a wider range that overlaps them, and PUBLIC ranges broader than /16 (IPv4) or /48 (IPv6). Private, CGNAT, loopback, link-local and
+  unique-local space may be as broad as that space. The IPv4-mapped spelling of an IPv4 range is judged as the IPv4 range it spells.
+* `KestrelTcpOnly` (a `ConfigureEndpointDefaults` check) refuses any endpoint that is not an IP endpoint at BIND time. It replaced `TcpListenerGuard`, which
+  was removed: both Unix-socket tests (configured, and in code) pass without it, so it was dead code.
+* Production logs a WARNING at start when `Http:TrustedProxies` is empty (`TrustedProxiesAdvisory`). It is a log line, not a refusal: a deployment that is
+  not behind a proxy is legitimate.
+* The IPv6 precondition: `PORTICO_ALLOW_NO_IPV6=1` turns its failure into a ledgered skip (`Ipv6Precondition`, tested). Only the value `1` opts out.
+  **CI image:** this repository does not describe the CI image, so I could not confirm it has `::1`; the integration step that owns CI must confirm that and
+  either leave the opt-out unset (the tests then run and fail loudly if `::1` is missing) or set it and read the ledger line in the log.
+* The "opens no database connection" check clears the pools first: `NpgsqlConnection.ClearAllPools()` does not touch data-source pools, so this host's and the
+  shared host's app and sign-in data sources are cleared too (`NpgsqlDataSource.Clear()`), the same two lines `StaffAuthConcurrencyTests` already uses.
+
+## Found by the evidence run itself
+
+* The pipeline control request (`A_refused_oversized_POST_...`) saw 429 in 2 of 3 runs: the server gives the slot back just after the held response is
+  written, so the client can be a moment ahead. It now asks again for up to a second, as the round 1 slot-release tests do. A first full run of the round 2
+  evidence caught this, and a mutant (`register-default-follows-perclient`) that did not compile (a trailing comment swallowed the rest of its line) and one that
+  survived because `TcpListenerGuard` was dead code; those logs were removed and everything was regenerated at the final head.
+
+## Not done, said plainly
+
+* The route-table test runs on THIS tree (no W2 routes); the plan runs it once on the merged tree, where any W2 route it flags is a decision.
+* Upload-path default limits assume W2's `/api/public/submissions` is the upload POST. W2's upload route name is not in this tree (w2.4-scanner has
+  `POST /api/public/submissions` and `/api/staff/documents/{id}/...`); if W2's upload prefix differs, `Limits` and `GlobalLimits` take its name, and the
+  route-table test will say if one is uncapped.
+* HTTP/2 over TLS and HTTP/3 remain untested (round 1 limit, unchanged).
