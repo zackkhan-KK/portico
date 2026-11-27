@@ -157,9 +157,9 @@ public static partial class FormValidator
             {
                 if (!decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
                         CultureInfo.InvariantCulture, out var n))
-                    return (null, $"Enter {Lower(f.Label)} as a number");
-                if (f.Min is { } min && n < min) return (null, $"Enter a number of {Invariant.Format(min)} or more");
-                if (f.Max is { } max && n > max) return (null, $"Enter a number of {Invariant.Format(max)} or less");
+                    return (null, Named(f, "enter a number"));
+                if (f.Min is { } min && n < min) return (null, Named(f, $"enter a number of {Invariant.Format(min)} or more"));
+                if (f.Max is { } max && n > max) return (null, Named(f, $"enter a number of {Invariant.Format(max)} or less"));
                 return n == decimal.Truncate(n) && n is >= long.MinValue and <= long.MaxValue ? ((long)n, null) : (n, null);
             }
 
