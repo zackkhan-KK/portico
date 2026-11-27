@@ -72,6 +72,12 @@ SUITES gains `export_worker_013|export_worker_013_test.sql|97` in setup.sh, CI a
 changed the file shape after the first plan: supervisor decisions 8-11 (27 Nov) made the export ONE ZIP (`exports/<tenant>/<job>.zip`: businesses.csv, submissions.csv, manifest.csv),
 so `IExportStore`'s read regex, the download's content type and W5.1's store tests moved from `.csv` to `.zip`, and the f6 e2e unzips.
 
+## D3. After round 1 (docs/reviews/W5.2-round1.md): numbers that moved for the real integration
+
+SUITES `export_worker_013` is now **103** (setup.sh, CI, bin/status.sh). 012 grants the definer SELECT on `failure_code` (the cap counts only jobs the worker did not fail); 013 grants only
+`attempts` on top. 013 adds the indexes `business_tenant_id_idx` and `submission_tenant_id_idx`, the check `export_job_storage_key_check`, and its two policies now carry
+`app_actor_type() = 'none'`; S4c stays 36, S5c 23, S1a 42, scanner pins 14. The gate runs 121 mutants, the same 6 owner-cut survivors.
+
 ## E. Kept as instructed
 
 `tests/authz/matrix.ts`: w5.1's rows for `POST /api/staff/exports` (scope `full` only) kept as they merged. `SameOrigin.cs`: w5.1's kept, not deleted.

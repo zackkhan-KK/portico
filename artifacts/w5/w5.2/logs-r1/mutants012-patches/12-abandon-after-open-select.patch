@@ -1,0 +1,28 @@
+--- db/migrations/012_export.sql	2026-11-27 09:54:49
++++ /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/tmp.V6Dk9S5OHr/012_export.sql	2026-11-27 09:55:55
+@@ -236,12 +236,6 @@
+   if p_scope is distinct from 'full' or p_format is distinct from 'csv' then
+     raise exception 'export_unsupported' using errcode = '22023';
+   end if;
+-
+-  -- A stuck job never blocks the tenant: queued for too long, or running with a lease that has run out, is abandoned.
+-  update export_job j set status = 'failed', failure_code = 'abandoned'
+-  where j.tenant_id = p_tenant and j.scope = 'full' and j.format = 'csv'
+-    and ((j.status = 'queued'  and j.created_at < now() - c_abandon_after)
+-      or (j.status = 'running' and coalesce(j.lease_until, j.created_at + c_abandon_after) < now()));
+ 
+   -- A job that is OPEN (after the rule above) is returned, not counted: repeating a request is not a new export.
+   select j.id, j.status, j.created_at, j.requested_by into v_id, v_status, v_created, v_owner
+@@ -249,6 +243,12 @@
+   where j.tenant_id = p_tenant and j.scope = 'full' and j.format = 'csv' and j.status in ('queued', 'running')
+   order by j.created_at limit 1;
+ 
++  -- A stuck job never blocks the tenant: queued for too long, or running with a lease that has run out, is abandoned.
++  update export_job j set status = 'failed', failure_code = 'abandoned'
++  where j.tenant_id = p_tenant and j.scope = 'full' and j.format = 'csv'
++    and ((j.status = 'queued'  and j.created_at < now() - c_abandon_after)
++      or (j.status = 'running' and coalesce(j.lease_until, j.created_at + c_abandon_after) < now()));
++
+   if v_id is null then
+     -- The cap on NEW exports, counted here, after the abandon rule and in the transaction that inserts: no second request can slip between
+     -- the count and the insert (the unique index below also serialises two requests for one tenant).

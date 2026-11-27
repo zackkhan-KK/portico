@@ -1,0 +1,31 @@
+--- db/migrations/012_export.sql	2026-11-27 09:54:49
++++ /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/tmp.pbbVwHh3Vc/012_export.sql	2026-11-27 09:56:05
+@@ -254,12 +254,12 @@
+     -- the count and the insert (the unique index below also serialises two requests for one tenant).
+     select count(*) into v_made from export_job j
+     where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code in ('legacy', 'abandoned'));
+-    if v_made >= least(greatest(coalesce(p_max_per_24h, 3), 1), 20) then
++    if v_made >= greatest(coalesce(p_max_per_24h, 3), 1) then
+       -- (made - cap + 1) jobs must leave the window before one more is allowed: the wait is until the (made - cap + 1)th oldest does.
+       select j.created_at into v_oldest from export_job j
+       where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code in ('legacy', 'abandoned'))
+       order by j.created_at
+-      offset greatest(v_made - least(greatest(coalesce(p_max_per_24h, 3), 1), 20), 0) limit 1;
++      offset greatest(v_made - greatest(coalesce(p_max_per_24h, 3), 1), 0) limit 1;
+       v_wait := greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
+       -- The seconds are in DETAIL (the contract) AND in HINT: Npgsql does not hand a client the DETAIL of an error unless "Include Error Detail" is on
+       -- (it can carry data, so it is off), and the API reads this number for Retry-After. Found by the exact-seconds API test: without the hint the
+@@ -294,11 +294,11 @@
+     if v_inserted then
+       select count(*) into v_made from export_job j
+       where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code in ('legacy', 'abandoned'));
+-      if v_made > least(greatest(coalesce(p_max_per_24h, 3), 1), 20) then
++      if v_made > greatest(coalesce(p_max_per_24h, 3), 1) then
+         select j.created_at into v_oldest from export_job j
+         where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code in ('legacy', 'abandoned'))
+         order by j.created_at
+-        offset greatest(v_made - 1 - least(greatest(coalesce(p_max_per_24h, 3), 1), 20), 0) limit 1;
++        offset greatest(v_made - 1 - greatest(coalesce(p_max_per_24h, 3), 1), 0) limit 1;
+         v_wait := greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
+         raise exception 'export_rate_limited' using errcode = '22023', detail = v_wait, hint = v_wait;
+       end if;
