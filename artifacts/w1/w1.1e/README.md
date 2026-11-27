@@ -164,3 +164,49 @@ The blocker: deleting `KestrelTcpOnly.Apply(o)` or the `TrustedProxiesAdvisory` 
 
 Everything else in the round 2 closure list (items 2 to 7) is NOT in this diff: it is parked, already built and verified, on the branch `w1.1e.2-prepared`
 (HEAD 29a0917), to be dispatched as W1.1e.2 after W1.1e lands.
+
+---
+
+# W1.1e.2 (gap 24, the upload rate of gap 18, the F3 prefixes, the listener items)
+
+Branch `w1.1e.2`, from the approved W1.1e.1 head (041f368f). Its evidence is in `artifacts/w1/w1.1e.2/` (its own committed scripts: `run-evidence.sh`,
+`run-mutants.sh`, `mutants/make-patches.py` and `mutants/mutants.tsv`), every log with the full `git rev-parse HEAD` on its first line. Red first
+(`red-focused.log`, 48 of 231 focused tests red at b250ecb), then green, `full-forward.log`, `full-reverse.log`, `mutants.log` and `old-mutants.log` (the 36 W1.1e mutants,
+re-run over this head with their own runner). Run the focused set with `artifacts/w1/w1.1e.2/run-evidence.sh <name> focused`; the same sandbox rule as above applies.
+The parked branch `w1.1e.2-prepared` is NOT merged here and not used.
+
+## What it does
+
+1. **Gap 24: `X-Forwarded-Proto`.** `UsePorticoForwardedHeaders` now reads `X-Forwarded-Proto` as well as `X-Forwarded-For`, from the same trusted proxies
+   (`Http:TrustedProxies`) and the same right-most hop(s) (`Http:ForwardedHeaders:ForwardLimit`), so behind a TLS-terminating proxy `Request.Scheme` is `https`
+   and `SameOriginWrites` (`Origin` must equal `{scheme}://{host}`) compares the Origin the browser really sent. An untrusted peer's header is ignored; with no
+   header, or no trusted proxy, nothing changes; a list takes the right-most hop (`"http, https"` is https, `"https, http"` is http); with two trusted hops the
+   proto and the client address come from the same hop; and only `http` or `https` is believed (the framework would take any scheme-shaped token, `ftp` or
+   `javascript`, from a trusted proxy: that is now put back to the scheme the connection had). Caddy and nginx send `X-Forwarded-Proto` by default; the deployment still
+   has to name the proxy in `Http:TrustedProxies`. **`SameOriginWrites` itself is not on this branch** (it arrives with W4's staff API): the tests make its exact
+   comparison on a probe endpoint and prove the SCHEME the application sees, on real Kestrel and in the real `Program`; W6's plain-HTTP-proxy proof is the end-to-end check.
+2. **Gap 18 / decision 3: a per-minute upload rate.** `UploadRateLimitMiddleware`, in `Program.cs` right AFTER the cap: at most `Http:RateLimits:UploadsPerMinute`
+   (default 6, 1 to 1000, a malformed value refuses to start) write requests to `/api/public/submissions` per client in any 60 seconds, a sliding window of the uploads
+   that were admitted (a refused attempt does not extend the wait), the cap's own client key (IPv4 address, IPv6 /64, IPv4-mapped is IPv4), the cap's path canonicalisation.
+   Over it: 429 `retry_later` in plain words ("... Nothing was saved. Wait a minute and try again."), `Retry-After` in seconds, `Connection: close` on HTTP/1.x, the body
+   unread, no database connection and no row. Idle clients are swept (more than 1024 tracked: drop every one a minute old). The default is what a person cannot reach by
+   hand, so the F1 demo (one registration, perhaps retried) cannot hit it. Single instance, like the cap (gap 9a).
+3. **F3: `/account` and `/staff` are capped** with the `/api` budget (a quarter of the pool, `Http:Concurrency:PerClient`); configured prefixes still only add.
+4. **The listener items.** The real host's `IConnectionListenerFactory` list must END with `TcpOnlyListenerFactory`; the source pin is now a regex over the
+   comment-stripped file that sees `ConfigureEndpointDefaults`, `UseSockets`, `UseNamedPipes` and `UseQuic` however they are spaced (the old per-line `Contains("...(")`
+   missed `ConfigureEndpointDefaults (`), and its stripper is unit-tested; the `ListenHandle` test uses a descriptor number this process just opened and closed (known
+   invalid), not 1234. **HTTP/3 is off:** Portico never sets a protocol list that includes it and `UseQuic` is forbidden by the pin; one test asks for a Unix socket with
+   `Http1AndHttp2AndHttp3` and requires the host not to start and no socket file to be bound.
+
+## Configuration added
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `Http:RateLimits:UploadsPerMinute` | 6 | uploads a client may start per minute (1 to 1000) |
+
+## Not done, said plainly
+
+* The upload POST route is W2's; on this branch the rate limit is proved in the real pipeline against the path (the router answers 404 for what is admitted) and by unit tests.
+* A deployment behind a proxy that does NOT send `X-Forwarded-Proto` keeps today's behaviour (every browser write refused); the proxy must send it.
+* One test was corrected after its red commit (the cap-before-rate test names the upload POST's own per-client limit, which is a fixed 2 and not a share of `PerClient`).
+* The HTTP/3-with-a-Unix-socket test accepts either our refusal or Kestrel's own (the exact failure differs by platform), and checks that no socket file was bound.
