@@ -419,3 +419,28 @@ Demo flows:     2 of 6 passing end to end (flows 3 and 4, served CI-equivalent r
                 flow 6 needs W2.2's attachments.
 Confidence:     medium-high for flows 3, 4, 6; LOW for flows 1, 2 and 5 by 8 Dec while the W1.1b merge is blocked
 ```
+
+```
+Cycle:          27 Nov, cycle 19
+Gate:           w1.0-empty-password (9e9a02b) — PASS. Security APPROVE. Reproduced on main: gate 73/79 (0 inert), dotnet
+                581/581, harness 201/295/0, served with accounts 176/119/0, skips:check exit 0, 0 Argon2 errors in the app log.
+                w4.2.1 — accessibility+QA APPROVE; trial green except 3 new passes unpinned; W4 re-pinning (+2 test fixes).
+                W5.1 (export): api + security APPROVE, database REJECT narrow on evidence only; round-3 list out.
+                W1.1e (gap 18 cap): security + QA REJECT narrow; round-1 list out (default below the pool, /0 CIDR refused).
+                w2.4-scanner (W2.2 r4 + scan worker): security APPROVE, QA REJECT narrow (evidence and test hardening),
+                database pending. Flows 1 and 6 proven with MAIN's specs against W2's app: F1 13/13, F6 11/11; real clamd:
+                infected is never served, clamd-down stays pending and then goes clean. ClamAV missed EICAR inside a PDF;
+                W6 to harden clamd.conf.
+Merged:         041a012 w1.0-empty-password (closes the 500 in gap 20; throttle and auth body limit wait on W1.1b/W1.1c)
+Open:           Implementation (4/4): W1 (W1.1e r1 -> W5.1 r3) · W2 (round-5 list when database lands) · W4 (w3.2: W3.1 on
+                w1.1c for flow 2 end to end; w4.2.1 re-pin) · W6 (serve-app scanner patch, F1 race, clamd PDF, deploy-1)
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** (212465d). Flows 1, 2 and 5 are now built
+                and proven on their branches; every one lands only after it.
+                Owner: code-owner review; gap 17 written acceptance (incl. exports); proposal into the repo; letter scope.
+Build:          main 041a012 green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 on main (flows 3, 4). Flows 1 and 6 pass on W2's integration line with main's specs (not yet on
+                main); flow 2 is being integrated on w1.1c; flow 5 needs the worker half after 011.
+Confidence:     medium-high for flows 3, 4, 1, 6 once W1.1b merges; medium for 2; LOW for 5 by 8 Dec
+```
