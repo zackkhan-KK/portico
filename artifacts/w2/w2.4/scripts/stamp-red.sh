@@ -4,7 +4,7 @@
 # Run from anywhere inside the repository. The command's own exit status is recorded, never hidden.
 cd "$(dirname "$0")/../../../.." || exit 1
 out="$1"; what="$2"; shift 3
-state="$(git status --porcelain --untracked-files=normal -- . ':(exclude)artifacts/w2/w2.4/red')"
+state="$(git status --porcelain --untracked-files=normal -- . ':(exclude)artifacts/w2/w2.4/red' ':(exclude)artifacts/w2/w2.4/final')"
 [ -z "$state" ] || { echo "the tree is not clean, so the sha would not name what ran:"; echo "$state"; exit 1; }
 mkdir -p "$(dirname "$out")"
 { git rev-parse HEAD
