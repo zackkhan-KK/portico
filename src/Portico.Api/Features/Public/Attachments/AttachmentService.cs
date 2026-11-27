@@ -7,9 +7,10 @@
 // storage key in place of the file name, and store an empty checksum. Keeping the original name and the
 // SHA-256 needs a function change; see the W2.2 report for the contract.
 //
-// Sequence per file: stage on disk (hashing), ask the database for a key, move the file to its final
-// place under the tenant. If anything fails, everything this request put on disk is removed and the
-// request's transaction (which holds the intents) rolls back.
+// Sequence: stage EVERY file on disk first (hashing), and only then, for each file in turn, ask the database for a key and move the file to its
+// final place under the tenant. The first issue_upload_intent takes the tenant's quota lock, which is held to the end of the request's transaction;
+// staging first means the lock is never held while a later file is still being read. If anything fails, everything this request put on disk is removed
+// and the request's transaction (which holds the intents) rolls back.
 using System.Security.Cryptography;
 using System.Text;
 using Portico.Api.Infrastructure.Db;
@@ -40,33 +41,43 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
         // One savepoint around everything this request does for its attachments (the intents it issues), so a refusal
         // later (conflict, stale version, replay, any failure) can roll the intents away with the files.
         await db.ExecuteAsync("savepoint attachments", null, ct);
-        StagedFile? inFlight = null;
+        var staged = new List<StagedFile>();
+        var next = 0;                                                   // the first staged file not yet given a key and a place
         try
         {
+            // 1. Every file onto disk, before the first intent exists (so before the tenant lock is taken).
             foreach (var file in files)
             {
                 await using var content = file.Open();
-                inFlight = await store.StageAsync(content, ct);
-                if (inFlight.Length != file.Length) throw new InvalidDataException("The file changed while it was being received.");
+                var one = await store.StageAsync(content, ct);
+                staged.Add(one);
+                if (one.Length != file.Length) throw new InvalidDataException("The file changed while it was being received.");
+            }
 
+            // 2. Now the intents and the final places, quickly: the lock is held from the first of these to the commit.
+            for (; next < files.Count; next++)
+            {
+                var file = files[next];
+                var one = staged[next];
                 var key = await db.QuerySingleOrDefaultAsync<string>(
                     "select storage_key from issue_upload_intent(@tenant, @type, @size, @ip, @filename, @sha)",
-                    new { tenant = session.TenantId, type = file.ContentType, size = inFlight.Length, ip = ipHash, filename = file.DisplayName, sha = inFlight.Sha256 }, ct)
+                    new { tenant = session.TenantId, type = file.ContentType, size = one.Length, ip = ipHash, filename = file.DisplayName, sha = one.Sha256 }, ct)
                     ?? throw new InvalidOperationException("issue_upload_intent returned no key.");
 
-                await store.CommitAsync(inFlight, session.TenantId, key, ct);
+                await store.CommitAsync(one, session.TenantId, key, ct);
                 keys.Add(key);
-                checksums.Add(inFlight.Sha256);
-                inFlight = null;
+                checksums.Add(one.Sha256);
             }
         }
         catch (Exception e)
         {
-            if (inFlight is not null) await store.DiscardAsync(inFlight);
+            // Whatever was staged and not yet moved is discarded; what was moved is removed with its intent.
+            for (var i = next; i < staged.Count; i++) await store.DiscardAsync(staged[i]);
             await DeleteAsync(new StoredAttachments(keys, checksums, HasSavepoint: true));
-            // The database's own backstop (011: 54000 upload_quota_exceeded) is the visitor's "try again later", not a server fault. (Not an SQLSTATE of class 53: Npgsql
-            // reads that class as transient and ends the transaction, which would take the savepoint rollback with it.)
-            if (IsUploadQuota(e)) throw new UploadQuotaException();
+            // The database's own backstop (011: 54000 upload_quota_exceeded), or a wait for the tenant lock that ran out (55P03), is the visitor's "try again
+            // later", not a server fault. (Not an SQLSTATE of class 53: Npgsql reads that class as transient and ends the transaction, which would take the
+            // savepoint rollback with it.)
+            if (IsUploadQuota(e) || IsLockTimeout(e)) throw new UploadQuotaException();
             throw;
         }
         var stored = new StoredAttachments(keys, checksums, HasSavepoint: true);
@@ -127,8 +138,8 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
     }
 
     /// <summary>The 011 quota: SQLSTATE 54000 AND its message, so another program-limit error is never mistaken for it.</summary>
-    /// <summary>A wait for the tenant's quota lock that ran out (55P03, from issue_upload_intent's lock_timeout): the visitor's "try again later" too. STUB until round 4 blocker 2.</summary>
-    public static bool IsLockTimeout(Exception e) => false;
+    /// <summary>A wait for the tenant's quota lock that ran out (55P03, from issue_upload_intent's lock_timeout of 3 s): the visitor's "try again later" too.</summary>
+    public static bool IsLockTimeout(Exception e) => e is PostgresException { SqlState: "55P03" };
 
     public static bool IsUploadQuota(Exception e) => e is PostgresException { SqlState: "54000", MessageText: "upload_quota_exceeded" };
 
