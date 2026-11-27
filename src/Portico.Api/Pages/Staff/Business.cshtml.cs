@@ -28,6 +28,7 @@ public sealed class BusinessModel : StaffPageModel
 
     /// <summary>"outbox", "email" or "unknown": how the registered mailer delivers an invitation, so the page says only what is true.</summary>
     public string Delivery { get; private set; } = "unknown";
+    public bool Foreign { get; private set; }
     public bool Throttled { get; private set; }
     public string? Wait { get; private set; }
 
@@ -37,7 +38,11 @@ public sealed class BusinessModel : StaffPageModel
         // This GET writes an audit row (business.read), so it gets what the API's reads get: a request that another site made is refused BEFORE
         // anything is read or audited (a page on a hostile sibling tenant's host cannot fill the audit log with a staff member's reads), and the
         // per-staff ceiling counts the request.
-        if (SameOriginWrites.CheckOrigin(Request) is not null) return StatusCode(StatusCodes.Status403Forbidden);
+        if (SameOriginWrites.CheckOrigin(Request) is not null)
+        {
+            Foreign = true;                                                                // still a 403, but a page that says what happened and where to go
+            return PageWithStatus(StatusCodes.Status403Forbidden);
+        }
         if (!await HasStaffSessionAsync()) return Redirect($"/staff/sign-in?next={Uri.EscapeDataString(Request.Path.Value ?? "/staff/submissions")}");
         Shell = SignedInShell();
         var limiter = HttpContext.RequestServices.GetRequiredService<Portico.Api.Infrastructure.Http.StaffRequestLimiter>();
