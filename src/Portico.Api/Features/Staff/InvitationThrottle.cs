@@ -14,7 +14,7 @@
 // store first; this is recorded in PILOT-READINESS (gap 9).
 namespace Portico.Api.Features.Staff;
 
-public class InvitationThrottle(IConfiguration config, TimeProvider clock)
+public class InvitationThrottle(IConfiguration config, TimeProvider clock, IHostEnvironment? environment = null)
 {
     private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
     private readonly TimeSpan _cooldown = TimeSpan.FromSeconds(Math.Max(0, config.GetValue("Invitations:PerBusinessCooldownSeconds", 600)));

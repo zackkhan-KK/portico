@@ -12,7 +12,7 @@ using System.Collections.Concurrent;
 
 namespace Portico.Api.Infrastructure.Http;
 
-public sealed class StaffRequestLimiter(IConfiguration configuration, TimeProvider? clock = null)
+public sealed class StaffRequestLimiter(IConfiguration configuration, TimeProvider? clock = null, IHostEnvironment? environment = null)
 {
     public const int DefaultPerMinute = 60;
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(1);

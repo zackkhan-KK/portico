@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Auth;
@@ -186,5 +187,90 @@ public sealed class StaffBusinessExportPagesTests(PorticoFixture fx)
 
         Assert.Equal(HttpStatusCode.Redirect, page.Status);
         Assert.StartsWith("/staff/sign-in?next=", page.Location);
+    }
+
+    // ---- W3.2 round 1: item 6, every staff page signs out; item 7, a way to the new pages; item 13, no dead form with script off -------------
+
+    [Fact]
+    public async Task Every_staff_page_loads_the_shared_sign_out_script_and_the_queue_script_no_longer_carries_it()
+    {
+        var business = await BusinessAsync("Sign Out Page LLC", BusinessLogin.NewEmail("so"));
+        using var client = Client(true, out var factory);
+        await using var _ = factory;
+        var admin = await StaffLogin.SignInAsync(client, await NewStaffAsync("staff_admin"));
+
+        foreach (var path in new[] { "/staff/submissions", $"/staff/businesses/{business}", "/staff/exports" })
+        {
+            var page = await Get(client, path, admin);
+            Assert.Equal(HttpStatusCode.OK, page.Status);
+            Assert.Contains("id=\"sign-out\"", page.Html);
+            var src = Regex.Match(page.Html, @"<script src=""(/assets/staff-signout\.js\?v=[0-9a-f]+)""").Groups[1].Value;
+            Assert.True(src.Length > 0, $"{path} does not load the sign-out script");
+        }
+        var script = await client.GetStringAsync("/assets/staff-signout.js");
+        Assert.Contains("/api/auth/staff/logout", script);
+        Assert.Contains("aria-disabled", script);                                              // a busy button keeps focus
+        Assert.DoesNotContain("/api/auth/staff/logout", await client.GetStringAsync("/assets/staff.js"));
+    }
+
+    [Fact]
+    public async Task The_rail_offers_Data_export_only_where_the_export_page_exists()
+    {
+        using var served = Client(true, out var servedFactory);
+        await using var _1 = servedFactory;
+        using var unserved = Client(false, out var unservedFactory);
+        await using var _2 = unservedFactory;
+        var staff = await NewStaffAsync("staff_viewer");
+
+        var withExport = await Get(served, "/staff/submissions", await StaffLogin.SignInAsync(served, staff));
+        var without = await Get(unserved, "/staff/submissions", await StaffLogin.SignInAsync(unserved, staff));
+
+        Assert.Matches(@"<a[^>]*href=""/staff/exports""[^>]*>\s*Data export\s*</a>", withExport.Html);
+        Assert.DoesNotContain("/staff/exports", without.Html);                                 // a link to a page that would be a 404 is not offered
+    }
+
+    [Fact]
+    public async Task With_script_off_the_exports_page_says_it_needs_script_and_shows_no_dead_form_and_no_endless_loading_line()
+    {
+        using var client = Client(true, out var factory);
+        await using var _ = factory;
+        var admin = await StaffLogin.SignInAsync(client, await NewStaffAsync("staff_admin"));
+
+        var page = await Get(client, "/staff/exports", admin);
+
+        Assert.Matches(@"<noscript>[\s\S]*needs JavaScript", page.Html);
+        Assert.Matches(@"<form id=""export-form""[^>]*\shidden[\s>]", page.Html);              // the script reveals it; without script it is not there to fail
+        Assert.Matches(@"<section[^>]*id=""exports-section""[^>]*\shidden[\s>]", page.Html);   // nor a "Loading exports…" that never ends
+    }
+
+    // ---- W3.2 round 1: item 27, the staff business page GET writes an audit row, so it is origin-checked and counted ------------------------
+
+    [Fact]
+    public async Task The_staff_business_page_read_from_another_site_is_refused_before_it_audits_and_the_staff_limiter_counts_it()
+    {
+        var business = await BusinessAsync("Audited Read LLC", BusinessLogin.NewEmail("ar"));
+        var limited = fx.Factory.WithWebHostBuilder(b => b.ConfigureAppConfiguration((_, c) =>
+            c.AddInMemoryCollection(new Dictionary<string, string?> { ["Limits:StaffRequestsPerMinute"] = "2" })));
+        using var client = limited.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false });
+        var cookie = await StaffLogin.SignInAsync(client, await NewStaffAsync("staff_viewer"));
+        async Task<int> Reads() { await using var db = await fx.OpenPrivilegedAsync(); return await db.ExecuteScalarAsync<int>("select count(*) from audit_event where action = 'business.read' and entity_id = @business", new { business }); }
+
+        using (var foreign = new HttpRequestMessage(HttpMethod.Get, $"/staff/businesses/{business}"))
+        {
+            foreign.Headers.Add("Cookie", cookie);
+            foreign.Headers.Add("Sec-Fetch-Site", "cross-site");
+            var refused = await client.SendAsync(foreign);
+            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        }
+        Assert.Equal(0, await Reads());                                                        // refused before anything was read or audited
+
+        var first = await Get(client, $"/staff/businesses/{business}", cookie);
+        var second = await Get(client, $"/staff/businesses/{business}", cookie);
+        var third = await Get(client, $"/staff/businesses/{business}", cookie);
+
+        Assert.Equal(HttpStatusCode.OK, first.Status);
+        Assert.Equal(HttpStatusCode.OK, second.Status);
+        Assert.Equal(HttpStatusCode.TooManyRequests, third.Status);                            // the ceiling the API routes have, on the page that writes the same row
+        Assert.Equal(2, await Reads());
     }
 }
