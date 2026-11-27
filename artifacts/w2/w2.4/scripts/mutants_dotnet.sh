@@ -95,9 +95,10 @@ python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentService.cs 'awa
 python3 $M $RDB '        foreach (var (name, value) in _settings)
             await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
         foreach (var (name, value) in _promoted)' '        foreach (var (name, value) in _promoted)' $O/dotnet-g22-resume-forgets-the-tenant.txt "gap 22: the connection taken again after the files are written carries no tenant" dotnet "$SU|$F~Round4QuotaTests|$F~FileLifecycle"
-# a failed write keeps the connection (no resume, no release)
-python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentService.cs 'try { await db.ResumeAsync(ct); }
-        catch (Exception e) { failure ??= e; }' 'if (failure is null) await db.ResumeAsync(ct);' $O/dotnet-g22-failed-write-skips-the-resume.txt "gap 22: a request whose files cannot be written does not take its connection again" dotnet "$SU|$F~Round4QuotaTests"
+# a failed write leaves what it had already staged on disk
+python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentService.cs '            foreach (var one in staged) await store.DiscardAsync(one);
+            System.Runtime' '            /* MUTANT: the staged files are not discarded */
+            System.Runtime' $O/dotnet-g22-failed-write-keeps-the-staged-files.txt "gap 22: a request whose files cannot all be written leaves the ones it had written in the staging area" dotnet "$SU"
 # the guards
 python3 $M $WSV 'throw new InvalidOperationException("Scanner:Clamd:Endpoint must be configured outside Development and Testing (tcp://host:port or unix:///path).");' '{ }' $O/dotnet-guard-clamd-endpoint-not-required.txt "a missing Scanner:Clamd:Endpoint no longer stops a Production host" dotnet "$F~AttachmentRound1Tests"
 python3 $M $IN 'throw new InvalidOperationException("Intake:BodyDeadlineSeconds must be configured outside Development and Testing (whole seconds, at least 1): there is no default, because the deadline is a decision about how long one upload may hold the server.");' '{ }' $O/dotnet-guard-body-deadline-not-required.txt "a missing Intake:BodyDeadlineSeconds no longer stops a Production host" dotnet "$F~AttachmentRound1Tests"

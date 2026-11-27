@@ -21,13 +21,15 @@ namespace Portico.Api.Tests;
 public sealed class SlowUploadGatedStore(IAttachmentStore inner, TaskCompletionSource gate) : IAttachmentStore
 {
     public int Staging;
+    public int Calls;
     public volatile bool Fail;
+    public int FailOnCall = 1;                      // while Fail is set, the call with this number (and every later one) throws
     public string Root => inner.Root;
 
     public async Task<StagedFile> StageAsync(Stream content, CancellationToken ct)
     {
         Interlocked.Increment(ref Staging);
-        if (Fail) throw new IOException("the disk is full");
+        if (Fail && Interlocked.Increment(ref Calls) >= FailOnCall) throw new IOException("the disk is full");
         await gate.Task.WaitAsync(ct);
         return await inner.StageAsync(content, ct);
     }
@@ -235,7 +237,9 @@ public sealed class SlowUploadConnectionTests(PorticoFixture fx)
             var page = await RenderedForm.GetAsync(client, "/register/docs");
             try
             {
-                var r = await page.PostMultipartAsync(client, "/register/docs", new Dictionary<string, string> { ["legal_name"] = $"Visitor {i}" }, [new UploadPart("f.proof", $"doc{i}.pdf", AttachmentUnitTests.PdfBytes())]);
+                // two files: when the second cannot be written the first IS on disk, and has to be taken off again
+                var r = await page.PostMultipartAsync(client, "/register/docs", new Dictionary<string, string> { ["legal_name"] = $"Visitor {i}" },
+                    [new UploadPart("f.proof", $"doc{i}a.pdf", AttachmentUnitTests.PdfBytes()), new UploadPart("f.proof", $"doc{i}b.pdf", AttachmentUnitTests.PdfBytes())]);
                 return r.StatusCode;
             }
             catch (Exception e) when (e is IOException or HttpRequestException) { return null; }      // the in-memory server hands an unhandled exception to the caller
@@ -243,9 +247,17 @@ public sealed class SlowUploadConnectionTests(PorticoFixture fx)
 
         Assert.Equal(HttpStatusCode.OK, await PostOneAsync(0));                                     // builds the host and the store
         store!.Fail = true;
+        store.FailOnCall = 2;
         // More failures than the pool has connections (two): if a failed request kept its connection, the pool would be spent and the next request would time out.
-        for (var i = 1; i <= 5; i++) Assert.NotEqual(HttpStatusCode.OK, await PostOneAsync(i));
+        for (var i = 1; i <= 5; i++)
+        {
+            Volatile.Write(ref store.Calls, 0);
+            Assert.NotEqual(HttpStatusCode.OK, await PostOneAsync(i));
+        }
         store.Fail = false;
+        // and nothing the failed requests had already written is left in the staging area
+        var staging = Path.Combine(store.Root, "_staging");
+        Assert.Empty(Directory.Exists(staging) ? Directory.GetFiles(staging) : []);
 
         Assert.Equal(HttpStatusCode.OK, await PostOneAsync(99));
         NpgsqlConnection.ClearAllPools();
