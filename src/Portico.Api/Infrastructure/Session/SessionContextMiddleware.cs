@@ -139,6 +139,6 @@ public sealed partial class SessionContextMiddleware(RequestDelegate next)
         return SlugPattern().IsMatch(label) ? label : null;
     }
 
-    [GeneratedRegex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
+    [GeneratedRegex(@"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z")]
     private static partial Regex SlugPattern();
 }

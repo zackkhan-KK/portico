@@ -122,3 +122,135 @@ Confidence:     medium that W1.1a + W6 guard + W4.1 + W7 009 all merge within on
                 LOW for 8 Dec if Docker stays down another day
 Dispatched:     one rework list each to W1.1a, W7, W4.1, W2.1 (all reviewer findings consolidated)
 ```
+
+```
+Cycle:          26 Nov, cycle 6 (pre-built integration while Docker is down)
+Gate:           integration/c6 = main + W1.1a (fdb5069) + W6 guard (40a533b) + W4.1 (d963e87) + W7 009 (a42c564).
+                Wiring conflicts resolved (setup.sh, CI, status.sh); registration guard OK; dotnet build 0/0.
+                No DB evidence yet, so it is NOT a merge candidate until the runs pass.
+Merged:         nothing since 3de8fbf
+Open:           W1.1a, W6 guard, W4.1, W7 009: code complete, reviewed, awaiting runs.
+                W2.1 round 2 (a11y + qa + security rework). W1.1b (66343ea): sessions, claim, 010, limiter;
+                Docker-free checks 27/27; DB work unrun.
+                W6 gate proof debt (a1cf89e, unrun)
+At risk:        ESCALATION §1.6: Docker down (`open -a Docker`). ESCALATION §1.4: hosting needs a true superuser.
+                W1's 008 policy sweep was denied by the permission layer; accepted a fail-loud alternative instead.
+Build:          main as last measured (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed, 10 survived,
+                11 inert (not re-measured)
+Demo flows:     0 of 6 passing end to end
+Blocked:        all merges on Docker · W3 on W1.1b · W5 on W3 · W4.2 on W2.1
+Confidence:     medium that integration/c6 merges within one cycle of Docker returning; LOW for 8 Dec if Docker
+                stays down past 27 Nov
+Dispatched:     W1 ruling (fail-loud sweep accepted; hold for Docker); W7 rulings applied (a42c564)
+```
+
+```
+Cycle:          27 Nov, cycle 7 (static-review cycle; Docker still down)
+Gate:           W2.1 round 1 — code complete at f7f30a7: unit 37/112 red (13bcf86) → 113/113 green, 5/5 unit mutants
+                caught, harness 82/82. No DB-backed test has executed. Re-review by a11y, qa and security running.
+                Item 12 payload binding deferred to migration 011 (known medium; key ≥ 22 chars). Rulings: cbe47fa.
+Merged:         nothing since 3de8fbf (docs only: 9d35583, cbe47fa)
+Open:           integration/c6 (W1.1a, W6 guard, W4.1, W7 009): awaiting runs · W1.1b rework · W2.1 re-review ·
+                W2.2 (attachment on the public form, app side, local disk, scan_status 'pending') dispatched
+At risk:        ESCALATION §1.6: Docker down (`open -a Docker`). ESCALATION §1.4: hosting (true superuser),
+                attachment storage/scanner. W2.1 and W1.1b carry a growing unrun DB test backlog; expect first-run fixes.
+Build:          main as last measured (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed, 10 survived,
+                11 inert (not re-measured)
+Demo flows:     0 of 6 passing end to end
+Blocked:        all merges on Docker · W3 on W1.1b · W5 on W3 · W4.2 on W2.1
+Confidence:     LOW for 8 Dec unless Docker returns by 27 Nov
+Dispatched:     3 SME re-reviews of W2.1 · W2.2 app-side attachments (no migrations; contract request if schema needed)
+```
+
+```
+Cycle:          27 Nov, cycle 8 (Docker back; §1.6 closed)
+Gate:           integration/c6 — PASS on run 2 (d0325b3), PostgreSQL 16.15. setup.sh 8 suites exact (10/20/12/7/21/105/181/77)
+                plus rerun; migrations applied twice on one DB, all 8 suites exact; rollback_008/009 ok; dotnet 148/148;
+                harness 88 passed / 186 skipped / 0 failed (skips are e2e specs with no surface yet); gate 71/79.
+                Run 1 (b8160a8) was red 147/148: W4.1 fixture never inserted the cross-tenant row (3 vacuous tests);
+                fixed red→green in 7cbc47e. No product defect.
+Merged:         3968915 integration/c6 = W1.1a (008) + W6 registration guard + W4.1 (staff queue API) + W7 009 (write split)
+Open:           W1.1b round 2 (security + database REJECT; portico_auth login-role contract; docs/reviews/W1.1b-round2.md) ·
+                W2.1 first DB run + round 2 (docs/reviews/W2.1-round2.md; all three SMEs approve statically) ·
+                W4.2 split-view queue UI (flow 3; first priority under DESIGN-DIRECTION) · W6 gate proof-debt
+                (qa APPROVE; evidence fixes, then gate into CI) · W2.2 attachments (after W2.1)
+At risk:        Gap 16 manual keyboard/screen-reader pass: UNASSIGNED (~18 h); escalates under §1.2 at cycle 9 if unnamed.
+                Gap 17 (new): RLS trusts app-set identity; owner risk acceptance before real client data.
+                ESCALATIONS still open: hosting (true superuser), git remote/CI, attachment storage/scanner, proposal in repo.
+Build:          main 3968915 green — mutants 71/79 killed, 8 survived (contact_segment, export_job, outreach_message,
+                outreach_recipient: dated backlog, NOTES §6), 0 inert, 0 infra (gate 9bd9093a, re-measured on main)
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 · W4.2 merge on W2.1 shell
+Confidence:     medium that W2.1 + W4.2 land flows 1, 3, 4 by 2 Dec; LOW for flow 2 by 8 Dec unless W1.1b round 2 lands in one pass
+Dispatched:     W1.1b round 2 · W2.1 DB run + round 2 + token check · W4.2 · W6 evidence fixes
+```
+
+```
+Cycle:          27 Nov, cycle 9
+Gate:           w7/export-job — PASS. Trial merge f62e3ec: 9 suites exact incl. export_job 29/29, migrate-twice 9/9,
+                dotnet 148/148, harness 88/186 skipped/0, gate 73/79. sme-qa APPROVE (hardening follow-up dispatched).
+                W1.1b run 3 (0561a28, not merged): 9 suites exact incl. sessions_010 121, dotnet 218/218 after 2 real defects
+                fixed red-first (empty password 500; vacuous NewSubmission helper), gate 88/97, 0 inert; round 2 under way.
+Merged:         5584628 w7/export-job (export_job suite + gate coverage)
+Open:           W1.1b round 2 (portico_auth contract + rulings 1-5) · W2.1 first DB run + round 2 · W4.2 split-view queue ·
+                W6 gate evidence fixes · W7 export_job hardening follow-up · W5 prerequisites written (docs/reviews/W5-prerequisites.md)
+At risk:        ESCALATION §1.2 (scope at risk): PILOT-READINESS gap 16 — the manual keyboard and screen-reader passes
+                (~18 h, two sessions) still have no named person. Without them proposal §10's conformance report cannot
+                be issued and flow 6 cannot be claimed. Owner: name a person and book session 1 for after W2.1 + W4.2 merge.
+                Gap 17: RLS trusts app-set identity; owner risk acceptance before real client data.
+                Still open: hosting (true superuser), git remote/CI, attachment storage/scanner, proposal in repo.
+Build:          main 5584628 green — mutants 73/79 killed, 6 survived (contact_segment, outreach_message, outreach_recipient:
+                cut features, NOTES §6), 0 inert, 0 infra (gate 9bd9093a)
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 and its export_job migration contract · W4.2 merge on W2.1 shell
+Confidence:     medium that flows 1, 3, 4 land by 2 Dec; LOW for flow 2 by 8 Dec unless W1.1b round 2 lands in one pass
+Dispatched:     W1.1b round 2 rulings · W7 export_job follow-up
+```
+
+```
+Cycle:          27 Nov, cycle 10 (session restart; all leads re-dispatched; owner rulings 1-10 folded in)
+Gate:           w6/gate-proof-debt — PASS. Reproduced on 1d709b6 with w6/flows-contract: 9 suites exact, migrate-twice 9/9,
+                dotnet 148/148, harness 88 passed / 194 skipped / 0 failed, gate 73/79 under the new gate (8fae38da).
+                CI (owner ruling 10): DB 468/468 and API 148/148 reproduced on a clean GitHub runner; the app job runs nothing.
+Merged:         5584628, b2ad816, 389753a (W7 export_job: suite 35, neuters 23/23) · c94e0e8 W6 gate proof debt
+Open:           Implementation, at the AGENTS.md cap of 4:
+                  W1.1b round 2 (contract and D done at d722a43; S and Q remaining)
+                  W2 (W2.1 round 3 done at a8eb197, awaiting report; migration 011 started; then W2.2 round 1)
+                  W4.2 split-view queue (d3213e6)
+                  W6 CI gate (rulings 4, 5, 9)
+                Review, 5 of 6: W4.2 (accessibility, security, frontend, QA) · W6 flows-contract (QA)
+At risk:        Gap 17 (RLS trusts app-set identity): owner risk acceptance still needed before real client data.
+                Gap 14 (proposal not in repo): every contract change is unverified against it (ruling 7).
+                Closed this cycle: hosting (ruling 1), storage and scanning (ruling 2), gap 16 owner (ruling 3: Waseem Khan).
+Build:          main c94e0e8 green — mutants 73/79 killed, 6 survived (contact_segment, outreach_message, outreach_recipient:
+                cut features), 0 inert, 0 infra (gate 8fae38da)
+Pushed:         yes, origin/main = c94e0e8
+Demo flows:     0 of 6 passing end to end (W2.1 flows 1/4/6 and W4.2 flow 3 are next to merge)
+Blocked:        W3 on W1.1b · W5 on W3 plus the export_job migration · W2.2 on 011
+Confidence:     medium that flows 1, 3, 4, 6 merge by 2 Dec; flow 2 depends on W1.1b round 2 closing this session
+Dispatched:     4 implementation leads · 5 reviewers
+```
+
+```
+Cycle:          27 Nov, cycle 11
+Gate:           W2.1 — PASS. Reproduced on f28a0ec: 9 suites exact, migrate-twice 9/9, dotnet 450/450, harness 89/195/0,
+                gate 73/79. All three SMEs approve; round-3 tenant-isolation test red-first.
+                W1.1b round 2 — reproduced green on 567f9f9 (10 suites, sessions_010 159, gate 91/97, dotnet 251/251,
+                harness 104/0) but REJECTED: portico_app can still write staff_user (security HIGH); token_consume ABBA
+                and no rollback_010 check (database); grant/limiter reds missing (qa). Round 3 dispatched.
+                W6 flows-contract — qa APPROVE (039509f); merges after W2.2.
+Merged:         60cd2a5 W2.1 (shared shell + public registration)
+Open:           Implementation (4/4): W1.1b round 3 · W2 (011 + W2.2 round 1) · W4.2 round 1 (28 items) ·
+                W6 (CI gate + flows follow-up; gate grant mutants queued)
+                Review: 011 database + security
+At risk:        Gap 17 corrected: the portico_auth split did not stop injection creating a login while staff_user is
+                writable; owner risk acceptance still needed. Gap 14: the proposal is not in the repo.
+                The mutation gate does not mutate grants or EXECUTE; W6 adds that (w6/gate-grants).
+Build:          main b47cb00 green — mutants 73/79 killed, 6 survived (cut features), 0 inert, 0 infra (gate 8fae38da)
+Pushed:         yes, origin/main = this commit
+Demo flows:     0 of 6 passing end to end. Flows 1, 4 and 6 public form on main; flow 3 waits on W4.2; flow 1's
+                attachment waits on W2.2
+Blocked:        W3 on W1.1b · W5 on W3 · W2.2 merge on 011
+Confidence:     medium for flows 1, 3, 4, 6 by 2 Dec; flow 2 needs W1.1b round 3 to land in one pass
+Dispatched:     W1.1b round 3 · gate grant-mutant slice queued to W6 · 011 reviews
+```

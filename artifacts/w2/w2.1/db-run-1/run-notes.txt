@@ -1,0 +1,14 @@
+How this run was made (all local, nothing shared):
+  postgres:   docker run --rm -d --name portico-w21-pg -p 127.0.0.1:55472:5432 postgres:16   (mine; no other container touched)
+  database:   ./setup.sh with PGHOST/PGPORT/PGUSER/PGPASSWORD for that container and PORTICO_APP_PASSWORD set
+  app:        dotnet src/Portico.Api/bin/Debug/net10.0/Portico.Api.dll, ASPNETCORE_ENVIRONMENT=Development, as portico_app,
+              Kestrel HTTPS on 127.0.0.1:7443 with a throwaway self-signed certificate (SAN *.localhost)
+  playwright: PORTICO_BASE_URL=https://lakeforest.localhost:7443 PORTICO_STRICT_SURFACES=1
+              npx playwright test -c ../artifacts/w2/w2.1/db-run-1/playwright.local.config.ts --project=e2e f1-public f2-home public-form-errors a11y-sweep
+  the wrapper config only adds ignoreHTTPSErrors and absolute testDir paths; tests/ is untouched.
+
+Result of the first run: 15 passed, 1 skipped (the W2.2 attachment fixme), 13 failed.
+Expected failures under strict surfaces (surfaces that belong to other workstreams): business sign-in, claim landing and staff
+sign-in pages (W1, W3, W4: 9 tests), the F2 staff accept and letter test (W4), and the F1 /api/public/uploads content-type test
+(no such endpoint; W2.2 design decision).
+Real failures: the two JavaScript-off tests, "Frame cannot run scripts": the axe fixture injects script (review item Q4).

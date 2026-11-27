@@ -140,6 +140,13 @@ suite_path() {
   else echo "$2/$1"; fi
 }
 
+# Kill confirmation compares the assertion line of each rerun with the first run's. DECISION:
+#   uuids are normalised (a suite that seeds with gen_random_uuid() prints a different uuid every run
+#   although it is the same assertion), digits are NOT (counts such as "expected 0, got 1" are the
+#   behaviour being asserted; a changed number is a different observation, so the kill is unconfirmed),
+#   and so are timestamps, random values and any other text. A line that varies is INFRA, never KILLED.
+norm_line() { sed -E 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' <<< "$1"; }
+
 first_failure() {      # stdin: psql output -> first assertion failure (else first ERROR) line
   local all; all="$(grep -v 'NOTICE:  pass  ')"
   { grep -m1 'FAIL ' <<< "$all" || grep -m1 'ERROR' <<< "$all"; } \
@@ -270,7 +277,7 @@ worker() {
       while [[ $r -le $CONFIRM_RUNS ]]; do
         echo "---- confirming kill ($r of $CONFIRM_RUNS): re-running suite ${fail_names[$j]} on a fresh clone of the mutant" >>"$log"
         run_suite "$M" "m${idx}r$r" "${fail_entries[$j]}" "$log"
-        if [[ "$SR_STATE" != fail || "$SR_DETAIL" != "${fail_lines[$j]}" ]]; then
+        if [[ "$SR_STATE" != fail || "$(norm_line "$SR_DETAIL")" != "$(norm_line "${fail_lines[$j]}")" ]]; then
           ok=0
           unrep="${unrep}${unrep:+; }${fail_names[$j]} (rerun $r of $CONFIRM_RUNS: $SR_STATE ${SR_DETAIL:-passed}); first run: ${fail_lines[$j]}"
           break

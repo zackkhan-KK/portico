@@ -1,0 +1,30 @@
+### policy using(true) (the gate's mutation)
+    neuter: alter policy staff_only on export_job using (true)
+    ERROR:  FAIL [R2] staff of tenant A sees no tenant B job : expected 0, got 1 (passes before stop: 3)
+### tenant check dropped
+    neuter: alter policy staff_only on export_job using (app_actor_type() = 'staff')
+    ERROR:  FAIL [R2] staff of tenant A sees no tenant B job : expected 0, got 1 (passes before stop: 3)
+### staff check dropped (any actor of the tenant)
+    neuter: alter policy staff_only on export_job using (tenant_id = app_tenant())
+    ERROR:  FAIL [R6] a business actor sees no export job : expected 0, got 2 (passes before stop: 7)
+### business admitted
+    neuter: alter policy staff_only on export_job using (tenant_id = app_tenant() and app_actor_type() in ('staff','business'))
+    ERROR:  FAIL [R6] a business actor sees no export job : expected 0, got 2 (passes before stop: 7)
+### anonymous admitted
+    neuter: alter policy staff_only on export_job using (tenant_id = app_tenant() and app_actor_type() in ('staff','none'))
+    ERROR:  FAIL [R9] an anonymous (none) actor sees no export job : expected 0, got 2 (passes before stop: 10)
+### insert check widened (reads still correct)
+    neuter: alter policy staff_only on export_job with check (true)
+    ERROR:  FAIL [W2] staff of tenant A cannot queue an export for tenant B (42501, row-level security) : expected like [err=42501: %row-level security%], got [rows=1] (passes before stop: 13)
+### insert check without staff
+    neuter: alter policy staff_only on export_job with check (tenant_id = app_tenant())
+    ERROR:  FAIL [W4] a business actor cannot queue an export (42501, row-level security) : expected like [err=42501: %row-level security%], got [rows=1] (passes before stop: 15)
+### extra permissive UPDATE policy for anyone
+    neuter: create policy ej_neuter on export_job for update using (true) with check (true)
+    ERROR:  FAIL [W6] staff of tenant B's unconditioned UPDATE lands on exactly its own job (positive control) : expected like [rows=1], got [rows=4] (passes before stop: 17)
+### extra permissive DELETE policy for anyone
+    neuter: create policy ej_neuter on export_job for delete using (true)
+    ERROR:  FAIL [W10] a business actor's unconditioned DELETE removes no job : expected like [rows=0], got [rows=4] (passes before stop: 21)
+### RLS off
+    neuter: alter table export_job no force row level security; alter table export_job disable row level security
+    ERROR:  FAIL [R2] staff of tenant A sees no tenant B job : expected 0, got 1 (passes before stop: 3)
