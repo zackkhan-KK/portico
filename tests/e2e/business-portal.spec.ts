@@ -313,6 +313,10 @@ test.describe('another organisation', () => {
 
   test("an owner's session cookie replayed on another organisation's host is not a session there", async ({ browser, as, accounts }) => {
     const owner = await as('business_owner');
+    // The control: the same cookie, on the owner's own host, IS a session. Without it a cookie that was bad to begin with would pass this test too.
+    const home = await owner.get(ROUTES.businessHome, { maxRedirects: 0 });
+    expect(home.status()).toBe(200);
+    expect(await home.text()).toContain('E2E Owned Coffee LLC');
     const host = new URL(accounts.otherTenantBaseURL).hostname;
     const cookies = (await owner.storageState()).cookies.map((c) => ({ ...c, domain: host }));
     const context = await browser.newContext({ ignoreHTTPSErrors: true, storageState: { cookies, origins: [] } });

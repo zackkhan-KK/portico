@@ -75,7 +75,9 @@ test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
       expect(account?.id).toBeTruthy();
       expect(row?.account_id).toBe(account!.id);                      // the new account owns the record
       const [token] = queryRows<{ open_tokens: number }>(`select count(*)::int as open_tokens from claim_token where business_id = '${id}' and consumed_at is null`);
-      expect(token?.open_tokens).toBe(0);                             // every link for it is spent
+      expect(token?.open_tokens).toBe(0);                             // every link for it is spent ...
+      const [spent] = queryRows<{ spent_tokens: number }>(`select count(*)::int as spent_tokens from claim_token where business_id = '${id}' and consumed_at is not null`);
+      expect(spent?.spent_tokens, 'and at least one was spent by this claim (no links at all would also read as "none open")').toBeGreaterThanOrEqual(1);
       const [audit] = queryRows<{ actor_type: string; actor_id: string }>(
         `select actor_type, actor_id from audit_event where action = 'business.updated' and entity_id = '${id}' order by id desc limit 1`);
       expect(audit?.actor_type).toBe('business');

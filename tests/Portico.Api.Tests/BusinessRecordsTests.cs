@@ -635,8 +635,10 @@ public sealed class BusinessRecordsTests(PorticoFixture fx)
         var far = await fx.SeedBusinessAccountAsync(other, BusinessLogin.NewEmail("far-host"), legalName: "Far Host LLC");
         var farCookie = await BusinessLogin.SignInAsync(Portal(), far);
 
+        var home = await GetAsync(Portal(), $"/api/business/records/{far.BusinessId}", farCookie);       // the control: on its own host the same cookie IS a session
         var replay = await GetAsync(Lake(), $"/api/business/records/{far.BusinessId}", farCookie);
 
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, replay.StatusCode);
     }
 }
