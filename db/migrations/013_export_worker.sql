@@ -73,9 +73,11 @@
 --     create index concurrently if not exists business_tenant_id_idx on business (tenant_id, id);
 --     create index concurrently if not exists submission_tenant_id_idx on submission (tenant_id, id);
 -- the CREATE INDEX IF NOT EXISTS here is then a no-op. The page functions run  where tenant_id = $1 and id > $after order by id limit N  on business and submission, which had no index on
--- (tenant_id, id): every page would sort the tenant's whole book. 013 creates business (tenant_id, id) and submission (tenant_id, id); no cursor is
--- turned into the zero uuid first, so the query is a plain  id > $after  range and even a generic (cached) plan runs it as an index CONDITION (a coalesce inside the query
--- made it a filter: the plan read the tenant's rows from the start and threw the earlier ones away). artifacts/w5/w5.2/explain-pages.sh seeds a
+-- (tenant_id, id): every page would sort the tenant's whole book. 013 creates business (tenant_id, id) and submission (tenant_id, id); a missing
+-- cursor is turned into the nil uuid BEFORE the query (p_after := coalesce(...)), so the query itself is a plain  id > $after  range and even a generic (cached) plan runs it as an
+-- index CONDITION (a coalesce inside the query made it a filter: the plan read the tenant's rows from the start and threw the earlier ones away; db/tests/export_worker_013_test.sql
+-- [N2] fails if either page function's text goes back to that). NIL UUID: id > nil never returns a row whose id IS the nil uuid; ids come from gen_random_uuid() (version 4),
+-- which never produces it, and a row planted with that id would be missing from every export. artifacts/w5/w5.2/explain-pages.sh seeds a
 -- multi-tenant dataset and commits the EXPLAIN (ANALYZE) showing an index scan per page.
 --
 -- THE KEY IS BOUND TO THE ROW. export_job_storage_key_check: a row a worker ran (attempts > 0) can hold no storage_key but exports/<its tenant>/<its id>.zip, the one
