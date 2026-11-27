@@ -1,0 +1,32 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerRoleTests"
+mutant: gap 21c: the scanner process starts with the App or Auth login beside its own
+files: src/Portico.Api/Features/Scanning/ScannerHost.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScannerHost.cs b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+index 0f75401..e038ff4 100644
+--- a/src/Portico.Api/Features/Scanning/ScannerHost.cs
++++ b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+@@ -53,7 +53,7 @@ public static class ScannerHost
+             throw new InvalidOperationException(
+                 "Refusing to start the scanner process: ConnectionStrings:Scanner is not configured. The scanner role has no other job: it scans uploaded files and sweeps unfinished uploads " +
+                 "as portico_scanner (migration 011, pinned by 990), with its own password (PORTICO_SCANNER_PASSWORD).");
+-        foreach (var other in new[] { "App", "Auth" })
++        foreach (var other in Array.Empty<string>())
+             if (!string.IsNullOrWhiteSpace(configuration.GetConnectionString(other)))
+                 throw new InvalidOperationException(
+                     $"Refusing to start the scanner process: ConnectionStrings:{other} is set. The scanner holds the scanner login and nothing else; the {other} login belongs to the web process.");
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerRoleTests.The_scanner_process_refuses_to_start_with_another_login_beside_its_own(key: "ConnectionStrings:Auth") [102 ms]
+  Failed Portico.Api.Tests.ScannerRoleTests.The_scanner_process_refuses_to_start_with_another_login_beside_its_own(key: "ConnectionStrings:App") [80 ms]
+Failed!  - Failed:     2, Passed:    20, Skipped:     0, Total:    22, Duration: 6 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 2
+  Failed Portico.Api.Tests.ScannerRoleTests.The_scanner_process_refuses_to_start_with_another_login_beside_its_own(key: "ConnectionStrings:Auth") [102 ms]
+  Failed Portico.Api.Tests.ScannerRoleTests.The_scanner_process_refuses_to_start_with_another_login_beside_its_own(key: "ConnectionStrings:App") [80 ms]
+
+verdict: KILLED
+tree after the restore: clean

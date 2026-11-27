@@ -1,0 +1,30 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerRoleTests"
+mutant: gap 21c: the scanner process does not check that its login is portico_scanner
+files: src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs b/src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
+index e0e4178..fca9152 100644
+--- a/src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
++++ b/src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
+@@ -329,7 +329,7 @@ public sealed class ScannerRoleGuard(ScannerDataSource source, ILogger<ScannerRo
+         await using var conn = await source.Required.OpenConnectionAsync(ct);
+         var user = await conn.ExecuteScalarAsync<string>("select current_user");
+         var login = await conn.ExecuteScalarAsync<string>("select session_user");
+-        if (user != "portico_scanner" || login != "portico_scanner")
++        if (false)
+             throw new InvalidOperationException(
+                 $"Refusing to start: ConnectionStrings:Scanner must log in as portico_scanner (it is '{login}', running as '{user}'). Only that role may record a scan verdict or run the sweep.");
+ 
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerRoleTests.The_scanner_process_refuses_to_start_when_its_login_is_portico_app [111 ms]
+Failed!  - Failed:     1, Passed:    21, Skipped:     0, Total:    22, Duration: 6 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.ScannerRoleTests.The_scanner_process_refuses_to_start_when_its_login_is_portico_app [111 ms]
+
+verdict: KILLED
+tree after the restore: clean

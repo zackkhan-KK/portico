@@ -1,0 +1,26 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerRoleTests"
+mutant: gap 21c: the scanner's explicit clamd endpoint check at start is removed
+files: src/Portico.Api/Features/Scanning/ScannerHost.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScannerHost.cs b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+index 0f75401..4afb692 100644
+--- a/src/Portico.Api/Features/Scanning/ScannerHost.cs
++++ b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+@@ -65,7 +65,7 @@ public sealed class ScannerStartupCheck(IServiceProvider services, ILogger<Scann
+ {
+     public Task StartAsync(CancellationToken cancellationToken)
+     {
+-        _ = services.GetRequiredService<ClamdEndpointProvider>();       // throws, naming Scanner:Clamd:Endpoint, if it is missing or malformed
++        /* MUTANT */       // throws, naming Scanner:Clamd:Endpoint, if it is missing or malformed
+         var store = services.GetRequiredService<IAttachmentStore>();    // throws, naming Attachments:RootPath, if it is missing, inside the content root, or not 0700
+         log.LogInformation("Portico scanner process: Attachments:RootPath={Root}", store.Root);
+         return Task.CompletedTask;
+
+--- result ---
+Passed!  - Failed:     0, Passed:    22, Skipped:     0, Total:    22, Duration: 6 s - Portico.Api.Tests.dll (net10.0)
+
+verdict: EQUIVALENT (the ScanWorker's constructor chain (ScanRunner, ClamdClient, ClamdEndpointProvider) resolves the same provider when the worker is created at start, so the refusal still happens; the explicit check keeps it independent of that chain)
+tree after the restore: clean

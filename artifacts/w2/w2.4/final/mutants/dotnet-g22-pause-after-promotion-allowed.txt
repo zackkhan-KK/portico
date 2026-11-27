@@ -1,0 +1,30 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~PauseResumeHardeningTests"
+mutant: gap 22 hardening: a request that has promoted its identity may pause
+files: src/Portico.Api/Infrastructure/Db/RequestDb.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Infrastructure/Db/RequestDb.cs b/src/Portico.Api/Infrastructure/Db/RequestDb.cs
+index 4a33844..c85ada3 100644
+--- a/src/Portico.Api/Infrastructure/Db/RequestDb.cs
++++ b/src/Portico.Api/Infrastructure/Db/RequestDb.cs
+@@ -63,7 +63,7 @@ public class RequestDb : IAsyncDisposable
+     {
+         if (!IsOpen) throw new InvalidOperationException("No request transaction to pause.");
+         if (IsSignInConnection) throw new InvalidOperationException("The sign-in connection cannot be paused: its transaction is the sign-in itself.");
+-        if (_promoted.Count > 0) throw new InvalidOperationException("A request that has promoted its identity (a verified staff member or business) cannot pause its transaction.");
++        /* MUTANT */
+         await RollbackAsync(ct);
+         await _transaction!.DisposeAsync();
+         _transaction = null;
+
+--- result ---
+  Failed Portico.Api.Tests.PauseResumeHardeningTests.A_request_that_has_promoted_its_identity_cannot_pause_because_a_rollback_would_drop_what_it_proved [43 ms]
+Failed!  - Failed:     1, Passed:     2, Skipped:     0, Total:     3, Duration: 202 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.PauseResumeHardeningTests.A_request_that_has_promoted_its_identity_cannot_pause_because_a_rollback_would_drop_what_it_proved [43 ms]
+
+verdict: KILLED
+tree after the restore: clean
