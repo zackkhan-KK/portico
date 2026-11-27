@@ -3,7 +3,7 @@ import { test, expect } from '../fixtures/test.ts';
 import { loadOperations } from '../lib/openapi.ts';
 import { classifyApiProbe } from '../fixtures/surfaces.ts';
 import { loadAccounts } from '../fixtures/accounts.ts';
-import { strictSurfaces } from '../lib/paths.ts';
+import { ignoreTls, strictSurfaces } from '../lib/paths.ts';
 import { MATRIX, ROLES, type MatrixRow, type Role } from './matrix.ts';
 
 /**
@@ -27,7 +27,7 @@ function resolvePath(path: string, row: MatrixRow): string {
 }
 
 const send = (ctx: APIRequestContext, method: string, url: string, row: MatrixRow) =>
-  ctx.fetch(url, { method, data: row.body, failOnStatusCode: false, maxRedirects: 0 });
+  ctx.fetch(url, { method, data: row.multipart ? undefined : row.body, multipart: row.multipart, failOnStatusCode: false, maxRedirects: 0 });
 
 for (const op of loadOperations()) {
   test.describe(op.key, () => {
@@ -36,7 +36,7 @@ for (const op of loadOperations()) {
 
     let probe: { present: boolean; detail: string } | undefined;
     test.beforeAll(async ({ playwright, baseURL }) => {
-      const anon = await playwright.request.newContext({ baseURL });
+      const anon = await playwright.request.newContext({ baseURL, ignoreHTTPSErrors: ignoreTls() });
       try {
         const literalOnly = Object.values(row!.params ?? {}).every((p) => typeof p === 'object');
         const url = literalOnly ? resolvePath(op.path, row!) : op.path.replace(/\{\w+\}/g, '00000000-0000-4000-8000-000000000000');
@@ -52,6 +52,7 @@ for (const op of loadOperations()) {
       const expected = row?.expect[role as Role];
       test(`${role} -> ${expected === 'allow' ? 'allowed' : expected}`, async ({ as }) => {
         test.info().annotations.push({ type: 'waits-on', description: `API: ${op.key}` });
+        if (row!.unproven?.includes(role as Role)) test.info().annotations.push({ type: 'unproven', description: 'needs PORTICO_TEST_ACCOUNTS: nothing provisions the test accounts yet' });
         const gate = (msg: string) => {
           if (strictSurfaces()) throw new Error(`[strict] ${msg}`);
           test.skip(true, msg);
@@ -72,12 +73,31 @@ for (const op of loadOperations()) {
         }
 
         // Contract: stable error envelope, machine-readable code, no internals leaked.
-        if (status >= 400 && status !== 429) {
+        if (status >= 400 && status !== 429 && !row!.html) {
           const json = JSON.parse(body) as { error?: { code?: unknown; message?: unknown } };
           expect(typeof json.error?.code, `error envelope on ${status}`).toBe('string');
           expect(json.error!.code as string).toMatch(/^[a-z0-9_.]+$/);
         }
         expect(body).not.toMatch(/\bat [\w.<>]+\(|Exception:|Npgsql|SQLSTATE|stack/i);
+      });
+    }
+
+    // Extra probes on the same route, anonymous (they need no accounts): e.g. a complete valid body that still lacks the token.
+    for (const extra of row?.also ?? []) {
+      test(`anonymous, ${extra.label} -> ${extra.expect}`, async ({ playwright, baseURL }) => {
+        test.info().annotations.push({ type: 'waits-on', description: `API: ${op.key}` });
+        if (!probe!.present) {
+          if (strictSurfaces()) throw new Error(`[strict] waiting on API: ${op.key} - ${probe!.detail}`);
+          test.skip(true, `waiting on API: ${op.key} - ${probe!.detail}`);
+        }
+        const anon = await playwright.request.newContext({ baseURL, ignoreHTTPSErrors: ignoreTls() });
+        try {
+          const res = await send(anon, op.method, resolvePath(op.path, row!), { ...row!, multipart: extra.multipart });
+          expect(res.status(), `${extra.label} on ${op.key}`).toBe(extra.expect);
+          expect(await res.text()).not.toMatch(/\bat [\w.<>]+\(|Exception:|Npgsql|SQLSTATE|stack/i);
+        } finally {
+          await anon.dispose();
+        }
       });
     }
   });

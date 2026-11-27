@@ -23,8 +23,9 @@ On a fixture-only database all ten pass (`tests/db/isolation.spec.ts`, CI job `p
 Fix: run the isolation suite in its own database, and drop `|| true`.
 
 **3. Rate limits will 429 the matrix and e2e** (owner: API, Platform)
-The contract sets 5 submissions/hour and 20 uploads/hour per IP. The matrix alone
-sends 8 submissions from one CI IP. A test-environment override is needed
+The contract sets 5 submissions/hour and 20 per day per IP, on both `POST /api/public/submissions` and
+`POST /register/{key}`. The matrix alone sends 8 + 8 + 1 probes (17) at those two routes from one CI IP, before any
+e2e spec submits. A test-environment override is needed
 (config, not a code path that ships enabled).
 
 **4. Test accounts and fixture reset** (owner: API, Platform)
@@ -32,16 +33,16 @@ Provide a command that provisions the accounts in `PORTICO_TEST_ACCOUNTS`
 (shape: `tests/fixtures/accounts.ts`). Staff need one account per role, each with
 its own TOTP secret, plus a staff_admin on a second tenant. The harness can't create
 these, because password hashing and TOTP enrolment belong to the app. Also reset the
-fixtures before each run: F4 claims `unclaimedBusinessId`, F3 changes `submissionId`'s
-status, and F5 edits the owner's phone number.
+fixtures before each run: F2 claims `unclaimedBusinessId`, F3 changes `submissionId`'s
+status, and F2 edits the owner's phone number.
 
 ## P1
 
 **5. The contract has no request or response schemas** (owner: API)
 The harness *assumes* these shapes: login `{email, password}`, MFA `{code}`,
-submission `{form, version, data}`, upload `{filename, content_type, byte_size}`,
+submission `{form, version, data}`,
 `/api/business/me` → `{businesses: [{id, legal_name}]}`, staff business → `{legal_name, contact_email}`.
-Until schemas exist, `POST /api/public/uploads` can only be asserted as "allowed", not as an exact status.
+Attachments are multipart parts of `POST /register/{key}` (there is no upload endpoint); the matrix asserts the bare, token-less POST as 400 for every role.
 
 **6. Contract doesn't declare 401 and 403 per operation** (owner: API)
 The matrix asserts these, so please confirm or correct:
@@ -56,18 +57,18 @@ Node doesn't resolve `*.localhost` on macOS (Chromium does). The cross-tenant
 matrix needs two tenants reachable at two origins. How does a local or CI app map host to tenant?
 
 **8. Mail sink** (owner: Platform)
-F4 reads the claim invitation from Mailpit (`PORTICO_MAILPIT_URL`). Non-production must never send real mail.
+F2 reads the claim invitation from Mailpit (`PORTICO_MAILPIT_URL`). Non-production must never send real mail.
 
 **9. Nowhere to read audit rows** (owner: API)
-F3 (decision audit, `business.read`) and F6 (export count reconciliation) query the
+F3 (decision audit, `business.read`) and F5 (export count reconciliation) query the
 database through `DATABASE_URL`, because the contract has no audit read endpoint.
 Either provide a read-only DB role for tests, or add a staff audit endpoint.
 
 **10. Export has no status or download endpoint** (owner: API)
-The contract only has `POST /api/staff/exports` → 202, so F6 goes through the UI.
+The contract only has `POST /api/staff/exports` → 202, so F5 goes through the UI.
 
 **11. Registration letter has no endpoint** (owner: API, Web)
-`home_occupancy.on_accepted.generate_document` exists as data only. F2 expects a
+`home_occupancy.on_accepted.generate_document` exists as data only. F4 expects a
 "registration letter" PDF link on the accepted submission.
 
 ## P2

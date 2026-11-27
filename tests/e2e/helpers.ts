@@ -3,6 +3,7 @@ import { expect } from '../fixtures/test.ts';
 import { ROUTES } from './routes.ts';
 import { freshTotp } from '../lib/totp.ts';
 import type { FormField } from '../lib/forms.ts';
+import { queryRows } from '../lib/db.ts';
 
 /**
  * Shared steps for the demo flows. Selectors are accessible names and labels
@@ -65,11 +66,37 @@ export async function fillForm(page: Page, fields: FormField[], values: Record<s
   }
 }
 
-/** A minimal, valid PDF (correct magic bytes) for upload tests. */
-export const tinyPdf = (name: string) => ({
+/** An attachment that is not what its name and MIME type say: its bytes start with the DOS "MZ" header of an executable. */
+export const disguisedExe = (name: string) => ({
   name,
   mimeType: 'application/pdf',
-  buffer: Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n'),
+  buffer: Buffer.from('MZ\x90\x00\x03\x00\x00\x00synthetic test bytes, not a program', 'latin1'),
+});
+
+/**
+ * Rows the database holds for a registration, found by its run-unique legal name: businesses, submissions and
+ * documents. Needs $DATABASE_URL (surface env:database). The name goes into the SQL as a literal, so it is escaped.
+ */
+export function rowsForLegalName(legalName: string): { businesses: number; submissions: number; documents: number } {
+  const n = legalName.replace(/'/g, "''");
+  return {
+    businesses: queryRows(`select id from business where legal_name = '${n}'`).length,
+    submissions: queryRows(`select id from submission where data->>'legal_name' = '${n}'`).length,
+    documents: queryRows(
+      `select d.id from submission_document d join submission s on s.id = d.submission_id where s.data->>'legal_name' = '${n}'`,
+    ).length,
+  };
+}
+
+/** A minimal, valid PDF (correct magic bytes) for upload tests. */
+export const tinyPdf = (name: string, extraBytes = 0) => ({
+  name,
+  mimeType: 'application/pdf',
+  // extraBytes pads after %%EOF (still a PDF to the sniffer), so two attachments can have different sizes.
+  buffer: Buffer.concat([
+    Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n'),
+    Buffer.alloc(extraBytes, 0x20),
+  ]),
 });
 
 export async function signInStaffUI(page: Page, creds: { email: string; password: string; totpSecret: string }) {
