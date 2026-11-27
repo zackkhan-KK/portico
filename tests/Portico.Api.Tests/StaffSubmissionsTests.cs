@@ -831,12 +831,21 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     private async Task<Guid> NewSubmission(Guid tenantId, string formKey, string status = "submitted", string data = "{}")
     {
         await using var db = await fx.OpenPrivilegedAsync();
-        return await db.ExecuteScalarAsync<Guid>("""
+        // The shared fixture gives only lakeforest a form. Give any other tenant the same one, once, so a
+        // cross-tenant id is a real row and not an empty insert.
+        await db.ExecuteAsync("""
+            insert into form_definition (tenant_id, key, version, title, schema, is_active)
+            values (@tenantId, @formKey, 1, @formKey, '{"fields":[]}', true)
+            on conflict do nothing
+            """, new { tenantId, formKey });
+        var id = await db.ExecuteScalarAsync<Guid>("""
             insert into submission (tenant_id, form_definition_id, form_version, data, status, submitter_email)
             select f.tenant_id, f.id, f.version, @data::jsonb, @status, 'submitter@example.test'
             from form_definition f where f.tenant_id = @tenantId and f.key = @formKey and f.is_active
             returning id
             """, new { tenantId, formKey, status, data });
+        Assert.NotEqual(Guid.Empty, id);
+        return id;
     }
 
     private async Task<Guid> NewDocument(Guid tenantId, Guid submissionId, string filename)
