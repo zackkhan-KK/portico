@@ -831,12 +831,20 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     private async Task<Guid> NewSubmission(Guid tenantId, string formKey, string status = "submitted", string data = "{}")
     {
         await using var db = await fx.OpenPrivilegedAsync();
-        return await db.ExecuteScalarAsync<Guid>("""
+        // The shared fixture defines forms for one tenant only. Without a definition the insert below selects
+        // no row and, unchecked, every cross-tenant test would be asserting about Guid.Empty.
+        await db.ExecuteAsync("""
+            insert into form_definition (tenant_id, key, version, title, schema, is_active)
+            select @tenantId, @formKey, 1, 'Test form', '{"fields":[]}'::jsonb, true
+            where not exists (select 1 from form_definition where tenant_id = @tenantId and key = @formKey and is_active)
+            """, new { tenantId, formKey });
+        var id = await db.ExecuteScalarAsync<Guid?>("""
             insert into submission (tenant_id, form_definition_id, form_version, data, status, submitter_email)
             select f.tenant_id, f.id, f.version, @data::jsonb, @status, 'submitter@example.test'
             from form_definition f where f.tenant_id = @tenantId and f.key = @formKey and f.is_active
             returning id
             """, new { tenantId, formKey, status, data });
+        return id ?? throw new InvalidOperationException($"No submission was created for tenant {tenantId}, form {formKey}.");
     }
 
     private async Task<Guid> NewDocument(Guid tenantId, Guid submissionId, string filename)
