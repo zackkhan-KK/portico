@@ -180,6 +180,14 @@ public sealed class ConcurrencyCapPipelineTests(PorticoFixture fx)
     [InlineData("var s = \"UseSockets(\";", true)]                               // inside a string literal the text is kept (cannot tell a call from a message): the pin errs on the side of refusing
     [InlineData("services.AddTcpOnlyListeners();", false)]
     [InlineData("var useSockets = 1; MyUseSockets();", false)]                   // a longer identifier
+    // round 2 (QA 6): the literal forms the first stripper mis-scanned
+    [InlineData("var p = @\"C:\\\"; // UseSockets();", false)]                   // a verbatim string ending in a backslash: the backslash is not an escape, the string ends, the rest is a comment
+    [InlineData("var p = @\"C:\\\"; builder.WebHost.UseSockets();", true)]       // ... and the call after it is code
+    [InlineData("var q = $@\"a\"\"b\"; // UseNamedPipes();", false)]             // verbatim interpolated, a doubled quote inside
+    [InlineData("var s = \"\"\"say \"hi\" \"\"\"; // UseNamedPipes();", false)]    // a raw string literal with quotes inside
+    [InlineData("var s = \"\"\"\"\"x \"\"\" y \"\"\"\"\"; UseQuic();", true)]        // a five-quote raw string, then a call
+    [InlineData("var s = $\"{x(\"a // b\")}\"; UseSockets();", true)]            // nested quotes in an interpolation hole: the // is INSIDE a string, the call is code
+    [InlineData("var s = $\"{{ // not code }}\"; // UseQuic();", false)]         // escaped braces are literal text, the comment after is a comment
     public void The_text_pin_sees_a_call_however_it_is_spaced_and_never_a_comment(string source, bool flagged) =>
         Assert.Equal(flagged, ListenerCall.IsMatch(StripComments(source)));
 
@@ -188,10 +196,12 @@ public sealed class ConcurrencyCapPipelineTests(PorticoFixture fx)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Portico.slnx"))) dir = dir.Parent;
-        var offenders = Directory.EnumerateFiles(Path.Combine(dir!.FullName, "src", "Portico.Api"), "*.cs", SearchOption.AllDirectories)
-            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
-            .Where(f => ListenerCall.IsMatch(StripComments(File.ReadAllText(f))))
-            .Select(Path.GetFileName).ToList();
+        // ALL of src/ (round 2, QA 9): a second project added later is scanned too, not only Portico.Api.
+        var files = Directory.EnumerateFiles(Path.Combine(dir!.FullName, "src"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}")).ToList();
+        Assert.True(files.Count >= 25, $"only {files.Count} source files were found under src/: the scan root is wrong");   // 31 today
+        Assert.Contains(files, f => f.EndsWith("Program.cs", StringComparison.Ordinal));
+        var offenders = files.Where(f => ListenerCall.IsMatch(StripComments(File.ReadAllText(f)))).Select(Path.GetFileName).ToList();
 
         // The non-TCP refusal lives in an IConnectionListenerFactory (TcpOnlyListenerFactory), which no later call can replace. A ConfigureEndpointDefaults here would
         // silently replace anyone else's (on net10 a later call REPLACES the earlier one), and a UseSockets/UseNamedPipes/UseQuic registers a factory that may sit behind

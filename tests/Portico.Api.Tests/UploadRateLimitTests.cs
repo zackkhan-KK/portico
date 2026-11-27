@@ -275,6 +275,98 @@ public sealed class UploadRateLimitTests
         Assert.Equal(429, await SendAsync(mw, "203.0.113.7", Upload, "POST"));
     }
 
+    // ---- round 2 (QA 5, 7): exempt methods, the exact boundary, concurrency ----
+
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("HEAD")]
+    [InlineData("OPTIONS")]
+    [InlineData("TRACE")]
+    public async Task A_safe_method_to_the_upload_path_is_never_counted_and_never_refused(string method)
+    {
+        var clock = new ManualTime(Start);
+        var mw = Make(clock, new Reached(), "1");
+
+        for (var i = 0; i < 20; i++) Assert.Equal(200, await SendAsync(mw, "203.0.113.7", Upload, method));
+
+        Assert.Equal(200, await SendAsync(mw, "203.0.113.7"));      // the one allowed upload is still the first
+        Assert.Equal(429, await SendAsync(mw, "203.0.113.7"));
+    }
+
+    [Fact]
+    public async Task A_slot_frees_at_exactly_sixty_seconds_and_not_a_millisecond_before()
+    {
+        var clock = new ManualTime(Start);
+        var mw = Make(clock, new Reached(), "1");
+        Assert.Equal(200, await SendAsync(mw, "203.0.113.7"));
+
+        clock.Advance(TimeSpan.FromSeconds(59.999));
+        Assert.Equal(429, await SendAsync(mw, "203.0.113.7"));        // 59.999 s: still inside the window
+        clock.Advance(TimeSpan.FromMilliseconds(1));                  // 60.000 s exactly: the upload has left it
+        Assert.Equal(200, await SendAsync(mw, "203.0.113.7"));
+    }
+
+    [Fact]
+    public async Task Two_hundred_parallel_requests_from_one_client_admit_exactly_the_limit()
+    {
+        var clock = new ManualTime(Start); var reached = new Reached();
+        var mw = Make(clock, reached, "6");
+        using var start = new ManualResetEventSlim(false);
+        var tasks = Enumerable.Range(0, 200).Select(_ => Task.Run(async () => { start.Wait(); return await SendAsync(mw, "203.0.113.7"); })).ToArray();
+
+        start.Set();
+        var results = await Task.WhenAll(tasks);
+
+        Assert.Equal(6, results.Count(r => r == 200));
+        Assert.Equal(194, results.Count(r => r == 429));
+        Assert.Equal(6, reached.Count);                                // and the endpoint was reached exactly six times
+    }
+
+    // ---- round 2 (security 1, QA 4): the table is bounded ----
+
+    private static string Address(int i) => $"10.{i / 65536}.{i / 256 % 256}.{i % 256}";
+
+    [Fact]
+    public async Task A_flood_of_live_distinct_clients_keeps_the_table_within_the_ceiling_and_sweeps_at_most_once_in_the_interval()
+    {
+        var clock = new ManualTime(Start);
+        var mw = Make(clock, new Reached(), "6");
+
+        for (var i = 0; i < 12_000; i++) await SendAsync(mw, Address(i));   // the clock does not move: every client is live
+
+        Assert.True(mw.TrackedClients <= UploadRateLimitMiddleware.MaxClients + 64, $"{mw.TrackedClients} clients are tracked, the ceiling is {UploadRateLimitMiddleware.MaxClients} plus 64 overflow shards");
+        Assert.True(mw.Sweeps <= 1, $"{mw.Sweeps} sweeps in one instant: the table is walked on every request, and a flood of live clients makes that quadratic");
+    }
+
+    [Fact]
+    public async Task Past_the_ceiling_new_clients_share_hashed_overflow_budgets_while_the_clients_already_tracked_keep_their_own()
+    {
+        var clock = new ManualTime(Start);
+        var mw = Make(clock, new Reached(), "6");
+        Assert.Equal(200, await SendAsync(mw, Address(0)));            // tracked from the very first request: it has its own entry
+
+        var refused = 0;
+        for (var i = 1; i < 12_000; i++) if (await SendAsync(mw, Address(i)) == 429) refused++;
+
+        Assert.True(refused >= 1000, $"only {refused} of the 2000 clients past the ceiling were refused: the overflow shards are not shared (64 shards of 6 uploads admit at most 384)");
+        for (var i = 0; i < 5; i++) Assert.Equal(200, await SendAsync(mw, Address(0)));   // its own budget, untouched by the flood: five more is six in all
+        Assert.Equal(429, await SendAsync(mw, Address(0)));
+    }
+
+    [Fact]
+    public async Task A_client_that_exhausted_its_limit_is_still_refused_after_a_flood_forces_a_sweep()
+    {
+        var clock = new ManualTime(Start);
+        var mw = Make(clock, new Reached(), "6");
+        for (var i = 0; i < 6; i++) Assert.Equal(200, await SendAsync(mw, "203.0.113.7"));   // X: its whole budget at t = 0
+        clock.Advance(TimeSpan.FromSeconds(30));
+
+        for (var i = 0; i < 1100; i++) await SendAsync(mw, Address(i));                       // more than PruneAbove: a sweep is due at +30 s
+
+        Assert.True(mw.Sweeps >= 1, "the flood did not force a sweep, so this test proves nothing");
+        Assert.Equal(429, await SendAsync(mw, "203.0.113.7"));         // X is 30 s into its window: a sweep must not forget it
+    }
+
     // ---- memory ----
 
     [Fact]
@@ -361,7 +453,7 @@ public sealed class UploadRateLimitPipelineTests(PorticoFixture fx)
 
         // The slot comes back just after the held response is written: look for a short while. The FIRST upload now admitted must still have its whole budget.
         System.Net.HttpStatusCode status = System.Net.HttpStatusCode.TooManyRequests; string text = "";
-        for (var i = 0; i < 40; i++)
+        for (var i = 0; i < 200; i++)                                                       // up to five seconds, and it stops at the first admitted request
         {
             if (i > 0) await Task.Delay(25);
             using var attempt = await PostAsync(client);
@@ -372,5 +464,58 @@ public sealed class UploadRateLimitPipelineTests(PorticoFixture fx)
         using var next = await PostAsync(client);
         Assert.Equal(System.Net.HttpStatusCode.TooManyRequests, next.StatusCode);          // and now the one-a-minute budget is gone
         Assert.Contains("Nothing was saved", await next.Content.ReadAsStringAsync());
+    }
+}
+
+/// <summary>Round 2 (security 2, QA 3): the rate key is the client Http:TrustedProxies lets the application see, so the limiter must run AFTER the forwarded-headers middleware.</summary>
+[Collection(PorticoCollection.Name)]
+public sealed class UploadRateLimitKeyPipelineTests(PorticoFixture fx)
+{
+    private const string Upload = "/api/public/submissions";
+
+    /// <summary>The peer is 127.0.0.1 (LoopbackPeerFilter); <paramref name="proxy"/> is the one Http:TrustedProxies names; one upload a minute.</summary>
+    private PorticoApiFactory Behind(string proxy) => new(fx.AppConnectionString, new Dictionary<string, string>
+    {
+        ["Http:TrustedProxies:0"] = proxy, [UploadRateLimitMiddleware.Setting] = "1",
+    })
+    {
+        ExtraServices = s => s.AddTransient<Microsoft.AspNetCore.Hosting.IStartupFilter, LoopbackPeerFilter>(),
+    };
+
+    private static async Task<System.Net.HttpStatusCode> PostAsync(PorticoApiFactory factory, string forwardedFor)
+    {
+        using var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false });
+        using var request = new HttpRequestMessage(HttpMethod.Post, Upload) { Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json") };
+        request.Headers.TryAddWithoutValidation("X-Forwarded-For", forwardedFor);
+        using var response = await client.SendAsync(request);
+        return response.StatusCode;
+    }
+
+    [Fact]
+    public async Task Behind_a_trusted_proxy_two_forwarded_clients_have_separate_upload_budgets()
+    {
+        using var factory = Behind("127.0.0.1");
+
+        var a1 = await PostAsync(factory, "203.0.113.50");
+        var a2 = await PostAsync(factory, "203.0.113.50");
+        var b1 = await PostAsync(factory, "203.0.113.51");
+
+        Assert.NotEqual(System.Net.HttpStatusCode.TooManyRequests, a1);
+        Assert.Equal(System.Net.HttpStatusCode.TooManyRequests, a2);                       // client A has used its one upload
+        Assert.NotEqual(System.Net.HttpStatusCode.TooManyRequests, b1);                    // client B has its own: keyed on the proxy, B would share A's
+    }
+
+    [Fact]
+    public async Task A_peer_that_is_not_a_trusted_proxy_cannot_rotate_its_key_with_a_spoofed_X_Forwarded_For()
+    {
+        using var factory = Behind("10.1.2.3");                                            // the peer is 127.0.0.1: not trusted
+
+        var first = await PostAsync(factory, "203.0.113.50");
+        var rotated = await PostAsync(factory, "203.0.113.51");
+        var again = await PostAsync(factory, "203.0.113.50");
+
+        Assert.NotEqual(System.Net.HttpStatusCode.TooManyRequests, first);
+        Assert.Equal(System.Net.HttpStatusCode.TooManyRequests, rotated);                  // still the one client 127.0.0.1: a new address in the header buys nothing
+        Assert.Equal(System.Net.HttpStatusCode.TooManyRequests, again);
     }
 }

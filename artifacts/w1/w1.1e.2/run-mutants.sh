@@ -6,7 +6,7 @@
 # For each row of mutants/mutants.tsv:
 #   1. the patch file's sha256 must equal the one in the table (a patch edited after review is refused);
 #   2. `git apply` the patch to src/ (it applies to the HEAD the patches were made against: the log's first line);
-#   3. build, then run the focused tests:  dotnet test tests/Portico.Api.Tests --filter "ForwardedProto | UploadRateLimit | ConcurrencyCap"
+#   3. build, then run the focused tests:  dotnet test tests/Portico.Api.Tests --filter "ForwardedProto | UploadRateLimit | ConcurrencyCap | FrameworkForwardedHeaders"
 #   4. the mutant is KILLED only if the test NAMED in the table is among the failures (any other failure does not count);
 #   5. `git apply -R` restores the tree. At the end the tree must equal HEAD again, or the script says so and fails.
 # Refuses to start unless src/, tests/ and db/ equal HEAD. Needs no file outside the repository. Run it OUTSIDE a restrictive sandbox
@@ -16,7 +16,7 @@ cd "$(git rev-parse --show-toplevel)"
 dir=artifacts/w1/w1.1e.2/mutants
 log="${MUTANT_LOG:-artifacts/w1/w1.1e.2/mutants.log}"
 runs="${MUTANT_RUNS:-1}"   # MUTANT_RUNS=5 repeats every selected mutant 5 times: a race-dependent mutant must be killed EVERY time
-filter='FullyQualifiedName~ForwardedProto|FullyQualifiedName~UploadRateLimit|FullyQualifiedName~ConcurrencyCap'
+filter='FullyQualifiedName~ForwardedProto|FullyQualifiedName~UploadRateLimit|FullyQualifiedName~ConcurrencyCap|FullyQualifiedName~FrameworkForwardedHeaders'
 want=("$@")
 
 if ! git diff --quiet HEAD -- src tests db || [ -n "$(git ls-files --others --exclude-standard -- src tests db)" ]; then

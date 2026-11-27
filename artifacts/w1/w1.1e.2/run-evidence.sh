@@ -13,7 +13,7 @@
 # Run it OUTSIDE a restrictive sandbox: the suite needs the Docker socket (Testcontainers) and real Kestrel on loopback (artifacts/w1/w1.1e/README.md says why).
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
-FOCUSED='FullyQualifiedName~ForwardedProto|FullyQualifiedName~UploadRateLimit|FullyQualifiedName~ConcurrencyCap'
+FOCUSED='FullyQualifiedName~ForwardedProto|FullyQualifiedName~UploadRateLimit|FullyQualifiedName~ConcurrencyCap|FullyQualifiedName~FrameworkForwardedHeaders'
 name="${1:?usage: run-evidence.sh <log name> [filter|focused] [forward|reverse]}"
 filter="${2:-}"
 [ "$filter" = "focused" ] && filter="$FOCUSED"

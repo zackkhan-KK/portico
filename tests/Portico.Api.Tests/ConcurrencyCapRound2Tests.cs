@@ -258,6 +258,17 @@ public sealed class ConcurrencyCapRound2Tests
     }
 
     [Fact]
+    public async Task The_Production_warning_names_the_upload_budget_everyone_behind_the_proxy_would_share()
+    {
+        var line = Assert.Single((await AdvisoryAsync("Production")).Lines);
+
+        Assert.Contains("upload", line.Message);
+        Assert.Contains($"{UploadRateLimitMiddleware.DefaultPerMinute} per minute", line.Message);      // the number everyone would share: 6 a minute by default
+        var configured = Assert.Single((await AdvisoryAsync("Production", (UploadRateLimitMiddleware.Setting, "9"))).Lines);
+        Assert.Contains("9 per minute", configured.Message);                                           // and the configured one when it is set
+    }
+
+    [Fact]
     public async Task No_warning_when_proxies_are_configured_or_outside_production()
     {
         Assert.Empty((await AdvisoryAsync("Production", ("Http:TrustedProxies:0", "10.1.2.3"))).Lines);

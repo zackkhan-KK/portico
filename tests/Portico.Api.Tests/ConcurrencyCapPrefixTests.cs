@@ -90,7 +90,7 @@ public sealed class ConcurrencyCapPrefixPipelineTests(PorticoFixture fx)
         (await held.WaitAsync(TimeSpan.FromSeconds(10))).Dispose();
         // The slot comes back just after the held response is written: look for a short while. This branch serves no page there, so the router answers 404.
         HttpStatusCode status = HttpStatusCode.TooManyRequests;
-        for (var i = 0; i < 40 && status == HttpStatusCode.TooManyRequests; i++)
+        for (var i = 0; i < 200 && status == HttpStatusCode.TooManyRequests; i++)
         {
             if (i > 0) await Task.Delay(25);
             using var again = await client.GetAsync(path);

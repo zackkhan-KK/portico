@@ -57,6 +57,10 @@ public sealed class UploadRateLimitMiddleware
     /// <summary>How many clients have a window being tracked (for the test that idle clients are forgotten).</summary>
     public int TrackedClients { get { lock (_gate) return _clients.Count; } }
 
+    // W1.1e.2 round 2 RED STUBS (compile-only): the hard ceiling on tracked clients and the count of sweeps made.
+    public const int MaxClients = 10_000;
+    public int Sweeps => 0;
+
     private double SecondsSince(long timestamp, long now) => (double)(now - timestamp) / _clock.TimestampFrequency;
 
     public async Task InvokeAsync(HttpContext ctx)

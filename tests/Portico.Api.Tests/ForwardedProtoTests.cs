@@ -152,6 +152,104 @@ public sealed class ForwardedProtoKestrelTests
         Assert.Equal("https|203.0.113.9", seen);
     }
 
+    // ---- round 2 (security 5): the scheme is lower case, whatever the proxy wrote ----
+
+    [Theory]
+    [InlineData("HTTPS", "https")]
+    [InlineData("Https", "https")]
+    [InlineData("HTTP", "http")]
+    public async Task An_accepted_scheme_is_lower_case_so_nothing_that_compares_it_exactly_is_surprised(string header, string expected)
+    {
+        await using var host = await Host.StartAsync(Trusted);
+
+        Assert.StartsWith(expected + "|", await SchemeAsync(host, header), StringComparison.Ordinal);
+    }
+
+    // ---- round 2 (security 4, QA 11): the proto and the client address do not have to come in equal numbers ----
+
+    /// <summary>One request on a raw socket, so a header can be sent as two separate lines. Returns the body of the answer.</summary>
+    private static async Task<string> RawAsync(Host host, params string[] headerLines)
+    {
+        using var tcp = new System.Net.Sockets.TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, host.Port);
+        var stream = tcp.GetStream();
+        var text = $"GET /api/scheme HTTP/1.1\r\nHost: 127.0.0.1:{host.Port}\r\nConnection: close\r\n" + string.Concat(headerLines.Select(l => l + "\r\n")) + "\r\n";
+        await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(text));
+        using var reader = new StreamReader(stream, System.Text.Encoding.ASCII);
+        var all = await reader.ReadToEndAsync().WaitAsync(Bound);
+        return all[(all.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..].Trim();
+    }
+
+    private static Dictionary<string, string?> Trusted2 => new() { ["Http:TrustedProxies:0"] = "127.0.0.1", ["Http:ForwardedHeaders:ForwardLimit"] = "2" };
+
+    [Fact]
+    public async Task X_Forwarded_For_without_a_proto_changes_the_client_and_leaves_the_scheme_alone()
+    {
+        await using var host = await Host.StartAsync(Trusted);
+
+        Assert.Equal("http|203.0.113.9", await SchemeAsync(host, proto: null, forwardedFor: "203.0.113.9"));
+    }
+
+    [Fact]
+    public async Task A_proto_without_X_Forwarded_For_changes_the_scheme_and_leaves_the_peer_alone()
+    {
+        await using var host = await Host.StartAsync(Trusted);
+
+        Assert.Equal("https|127.0.0.1", await SchemeAsync(host, proto: "https", forwardedFor: null));
+    }
+
+    [Fact]
+    public async Task With_two_trusted_hops_and_one_proto_value_the_scheme_comes_from_the_hop_nearest_us_and_the_client_from_the_second()
+    {
+        // XFF names two hops (the second is a trusted proxy too), XFP names only the nearest one: the scheme is what the nearest proxy said, the client is the one before it.
+        await using var host = await Host.StartAsync(Trusted2);
+
+        Assert.Equal("https|203.0.113.9", await SchemeAsync(host, proto: "https", forwardedFor: "203.0.113.9, 127.0.0.1"));
+    }
+
+    [Fact]
+    public async Task With_two_trusted_hops_and_one_proto_value_and_one_forwarded_address_the_hop_is_the_same()
+    {
+        await using var host = await Host.StartAsync(Trusted2);
+
+        Assert.Equal("https|203.0.113.9", await SchemeAsync(host, proto: "https", forwardedFor: "203.0.113.9"));
+    }
+
+    [Fact]
+    public async Task More_proto_values_than_addresses_still_take_the_right_most()
+    {
+        await using var host = await Host.StartAsync(Trusted);
+
+        Assert.Equal("http|203.0.113.9", await SchemeAsync(host, proto: "https, https, http", forwardedFor: "203.0.113.9"));
+    }
+
+    [Fact]
+    public async Task Two_separate_X_Forwarded_Proto_lines_are_one_list_and_the_right_most_is_the_last_line()
+    {
+        await using var host = await Host.StartAsync(Trusted);
+
+        Assert.StartsWith("https|", await RawAsync(host, "X-Forwarded-Proto: http", "X-Forwarded-Proto: https"));
+        Assert.StartsWith("http|", await RawAsync(host, "X-Forwarded-Proto: https", "X-Forwarded-Proto: http"));
+    }
+
+    [Fact]
+    public async Task A_proxy_that_does_not_set_the_proto_passes_the_clients_own_value_on_which_is_why_the_proxy_must_overwrite_or_append_it()
+    {
+        // The client sends "X-Forwarded-Proto: https" over plain HTTP and the proxy (trusted) forwards the request untouched: the application believes it.
+        // That is the documented requirement (README): the proxy overwrites the header (nginx: proxy_set_header X-Forwarded-Proto $scheme) or appends to it (Caddy).
+        await using var host = await Host.StartAsync(Trusted);
+
+        Assert.StartsWith("https|", await SchemeAsync(host, "https"));
+    }
+
+    [Fact]
+    public async Task A_request_that_a_proxy_APPENDED_to_cannot_be_overridden_by_what_the_client_put_first()
+    {
+        await using var host = await Host.StartAsync(Trusted);
+
+        Assert.StartsWith("http|", await SchemeAsync(host, "https, http"));   // the client said https, the proxy appended what it really saw: http
+    }
+
     [Theory]
     [InlineData("ftp")]
     [InlineData("javascript")]
@@ -170,19 +268,9 @@ public sealed class ForwardedProtoKestrelTests
 [Collection(PorticoCollection.Name)]
 public sealed class ForwardedProtoPipelineTests(PorticoFixture fx)
 {
-    /// <summary>Puts the TCP peer at 127.0.0.1 before anything else runs: TestServer has no peer address, and a trusted proxy is judged by it.</summary>
-    private sealed class PeerFilter : IStartupFilter
-    {
-        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
-        {
-            app.Use((ctx, n) => { ctx.Connection.RemoteIpAddress = IPAddress.Parse("127.0.0.1"); return n(ctx); });
-            next(app);
-        };
-    }
-
     private PorticoApiFactory Behind(string proxy) => new(fx.AppConnectionString, new Dictionary<string, string> { ["Http:TrustedProxies:0"] = proxy })
     {
-        ExtraServices = s => s.AddTransient<IStartupFilter, PeerFilter>(),
+        ExtraServices = s => s.AddTransient<IStartupFilter, LoopbackPeerFilter>(),   // the peer is 127.0.0.1
     };
 
     private static async Task<string> SchemeAsync(PorticoApiFactory factory, string proto)
