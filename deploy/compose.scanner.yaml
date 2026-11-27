@@ -28,7 +28,9 @@ services:
       migrate: { condition: service_completed_successfully }
       clamd: { condition: service_healthy }
     volumes:
-      - attachments:/data/attachments:ro     # it reads the stored files and hashes exactly what clamd sees; it never writes them
+      # It reads the stored files and hashes exactly what clamd sees. Mounted READ-WRITE, because the build's start-up check of the attachments root writes a probe file there
+      # ("Read-only file system: /data/attachments/.probe-..." killed the scanner when this was :ro, measured). W2 can drop that write for the scanner; until it does, rw.
+      - attachments:/data/attachments
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ConnectionStrings__Scanner: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_scanner;Password=${PORTICO_SCANNER_PASSWORD};Keepalive=30;Maximum Pool Size=${PORTICO_SCANNER_POOL:-4}"
