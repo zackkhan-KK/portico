@@ -15,7 +15,7 @@
 #   suite             the 013 suite alone, then the 013 shell checks
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
-OUT="artifacts/w5/w5.2/logs"
+OUT="${EVIDENCE_DIR:-artifacts/w5/w5.2/logs}"   # base proof: EVIDENCE_DIR=artifacts/w5/w5.2/logs-base
 mkdir -p "$OUT"
 : "${PGHOST:?PGHOST must name the caller's own container}" "${PGPORT:?}" "${PGUSER:?}" "${PGPASSWORD:?}"
 export PORTICO_APP_PASSWORD="${PORTICO_APP_PASSWORD:-w52-app-pw-1}" PORTICO_AUTH_PASSWORD="${PORTICO_AUTH_PASSWORD:-w52-auth-pw-2}" PORTICO_SCANNER_PASSWORD="${PORTICO_SCANNER_PASSWORD:-w52-scan-pw-3}"
@@ -33,7 +33,7 @@ for stage in "$@"; do
   case "$stage" in
     setup1)  DB=w52_base1 run setup1 ./setup.sh || rc=1 ;;
     setup2)  DB=w52_base1 run setup2 ./setup.sh || rc=1 ;;
-    gate)    run gate db/tests/mutation_gate.sh --require-full --out-root artifacts/w5/w5.2/logs/gate-out || rc=1 ;;
+    gate)    run gate db/tests/mutation_gate.sh --require-full --out-root "$OUT/gate-out" || rc=1 ;;
     dotnet)  run dotnet dotnet test Portico.slnx -nologo || rc=1 ;;
     dotnet-exports) run dotnet-exports dotnet test tests/Portico.Api.Tests -nologo --filter "FullyQualifiedName~Export" || rc=1 ;;
     suite)   DB=w52_suite run suite ./setup.sh || rc=1 ;;
