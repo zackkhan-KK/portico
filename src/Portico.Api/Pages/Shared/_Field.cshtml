@@ -4,7 +4,15 @@
     var id = "field-" + f.Key;
     var hintId = id + "-hint";
     var errorId = id + "-error";
-    var hasHint = !string.IsNullOrWhiteSpace(f.Help) || !f.Required;
+    // The hint is built from its parts and joined, so no part leaves a stray space at either end ("Optional."
+    // alone must not start with a space). A date input gets its typed format here, not in the error message:
+    // the error says "choose a date", and a browser without a date picker needs the format to type it.
+    var hintParts = new List<string>();
+    if (!string.IsNullOrWhiteSpace(f.Help)) hintParts.Add(f.Help.Trim());
+    if (f.Type == FieldTypes.Date) hintParts.Add("For example, 2026-03-14.");
+    if (!f.Required) hintParts.Add("Optional.");
+    var hintText = string.Join(' ', hintParts);
+    var hasHint = hintParts.Count > 0;
     var invalid = Model.Error is not null;
     var describedBy = string.Join(' ', new[] { hasHint ? hintId : null, invalid ? errorId : null }.Where(x => x is not null));
     string? described = describedBy.Length > 0 ? describedBy : null;
@@ -42,7 +50,7 @@
     }
     @if (hasHint)
     {
-        <p class="hint" id="@hintId">@f.Help@if (!f.Required) {<text> Optional.</text>}</p>
+        <p class="hint" id="@hintId">@hintText</p>
     }
     @if (f.Type == FieldTypes.Select)
     {

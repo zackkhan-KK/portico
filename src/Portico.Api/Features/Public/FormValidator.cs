@@ -94,7 +94,7 @@ public static partial class FormValidator
     private static (object? Value, string? Error) ValidateField(FormField f, string? raw)
     {
         if (raw is not null && HasForbiddenCharacter(raw, f.Type == FieldTypes.Textarea))
-            return (null, $"{f.Label} contains characters that are not allowed.");
+            return (null, $"Remove special characters from {f.Label}");
 
         var text = raw?.Trim();
 
@@ -117,14 +117,14 @@ public static partial class FormValidator
             return (null, f.Type switch
             {
                 FieldTypes.Select => $"Select {Lower(f.Label)}",
-                FieldTypes.Date => "Enter a date, for example 2026-03-14",
-                FieldTypes.Email => "Enter your email address, like name@example.com",
+                FieldTypes.Date => Named(f, "choose a date"),
+                FieldTypes.Email => Named(f, EmailInstruction),
                 _ => $"Enter {Lower(f.Label)}",
             });
         }
 
         var maxLength = Math.Min(f.MaxLength ?? (f.Type == FieldTypes.Textarea ? DefaultTextareaLength : DefaultTextLength), HardMaxLength);
-        if (text.Length > maxLength) return (null, $"{f.Label} must be {maxLength} characters or fewer.");
+        if (text.Length > maxLength) return (null, $"Shorten {f.Label} to {maxLength} characters or fewer");
 
         switch (f.Type)
         {
@@ -135,43 +135,51 @@ public static partial class FormValidator
             case FieldTypes.Email:
                 return text.Length <= 254 && EmailPattern().IsMatch(text)
                     ? (text, null)
-                    : (null, "Enter your email address, like name@example.com");
+                    : (null, Named(f, EmailInstruction));
 
             case FieldTypes.Phone:
                 return PhonePattern().IsMatch(text) && text.Count(char.IsAsciiDigit) is >= 7 and <= 15
                     ? (text, null)
-                    : (null, "Enter a phone number, like (949) 555-0100");
+                    : (null, Named(f, "enter a phone number, like (949) 555-0100"));
 
             case FieldTypes.Url:
                 return Uri.TryCreate(text, UriKind.Absolute, out var uri)
                        && uri.Scheme is "http" or "https" && !string.IsNullOrEmpty(uri.Host) && text.Length <= 2_000
                     ? (text, null)
-                    : (null, "Enter a web address starting with http:// or https://");
+                    : (null, Named(f, "enter a web address starting with http:// or https://"));
 
             case FieldTypes.Date:
                 return DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
                     ? (text, null)
-                    : (null, "Enter a date, for example 2026-03-14");
+                    : (null, Named(f, "choose a date"));
 
             case FieldTypes.Number:
             {
                 if (!decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
                         CultureInfo.InvariantCulture, out var n))
                     return (null, $"Enter {Lower(f.Label)} as a number");
-                if (f.Min is { } min && n < min) return (null, $"{f.Label} must be {Invariant.Format(min)} or more.");
-                if (f.Max is { } max && n > max) return (null, $"{f.Label} must be {Invariant.Format(max)} or less.");
+                if (f.Min is { } min && n < min) return (null, $"Enter a number of {Invariant.Format(min)} or more");
+                if (f.Max is { } max && n > max) return (null, $"Enter a number of {Invariant.Format(max)} or less");
                 return n == decimal.Truncate(n) && n is >= long.MinValue and <= long.MaxValue ? ((long)n, null) : (n, null);
             }
 
             case FieldTypes.Select:
                 return f.Options.Contains(text, StringComparer.Ordinal)
                     ? (text, null)
-                    : (null, "Select one of the options");
+                    : (null, Named(f, "select one of the options"));
 
             default:
                 return (null, $"{f.Label} has a type this form cannot check.");
         }
     }
+
+    private const string EmailInstruction = "enter your email address, like name@example.com";
+
+    /// <summary>
+    /// "Email: enter your email address, ...". The summary lists messages as links, and a link read out of
+    /// context must say WHICH field it is for; an instruction alone does not.
+    /// </summary>
+    private static string Named(FormField f, string instruction) => $"{f.Label}: {instruction}";
 
     /// <summary>"Contact name" becomes "contact name"; "ZIP code" stays as it is.</summary>
     private static string Lower(string label) =>
