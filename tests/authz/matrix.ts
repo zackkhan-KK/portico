@@ -39,7 +39,7 @@ export type MatrixRow = {
   html?: boolean;
   /** Further probes on the same route: label, body, expected status for the anonymous caller (same envelope rules). */
   also?: { label: string; multipart: Record<string, string>; expect: number }[];
-  /** Roles whose cells are not yet proven because they need PORTICO_TEST_ACCOUNTS (nothing provisions them yet). */
+  /** Roles whose cells are unproven in CI until W4.2's account provisioner lands (they need PORTICO_TEST_ACCOUNTS). */
   unproven?: Role[];
 };
 
@@ -76,7 +76,7 @@ export const MATRIX: Record<string, MatrixRow> = {
       },
       expect: 400,
     }],
-    // Only the anonymous cell is proven. Every other role needs a signed-in session, and nothing provisions PORTICO_TEST_ACCOUNTS yet.
+    // Only the anonymous cell is proven. The other seven are UNPROVEN IN CI until W4.2's account provisioner lands (they need a signed-in session).
     unproven: ROLES.filter((r) => r !== 'anonymous'),
   },
   'POST /api/public/submissions': { body: {}, expect: all(400), why: 'empty body: open route, validation rejects, nothing created' },

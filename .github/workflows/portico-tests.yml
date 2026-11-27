@@ -199,7 +199,8 @@ jobs:
         with:
           global-json-file: global.json
       # Node resolves names with the system resolver, which does not know *.localhost on a runner; Chromium does. Tenant is the first
-      # DNS label of the host, so the two seeded tenants get their names here.
+      # DNS label of the host, so the two tenants the served database holds (lakeforest from db/seed/001_lakeforest.sql, othercity from
+      # tests/fixtures/serve-othercity.sql, both loaded by bin/serve-app.sh) get their names here.
       - name: Tenant hosts
         run: echo "127.0.0.1 lakeforest.localhost othercity.localhost" | sudo tee -a /etc/hosts
       # Built here, so a compile error fails THIS step with its own message instead of showing up as a start-up timeout below.
@@ -211,6 +212,8 @@ jobs:
         run: |
           nohup bin/serve-app.sh "$GITHUB_WORKSPACE" "$PORTICO_PORT" "$RUNNER_TEMP/app" > "$RUNNER_TEMP/app.log" 2>&1 &
           pid=$!
+          # The tests read the mail the app writes to its file outbox (W1.1c, W3 contract): same directory as Mail:OutboxPath.
+          echo "PORTICO_OUTBOX_PATH=$RUNNER_TEMP/app/outbox" >> "$GITHUB_ENV"
           # Ready = the app answers HTTP with anything below 500: 000 is "nothing listening yet" and 5xx is a broken start. (Main has no
           # route that answers 2xx or 3xx yet; /api/staff/submissions answers 401, which is the app up and refusing an anonymous caller.)
           for i in $(seq 1 240); do
@@ -227,9 +230,10 @@ jobs:
           tail -60 "$RUNNER_TEMP/app.log"
           exit 1
       # STUB until W4.2 merges: tests/E2eProvision is W4.2's account provisioner (loopback and an allow-listed database only). The step is
-      # behind the same kind of surface check as every spec: it runs only when the project exists AND the repository variable
-      # PORTICO_PROVISION_ACCOUNTS is '1'. The command line below is ASSUMED, not verified: check it against W4.2's README, then set the
-      # variable. Until then no accounts are provisioned, every spec that needs them skips, and the ledger says so (Platform/DevOps).
+      # OPT-IN, behind two conditions: the project exists AND the repository variable PORTICO_PROVISION_ACCOUNTS is '1'. That variable is
+      # the one deliberate switch left in this job; it is not a missing server and not a surface, so it cannot turn a run green by being
+      # forgotten: unset, no accounts exist, every spec that needs them skips, and the ledger lists each one as waiting on Platform/DevOps.
+      # The command line below is ASSUMED, not verified: check it against W4.2's README before setting the variable.
       - name: Provision test accounts (stub for W4.2, unverified command line)
         if: hashFiles('tests/E2eProvision/*.csproj') != '' && vars.PORTICO_PROVISION_ACCOUNTS == '1'
         working-directory: .
@@ -287,6 +291,9 @@ jobs:
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v7
+      # The kill confirmation compares assertion lines after norm_line: a uuid-only difference confirms, a digit difference does not.
+      - name: Gate self-test (norm_line)
+        run: db/tests/mutation_gate_selftest.sh
       - name: Mutation gate
         run: db/tests/mutation_gate.sh --require-full --survivor-ledger db/tests/mutation-survivors.json --out-root "$RUNNER_TEMP/mutation"
       - if: failure()
