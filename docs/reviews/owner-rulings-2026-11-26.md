@@ -512,3 +512,80 @@ by lowering the evidence bar, and no reading of this ruling or of the owner's
 directive authorises that. A control waved through on 27 Nov that fails on 7 Dec
 costs more than the days it saved, because on 7 Dec there is no time left to fix it.
 Speed here comes from never waiting, not from trusting.
+
+---
+
+## 13. W8, an independent audit stream. Owner directive, 27 Nov.
+
+The owner asks for a separate window: a team of SDET and inspector agents that
+find defects, audit code quality and UI/UX, check that development is on track,
+and report to the supervisor, which then dispatches the work. Established as
+**W8**, continuous, alongside W6 and W7 in charter §3.
+
+### 13.1 Why it is worth a window
+
+Two defects got past every slice-level review in this project. CI's `app` job
+reported success while skipping all 185 of its specs, for weeks, and the
+mutation gate had never mutated a single grant or EXECUTE privilege, so every
+"gate zero" claim silently excluded the grant-based controls that 008, 009 and
+010 rest on. Neither was visible from inside a slice, and neither was anybody's
+job to find. That is the class of defect W8 owns.
+
+### 13.2 The agents
+
+In `.claude/agents/`: `audit-lead`, `sdet`, `inspector-code`, `inspector-ux`.
+`sdet` may write under `tests/` and `db/tests/` only, to produce a failing test
+that proves a finding. Every other agent in the stream is read-only. Nothing in
+W8 writes production code, migrations or a fix.
+
+### 13.3 Reporting line
+
+W8 reports to the supervisor and to nobody else. It never dispatches work, never
+opens a rework list with a workstream, and never contacts another stream's
+agents. The supervisor triages and dispatches, which is both what the owner
+asked for and what §1 already requires.
+
+### 13.4 Scope, hard-bounded
+
+Only: the six flows end to end and across slice boundaries; the five that never
+merge on trust (§6); every surface W2 to W5 builds, against
+`docs/DESIGN-DIRECTION.md`; and whether the claims in `docs/STATUS.md` are true.
+
+Anything else goes to `docs/NOTES.md` as post-v1 debt with the date, and is
+never reported for dispatch. §2 cuts everything outside the six flows, and an
+unbounded auditor eleven days from the target generates work against cut scope
+faster than anyone can decline it.
+
+### 13.5 Output contract
+
+One report per cycle. Ranked worst first. **At most ten findings.** Each one
+carries the flow or control it breaks, file and line, a concrete reproduction or
+the machine output that shows it, what correct looks like, and a severity. No
+findings is a valid and useful report, stated plainly rather than padded.
+
+W8 is explicitly not a second round of SME review on an open slice, not a
+re-discovery of what the mutation gate already finds, and not a style critic.
+
+### 13.6 Auditing the claims, not only the code
+
+Every cycle W8 checks the latest status block against machine output: mutant
+counts against the committed gate artifacts at the gate's own sha256; `Demo
+flows: n of 6` against what the specs assert rather than what they skip; a green
+CI run against whether its jobs executed; any `APPROVE-PENDING-x` verdict whose
+condition has since cleared; and the `UNAPPLIED` line of this rulings file.
+
+A false line in the status file is high severity. The owner and the supervisor
+both steer by that file, and last night it carried a wrong gap-17 conclusion, a
+stale "nothing merged" line, and two pending verdicts whose condition had
+cleared hours earlier.
+
+### 13.7 What this costs, and the limit on it
+
+W8 produces findings, not merges, so it adds to the supervisor's review queue
+without adding throughput. Ruling 11 established that round count is what
+threatens 8 Dec. So: the ten-finding cap is a hard cap, and the supervisor may
+defer a whole W8 report by one cycle when a merge is in flight, but not two.
+
+The supervisor records on its `Dispatched` line which W8 findings it accepted
+and which it deferred. A finding that is neither dispatched nor deferred in
+writing is the audit failing quietly, which is the thing W8 was created to stop.

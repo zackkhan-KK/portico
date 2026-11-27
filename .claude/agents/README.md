@@ -34,6 +34,26 @@ They report, they never edit.
 Dispatch several at once on the same diff; they are cheap and independent. The
 supervisor arbitrates when they disagree.
 
+## Audit stream (W8)
+
+Independent of the slice-review loop. It hunts the systemic defects that a
+slice-level review structurally cannot see, and it reports to the supervisor
+only. It never dispatches work and never approaches a workstream directly.
+
+| Agent | Looks at |
+| --- | --- |
+| `audit-lead` | Owns the stream. Cross-flow defects, and whether `docs/STATUS.md` is true |
+| `sdet` | Writes the failing test that proves a finding, with its red log |
+| `inspector-code` | Duplicated rules drifting apart, dead paths, boundary violations, error taxonomy |
+| `inspector-ux` | Every surface against `docs/DESIGN-DIRECTION.md`, and whether a person can finish each flow |
+
+`sdet` is the only agent in this folder that may write, and only under `tests/`
+and `db/tests/`. The rest are read-only like the SMEs.
+
+It exists because two defects got past every slice review here: a CI job that
+reported success while skipping all 185 of its specs, and a mutation gate that
+had never mutated a grant or an EXECUTE privilege.
+
 ## The point
 
 These are deliberately hard to satisfy, and deliberately read-only. A reviewer
