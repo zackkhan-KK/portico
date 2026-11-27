@@ -216,6 +216,23 @@ else
   echo "$g990_out" >&2
 fi
 
+# Rollback of 012 (db/tests/rollback_012_check.sh): the chain before 012, then 012 and 990 twice (export suite green), 012_down twice,
+# a snapshot of export_job's grants, columns, constraints and functions IDENTICAL to the one before, then re-apply and green again.
+rdb12="${DB}_t_rollback_012"
+recreate "$rdb12"
+set +e
+rollback12_out="$(db/tests/rollback_012_check.sh "$rdb12" 2>&1)"
+rollback12_status=$?
+set -e
+if [[ $rollback12_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' rollback_012 'restores the pre-012 export_job exactly; 012 re-applies')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' rollback_012 'FAILED')")
+  echo "---- rollback_012: output (database $rdb12 kept for inspection) ----" >&2
+  echo "$rollback12_out" >&2
+fi
+
 echo
 printf '%s\n' "${summary[@]}"
 echo
