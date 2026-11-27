@@ -46,13 +46,20 @@ it serves). No variable set when the tool runs can stand in for it. `--keys` mus
 `DataProtection:KeysPath` (serve-app.sh: `<work dir>/keys`), because the TOTP secrets are protected with that key ring. For a local run
 with its own app, `tests/scripts/e2e-local.sh` does all of this.
 
-`bin/serve-app.sh` itself creates a database and sets the role passwords, so it applies the same rule one level up (`bin/throwaway-guard.sh`): it refuses a connection that is not to this machine
-(PGHOST a loopback address, `localhost` or a socket directory; a PGHOSTADDR, PGSERVICE or host list is refused) and a CLUSTER that was not marked as a throwaway by whoever created it:
-`PGHOST=127.0.0.1 PGPORT=... PGUSER=postgres PGPASSWORD=... bin/mark-throwaway-cluster.sh`, once, on a Postgres you just started to be thrown away (it sets the comment `portico:e2e-throwaway-cluster`
-on that server's `postgres` database; CI's app job does it in its own step). No variable overrides the refusal. Never mark a server that holds real data.
+Every script that creates or drops databases, or sets role passwords, from `PG*` applies one rule (`bin/throwaway-guard.sh`): `bin/serve-app.sh`, `setup.sh`, `db/tests/mutation_gate.sh` (and so `mutation-ledger-red.sh`),
+`bin/mark-throwaway-cluster.sh`, and the database sections of `bin/status.sh` (skipped, not stopped, when the rule fails).
 
-**Not tested:** a `PGHOST` that is a unix-socket DIRECTORY (`/var/run/postgresql`, `/tmp`, ...). The guard accepts any value that starts with `/`; the proof (`artifacts/w6/serve-guard/`) ran 127.0.0.1 and this machine's LAN address
-only, because a Postgres socket cannot be reached through a bind mount from Docker Desktop on macOS. The path is the same `case` branch as the tested ones, but no run exercised it.
+**The marker is the control; the loopback check is a convenience.** A port-forward (`ssh -L`, a Docker published port, a Kubernetes port-forward) makes `127.0.0.1` a remote server, and nothing on the client side can see that.
+What stops these scripts from touching a server that holds real data is that the cluster carries the marker `portico:e2e-throwaway-cluster` (the comment on its `postgres` database), and that the only thing that sets it,
+`bin/mark-throwaway-cluster.sh`, refuses a cluster that is not fresh: any database besides `postgres` and the templates, or any user object in `postgres`. A server somebody has used cannot be marked. Run it once, on a server you just
+started to be thrown away: `PGHOST=127.0.0.1 PGPORT=... PGUSER=postgres PGPASSWORD=... bin/mark-throwaway-cluster.sh` (re-running it on a marked cluster is harmless). CI marks each job's own postgres service in its own step.
+`setup.sh` therefore no longer runs on a developer's own Postgres that has other databases: use a throwaway container.
+
+The loopback part refuses: an unset `PGHOST`, a `PGHOST` or `PGHOSTADDR` that is not `127.0.0.1`, `::1`, `localhost` or one socket directory, any COMMA in either (a host list `/nonexistent,db.example.com` makes libpq try the socket and
+then connect to the remote host), a non-loopback `PGHOSTADDR`, and `PGSERVICE` or `PGSERVICEFILE`. No variable overrides the rule.
+
+**Not tested:** a `PGHOST` that is a unix-socket DIRECTORY (`/var/run/postgresql`, `/tmp`, ...) used on its own. The guard accepts one value that starts with `/` and has no comma; the proof (`artifacts/w6/serve-guard/`) ran 127.0.0.1,
+this machine's LAN address and the host-list cases only, because a Postgres socket cannot be reached through a bind mount from Docker Desktop on macOS. The path is the same `case` branch as the tested ones, but no run exercised it.
 
 ## Environment
 

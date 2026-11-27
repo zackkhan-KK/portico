@@ -12,6 +12,8 @@ mode="${1:?old | prev:<ref> | new}"; OUT="${2:?out file}"
 case "$mode" in old) TREE_REF="$(git merge-base main HEAD)" ;; prev:*) TREE_REF="$(git rev-parse "${mode#prev:}")" ;; new) TREE_REF="$(git rev-parse HEAD)"; [[ -z "$(git status --porcelain -- bin setup.sh db/tests)" ]] || { echo "commit first: the tree under test is HEAD" >&2; exit 2; } ;; *) echo "bad mode" >&2; exit 64 ;; esac
 T="$(mktemp -d "${TMPDIR:-/tmp}/guard-proof.XXXXXX")"; TREE="$T/tree"; mkdir -p "$TREE"
 git archive "$TREE_REF" | tar -x -C "$TREE"
+# setup.sh's registration check enumerates files with `git ls-files`, so the extracted tree is a real (throwaway) git repository
+( cd "$TREE" && git init -q && git add -A && git -c user.name=proof -c user.email=proof@localhost commit -qm "tree of $TREE_REF" )
 NAME="portico-w6guard-$$"; PW="$(openssl rand -hex 16)"
 LAN="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
 [[ -n "$LAN" ]] || { echo "no LAN address found" >&2; exit 3; }
@@ -48,7 +50,9 @@ run_case() {
   sleep 1; drop_all
 }
 mark_loopback() {  # the helper of this tree, through loopback
-  if [[ -x "$TREE/bin/mark-throwaway-cluster.sh" ]]; then ( cd "$TREE" && PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD="$PW" PGPORT="$PORT" bin/mark-throwaway-cluster.sh 2>&1 | cut -c1-210 ); echo "   exit=${PIPESTATUS[0]}"
+  if [[ -x "$TREE/bin/mark-throwaway-cluster.sh" ]]; then
+    local out rc; out="$(cd "$TREE" && PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD="$PW" PGPORT="$PORT" bin/mark-throwaway-cluster.sh 2>&1)"; rc=$?
+    echo "$out" | cut -c1-210; echo "   mark exit=$rc"
   else q "comment on database postgres is 'portico:e2e-throwaway-cluster'" > /dev/null; echo "   (this tree has no helper: marked by psql)"; fi
 }
 {
@@ -80,6 +84,7 @@ mark_loopback() {  # the helper of this tree, through loopback
   run_case F-marked-loopback        '^guard_'   PGHOST=127.0.0.1                           -- "$S" "$TREE" 7491 "$W-f"
   run_case G-marked-non-loopback    '^guard_'   PGHOST="$LAN"                              -- "$S" "$TREE" 7491 "$W-g"
   run_case H2-marked-socket-arm     '^guard_'   PGHOST="/nonexistent,$LAN"                 -- "$S" "$TREE" 7491 "$W-h2"
+  run_case K2-marked-bad-db-name    '.'         PGHOST=127.0.0.1 APPDB='x;y'               -- "$S" "$TREE" 7491 "$W-k2"
   run_case L2-setup-sh-marked       '^portico'  PGHOST=127.0.0.1 DB=portico_guard          -- ./setup.sh
   run_case M2-mutation-gate-marked  '^mg_'      PGHOST=127.0.0.1                           -- db/tests/mutation_gate.sh --require-full --out-root "$T/mg2"
 } 2>&1 | tee "$OUT"
