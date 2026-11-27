@@ -1,0 +1,24 @@
+F4 staff half against W4.2 (branch w4.2 at 84d5175, git archive), strict, over HTTPS (Kestrel, self-signed), Postgres 16 in a throwaway container,
+accounts from W4.2's own provisioner (tests/E2eProvision, database named portico_e2e, accounts JSON via PORTICO_TEST_ACCOUNTS).
+
+Before (the spec as merged):
+  Error: strict mode violation: getByText('Certified — letter issued') resolved to 2 elements:
+    1) <option value="accepted">Certified — letter issued</option> aka getByLabel('Status')
+    2) <p class="hint">The application will be marked “Certified — lette…</p>
+  2 passed, 1 failed. The hint is still on the page because the confirm click was wrapped in .catch(() => undefined).
+
+After:
+  action: getByRole('button', { name: /^(accept|approve|certify)/i }), then getByRole('dialog').getByRole('button', { name: /confirm/i }), no swallowed errors.
+  result: detail = getByRole('region', { name: /application details/i }); detail.getByText(<the form's accepted label>, { exact: true }) is visible.
+  first run after that change: the status assertion passed, and the next step failed:
+    getByRole('link', { name: /registration letter/i }) - element(s) not found
+  3 passed after the letter step was dropped (below).
+
+The registration-letter step never ran and cannot run on any branch: no endpoint, no link, nothing in staff.js or the Razor pages
+("letter" occurs only inside the status label "Certified — letter issued"). tests/OPEN-ISSUES.md item 11 already says so
+(home_occupancy.on_accepted.generate_document exists as data only). The charter's six flows are "the second form type with no form-specific code",
+and "features not in those six flows are cut: do not build them, do not test them". So F4 now stops at the reviewer decision; the flow title in
+tests/e2e/flows.ts and the test name no longer promise a letter, and item 11 says so. If the owner puts the letter back in scope, reopen item 11.
+
+Ledger (main + ci-gate served, ledger mode, CI=1): 40 passed, 173 skipped, 0 failed; skips:write only renamed the F4 ids (title text), nothing else moved;
+skips:check green.

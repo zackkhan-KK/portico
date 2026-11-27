@@ -36,7 +36,7 @@ export const FLOWS = {
   },
   F4: {
     id: 'F4',
-    title: 'The second form type, home occupancy, through to the registration letter, with no form-specific code',
+    title: 'The second form type, home occupancy, through to a reviewer decision, with no form-specific code',
     surfaces: ['api:public-forms', 'api:public-submissions', 'ui:public-form', 'api:staff-auth', 'api:staff-review', 'ui:staff-console', 'env:accounts'],
   },
   F5: {
