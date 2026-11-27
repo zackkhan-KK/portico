@@ -7,9 +7,9 @@
 #   PORTICO_APP_PASSWORD      portico_app    (the request role)
 #   PORTICO_AUTH_PASSWORD     portico_auth   (sign-in and claim; exists after migration 010)
 #   PORTICO_SCANNER_PASSWORD  portico_scanner (the scan worker; exists after migration 011)
-#   PORTICO_SEED_FILES        optional, colon-separated file names under /seed (demo and proof only: a pilot loads its tenants another way)
+#   PORTICO_SEED_FILES        optional, colon-separated file names under /seed (the PROOF overlay only: the production compose file never sets it, and a pilot loads its tenants another way)
 # A role that exists after the migrations needs its password variable; a variable without its role is reported and ignored (the migration that
-# creates the role is not in this build). No two roles may share a password, and none may be empty or the placeholder from .env.example.
+# creates the role is not in this build). No two logins (the superuser included) may share a password, and none may be empty, shorter than 16 characters or the placeholder from .env.example.
 set -euo pipefail
 export PGPORT="${PGPORT:-5432}" PGUSER="${PGUSER:-postgres}"
 : "${PGHOST:?PGHOST is required}" "${PGPASSWORD:?PGPASSWORD (the postgres superuser password) is required}" "${PGDATABASE:?PGDATABASE is required}"
@@ -21,15 +21,16 @@ for _ in $(seq 1 60); do pg_isready -q && break; sleep 1; done
 pg_isready -q || fail "the database did not answer within 60 s"
 [[ "$(psql_ -At -c 'select rolsuper from pg_roles where rolname = current_user' postgres)" == t ]] || fail "$PGUSER is not a superuser: migration 008 refuses to run as anything else (owner ruling 1)"
 
-# ---- passwords: checked BEFORE anything is changed
-declare -A PW=( [portico_app]="${PORTICO_APP_PASSWORD:-}" [portico_auth]="${PORTICO_AUTH_PASSWORD:-}" [portico_scanner]="${PORTICO_SCANNER_PASSWORD:-}" )
+# ---- passwords: checked BEFORE anything is changed. The superuser's (PGPASSWORD) is held to the same rules as the roles': it is the most powerful login there is.
+declare -A PW=( [postgres]="$PGPASSWORD" [portico_app]="${PORTICO_APP_PASSWORD:-}" [portico_auth]="${PORTICO_AUTH_PASSWORD:-}" [portico_scanner]="${PORTICO_SCANNER_PASSWORD:-}" )
+declare -A WHO=( [postgres]="the postgres superuser (PGPASSWORD)" [portico_app]="portico_app" [portico_auth]="portico_auth" [portico_scanner]="portico_scanner" )
 seen=""
-for role in portico_app portico_auth portico_scanner; do
+for role in postgres portico_app portico_auth portico_scanner; do
   p="${PW[$role]}"
   [[ -z "$p" ]] && continue
-  [[ "$p" != CHANGE_ME* ]] || fail "the password for $role is still the placeholder from .env.example"
-  [[ ${#p} -ge 16 ]] || fail "the password for $role is shorter than 16 characters"
-  case "$seen" in *"|$p|"*) fail "two roles share a password (the sign-in role must not use the request role's)";; esac
+  [[ "$p" != CHANGE_ME* ]] || fail "the password for ${WHO[$role]} is still the placeholder from .env.example"
+  [[ ${#p} -ge 16 ]] || fail "the password for ${WHO[$role]} is shorter than 16 characters"
+  case "$seen" in *"|$p|"*) fail "two logins share a password (${WHO[$role]} repeats an earlier one: the superuser, the request role and the sign-in role must each have their own)";; esac
   seen="$seen|$p|"
 done
 [[ -n "${PW[portico_app]}" ]] || fail "PORTICO_APP_PASSWORD is required"
@@ -70,8 +71,10 @@ for role in portico_app portico_auth portico_scanner; do
     continue
   fi
   [[ -n "$p" ]] || fail "$role exists after the migrations and its password variable is not set"
-  # The password goes in on stdin as a psql variable: it is not in a process list and not in the log.
-  echo "alter role $role login password :'pw';" | psql_ -d "$PGDATABASE" -v pw="$p"
+  # psql reads the password from the environment itself (\getenv) and uses it as a quoted literal (:'pw'): it is on neither argv nor stdin, so it is in no process list and no log.
+  # (psql -v pw=... would put it on the command line, visible to every process in the container.)
+  var="PORTICO_${role#portico_}_PASSWORD"; var="${var^^}"
+  printf '\\getenv pw %s\nalter role %s login password :'"'"'pw'"'"';\n' "$var" "$role" | psql_ -d "$PGDATABASE"
   provisioned="$provisioned $role"
 done
 echo "    login enabled for:$provisioned"

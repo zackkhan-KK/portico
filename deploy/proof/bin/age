@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# PROOF ONLY. `age` and `age-keygen` (symlink age-keygen -> this file) run through a throwaway container, because the proofs run on a laptop that has no age installed. On the VM that
+# runs deploy/backup.sh the real package (`apt install age`) is used and this directory is not on PATH.
+# The tool is age from Alpine (apk), in an image built here once: portico-proof-age:1 (the Alpine base is digest-pinned). Every argument that names an existing file is mounted at the
+# same path, read-only, so `-R recipients` and `-i identity` work; data goes through stdin and stdout, so nothing is written by a container.
+set -euo pipefail
+tool="$(basename "$0")"; img=portico-proof-age:1
+if ! docker image inspect "$img" > /dev/null 2>&1; then
+  docker build -q -t "$img" - > /dev/null <<'EOF'
+FROM alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+RUN apk add --no-cache age
+EOF
+fi
+mounts=()
+for a in "$@"; do
+  if [[ -f "$a" ]]; then abs="$(cd "$(dirname "$a")" && pwd)/$(basename "$a")"; mounts+=(-v "$abs:$abs:ro"); fi
+done
+exec docker run --rm -i --network none ${mounts[@]+"${mounts[@]}"} --entrypoint "$tool" "$img" "$@"
