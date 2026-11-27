@@ -18,6 +18,8 @@ namespace Portico.Api.Tests;
 [Collection(PorticoCollection.Name)]
 public sealed class ExportRetentionTests(PorticoFixture fx)
 {
+    private const string RootMarker = ".portico-exports-root";   // written by the store when it creates exports/; a volume that is not mounted has no such file
+
     private static string NewRoot() => Path.Combine(Path.GetTempPath(), "portico-w53-" + Guid.NewGuid().ToString("N"));
 
     private PorticoApiFactory Web(string root) => new(fx.AppConnectionString, new Dictionary<string, string>
@@ -362,6 +364,81 @@ public sealed class ExportRetentionTests(PorticoFixture fx)
         Assert.False(File.Exists(part));
     }
 
+    [Fact]
+    public async Task The_store_writes_a_private_marker_file_when_it_creates_exports()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        var marker = Path.Combine(root, "exports", RootMarker);
+
+        Assert.True(File.Exists(marker), "exports/ was created by the store, so the marker is there");
+        if (!OperatingSystem.IsWindows()) Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(marker));
+    }
+
+    [Fact]
+    public async Task An_exports_directory_without_the_marker_is_refused_like_an_unmounted_volume()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        var id = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        await AgeAsync(id, "2 hours");
+        File.Delete(Path.Combine(root, "exports", RootMarker));                  // an empty volume mounted at exports/, or a restore that lost the marker
+
+        var pass = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(0, pass.Marked);
+        Assert.Equal(0, pass.ZipsDeleted);
+        Assert.True(pass.Refused >= 1);
+        Assert.True(File.Exists(ZipPath(root, fx.LakeForestId, id)));
+        Assert.Null(await ScalarAsync<DateTime?>("select purged_at from export_job where id = @id", new { id }));
+        Assert.Equal(0, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action like 'export.purge%'", new { id }));
+    }
+
+    [Fact]
+    public async Task A_missing_exports_directory_is_refused_not_absent_and_the_pass_recovers_when_it_is_back()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        var id = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        await AgeAsync(id, "2 hours");
+        var exports = Path.Combine(root, "exports");
+        Directory.Move(exports, exports + "-away");                              // the volume is not mounted: the mount point has no exports/
+
+        var pass = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(0, pass.Marked);
+        Assert.True(pass.Refused >= 1);
+        Assert.Null(await ScalarAsync<DateTime?>("select purged_at from export_job where id = @id", new { id }));
+        Assert.Equal(0, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action like 'export.purge%'", new { id }));
+
+        Directory.Move(exports + "-away", exports);                              // mounted again
+        var later = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(1, later.ZipsDeleted);
+        Assert.False(File.Exists(ZipPath(root, fx.LakeForestId, id)));
+        Assert.Equal(1, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action = 'export.purged'", new { id }));
+    }
+
+    [Fact]
+    public async Task A_tenant_directory_that_was_never_written_is_absent_so_the_job_is_marked_file_absent()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        var id = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        await AgeAsync(id, "2 hours");
+        Directory.Delete(Path.Combine(root, "exports", fx.LakeForestId.ToString()), recursive: true);   // exports/ and its marker are there; this tenant's directory is not
+
+        var pass = await scanner.Services.GetRequiredService<ExportPurger>().RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(new PurgePass(0, 0, 1, 0), pass);
+        Assert.Equal(1, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action = 'export.purge_file_absent'", new { id }));
+    }
+
     [Theory]
     [InlineData("../x.zip")]
     [InlineData("..")]
@@ -378,6 +455,7 @@ public sealed class ExportRetentionTests(PorticoFixture fx)
         var store = new LocalExportStore(config, new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { EnvironmentName = "Testing", ContentRootPath = root });
         var dir = Path.Combine(root, "exports", tenant.ToString());
         Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(root, "exports", RootMarker), "the store's marker: the names below are judged on their own");
         var victim = Path.Combine(root, "exports", "x.zip");
         File.WriteAllText(victim, "not yours");
         File.WriteAllText(Path.Combine(dir, "x.zip"), "also not a job file");

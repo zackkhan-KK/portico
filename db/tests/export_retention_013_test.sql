@@ -167,8 +167,9 @@ select er_true(
       and not exists (select 1 from pg_proc p where p.proname in ('export_purge_candidates', 'export_purge_mark', 'export_part_purgeable', 'export_purge_tenants')
                         and (pg_get_functiondef(p.oid) like '%c_attempts%' or pg_get_functiondef(p.oid) like '%c_max_attempts%'))),
   '[K3] the attempt limit (3) is named in export_claim alone: no retention function restates it (export_claim turns an exhausted job into a failed one, and the failed arm purges it)');
-select er_true(exists (select 1 from pg_indexes where schemaname = 'public' and tablename = 'export_job' and indexdef like '%(tenant_id, created_at)%' and indexdef like '%purged_at IS NULL%'),
-  '[X1] export_job has a partial (tenant_id, created_at) index on the rows not yet purged: the sweep reads the unpurged rows only, however many exports the tenant has made');
+select er_true(exists (select 1 from pg_indexes where schemaname = 'public' and tablename = 'export_job' and indexname = 'export_job_unpurged_idx'
+                         and indexdef like '%(tenant_id, id)%' and indexdef like '%purged_at IS NULL%'),
+  '[X1] export_job has a partial (tenant_id, id) index on the rows not yet purged, the column order of the candidates query (tenant, id > cursor, order by id): the sweep range-scans the unpurged rows only, with no sort, however many exports the tenant has made');
 
 -- ================================================================ [C] candidates, [I] isolation (tenant A)
 select er_ctx(:'ta');
