@@ -1,6 +1,6 @@
 #!/bin/bash
-# The e2e mutants, each served through W6's bin/serve-app.sh (rebuilt with the mutant) and run against the real Kestrel, at the CURRENT HEAD (the tree must be clean).
-# env: PGHOST PGPORT PGUSER PGPASSWORD, SERVE_APP, COUNT_PROBE (see artifacts/w2/w2.2/round3/scripts/run.sh). Logs go to artifacts/w2/w2.4/final/mutants/.
+# The e2e mutants, each served through main's bin/serve-app.sh (taken from the commit MAIN_SCRIPTS_REF names, see artifacts/w2/w2.2/round3/scripts/run.sh; rebuilt with the mutant) and run
+# against the real Kestrel, at the CURRENT HEAD (the tree must be clean). env: PGHOST PGPORT PGUSER PGPASSWORD. Logs go to artifacts/w2/w2.4/final/mutants/.
 cd "$(dirname "$0")/../../../.." || exit 1
 M=artifacts/w2/w2.4/scripts/mutate.py
 O=artifacts/w2/w2.4/final/mutants

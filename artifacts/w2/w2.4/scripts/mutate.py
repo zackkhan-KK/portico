@@ -6,12 +6,19 @@ usage: mutate.py <repo-relative file> <needle> <replacement> <out file> <descrip
   dotnet  dotnet test tests/Portico.Api.Tests --filter "<filter>"
   e2e     artifacts/w2/w2.2/round3/scripts/run.sh <spec> -g "<filter>"   (serves the mutated code through W6's bin/serve-app.sh; see that script's env)
   --also  a further replacement in another file (or the same one) for a COMBINED mutant; every needle must be found exactly once.
-Verdicts: KILLED (a test failed), SURVIVED (everything passed), INFRA (the mutant did not build, or the filter matched no test: says nothing either way).
+  --equivalent <reason>  the mutant is claimed to change nothing a caller can observe: if it SURVIVES the verdict reads EQUIVALENT (with the reason), if it is killed it is still KILLED.
+Verdicts: KILLED (at least one test is NAMED as failing, and the log lists them), SURVIVED (everything passed), EQUIVALENT (survived, and claimed so with a reason), INFRA (the mutant
+did not build, the filter matched no test, the containers did not start, or the run failed WITHOUT any failing test named: says nothing either way).
 Run from anywhere inside the repository; needs PGHOST/PGPORT/PGUSER/PGPASSWORD for the e2e runner and the dotnet tests' own Testcontainers for dotnet."""
-import os, subprocess, sys
+import os, re, subprocess, sys
 
 root = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip() + '/'
 args = sys.argv[1:]
+equivalent = None
+if '--equivalent' in args:
+    i = args.index('--equivalent')
+    equivalent = args[i + 1]
+    del args[i:i + 2]
 extra = []
 while '--also' in args:
     i = args.index('--also')
@@ -64,10 +71,16 @@ try:
         verdict = 'INFRA (Docker/Testcontainers failed twice)'
     elif 'error CS' in text or 'Build FAILED' in text or 'No test matches' in text or 'No test is available' in text:
         verdict = 'INFRA (the mutant did not build, or the filter matched no test)'
-    elif r.returncode != 0 or any(l.strip().startswith(('✘', 'Failed')) for l in keep):
-        verdict = 'KILLED'
     else:
-        verdict = 'SURVIVED'
+        # A mutant is KILLED only when a test is NAMED as failing: a run that exits non-zero for any other reason (a crash, a timeout, a missing tool) proves nothing about the tests.
+        named = [l.strip()[:200] for l in text.splitlines() if re.match(r'^\s*Failed\s+[\w.]+\.[\w.`]+', l) or re.match(r'^\s*✘', l)]
+        if named:
+            verdict = 'KILLED'
+            log += ['', 'failing tests named: %d' % len(named)] + ['  ' + n for n in named[:8]]
+        elif r.returncode != 0:
+            verdict = 'INFRA (the run failed, but no failing test is named)'
+        else:
+            verdict = 'EQUIVALENT (%s)' % equivalent if equivalent else 'SURVIVED'
 finally:
     for f, text in originals.items():
         open(root + f, 'w').write(text)

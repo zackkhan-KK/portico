@@ -261,6 +261,26 @@ public sealed class Round5DocxTests
 
     private static string Rels(string type) => $"<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r\" Type=\"{TypeBase}{type}\" Target=\"part.bin\"/></Relationships>";
 
+    /// <summary>
+    /// Why the recheck after the ZipArchive is built (its entry count against the one the walk vouched for) is a tripwire and not a guard with an input of its own: the framework
+    /// itself refuses an archive whose directory holds a different number of entries than its end record declares (NumEntriesWrong), before any caller sees an entry. Pinned here, so
+    /// that if a framework version stops refusing it, THIS test goes red and the recheck becomes the only guard (and gets a test of its own).
+    /// </summary>
+    [Fact]
+    public void The_framework_itself_refuses_a_directory_with_a_different_number_of_entries_than_its_end_record_declares()
+    {
+        var bytes = Build(extraEntries: ["word/extra.xml"]);
+        var end = bytes.AsSpan().LastIndexOf(new byte[] { 0x50, 0x4B, 0x05, 0x06 });
+        Assert.True(end > 0);
+        var declared = BitConverter.ToUInt16(bytes, end + 10);
+        var lie = (ushort)(declared - 1);
+        BitConverter.GetBytes(lie).CopyTo(bytes, end + 8);        // entries on this disk
+        BitConverter.GetBytes(lie).CopyTo(bytes, end + 10);       // entries in all
+
+        Assert.ThrowsAny<InvalidDataException>(() => { using var zip = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read); _ = zip.Entries.Count; });
+        Assert.Null(Sniff(bytes));                                // and so, through the walk that comes first, is the sniffer
+    }
+
     [Theory]
     [InlineData("aFChunk")]
     [InlineData("subDocument")]

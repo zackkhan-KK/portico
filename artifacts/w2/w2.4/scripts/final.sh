@@ -3,7 +3,8 @@
 # `git rev-parse HEAD`, its second is `git status --porcelain` (untracked files included; the output directory itself excluded, because this script fills it), then the command.
 # The logs are committed AFTER the run, in a commit that changes nothing outside artifacts/: src, tests and db at that commit equal the stamped HEAD. Run `git diff --stat <stamp> HEAD -- src tests db`
 # to see that for yourself (it prints nothing).
-# env: PGHOST PGPORT PGUSER PGPASSWORD (a superuser on a throwaway server), SERVE_APP and COUNT_PROBE (W6's scripts, from w6/followup-1 until it merges), PORTICO_SCANNER_PASSWORD.
+# env: PGHOST PGPORT PGUSER PGPASSWORD (a superuser on a throwaway server). Nothing else: the e2e run takes main's bin/serve-app.sh and bin/count-probe.sh from the COMMIT main made them at
+# (MAIN_SCRIPTS_REF, default 4f323b2) with git archive, never from a copy outside the repository, and prints their sha256 into e2e-run.txt.
 # The dotnet runs use main's ClassOrder.cs: PORTICO_TEST_CLASS_ORDER (default | reverse | shuffle:<seed>) and PORTICO_TEST_CLASS_ORDER_LOG.
 cd "$(dirname "$0")/../../../.." || exit 1
 O=artifacts/w2/w2.4/final
@@ -36,7 +37,7 @@ PORTICO_TEST_CLASS_ORDER=reverse PORTICO_TEST_CLASS_ORDER_LOG=$PWD/$O/order-reve
 PORTICO_TEST_CLASS_ORDER=shuffle:20261127 PORTICO_TEST_CLASS_ORDER_LOG=$PWD/$O/order-shuffle.classes.txt stamp $O/dotnet-shuffle.stdout.txt "PORTICO_TEST_CLASS_ORDER=shuffle:20261127 PORTICO_TEST_CLASS_ORDER_LOG=$O/order-shuffle.classes.txt dotnet test tests/Portico.Api.Tests --no-build --logger trx;LogFileName=dotnet-shuffle.trx --results-directory $O" -- dotnet test tests/Portico.Api.Tests --no-build --logger "trx;LogFileName=dotnet-shuffle.trx" --results-directory $O
 stamp $O/check-registration.output.txt "bash bin/check-registration.sh" -- bash bin/check-registration.sh
 DB=portico_final_$$ PORTICO_APP_PASSWORD=final_app_pw stamp $O/setup.sh.output.txt "DB=portico_final_<pid> PORTICO_APP_PASSWORD=<set> ./setup.sh" -- ./setup.sh
-stamp $O/e2e-run.txt "artifacts/w2/w2.2/round3/scripts/run.sh  (the app served with the scan worker ON and NO clamd: it proves the app serves while the worker fails closed, not that a file is scanned; W6's bin/serve-app.sh and bin/count-probe.sh; PORTICO_BODY_DEADLINE_SECONDS=20, DATABASE_URL, PORTICO_ATTACH_ROOT, PORTICO_SCANNER_PASSWORD; request-limits.spec.ts + public-attachments.spec.ts)" -- artifacts/w2/w2.2/round3/scripts/run.sh
+stamp $O/e2e-run.txt "artifacts/w2/w2.2/round3/scripts/run.sh  (the app served with the scan worker ON and NO clamd: it proves the app serves while the worker fails closed, not that a file is scanned; main's bin/serve-app.sh and bin/count-probe.sh at MAIN_SCRIPTS_REF, sha256 in the log; PORTICO_BODY_DEADLINE_SECONDS=20, DATABASE_URL, PORTICO_ATTACH_ROOT, PORTICO_SCANNER_PASSWORD; request-limits.spec.ts + public-attachments.spec.ts)" -- artifacts/w2/w2.2/round3/scripts/run.sh
 python3 artifacts/w2/w2.4/scripts/sql_mutants.py $O/sql-mutants.txt
 artifacts/w2/w2.4/scripts/mutants_dotnet.sh
 artifacts/w2/w2.4/scripts/mutants_e2e.sh

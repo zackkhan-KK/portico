@@ -76,8 +76,29 @@ python3 $M $DOC 'FileNames.Sanitize(stored).Select' 'stored.Select' $O/dotnet-do
 # ---- round 5, item 8: docx and ZIP ----
 python3 $M $SNF 'if (ContainsDdeField(text)) return false;' '/* MUTANT: DDE fields are not looked for */' $O/dotnet-docx-dde-not-refused.txt "a DDE field instruction is accepted" dotnet "$F~A_dynamic_data_exchange_field_is_refused"
 python3 $M $SNF 'if (names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Count) return false;' '/* MUTANT */' $O/dotnet-docx-duplicate-entry-names-accepted.txt "two zip entries with one name are accepted" dotnet "$F~Two_entries_with_one_name"
-python3 $M $SNF 'if (zip.Entries.Count != declared) return false;' '/* MUTANT */' $O/dotnet-zip-entry-count-not-rechecked.txt "the entry count of the built ZipArchive is not compared with the declared one" dotnet "$F~Round5DocxTests|$F~ZipCentralDirectoryWalkTests|$F~AttachmentRound1Tests"
+python3 $M $SNF 'if (zip.Entries.Count != declared) return false;' '/* MUTANT */' $O/dotnet-zip-entry-count-not-rechecked.txt "the entry count of the built ZipArchive is not compared with the declared one" dotnet "$F~Round5DocxTests|$F~ZipCentralDirectoryWalkTests|$F~AttachmentRound1Tests" --equivalent "no input reaches the recheck: ZipArchive itself throws InvalidDataException (NumEntriesWrong) for a directory whose entry count differs from its end record, before the caller sees an entry; pinned by Round5DocxTests.The_framework_itself_refuses_a_directory_with_a_different_number_of_entries_than_its_end_record_declares"
 python3 $M $SNF '"aFChunk", "subDocument", "externalLink", "activeXControlBinary",' '"subDocument", "externalLink", "activeXControlBinary",' $O/dotnet-docx-afchunk-allowed.txt "an aFChunk relationship is accepted" dotnet "$F~A_relationship_that_pulls_in_another_document"
 python3 $M $SNF '"aFChunk", "subDocument", "externalLink", "activeXControlBinary",' '"aFChunk", "externalLink", "activeXControlBinary",' $O/dotnet-docx-subdocument-allowed.txt "a subDocument relationship is accepted" dotnet "$F~A_relationship_that_pulls_in_another_document"
 python3 $M $SNF '"aFChunk", "subDocument", "externalLink", "activeXControlBinary",' '"aFChunk", "subDocument", "activeXControlBinary",' $O/dotnet-docx-externallink-allowed.txt "an externalLink relationship is accepted" dotnet "$F~A_relationship_that_pulls_in_another_document"
 python3 $M $SNF '"aFChunk", "subDocument", "externalLink", "activeXControlBinary",' '"aFChunk", "subDocument", "externalLink",' $O/dotnet-docx-activexbinary-allowed.txt "an activeXControlBinary relationship is accepted" dotnet "$F~A_relationship_that_pulls_in_another_document"
+
+# ---- gap 22 (the connection is not held while an upload arrives or is written) and the two startup guards ----
+IN=src/Portico.Api/Web/PublicIntakePipeline.cs
+RDB=src/Portico.Api/Infrastructure/Db/RequestDb.cs
+WSV=src/Portico.Api/Web/WebServices.cs
+SU="$F~SlowUploadConnectionTests"
+# a connection and transaction are opened for every POST as soon as the request arrives, before anything has read the body (the design the review feared)
+python3 $M $IN 'app.UseRequestTimeouts();' 'app.UseRequestTimeouts(); app.Use(async (ctx, nxt) => { if (ctx.Request.Method == "POST") await ctx.RequestServices.GetRequiredService<Portico.Api.Infrastructure.Db.RequestDb>().BeginAsync(ctx.RequestServices.GetRequiredService<Npgsql.NpgsqlDataSource>(), ctx.RequestAborted); await nxt(); });   // MUTANT: the connection is opened first' $O/dotnet-g22-connection-opened-before-the-body.txt "gap 22: a connection is opened for every POST before its body is read" dotnet "$SU"
+# the files are written inside the request transaction again (no pause around the staging)
+python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentService.cs 'await db.PauseAsync(ct);' '/* MUTANT: the connection is kept while the files are written */' $O/dotnet-g22-staging-holds-the-connection.txt "gap 22: the connection is kept while the files are written" dotnet "$SU" --also src/Portico.Api/Features/Public/Attachments/AttachmentService.cs 'try { await db.ResumeAsync(ct); }' 'try { }'
+# the resumed transaction forgets the tenant (RLS would show the request nothing)
+python3 $M $RDB '        foreach (var (name, value) in _settings)
+            await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+        foreach (var (name, value) in _promoted)' '        foreach (var (name, value) in _promoted)' $O/dotnet-g22-resume-forgets-the-tenant.txt "gap 22: the connection taken again after the files are written carries no tenant" dotnet "$SU|$F~Round4QuotaTests|$F~FileLifecycle"
+# a failed write keeps the connection (no resume, no release)
+python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentService.cs 'try { await db.ResumeAsync(ct); }
+        catch (Exception e) { failure ??= e; }' 'if (failure is null) await db.ResumeAsync(ct);' $O/dotnet-g22-failed-write-skips-the-resume.txt "gap 22: a request whose files cannot be written does not take its connection again" dotnet "$SU|$F~Round4QuotaTests"
+# the guards
+python3 $M $WSV 'throw new InvalidOperationException("Scanner:Clamd:Endpoint must be configured outside Development and Testing (tcp://host:port or unix:///path).");' '{ }' $O/dotnet-guard-clamd-endpoint-not-required.txt "a missing Scanner:Clamd:Endpoint no longer stops a Production host" dotnet "$F~AttachmentRound1Tests"
+python3 $M $IN 'throw new InvalidOperationException("Intake:BodyDeadlineSeconds must be configured outside Development and Testing (whole seconds, at least 1): there is no default, because the deadline is a decision about how long one upload may hold the server.");' '{ }' $O/dotnet-guard-body-deadline-not-required.txt "a missing Intake:BodyDeadlineSeconds no longer stops a Production host" dotnet "$F~AttachmentRound1Tests"
+python3 $M $IN '|| seconds < 1)' ')' $O/dotnet-guard-body-deadline-zero-accepted.txt "a body deadline of 0 or less is accepted" dotnet "$F~AttachmentRound1Tests"

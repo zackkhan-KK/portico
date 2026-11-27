@@ -4,32 +4,36 @@
 # round-1 evidence under artifacts/w2/w2.2/round1-review/e2e/playwright-output is never overwritten.
 #
 # usage: artifacts/w2/w2.2/round3/scripts/run.sh [playwright grep args]
-# env:   PGHOST PGPORT PGUSER PGPASSWORD  a superuser on a THROWAWAY server (it creates a database and alters two roles' passwords)
-#        SERVE_APP / COUNT_PROBE          paths of W6's scripts (default bin/serve-app.sh and bin/count-probe.sh; from w6/followup-1 until it merges)
+# env:   PGHOST PGPORT PGUSER PGPASSWORD  a superuser on a THROWAWAY server (it creates a database and alters the logins' passwords)
+#        MAIN_SCRIPTS_REF                the main commit whose bin/serve-app.sh and bin/count-probe.sh are used (default 4f323b2: the merge that made serve-app.sh provision the
+#                                        auth and scanner logins). They are taken from THAT COMMIT with git archive, never from a working copy, and their sha256 is printed.
+#        SERVE_APP / COUNT_PROBE         override the two paths (a run that must use something else says so here, and the sha256 printed is of what was used)
 #        PORT (7444), WORK (a temp dir), PW_OUTPUT (artifacts/w2/w2.4/final/e2e-output)
-# The names are the ones CI sets: PORTICO_BODY_DEADLINE_SECONDS, PORTICO_ATTACH_ROOT, DATABASE_URL, and for the scan worker PORTICO_SCANNER_PASSWORD.
+# The names are the ones CI sets: PORTICO_BODY_DEADLINE_SECONDS, PORTICO_ATTACH_ROOT, DATABASE_URL, and for the logins PORTICO_AUTH_PASSWORD and PORTICO_SCANNER_PASSWORD.
 cd "$(dirname "$0")/../../../../.." || exit 1
 ROOT="$PWD"
 : "${PGHOST:?set PGHOST, PGPORT, PGUSER, PGPASSWORD}"
-SERVE_APP="${SERVE_APP:-bin/serve-app.sh}"
-COUNT_PROBE="${COUNT_PROBE:-bin/count-probe.sh}"
+MAIN_SCRIPTS_REF="${MAIN_SCRIPTS_REF:-4f323b2}"
+if [ -z "${SERVE_APP:-}" ] || [ -z "${COUNT_PROBE:-}" ]; then
+  MAIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/main-scripts.XXXXXX")"
+  git -C "$ROOT" archive "$MAIN_SCRIPTS_REF" bin tests/fixtures/serve-othercity.sql | tar -x -C "$MAIN_DIR" || { echo "cannot read main's scripts at $MAIN_SCRIPTS_REF" >&2; exit 1; }
+  SERVE_APP="${SERVE_APP:-$MAIN_DIR/bin/serve-app.sh}"
+  COUNT_PROBE="${COUNT_PROBE:-$MAIN_DIR/bin/count-probe.sh}"
+fi
+echo "main's scripts: commit $(git -C "$ROOT" rev-parse "$MAIN_SCRIPTS_REF")"
+echo "  sha256 $(shasum -a 256 "$SERVE_APP" | cut -d' ' -f1)  bin/serve-app.sh"
+echo "  sha256 $(shasum -a 256 "$COUNT_PROBE" | cut -d' ' -f1)  bin/count-probe.sh"
 PORT="${PORT:-7444}"
 WORK="${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/portico-run.XXXXXX" | sed "s,//,/,g")}"
 PW_OUTPUT="${PW_OUTPUT:-$ROOT/artifacts/w2/w2.4/final/e2e-output}"
 export APPDB="portico_run_$$"
 export PORTICO_BODY_DEADLINE_SECONDS="${PORTICO_BODY_DEADLINE_SECONDS:-20}"
-export PORTICO_SCANNER_PASSWORD="${PORTICO_SCANNER_PASSWORD:-portico_scanner_run_pw}"
 LOG="$WORK/serve.log"
 
-# the second login: sign-in (portico_auth, migration 010). W6's serve-app.sh sets only the app's; the app refuses to start without ConnectionStrings:Auth.
+# The sign-in and scan-worker logins are provisioned by main's serve-app.sh itself (it alters each role's password after the migrations and exports ConnectionStrings:Auth and
+# ConnectionStrings:Scanner); this script only names the passwords.
 export PORTICO_AUTH_PASSWORD="${PORTICO_AUTH_PASSWORD:-portico_auth_run_pw}"
-psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_auth login password '$PORTICO_AUTH_PASSWORD'" \
-  || { echo "portico_auth does not exist yet in this cluster: apply the migrations once (setup.sh)" >&2; exit 1; }
-export ConnectionStrings__Auth="Host=${PGHOST};Port=${PGPORT:-5432};Database=$APPDB;Username=portico_auth;Password=$PORTICO_AUTH_PASSWORD"
-# the third login: the scan worker. The role is created by migration 011; its password is environment provisioning, like the app's.
-psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_scanner login password '$PORTICO_SCANNER_PASSWORD'" \
-  || { echo "portico_scanner does not exist yet in this cluster: apply the migrations once (setup.sh) or add the alter role to serve-app.sh after its migrations" >&2; exit 1; }
-export ConnectionStrings__Scanner="Host=${PGHOST};Port=${PGPORT:-5432};Database=$APPDB;Username=portico_scanner;Password=$PORTICO_SCANNER_PASSWORD"
+export PORTICO_SCANNER_PASSWORD="${PORTICO_SCANNER_PASSWORD:-portico_scanner_run_pw}"
 # NO clamd in this run, on purpose: the worker is on and every scan fails closed, so the fixture documents stay pending. What this run proves is that the app starts with the worker
 # and the scanner login, serves the public form and the request-limit specs while the worker keeps failing, and logs its passes. It does NOT prove a file is scanned or released:
 # that is proved against a real clamd by artifacts/w2/w2.4/scripts/flows-on-main-harness.sh and real-clamd-paths.sh, and by the dotnet tests with a fake daemon.
