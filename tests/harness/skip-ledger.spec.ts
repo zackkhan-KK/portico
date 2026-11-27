@@ -7,7 +7,7 @@ const e = (id: string, ...waitsOn: string[]) => ({ id, waitsOn });
 test.describe('expected-skip ledger', () => {
   test('equal sets: nothing to report', () => {
     const v = compare([e('a', 'Web: ui:x'), e('b', 'API: api:y')], [e('b', 'API: api:y'), e('a', 'Web: ui:x')]);
-    expect(v).toEqual({ regressed: [], stale: [], reasonChanged: [], duplicates: [] });
+    expect(v).toEqual({ regressed: [], stale: [], reasonChanged: [], duplicates: [], lostPasses: [], unpinnedPasses: 0 });
   });
 
   test('a test that skips but is not listed is a regression', () => {
@@ -25,6 +25,17 @@ test.describe('expected-skip ledger', () => {
   test('a listed test that still skips for a different reason is reported', () => {
     const v = compare([e('a', 'Web: ui:x', 'Platform/DevOps: env:accounts')], [e('a', 'Platform/DevOps: env:accounts')]);
     expect(v.reasonChanged).toEqual([{ id: 'a', ledger: ['Web: ui:x', 'Platform/DevOps: env:accounts'], run: ['Platform/DevOps: env:accounts'] }]);
+  });
+
+  test('a pinned pass that is no longer a pass is reported (deleted, renamed, skipped or failing)', () => {
+    const v = compare([], [], ['p1', 'p2', 'p3'], ['p1', 'p3']);
+    expect(v.lostPasses).toEqual(['p2']);
+  });
+
+  test('passes that are not pinned yet are counted, not failed', () => {
+    const v = compare([], [], ['p1'], ['p1', 'new']);
+    expect(v.lostPasses).toEqual([]);
+    expect(v.unpinnedPasses).toBe(1);
   });
 
   test('a duplicate id in either list is reported', () => {

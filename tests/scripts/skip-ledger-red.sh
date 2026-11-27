@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Red proof for the expected-skip ledger: runs the check against a real Playwright results.json and three DOCTORED copies of the
+# Red proof for the expected-skip ledger: runs the check against a real Playwright results.json, doctored copies of the ledger and of the report.
 # ledger. Each must fail (exit 1) with the named message; the real ledger must pass (exit 0).
 #   usage: tests/scripts/skip-ledger-red.sh <results.json>      (output: stdout; commit it as evidence)
 set -u
@@ -19,3 +19,16 @@ run "(a) the ledger is missing one entry: a test skips that is not listed" "$T/m
 run "(b) the ledger lists a test that passes and one that no longer exists" "$T/extra.json"
 run "(c) a listed test still skips, for a different reason than the ledger says" "$T/reason.json"
 run "(d) the real ledger" "$PWD/expected-skips.json"
+
+# (e) a PASSING test is deleted: the report loses one passed test, the skipped set is untouched. The pinned pass must be reported gone.
+node -e "
+const fs = require('fs'); const r = JSON.parse(fs.readFileSync(process.argv[1], 'utf8')); let removed = null;
+const walk = (s) => { for (const sp of s.specs || []) { const i = sp.tests.findIndex((t) => t.status === 'expected'); if (i >= 0 && !removed) { removed = sp.title; sp.tests.splice(i, 1); } } (s.suites || []).forEach(walk); };
+r.suites.forEach(walk); fs.writeFileSync(process.argv[2], JSON.stringify(r)); console.error('deleted passing test: ' + removed);
+" "$RES" "$T/results-lost-pass.json"
+echo "### (e) a passing test was deleted from the run (the number of passes drops by one)"
+node scripts/skip-ledger.ts --check "$T/results-lost-pass.json" "$PWD/expected-skips.json" 2>&1 | cut -c1-240; echo "exit=${PIPESTATUS[0]}"; echo
+
+# (f) the run produced no report at all
+echo "### (f) results.json is missing"
+node scripts/skip-ledger.ts --check "$T/does-not-exist.json" "$PWD/expected-skips.json" 2>&1 | cut -c1-240; echo "exit=${PIPESTATUS[0]}"
