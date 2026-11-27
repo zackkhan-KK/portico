@@ -32,6 +32,9 @@ public sealed class ProbeEndpoints : IEndpointModule
             return Results.Ok(new { held = true });
         });
 
+        // The scheme the application sees (gap 24: what X-Forwarded-Proto from a trusted proxy changes, and what SameOriginWrites compares an Origin with).
+        app.MapGet("/api/_probe/scheme", (HttpContext ctx) => Results.Text(ctx.Request.Scheme));
+
         app.MapApiGroup("/api/staff/_probe")
             .MapGet("/reviewer", () => Results.Ok(new { ok = true }))
             .RequireStaff(StaffRole.Reviewer);

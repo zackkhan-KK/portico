@@ -122,24 +122,81 @@ public sealed class ConcurrencyCapPipelineTests(PorticoFixture fx)
     }
 
     [Fact]
+    public void The_tcp_only_listener_factory_is_the_LAST_IConnectionListenerFactory_on_the_real_host()
+    {
+        // Kestrel asks the registered factories whether they can bind an endpoint, the most recently registered first. A UseSockets/UseNamedPipes/UseQuic that runs AFTER our
+        // registration adds a factory behind it in the list that is asked first, and would take the endpoint our factory refuses.
+        var factories = fx.Factory.Services.GetServices<Microsoft.AspNetCore.Connections.IConnectionListenerFactory>().ToList();
+
+        Assert.IsType<TcpOnlyListenerFactory>(factories[^1]);
+    }
+
+    [Fact]
     public void The_real_Program_registers_the_Production_proxy_advisory()
     {
         Assert.Single(fx.Factory.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<TrustedProxiesAdvisory>());
     }
 
+    /// <summary>The source with its comments removed (// to the end of the line, and /* ... */), leaving string and character literals alone.</summary>
+    internal static string StripComments(string source)
+    {
+        var text = new System.Text.StringBuilder(source.Length);
+        for (var i = 0; i < source.Length; i++)
+        {
+            var c = source[i];
+            if (c == '"' || c == '\'')                                             // a literal: copy it whole (a verbatim or interpolated string is close enough for this purpose)
+            {
+                var quote = c; text.Append(c);
+                for (i++; i < source.Length; i++)
+                {
+                    text.Append(source[i]);
+                    if (source[i] == '\\' && i + 1 < source.Length) { text.Append(source[++i]); continue; }
+                    if (source[i] == quote) break;
+                }
+            }
+            else if (c == '/' && i + 1 < source.Length && source[i + 1] == '/') { while (i < source.Length && source[i] != '\n') i++; text.Append('\n'); }
+            else if (c == '/' && i + 1 < source.Length && source[i + 1] == '*') { i += 2; while (i + 1 < source.Length && !(source[i] == '*' && source[i + 1] == '/')) i++; i++; text.Append(' '); }
+            else text.Append(c);
+        }
+        return text.ToString();
+    }
+
+    /// <summary>A CALL of one of the listener-changing methods: the name, optional generic arguments, optional white space (a line break too), then "(".</summary>
+    internal static readonly System.Text.RegularExpressions.Regex ListenerCall = new(
+        @"\b(ConfigureEndpointDefaults|UseSockets|UseNamedPipes|UseQuic)\s*(<[^<>()]*>)?\s*\(", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    [Theory]
+    [InlineData("o.ConfigureEndpointDefaults(_ => { });", true)]
+    [InlineData("o.ConfigureEndpointDefaults (_ => { });", true)]              // the old per-line Contains(\"ConfigureEndpointDefaults(\") pin did not see this
+    [InlineData("o.ConfigureEndpointDefaults\n    (_ => { });", true)]
+    [InlineData("builder.WebHost.UseSockets();", true)]
+    [InlineData("builder.WebHost.UseSockets(o => o.Backlog = 5);", true)]
+    [InlineData("builder.WebHost.UseNamedPipes();", true)]
+    [InlineData("builder.WebHost.UseQuic();", true)]
+    [InlineData("builder.WebHost.UseQuic<Foo>();", true)]
+    [InlineData("// builder.WebHost.UseSockets();", false)]                     // a comment is not a call
+    [InlineData("/* UseNamedPipes(); */ var x = 1;", false)]
+    [InlineData("/// ConfigureEndpointDefaults(x) is why", false)]
+    [InlineData("var s = \"UseSockets(\";", true)]                               // inside a string literal the text is kept (cannot tell a call from a message): the pin errs on the side of refusing
+    [InlineData("services.AddTcpOnlyListeners();", false)]
+    [InlineData("var useSockets = 1; MyUseSockets();", false)]                   // a longer identifier
+    public void The_text_pin_sees_a_call_however_it_is_spaced_and_never_a_comment(string source, bool flagged) =>
+        Assert.Equal(flagged, ListenerCall.IsMatch(StripComments(source)));
+
     [Fact]
-    public void No_source_file_calls_ConfigureEndpointDefaults_because_on_net10_a_later_call_REPLACES_the_earlier_one()
+    public void No_source_file_calls_ConfigureEndpointDefaults_UseSockets_UseNamedPipes_or_UseQuic_because_each_can_replace_or_add_a_listener_behind_the_refusal()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Portico.slnx"))) dir = dir.Parent;
         var offenders = Directory.EnumerateFiles(Path.Combine(dir!.FullName, "src", "Portico.Api"), "*.cs", SearchOption.AllDirectories)
             .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
-            .Where(f => File.ReadAllLines(f).Any(l => l.Contains("ConfigureEndpointDefaults(") && !l.TrimStart().StartsWith("//") && !l.TrimStart().StartsWith("///")))
+            .Where(f => ListenerCall.IsMatch(StripComments(File.ReadAllText(f))))
             .Select(Path.GetFileName).ToList();
 
-        // The non-TCP refusal lives in an IConnectionListenerFactory (TcpOnlyListenerFactory), which no later call can replace. A ConfigureEndpointDefaults
-        // here would silently replace anyone else's, and a guard written as one is lifted by the next call.
-        Assert.True(offenders.Count == 0, "ConfigureEndpointDefaults is called in: " + string.Join(", ", offenders));
+        // The non-TCP refusal lives in an IConnectionListenerFactory (TcpOnlyListenerFactory), which no later call can replace. A ConfigureEndpointDefaults here would
+        // silently replace anyone else's (on net10 a later call REPLACES the earlier one), and a UseSockets/UseNamedPipes/UseQuic registers a factory that may sit behind
+        // ours in the list Kestrel asks first. (The pipeline test above asserts the real host's order; this pin finds the call in the source, however it is spaced.)
+        Assert.True(offenders.Count == 0, "a listener-changing call is made in: " + string.Join(", ", offenders));
     }
 
     // At the integrated merge W2's /register routes arrive; this is the check that nothing public is served outside the capped prefixes.

@@ -357,11 +357,42 @@ public sealed class ConcurrencyCapKestrelTests
     [Fact]
     public async Task ListenHandle_and_systemd_activated_sockets_are_refused_like_any_endpoint_that_is_not_TCP()
     {
+        // A descriptor number that is KNOWN to be invalid: this process opens a file, takes its descriptor number and closes it, so the number names nothing open
+        // (a made-up one such as 1234 could be a live descriptor of this test process). The refusal must come from the listener factory, before the number is used.
+        var path = Path.GetTempFileName();
+        ulong closed;
+        try
+        {
+            var handle = File.OpenHandle(path);
+            closed = (ulong)handle.DangerousGetHandle().ToInt64();
+            handle.Dispose();
+        }
+        finally { File.Delete(path); }
+
         var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
         {
-            await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), kestrel: o => o.ListenHandle(1234));
+            await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), kestrel: o => o.ListenHandle(closed));
         });
         Assert.Contains("not TCP", ex.ToString());
+    }
+
+    [Fact]
+    public async Task A_Unix_socket_asked_for_with_HTTP_3_is_refused_too_not_bound_as_a_QUIC_listener()
+    {
+        // HTTP/3 rides on a different transport (QUIC, a multiplexed listener) than HTTP/1 and 2. Whatever it does on a Unix socket, the endpoint must not come up:
+        // it has no peer address either. The endpoint is refused at bind time by our factory or by Kestrel's own refusal of HTTP/3 there; either way the host never starts.
+        var socket = Path.Combine("/tmp", $"pc{Guid.NewGuid():N}"[..14] + ".sock");
+        try
+        {
+            var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+            {
+                await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), kestrel: o => o.ListenUnixSocket(socket, l => l.Protocols = HttpProtocols.Http1AndHttp2AndHttp3));
+            });
+            Assert.True(ex.ToString().Contains("not TCP") || ex.ToString().Contains("HTTP/3") || ex.ToString().Contains("Http3") || ex.ToString().Contains("QUIC", StringComparison.OrdinalIgnoreCase),
+                "the host did not start, but not for the reason expected: " + ex.Message);
+            Assert.False(File.Exists(socket), "a socket file was created: the endpoint was bound");
+        }
+        finally { if (File.Exists(socket)) File.Delete(socket); }
     }
 
     [Fact]
