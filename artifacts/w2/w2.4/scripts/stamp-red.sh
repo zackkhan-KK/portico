@@ -12,8 +12,7 @@ mkdir -p "$(dirname "$out")"
   echo "what: $what"
   echo "command: $*"
   echo
-  "$@" 2>&1 | grep -v "warning" | cut -c1-400
-  echo
-  echo "exit: ${PIPESTATUS[0]}"
+  run="$("$@" 2>&1; echo "exit: $?")"          # the command's own status, taken before anything else runs
+  grep -v "warning" <<<"$run" | cut -c1-400
 } > "$out"
 tail -4 "$out"
