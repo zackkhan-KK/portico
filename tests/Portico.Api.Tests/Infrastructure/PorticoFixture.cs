@@ -75,6 +75,7 @@ public sealed class PorticoFixture : IAsyncLifetime
     public StaffSeed LakeNoMfa { get; private set; } = null!;
     public StaffSeed LakeLockedVerify { get; private set; } = null!;
     public StaffSeed OtherViewer { get; private set; } = null!;
+    public StaffSeed OtherAdmin { get; private set; } = null!;
     public StaffSeed BulkViewer { get; private set; } = null!;
 
     public async Task InitializeAsync()
@@ -137,6 +138,7 @@ public sealed class PorticoFixture : IAsyncLifetime
                 "update staff_user set mfa_secret = null, mfa_enrolled_at = null where id = @id", new { id = LakeNoMfa.Id });
         }
         OtherViewer = await SeedStaffAsync(hasher, totp, OtherCityId, "viewer@othercity.test", "staff_viewer");
+        OtherAdmin = await SeedStaffAsync(hasher, totp, OtherCityId, "admin@othercity.test", "staff_admin");
         BulkViewer = await SeedStaffAsync(hasher, totp, BulkCityId, "viewer@bulkcity.test", "staff_viewer");
     }
 
@@ -301,6 +303,8 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
             l.AddProvider(new CapturingProvider(_logs));
         });
         builder.UseSetting("ConnectionStrings:App", appConnectionString);
+        // Claim links and the accepted Host values come from this template, never from the request. Tests use *.portico.test.
+        builder.UseSetting("Public:BaseUrlTemplate", "https://{tenant}.portico.test");
         // The sign-in login: same server and database as whatever app connection the test uses, as portico_auth.
         // A test about the Auth connection overrides ConnectionStrings:Auth through `settings`.
         builder.UseSetting("ConnectionStrings:Auth", string.IsNullOrWhiteSpace(appConnectionString)
