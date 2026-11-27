@@ -12,6 +12,19 @@
 // and returned from the row it locked, never to one this endpoint reads separately, so there is no window in which
 // the link and the address can disagree.
 //
+// OUTBOX FORMAT (FileOutboxClaimMailer, the only IClaimMailer; W6 reads it in the F2 e2e, W4's invite page calls this endpoint).
+// One JSON file per message in the directory Mail:OutboxPath (default: "outbox" under the content root), named
+// "<UTC yyyyMMddTHHmmssfff>-<guid>.json", so name order is send order. Fields:
+//   to           string    the business contact address the token is bound to (never taken from the request)
+//   subject      string    "Claim your business record: <legal name>"
+//   text         string    the whole message body; it contains the claim link on its own line:
+//                          https://{tenant host}/account/claim?token=<url-escaped one-time token>
+//   tenant       string    tenant slug
+//   business_id  string    the business id (guid)
+//   expires_at   string    ISO 8601, when the link stops working (the same value the 202 response returns)
+//   queued_at    string    ISO 8601 with offset, when the file was written
+// The token appears in this file and nowhere else (not in the response, the database, the audit log or any log line).
+//
 // Mail is sent before the request commits: a failing mailer throws, the transaction rolls back (no token, no audit
 // row) and the caller sees a 500 rather than an invitation that was never sent. (If the COMMIT itself fails after a
 // successful send, the link in the outbox names a token that does not exist, which is harmless.)

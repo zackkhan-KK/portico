@@ -74,6 +74,37 @@ public sealed class StaffClaimInvitationTests(PorticoFixture fx)
     }
 
     [Fact]
+    public async Task The_outbox_is_one_json_file_per_message_with_exactly_the_documented_fields()
+    {
+        // The format W6 reads in the F2 e2e (documented in the header of ClaimInvitationEndpoints.cs). Changing it is a contract change.
+        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        var client = Client(host);
+        var email = BusinessLogin.NewEmail("owner");
+        var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Outbox Format Bakery", email);
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await BusinessLogin.PostAsync(client, Path(business), null, cookie);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        using var accepted = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+
+        var file = Assert.Single(Directory.GetFiles(host.OutboxPath));
+        Assert.Matches(@"^\d{8}T\d{9}-[0-9a-f]{32}\.json$", System.IO.Path.GetFileName(file));
+        using var doc = JsonDocument.Parse(File.ReadAllText(file));
+        var message = doc.RootElement;
+        Assert.Equal(["to", "subject", "text", "tenant", "business_id", "expires_at", "queued_at"],
+            message.EnumerateObject().Select(p => p.Name).ToArray());
+        Assert.All(message.EnumerateObject(), p => Assert.Equal(JsonValueKind.String, p.Value.ValueKind));
+        Assert.Equal(email, message.GetProperty("to").GetString());
+        Assert.Equal("Claim your business record: Outbox Format Bakery", message.GetProperty("subject").GetString());
+        Assert.Equal("lakeforest", message.GetProperty("tenant").GetString());
+        Assert.Equal(business, message.GetProperty("business_id").GetGuid());
+        Assert.Equal(accepted.RootElement.GetProperty("expires_at").GetDateTimeOffset(), message.GetProperty("expires_at").GetDateTimeOffset());
+        Assert.InRange(message.GetProperty("queued_at").GetDateTimeOffset(), DateTimeOffset.UtcNow.AddMinutes(-2), DateTimeOffset.UtcNow.AddSeconds(5));
+        var link = message.GetProperty("text").GetString()!.Split('\n').Single(l => l.StartsWith("https://", StringComparison.Ordinal));
+        Assert.Matches(@"^https://lakeforest\.portico\.test/account/claim\?token=[A-Za-z0-9_-]{43}$", link);
+    }
+
+    [Fact]
     public async Task A_viewer_is_403_a_stranger_is_401_and_neither_creates_a_token_or_a_message()
     {
         using var host = new PorticoApiFactory(fx.AppConnectionString);
