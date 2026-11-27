@@ -1,0 +1,74 @@
+10e49f875c6ff888fe471a6eb2e77ef4a6567398
+$ ./setup.sh
+pgserver: 127.0.0.1:56167
+registration ok: every db suite, Playwright spec and .NET test project is wired into what CI runs
+==> creating database w52_base1
+==> migrations
+    db/migrations/001_schema.sql
+    db/migrations/002_rls.sql
+    db/migrations/003_fixes.sql
+    db/migrations/004_public_functions.sql
+    db/migrations/005_hardening.sql
+    db/migrations/006_auth_audit.sql
+    db/migrations/007_staff_login_result.sql
+    db/migrations/008_definer_hardening.sql
+    db/migrations/009_business_write_split.sql
+    db/migrations/010_sessions_tokens.sql
+    db/migrations/011_submit_v2.sql
+    db/migrations/012_export.sql
+    db/migrations/013_export_worker.sql
+    db/migrations/990_role_grants.sql
+==> seed
+    Lake Forest tenant and both form definitions loaded
+    portico_app may now log in (password from PORTICO_APP_PASSWORD)
+    portico_auth may now log in (password from PORTICO_AUTH_PASSWORD)
+    portico_scanner may now log in (password from PORTICO_SCANNER_PASSWORD)
+==> test suites (one database per suite, from migrations)
+---- definer_008: output (database w52_base1_t_definer_008 kept for inspection) ----
+psql:db/tests/definer_008_test.sql:59: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+psql:db/tests/definer_008_test.sql:129: ERROR:  FAIL [S1a] the security definer functions are exactly the forty-six expected (thirteen from 008, eleven from 010, nine from 011, two from 012, eleven from 013); differences: export_purge_candidates(uuid,integer) is security definer but not expected, export_purge_candidates(uuid,integer,uuid) is expected but not security definer, export_purge_tenants() is expected but not security definer : condition was f
+---- sessions_010: output (database w52_base1_t_sessions_010 kept for inspection) ----
+psql:db/tests/sessions_010_test.sql:156: NOTICE:  pass  [P1] portico_app may select app_session and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:163: NOTICE:  pass  [P2] portico_app may select auth_token and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:170: NOTICE:  pass  [P3] portico_app may select login_attempt and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:178: NOTICE:  pass  [P4] portico_app may select claim_token and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:185: NOTICE:  pass  [P5] portico_app may select business_account and may not insert, update or delete it (accounts exist only through register_business_account)
+psql:db/tests/sessions_010_test.sql:191: NOTICE:  pass  [E1] PUBLIC may execute no security definer function
+psql:db/tests/sessions_010_test.sql:209: NOTICE:  pass  [E2] portico_app may execute exactly its pinned definer functions (eleven from 010/011, two from 012)
+psql:db/tests/sessions_010_test.sql:223: NOTICE:  pass  [E3] portico_auth may execute exactly its pinned definer functions (fourteen)
+psql:db/tests/sessions_010_test.sql:237: ERROR:  FAIL [E3b] portico_scanner may execute exactly its pinned definer functions (eighteen): the scan and sweep set (seven), the export worker set (seven) and the export retention set (four), and nothing of the request path or of sign-in : condition was f
+---- export_retention_013: output (database w52_base1_t_export_retention_013 kept for inspection) ----
+psql:db/tests/export_retention_013_test.sql:114: NOTICE:  pass  [F1] fixture: twelve jobs in seven tenants
+psql:db/tests/export_retention_013_test.sql:120: ERROR:  FAIL [E1] portico_scanner can execute all four retention functions : expected 4, got 2
+---- rollback_008: output (database w52_base1_t_rollback_008 kept for inspection) ----
+ROLLBACK CHECK FAILED: the suite is not green BEFORE the rollback: psql:db/tests/definer_008_test.sql:129: ERROR:  FAIL [S1a] the security definer functions are exactly the forty-six expected (thirteen from 008, eleven from 010, nine from 011, two from 012, eleven from 013); differences: export_purge_candidates(uuid,integer) is security definer but not expected, export_purge_candidates(uuid,integer,uuid) is expected but not security definer, export_purge_tenants() is expected but not security definer : condition was f
+---- rollback_010: output (database w52_base1_t_rollback_010 kept for inspection) ----
+ROLLBACK 010 CHECK FAILED: after applying 010 and 990 twice: the suite is not green: psql:db/tests/sessions_010_test.sql:237: ERROR:  FAIL [E3b] portico_scanner may execute exactly its pinned definer functions (eighteen): the scan and sweep set (seven), the export worker set (seven) and the export retention set (four), and nothing of the request path or of sign-in : condition was f
+---- grants_990: output (database w52_base1_t_grants_990 kept for inspection) ----
+GRANTS 990 SCANNER CHECK FAILED: the pin gives portico_scanner 17 functions, not its eighteen (seven scan and sweep functions of 011, eleven export functions of 013: seven worker, four retention)
+
+  isolation        10/10  ok
+  security_003     20/20  ok
+  hardening_005    12/12  ok
+  auth_audit_006   7/7  ok
+  staff_login_007  21/21  ok
+  definer_008      1/105  FAILED (psql exit 3)
+  sessions_010     8/189  FAILED (psql exit 3)
+  control_coverage 187/187  ok
+  write_split_009  77/77  ok
+  submit_v2_011    187/187  ok
+  export_job       122/122  ok
+  export_worker_013 106/106  ok
+  export_retention_013 1/43  FAILED (psql exit 3)
+  rollback_008     FAILED
+  rollback_009     down file ok, suite fails on [B1]
+  rollback_011     down file ok, suite fails on [A1]
+  rollback_010     FAILED
+  grants_990       FAILED
+  rollback_012     restores the pre-012 export_job exactly; 012 re-applies
+  export_012       legacy rows cleaned once; two sessions get one job
+  rollback_013     restores the pre-013 state exactly; 013 re-applies
+  export_013       one claim per job (queued and expired); the cap holds across a completion
+
+TESTS FAILED: at least one suite did not pass with its exact expected count.
+exit: 1
