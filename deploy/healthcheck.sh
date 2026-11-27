@@ -39,7 +39,7 @@ if [[ "${PORTICO_REQUIRE_SCANNER:-1}" == 1 ]]; then
     problem="clamd's signature database date could not be read from its VERSION answer ('$version')"
   else
     age_h=$(( ( $(date -u +%s) - then_s ) / 3600 ))
-    [[ $age_h -le $max ]] || problem="clamd's signature database is $age_h hours old (built $built), past the limit of $max hours: freshclam is failing or blocked"
+    [[ $age_h -le $max ]] || problem="clamd's signature database is $age_h hours old (built $built), past the limit of $max hours: freshclam is failing or blocked, or clamd has not yet loaded the database freshclam fetched (clamd reloads within a minute: SelfCheck 60)"
   fi
   if [[ -n "$problem" ]]; then
     [[ "$mode" == warn ]] && echo "WARNING: $problem" >&2 || fail "$problem"
