@@ -13,6 +13,9 @@
 -- WARNING: re-opens the hole 011 closes: a reused idempotency key returns the first submission's reference whatever
 -- the payload, and an unaudited path to a scan verdict no longer exists (nothing can leave 'pending').
 --
+-- ORDER (docs/reviews/role-grants-contract.md): 990_down, then THIS file, then 010_down, then 008_down; then re-run the previous 990 of each step
+-- (for this file: db/rollback/990_before_011.sql). portico_scanner, a cluster-wide login role other databases may use, is NOT dropped; this file revokes
+-- nothing from it because 990 does: it holds no table privilege and, after the previous 990, no EXECUTE.
 -- Tested by db/tests/rollback_011_check.sh. Roll back 011 BEFORE 008.
 begin;
 
@@ -27,6 +30,8 @@ end $r$;
 drop function if exists set_document_scan_status(uuid, text, text);
 drop function if exists delete_unconsumed_upload_keys(uuid, text[], interval);
 drop function if exists known_storage_keys(uuid, text[]);
+drop function if exists list_pending_documents(uuid);
+drop function if exists delete_own_unconsumed_upload_keys(uuid, text[]);
 drop function if exists list_unconsumed_upload_keys(uuid, interval);
 drop function if exists list_tenant_ids();
 
@@ -34,12 +39,18 @@ drop function if exists list_tenant_ids();
 drop function if exists public_submit(uuid, text, jsonb, jsonb, text[], text, inet, integer, text);
 drop function if exists issue_upload_intent(uuid, text, bigint, text, text, text);
 
-create or replace function issue_upload_intent(
-  p_tenant uuid, p_declared_type text, p_max_bytes bigint, p_ip_hash text)
-returns table (storage_key text, expires_at timestamptz)
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+-- The two definitions below are the EXACT pre-011 ones (pg_get_functiondef of a database built from 001-010), so that rolling back to 009 and
+-- comparing function bodies (rollback_010_check) finds byte-identical text. Regenerate them the same way if 004 to 010 ever change them.
+CREATE OR REPLACE FUNCTION public.issue_upload_intent(p_tenant uuid, p_declared_type text, p_max_bytes bigint, p_ip_hash text)
+ RETURNS TABLE(storage_key text, expires_at timestamp with time zone)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS $function$
 declare v_key text;
 begin
+  perform assert_session_tenant(p_tenant);
+  perform assert_session_tenant(p_tenant);
   perform assert_session_tenant(p_tenant);
   if p_declared_type not in (
     'application/pdf','image/jpeg','image/png',
@@ -57,18 +68,14 @@ begin
   values (p_tenant, v_key, p_declared_type, p_max_bytes, p_ip_hash, now() + interval '24 hours');
 
   return query select v_key, (now() + interval '24 hours')::timestamptz;
-end $fn$;
+end $function$;
 
-create or replace function public_submit(
-  p_tenant          uuid,
-  p_form_key        text,
-  p_data            jsonb,
-  p_business        jsonb,
-  p_storage_keys    text[],
-  p_idempotency_key text,
-  p_ip              inet default null)
-returns table (submission_id uuid, reference text, business_id uuid)
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+CREATE OR REPLACE FUNCTION public.public_submit(p_tenant uuid, p_form_key text, p_data jsonb, p_business jsonb, p_storage_keys text[], p_idempotency_key text, p_ip inet DEFAULT NULL::inet)
+ RETURNS TABLE(submission_id uuid, reference text, business_id uuid)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS $function$
 declare
   v_form        record;
   v_business_id uuid;
@@ -79,6 +86,8 @@ declare
   v_intent      record;
   v_email       citext;
 begin
+  perform assert_session_tenant(p_tenant);
+  perform assert_session_tenant(p_tenant);
   perform assert_session_tenant(p_tenant);
   if p_idempotency_key is not null then
     select s.id, s.reference, s.business_id into v_existing
@@ -99,6 +108,9 @@ begin
 
   v_email := nullif(p_business->>'contact_email', '')::citext;
 
+  -- Match an existing unclaimed record on email and legal name, else create.
+  -- Never match a record that already has an owner: a stranger must not be
+  -- able to attach a submission to a claimed business.
   if v_email is not null then
     select b.id into v_business_id
     from business b
@@ -141,6 +153,7 @@ begin
           v_email, p_idempotency_key, v_reference)
   returning id into v_submission;
 
+  -- Attach only keys issued to THIS tenant, unconsumed and unexpired.
   if p_storage_keys is not null then
     foreach v_key in array p_storage_keys loop
       select * into v_intent from upload_intent u
@@ -164,7 +177,7 @@ begin
           jsonb_build_object('reference', v_reference, 'form', p_form_key), p_ip);
 
   return query select v_submission, v_reference, v_business_id;
-end $fn$;
+end $function$;
 
 do $r$
 declare f regprocedure;
@@ -175,7 +188,11 @@ begin
   ] loop
     execute format('alter function %s owner to portico_definer', f);
     execute format('revoke all on function %s from public', f);
-    execute format('grant execute on function %s to portico_app', f);
+    -- Who may execute what is 990's: re-run the PREVIOUS 990 (db/rollback/990_before_011.sql) after this file. Where there is NO 990 (the chain is
+    -- being unwound to before 010), the request path gets the old signatures back, as 004 and 008 gave them.
+    if to_regclass('public.role_execute_pin') is null and f in ('issue_upload_intent(uuid,text,bigint,text)'::regprocedure, 'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)'::regprocedure) then
+      execute format('grant execute on function %s to portico_app', f);
+    end if;
   end loop;
 end $r$;
 

@@ -58,7 +58,7 @@ select pg_temp.s008_assert_true(
                from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'), 'none'));
 
--- [S1] The security-definer functions in the public schema are EXACTLY these thirty (thirteen from 008, eleven from 010, six from 011):
+-- [S1] The security-definer functions in the public schema are EXACTLY these thirty-one (thirteen from 008, eleven from 010, seven from 011):
 -- a set equality, so a new definer function fails here until it is listed (and then
 -- exercised below), and a listed one that disappears fails too.
 with expected(fn) as (
@@ -81,6 +81,8 @@ with expected(fn) as (
     'list_unconsumed_upload_keys(uuid,interval)',
     'delete_unconsumed_upload_keys(uuid,text[],interval)',
     'known_storage_keys(uuid,text[])',
+    'list_pending_documents(uuid)',
+    'delete_own_unconsumed_upload_keys(uuid,text[])',
     'set_document_scan_status(uuid,text,text)',
     -- 010 (exercised in db/tests/sessions_010_test.sql)
     'session_create(uuid,text,inet,text,text)',
@@ -106,7 +108,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the thirty expected (thirteen from 008, eleven from 010, six from 011); differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the thirty-one expected (thirteen from 008, eleven from 010, seven from 011); differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.

@@ -22,6 +22,12 @@ begin
   end loop;
 end $pre$;
 
+-- The scan and sweep functions check session_user (portico_scanner), which SET ROLE does not change. So acting as the scanner is
+-- SET SESSION AUTHORIZATION, and every return to the privileged role resets it first.
+\set to_priv    'reset session authorization; reset role;'
+\set to_scanner 'reset session authorization; reset role; set session authorization portico_scanner;'
+\set to_app     'reset session authorization; reset role; set role portico_app;'
+
 create or replace function s011_eq(actual bigint, expected bigint, label text) returns void language plpgsql as $fn$
 begin
   if actual is distinct from expected then raise exception 'FAIL % : expected %, got %', label, expected, actual; end if;
@@ -91,15 +97,36 @@ with expected(sig) as (values
   ('list_unconsumed_upload_keys(uuid,interval)'),
   ('delete_unconsumed_upload_keys(uuid,text[],interval)'),
   ('known_storage_keys(uuid,text[])'),
+ ('list_pending_documents(uuid)'),
+ ('delete_own_unconsumed_upload_keys(uuid,text[])'),
   ('set_document_scan_status(uuid,text,text)'))
 select s011_true(
   (select count(*) from expected e join pg_proc p on p.oid = to_regprocedure(e.sig)
     where p.prosecdef
       and pg_get_userbyid(p.proowner) = 'portico_definer'
       and p.proconfig @> array['search_path=pg_catalog, public, pg_temp']
-      and has_function_privilege('portico_app', p.oid, 'execute')
-      and not has_function_privilege('public', p.oid, 'execute')) = 7,
-  '[A5] all seven functions are security definer, owned by portico_definer, search_path pinned, execute to portico_app only');
+      and not has_function_privilege('public', p.oid, 'execute')) = 9,
+  '[A5] all nine functions are security definer, owned by portico_definer, search_path pinned, not executable by PUBLIC');
+select s011_true(
+  (select count(*) from pg_proc p where p.oid in (to_regprocedure('issue_upload_intent(uuid,text,bigint,text,text,text)'),
+         to_regprocedure('public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)'), to_regprocedure('delete_own_unconsumed_upload_keys(uuid,text[])'))
+     and has_function_privilege('portico_app', p.oid, 'execute') and not has_function_privilege('portico_scanner', p.oid, 'execute')) = 3,
+  '[A6] the request path (portico_app) executes the three functions a request calls, and the scanner does not');
+select s011_true(
+  (select count(*) from pg_proc p where p.oid in (to_regprocedure('list_tenant_ids()'), to_regprocedure('list_unconsumed_upload_keys(uuid,interval)'),
+         to_regprocedure('delete_unconsumed_upload_keys(uuid,text[],interval)'), to_regprocedure('known_storage_keys(uuid,text[])'),
+         to_regprocedure('list_pending_documents(uuid)'), to_regprocedure('set_document_scan_status(uuid,text,text)'))
+     and has_function_privilege('portico_scanner', p.oid, 'execute') and not has_function_privilege('portico_app', p.oid, 'execute')) = 6,
+  '[A6] the scan and sweep functions are executable by portico_scanner ONLY: the request path cannot record a verdict or run the sweep');
+select s011_true(
+  (select not rolsuper and not rolbypassrls and not rolcreaterole and not rolcreatedb and not rolreplication from pg_roles where rolname = 'portico_scanner')
+  and not exists (select 1 from pg_auth_members where member = 'portico_scanner'::regrole),
+  '[A7] portico_scanner is unprivileged and a member of no role');
+select s011_eq((select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                where n.nspname = 'public' and c.relkind in ('r','v','m','p','f')
+                  and (has_table_privilege('portico_scanner', c.oid, 'select, insert, update, delete, truncate, references, trigger')
+                       or has_any_column_privilege('portico_scanner', c.oid, 'select, insert, update, references'))), 0,
+  '[A7] and it holds no table, view or column privilege of any kind: it reaches data only through the functions');
 
 -- ===========================================================================
 -- Fixture documents for the scan-verdict and sweep sections (privileged)
@@ -208,9 +235,9 @@ select set_config('app.tenant_id', :'tb', false);
 select storage_key as e_other from issue_upload_intent(:'tb'::uuid, 'application/pdf', 10, 'iph') \gset
 select set_config('app.tenant_id', :'ta', false);
 select submission_id as sid_e from public_submit(:'ta'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"Sweep E"}'::jsonb, array[:'e_cons']::text[], 'sweep-key-0123456789abcdef', null, 3, repeat('2', 64)) \gset
-reset role;
+:to_priv
 update upload_intent set created_at = now() - interval '3 days', expires_at = now() - interval '2 days' where storage_key in (:'e_old', :'e_cons', :'e_other');
-set role portico_app;
+:to_scanner
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 
 select s011_true(:'e_old' in (select storage_key from list_unconsumed_upload_keys(:'ta'::uuid, interval '0')),
@@ -228,13 +255,14 @@ select s011_like(s011_run($q$select * from delete_unconsumed_upload_keys(current
   'ok', '[E6] deleting an empty list is a no-op, not an error');
 select count(*) as e_deleted from delete_unconsumed_upload_keys(:'ta'::uuid, array[:'e_old', :'e_new', :'e_cons', :'e_other']::text[], interval '0') \gset
 select s011_eq(:'e_deleted'::bigint, 1, '[E7] of four named keys only the unconsumed, old, own-tenant one is deleted (and reported)');
-reset role;
+:to_priv
 select s011_eq((select count(*) from upload_intent where storage_key = :'e_old'), 0, '[E8] the old intent row is gone');
 select s011_eq((select count(*) from upload_intent where storage_key in (:'e_new', :'e_cons', :'e_other')), 3, '[E8] the recent, the consumed and the other tenant''s are all still there');
 set role portico_app;
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 
 select s011_like(s011_run($q$delete from upload_intent$q$), 'err=42501%', '[E9] portico_app still cannot delete upload_intent directly');
+:to_scanner
 select set_config('app.tenant_id', '', false);
 select s011_eq((select count(*) from list_tenant_ids() where tenant_id in (:'ta'::uuid, :'tb'::uuid)), 2, '[E10] with no tenant in the session list_tenant_ids lists the tenants, for the hourly sweep to walk');
 select set_config('app.tenant_id', :'ta', false);
@@ -243,24 +271,25 @@ select s011_eq((select count(*) from list_tenant_ids()), 1, '[E10] with a tenant
 -- ===========================================================================
 -- [F] The audited scan verdict
 -- ===========================================================================
-reset role;
+:to_priv
 select id::text as d1 from submission_document where storage_key = :'kd' \gset
 select id::text as d2 from submission_document where storage_key = :'kd2' \gset
 select s011_text((select scan_status from submission_document where id = :'d1'::uuid), 'pending', '[F0] the fixture document is pending');
-set role portico_app;
+:to_scanner
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
 
 select s011_like(s011_run($q$update submission_document set scan_status = 'clean'$q$), 'err=42501%', '[F1] portico_app still cannot set scan_status directly');
+:to_scanner
 
 select outcome as f_out, status as f_status from set_document_scan_status(:'d1'::uuid, 'clean', 'clamd: OK') \gset
 select s011_text(:'f_out', 'applied', '[F2] pending -> clean is applied');
 select s011_text(:'f_status', 'clean', '[F2] and reports the new status');
-reset role;
+:to_priv
 select s011_text((select scan_status from submission_document where id = :'d1'::uuid), 'clean', '[F3] the row really is clean');
 select s011_eq((select count(*) from audit_event where entity_id = :'d1'::uuid and action = 'document.scan_status_set'), 1, '[F4] one audit row for the applied verdict');
 select s011_text((select after->>'detail' from audit_event where entity_id = :'d1'::uuid and action = 'document.scan_status_set'), 'clamd: OK', '[F4] carrying the detail');
 select s011_text((select actor_type from audit_event where entity_id = :'d1'::uuid and action = 'document.scan_status_set'), 'system', '[F4] as a system actor');
-set role portico_app;
+:to_scanner
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 
 select outcome as f_out from set_document_scan_status(:'d1'::uuid, 'clean') \gset
@@ -273,12 +302,12 @@ select outcome as f_out from set_document_scan_status(:'d2'::uuid, 'quarantined'
 select s011_text(:'f_out', 'rejected_invalid_status', '[F8] an unknown status is refused');
 select outcome as f_out from set_document_scan_status(gen_random_uuid(), 'clean') \gset
 select s011_text(:'f_out', 'not_found', '[F9] a document that does not exist is refused');
-reset role;
+:to_priv
 select s011_text((select scan_status from submission_document where id = :'d1'::uuid), 'clean', '[F10] after every refusal the status is unchanged');
 select s011_text((select scan_status from submission_document where id = :'d2'::uuid), 'pending', '[F10] and the untouched document is still pending');
 select s011_eq((select count(*) from audit_event where entity_id = :'d1'::uuid and action = 'document.scan_status_rejected'), 3, '[F11] every REJECTED call left an audit row (three on d1)');
 select s011_text((select after->>'outcome' from audit_event where entity_id = :'d1'::uuid and action = 'document.scan_status_rejected' order by id limit 1), 'rejected_terminal', '[F11] saying why');
-set role portico_app;
+:to_scanner
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 
 -- Terminal states of the other two verdicts, and the other tenant's documents.
@@ -292,26 +321,54 @@ select outcome as f_out from set_document_scan_status(:'d1'::uuid, 'skipped') \g
 select s011_text(:'f_out', 'not_found', '[F14] tenant B''s session cannot reach tenant A''s document (it is not even visible)');
 select set_config('app.tenant_id', :'ta', false);
 
-reset role;
+:to_priv
 select s011_text((select scan_status from submission_document where id = :'d1'::uuid), 'clean', '[F15] tenant A''s document was not touched by tenant B');
 set role portico_app;
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', 'business', false), set_config('app.account_id', gen_random_uuid()::text, false);
 select storage_key as kd3 from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
 select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
 select submission_id as sid_f from public_submit(:'ta'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"Verdict F"}'::jsonb, array[:'kd3']::text[], 'verdict-key-0123456789abcd', null, 3, repeat('3', 64)) \gset
-reset role;
+:to_priv
 select id::text as d3 from submission_document where storage_key = :'kd3' \gset
-set role portico_app;
+:to_scanner
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', 'business', false), set_config('app.account_id', gen_random_uuid()::text, false);
 select outcome as f_out from set_document_scan_status(:'d3'::uuid, 'clean') \gset
 select s011_text(:'f_out', 'rejected_actor', '[F16] a business actor cannot release a file, even its own');
 select set_config('app.actor_type', 'staff', false);
 select outcome as f_out from set_document_scan_status(:'d3'::uuid, 'skipped', 'scanner disabled') \gset
-select s011_text(:'f_out', 'applied', '[F17] a staff actor can record a verdict (skipped)');
+select s011_text(:'f_out', 'applied', '[F16b] a staff actor on the scanner connection can record a verdict (skipped): the actor check is only a tripwire');
 select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
-select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'ok', '[F18] a public (anonymous) session can record a verdict: the scanner runs in the upload request');
+select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'ok', '[F18] the scanner connection has no actor (an anonymous session) and can record a verdict: that is how the worker runs');
+-- The request path (portico_app) may not, whatever actor it is talked into: anonymous, staff or business, each 42501 scanner_only.
+:to_app
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
+select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501%', '[F17] an ANONYMOUS request session on portico_app cannot record a verdict (no EXECUTE: the first wall)');
+select set_config('app.actor_type', 'staff', false);
+select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501%', '[F17] a STAFF request session on portico_app cannot record a verdict, whatever set_config says');
+select set_config('app.actor_type', 'business', false), set_config('app.account_id', gen_random_uuid()::text, false);
+select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501%', '[F17] a BUSINESS request session on portico_app cannot record a verdict');
+select s011_like(s011_run($q$select * from list_pending_documents(current_setting('app.tenant_id')::uuid)$q$), 'err=42501%', '[F17] nor read the scan queue');
+-- The SECOND wall, tested on its own: a login that is NOT portico_scanner but DOES hold EXECUTE (a throwaway probe role, granted it here) is still
+-- refused inside the function. (A superuser would pass pg_has_role, so a superuser is not the probe.)
+:to_priv
+do $probe$ begin if not exists (select 1 from pg_roles where rolname = 's011_probe') then create role s011_probe nologin; end if; end $probe$;
+grant usage on schema public to s011_probe;
+grant execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid) to s011_probe;
+set session authorization s011_probe;
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', 'staff', false);
+select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501: scanner_only%', '[F17] a session that logged in as anything but portico_scanner is refused INSIDE the function too (session_user, which set_config cannot change), even holding EXECUTE and with a staff actor');
+select s011_like(s011_run($q$select * from list_pending_documents(current_setting('app.tenant_id')::uuid)$q$), 'err=42501: scanner_only%', '[F17] and so is the scan queue');
+:to_priv
+revoke execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid) from s011_probe;
+revoke usage on schema public from s011_probe;
+drop role s011_probe;
+:to_scanner
+:to_scanner
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
 select set_config('app.tenant_id', '', false);
 select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501%', '[F19] with no tenant in the session the call is refused');
+
+:to_priv
 
 -- ===========================================================================
 -- [G] The walls the 008 matrix stands on are still where they were
@@ -392,17 +449,22 @@ select s011_true((select count(*) from upload_intent where tenant_id = :'tb'::uu
   '[H3] and left every one of tenant B''s');
 
 -- ===========================================================================
--- [I] Replay cleanup goes through the sweep function, which re-checks consumed_at (review item 2)
+-- [I] A refused request removes only the intents ITS OWN transaction issued (delete_own_unconsumed_upload_keys, review item 2)
 -- ===========================================================================
 reset role;
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 set role portico_app;
 select storage_key as i_own from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
 select submission_id as sid_i from public_submit(:'ta'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"Replay I"}'::jsonb, array[:'i_own']::text[], 'replay-i-key-0123456789abc', null, 3, repeat('6', 64)) \gset
+select storage_key as i_older from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
+-- One request = one transaction: a refused request issues its intents and removes them again before it ends.
+begin;
 select storage_key as i_replay from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
-select count(*) as i_deleted from delete_unconsumed_upload_keys(:'ta'::uuid, array[:'i_own', :'i_replay']::text[], interval '-1 day') \gset
-select s011_eq(:'i_deleted'::bigint, 1, '[I1] named with the original''s CONSUMED key, a replay''s cleanup deletes only its own unconsumed intent and reports only that');
-reset role;
+select count(*) as i_deleted from delete_own_unconsumed_upload_keys(:'ta'::uuid, array[:'i_own', :'i_replay', :'i_older']::text[]) \gset
+commit;
+select s011_eq(:'i_deleted'::bigint, 1, '[I1] named with the original''s CONSUMED key and an intent from an EARLIER request, a replay''s cleanup deletes only what its OWN transaction issued, and reports only that');
+:to_priv
+select s011_eq((select count(*) from upload_intent where storage_key = :'i_older' and consumed_at is null), 1, '[I1] the earlier request''s unconsumed intent is untouched');
 select s011_eq((select count(*) from upload_intent where storage_key = :'i_own' and consumed_at is not null), 1, '[I2] the original''s consumed intent is intact');
 select s011_eq((select count(*) from submission_document where storage_key = :'i_own'), 1, '[I2] and so is its document row');
 set role portico_app;
@@ -449,26 +511,26 @@ select s011_like(s011_run($q$update submission_document set scan_status = 'clean
 -- [K] The verdict function: status length, scan_failed, and intents locked in key order (review items 8, 9)
 -- ===========================================================================
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
-set role portico_app;
+:to_scanner
 select outcome as k_out from set_document_scan_status(:'d1'::uuid, repeat('x', 500)) \gset
 select s011_text(:'k_out', 'rejected_invalid_status', '[K1] a 500 character status is refused like any unknown one');
-reset role;
+:to_priv
 select s011_true((select max(length(after->>'requested')) from audit_event where entity_id = :'d1'::uuid and after->>'requested' like 'xxxx%') <= 32,
   '[K1] and the audit row stores at most 32 characters of it');
-set role portico_app;
+:to_scanner
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 select outcome as k_out, status as k_status from set_document_scan_status(:'d_failed'::uuid, 'scan_failed', 'unreachable: connection refused') \gset
 select s011_text(:'k_out', 'scan_failed', '[K2] scan_failed is its own outcome (unreachable, timeout, size exceeded), not a misuse of pending');
 select s011_text(:'k_status', 'pending', '[K2] and the document stays pending');
-reset role;
+:to_priv
 select s011_eq((select count(*) from audit_event where entity_id = :'d_failed'::uuid and action = 'document.scan_failed'), 1, '[K3] with an audit row of its own kind');
 select s011_text((select after->>'detail' from audit_event where entity_id = :'d_failed'::uuid and action = 'document.scan_failed'), 'unreachable: connection refused', '[K3] carrying the reason');
 select s011_text((select scan_status from submission_document where id = :'d_failed'::uuid), 'pending', '[K3] the row is still pending');
-set role portico_app;
+:to_scanner
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 select outcome as k_out from set_document_scan_status(:'d1'::uuid, 'scan_failed', 'late failure') \gset
 select s011_text(:'k_out', 'rejected_terminal', '[K4] a scan_failed report about a document that already has a verdict is refused: nothing leaves a terminal state');
-reset role;
+:to_priv
 
 -- ===========================================================================
 -- [L] Constraints (review item 10)
@@ -554,15 +616,16 @@ select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''
   '[M7] one byte over 5 GiB is refused');
 
 -- known_storage_keys: a key the tenant has as an intent or as a document, and nothing else.
-reset role;
+:to_priv
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
-set role portico_app;
+:to_app
+select storage_key as m_intent from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'm8iph') \gset
+:to_scanner
 select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array[:'i_own', 'no/such-key']::text[])), 1,
   '[M8] known_storage_keys names a key that is a consumed intent and a document, and not one that is neither');
 select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array[]::text[])), 0, '[M8] and an empty list asks nothing');
 select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array['j-pnd-' || :'slug']::text[])), 1,
   '[M8] a key that is ONLY a document (no intent row) is known');
-select storage_key as m_intent from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'm8iph') \gset
 select s011_eq((select count(*) from known_storage_keys(:'ta'::uuid, array[:'m_intent']::text[])), 1,
   '[M8] a key that is ONLY an unconsumed intent (no document) is known');
 select set_config('app.tenant_id', :'tb', false);
@@ -570,10 +633,11 @@ select s011_eq((select count(*) from known_storage_keys(:'tb'::uuid, array[:'i_o
   '[M9] another tenant asking about the first tenant''s key learns nothing');
 select s011_like(s011_run(format('select 1 from known_storage_keys(%L::uuid, array[''x''])', :'ta')), 'err=%',
   '[M9] and asking as tenant A while the session is tenant B is refused');
-reset role;
-select s011_true((select has_function_privilege('portico_app', 'known_storage_keys(uuid, text[])', 'execute')
+:to_priv
+select s011_true((select has_function_privilege('portico_scanner', 'known_storage_keys(uuid, text[])', 'execute')
+                  and not has_function_privilege('portico_app', 'known_storage_keys(uuid, text[])', 'execute')
                   and not has_function_privilege('public', 'known_storage_keys(uuid, text[])', 'execute')),
-  '[M10] known_storage_keys is executable by portico_app and not by PUBLIC');
+  '[M10] known_storage_keys is executable by portico_scanner only');
 
 -- Cleanup.
 delete from tenant where slug like 's011-%';

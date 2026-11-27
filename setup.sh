@@ -29,10 +29,19 @@ if [[ -n "${PORTICO_APP_PASSWORD:-}" && -n "${PORTICO_AUTH_PASSWORD:-}" && "$POR
   echo "REFUSING: PORTICO_AUTH_PASSWORD equals PORTICO_APP_PASSWORD. The two logins must use different passwords, held by different secrets." >&2
   exit 2
 fi
+for pair in "APP:${PORTICO_APP_PASSWORD:-}" "AUTH:${PORTICO_AUTH_PASSWORD:-}"; do
+  if [[ -n "${PORTICO_SCANNER_PASSWORD:-}" && -n "${pair#*:}" && "${pair#*:}" == "$PORTICO_SCANNER_PASSWORD" ]]; then
+    echo "REFUSING: PORTICO_SCANNER_PASSWORD equals PORTICO_${pair%%:*}_PASSWORD. The three logins must use different passwords, held by different secrets." >&2
+    exit 2
+  fi
+done
+if [[ -z "${PORTICO_SCANNER_PASSWORD:-}" ]]; then
+  echo "WARNING: PORTICO_SCANNER_PASSWORD is not set. portico_scanner stays NOLOGIN, so documents are never scanned (they stay pending and blocked) and the sweep does not run: the API refuses to start without ConnectionStrings:Scanner." >&2
+fi
 if [[ -z "${PORTICO_AUTH_PASSWORD:-}" ]]; then
   echo "WARNING: PORTICO_AUTH_PASSWORD is not set. portico_auth stays NOLOGIN, so sign-in cannot work: the API refuses to start without ConnectionStrings:Auth." >&2
 fi
-export PORTICO_APP_PASSWORD PORTICO_AUTH_PASSWORD 2>/dev/null || true
+export PORTICO_APP_PASSWORD PORTICO_AUTH_PASSWORD PORTICO_SCANNER_PASSWORD 2>/dev/null || true
 if [[ "${1:-}" == "--check-env" ]]; then echo "environment ok"; exit 0; fi
 
 # Migrations and database housekeeping run at WARNING so "does not exist, skipping"
@@ -55,10 +64,10 @@ SUITES=(
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
   "definer_008|definer_008_test.sql|105|"
-  "sessions_010|sessions_010_test.sql|184|"
+  "sessions_010|sessions_010_test.sql|186|"
   "control_coverage|control_coverage_test.sql|187|"
   "write_split_009|write_split_009_test.sql|77|"
-  "submit_v2_011|submit_v2_011_test.sql|123|"
+  "submit_v2_011|submit_v2_011_test.sql|134|"
 )
 
 # Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new
@@ -104,6 +113,12 @@ if [[ -n "${PORTICO_AUTH_PASSWORD:-}" ]]; then
   # from portico_app's, held by a different secret, so a leak of one connection string does not mint sessions.
   printf '%s\n' '\getenv pw PORTICO_AUTH_PASSWORD' "alter role portico_auth login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -d "$DB"
   echo "    portico_auth may now log in (password from PORTICO_AUTH_PASSWORD)"
+fi
+if [[ -n "${PORTICO_SCANNER_PASSWORD:-}" ]]; then
+  # 011 creates portico_scanner as NOLOGIN. It is the login behind ConnectionStrings:Scanner: no table privilege, and the only role
+  # that may record a scan verdict or run the sweep. A DIFFERENT password from the other two logins.
+  printf '%s\n' '\getenv pw PORTICO_SCANNER_PASSWORD' "alter role portico_scanner login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -d "$DB"
+  echo "    portico_scanner may now log in (password from PORTICO_SCANNER_PASSWORD)"
 fi
 
 echo "==> test suites (one database per suite, from migrations)"
