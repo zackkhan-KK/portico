@@ -1,30 +1,32 @@
-192e4dd020b602722989891d9d5f67dd2ddb4358
+9622c6295bb2ba7feb8c8b02aa54e30f272ad304
 git status --porcelain (untracked files included, the output directory excluded): clean
-command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerWakePathTests"
-mutant: gap 21c: the scanner's explicit clamd endpoint check at start is removed (the unit test of the check alone)
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerWakePathTests|FullyQualifiedName~ScannerCanaryTests"
+mutant: gap 21c: the scanner's explicit clamd endpoint check at start is removed (the unit test of the check alone; since W2.8 the canary resolves the same endpoint outside Development and Testing, so the test that kills it runs where the canary is off)
 files: src/Portico.Api/Features/Scanning/ScannerHost.cs
 
 --- patch ---
 diff --git a/src/Portico.Api/Features/Scanning/ScannerHost.cs b/src/Portico.Api/Features/Scanning/ScannerHost.cs
-index c78de699..0e5dc2c2 100644
+index 4d3fe5bc..0c66a9df 100644
 --- a/src/Portico.Api/Features/Scanning/ScannerHost.cs
 +++ b/src/Portico.Api/Features/Scanning/ScannerHost.cs
-@@ -76,7 +76,7 @@ public sealed class ScannerStartupCheck(IServiceProvider services, ILogger<Scann
+@@ -84,7 +84,7 @@ public sealed class ScannerStartupCheck(IServiceProvider services, ILogger<Scann
  {
-     public Task StartAsync(CancellationToken cancellationToken)
+     public async Task StartAsync(CancellationToken cancellationToken)
      {
 -        _ = services.GetRequiredService<ClamdEndpointProvider>();       // throws, naming Scanner:Clamd:Endpoint, if it is missing or malformed
 +        /* MUTANT */       // throws, naming Scanner:Clamd:Endpoint, if it is missing or malformed
          var store = services.GetRequiredService<IAttachmentStore>();    // throws, naming Attachments:RootPath, if it is missing, inside the content root, or not 0700
          log.LogInformation("Portico scanner process: Attachments:RootPath={Root}", store.Root);
-         return Task.CompletedTask;
+         if (CanaryRuns()) await RunCanaryAsync(cancellationToken);
 
 --- result ---
-  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanners_startup_check_fails_by_itself_when_there_is_no_clamd_endpoint_outside_Development_and_Testing [2 ms]
-Failed!  - Failed:     1, Passed:    20, Skipped:     0, Total:    21, Duration: 20 s - Portico.Api.Tests.dll (net10.0)
+  Failed Portico.Api.Tests.ScannerCanaryTests.Where_the_canary_is_off_a_malformed_clamd_endpoint_still_stops_the_start_by_the_endpoint_check_alone(environment: "Testing") [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Where_the_canary_is_off_a_malformed_clamd_endpoint_still_stops_the_start_by_the_endpoint_check_alone(environment: "Development") [< 1 ms]
+Failed!  - Failed:     2, Passed:    33, Skipped:     0, Total:    35, Duration: 30 s - Portico.Api.Tests.dll (net10.0)
 
-failing tests named: 1
-  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanners_startup_check_fails_by_itself_when_there_is_no_clamd_endpoint_outside_Development_and_Testing [2 ms]
+failing tests named: 2
+  Failed Portico.Api.Tests.ScannerCanaryTests.Where_the_canary_is_off_a_malformed_clamd_endpoint_still_stops_the_start_by_the_endpoint_check_alone(environment: "Testing") [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Where_the_canary_is_off_a_malformed_clamd_endpoint_still_stops_the_start_by_the_endpoint_check_alone(environment: "Development") [< 1 ms]
 
 verdict: KILLED
 tree after the restore: clean

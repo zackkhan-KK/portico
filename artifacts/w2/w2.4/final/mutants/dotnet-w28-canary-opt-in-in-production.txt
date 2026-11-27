@@ -1,0 +1,45 @@
+9622c6295bb2ba7feb8c8b02aa54e30f272ad304
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerCanaryTests"
+mutant: W2.8: the canary is opt-in outside Development and Testing too (a setting can turn it off)
+files: src/Portico.Api/Features/Scanning/ScannerHost.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScannerHost.cs b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+index 4d3fe5bc..d3e2b571 100644
+--- a/src/Portico.Api/Features/Scanning/ScannerHost.cs
++++ b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+@@ -93,7 +93,7 @@ public sealed class ScannerStartupCheck(IServiceProvider services, ILogger<Scann
+     private bool CanaryRuns()
+     {
+         var env = services.GetRequiredService<IHostEnvironment>();
+-        if (!env.IsDevelopment() && !env.IsEnvironment("Testing")) return true;
++        /* MUTANT: the canary is opt-in everywhere */
+         return services.GetRequiredService<IConfiguration>().GetValue("Scanner:Clamd:EncryptedCanary", false);
+     }
+ 
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "INSTREAM size limit exceeded. ERROR") [2 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: lstat() failed. ERROR") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.A_clamd_that_cannot_be_reached_refuses_the_start_and_says_so [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_starts_when_clamd_calls_the_canary_an_encrypted_PDF_and_was_sent_exactly_the_canary [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_refuses_to_start_when_clamd_answers_OK_and_says_which_clamd_settings_to_check [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.A_setting_that_turns_the_canary_off_relaxes_nothing_outside_Development_and_Testing [< 1 ms]
+Failed!  - Failed:     8, Passed:     6, Skipped:     0, Total:    14, Duration: 74 ms - Portico.Api.Tests.dll (net10.0)
+[xUnit.net 00:00:00.27]     Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: lstat() failed. ERROR") [FAIL]
+
+failing tests named: 8
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "INSTREAM size limit exceeded. ERROR") [2 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: lstat() failed. ERROR") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.A_clamd_that_cannot_be_reached_refuses_the_start_and_says_so [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_starts_when_clamd_calls_the_canary_an_encrypted_PDF_and_was_sent_exactly_the_canary [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_refuses_to_start_when_clamd_answers_OK_and_says_which_clamd_settings_to_check [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.A_setting_that_turns_the_canary_off_relaxes_nothing_outside_Development_and_Testing [< 1 ms]
+
+verdict: KILLED
+tree after the restore: clean

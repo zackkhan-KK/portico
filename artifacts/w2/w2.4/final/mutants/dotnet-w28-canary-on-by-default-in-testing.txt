@@ -1,0 +1,31 @@
+9622c6295bb2ba7feb8c8b02aa54e30f272ad304
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerCanaryTests"
+mutant: W2.8: the canary runs in Testing without being asked (every rig needs a real clamd)
+files: src/Portico.Api/Features/Scanning/ScannerHost.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScannerHost.cs b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+index 4d3fe5bc..5ff094fd 100644
+--- a/src/Portico.Api/Features/Scanning/ScannerHost.cs
++++ b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+@@ -94,7 +94,7 @@ public sealed class ScannerStartupCheck(IServiceProvider services, ILogger<Scann
+     {
+         var env = services.GetRequiredService<IHostEnvironment>();
+         if (!env.IsDevelopment() && !env.IsEnvironment("Testing")) return true;
+-        return services.GetRequiredService<IConfiguration>().GetValue("Scanner:Clamd:EncryptedCanary", false);
++        return services.GetRequiredService<IConfiguration>().GetValue("Scanner:Clamd:EncryptedCanary", true);
+     }
+ 
+     private async Task RunCanaryAsync(CancellationToken ct)
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerCanaryTests.In_Testing_the_canary_does_not_run_unless_asked_for_so_a_rig_without_clamd_still_starts [5 ms]
+Actual:   System.InvalidOperationException: Refusing to start the scanner: its startup canary failed. A generated password-protected PDF was sent to clamd and clamd did not call it an encrypted document (it said: stream: OK). clamd must run with AlertEncrypted
+Failed!  - Failed:     1, Passed:    13, Skipped:     0, Total:    14, Duration: 90 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.ScannerCanaryTests.In_Testing_the_canary_does_not_run_unless_asked_for_so_a_rig_without_clamd_still_starts [5 ms]
+
+verdict: KILLED
+tree after the restore: clean

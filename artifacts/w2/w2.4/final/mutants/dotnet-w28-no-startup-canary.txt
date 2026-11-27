@@ -1,0 +1,47 @@
+9622c6295bb2ba7feb8c8b02aa54e30f272ad304
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerCanaryTests"
+mutant: W2.8: the scanner has no startup canary
+files: src/Portico.Api/Features/Scanning/ScannerHost.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScannerHost.cs b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+index 4d3fe5bc..5893d337 100644
+--- a/src/Portico.Api/Features/Scanning/ScannerHost.cs
++++ b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+@@ -87,7 +87,7 @@ public sealed class ScannerStartupCheck(IServiceProvider services, ILogger<Scann
+         _ = services.GetRequiredService<ClamdEndpointProvider>();       // throws, naming Scanner:Clamd:Endpoint, if it is missing or malformed
+         var store = services.GetRequiredService<IAttachmentStore>();    // throws, naming Attachments:RootPath, if it is missing, inside the content root, or not 0700
+         log.LogInformation("Portico scanner process: Attachments:RootPath={Root}", store.Root);
+-        if (CanaryRuns()) await RunCanaryAsync(cancellationToken);
++        /* MUTANT: no canary */
+     }
+ 
+     private bool CanaryRuns()
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerCanaryTests.In_Development_and_Testing_it_runs_when_asked_for_and_then_refuses_an_OK(environment: "Testing") [45 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.In_Development_and_Testing_it_runs_when_asked_for_and_then_refuses_an_OK(environment: "Development") [4 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "INSTREAM size limit exceeded. ERROR") [11 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: lstat() failed. ERROR") [10 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "") [8 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [11 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.A_clamd_that_cannot_be_reached_refuses_the_start_and_says_so [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_starts_when_clamd_calls_the_canary_an_encrypted_PDF_and_was_sent_exactly_the_canary [3 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_refuses_to_start_when_clamd_answers_OK_and_says_which_clamd_settings_to_check [< 1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.A_setting_that_turns_the_canary_off_relaxes_nothing_outside_Development_and_Testing [11 ms]
+Failed!  - Failed:    10, Passed:     4, Skipped:     0, Total:    14, Duration: 133 ms - Portico.Api.Tests.dll (net10.0)
+[xUnit.net 00:00:00.38]     Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: lstat() failed. ERROR") [FAIL]
+
+failing tests named: 10
+  Failed Portico.Api.Tests.ScannerCanaryTests.In_Development_and_Testing_it_runs_when_asked_for_and_then_refuses_an_OK(environment: "Testing") [45 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.In_Development_and_Testing_it_runs_when_asked_for_and_then_refuses_an_OK(environment: "Development") [4 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "INSTREAM size limit exceeded. ERROR") [11 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: lstat() failed. ERROR") [10 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "") [8 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Any_other_answer_refuses_too(reply: "stream: Eicar-Test-Signature FOUND") [11 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.A_clamd_that_cannot_be_reached_refuses_the_start_and_says_so [1 ms]
+  Failed Portico.Api.Tests.ScannerCanaryTests.Outside_Development_and_Testing_the_scanner_starts_when_clamd_calls_the_canary_an_encrypted_PDF_and_was_sent_exactly_the_canary [3 ms]
+
+verdict: KILLED
+tree after the restore: clean
