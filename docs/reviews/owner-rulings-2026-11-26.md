@@ -302,3 +302,38 @@ gap 10 is reworded, not closed.
   for a run that tested nothing. Make it failure-only and cut retention from 14 days
   to 3. The repository is private as of tonight, so artifact storage now bills
   against the 500 MB included allowance.
+
+---
+
+## 10. Section 9.3 resolved: CI genuinely validates the database and API layers.
+
+Job logs from run 2, `70a9e91`.
+
+`postgres16` ran all nine suites with exact counts and no `::error::` lines:
+isolation 10/10, security_003 20/20, hardening_005 12/12, auth_audit_006 7/7,
+staff_login_007 21/21, control_coverage 181/181, definer_008 105/105,
+write_split_009 77/77, export_job 35/35. That is 468 of 468 expected pass notices,
+in 5.3 seconds of wall clock, which is what a native Linux Postgres service does
+while the same work crawls through Docker Desktop's VM locally. The 33s job time was
+real, not a skipped step.
+
+`dotnet` reported `Failed: 0, Passed: 148, Skipped: 0, Total: 148` in 47s.
+
+**This is the first externally verified green in the project's history.** Every
+figure before tonight was produced on the build Mac. The database layer and the API
+layer now reproduce on a clean runner from a clean checkout, which is the property
+that local runs could never establish.
+
+### 10.1 Reword PILOT-READINESS gap 10
+
+It currently reads that there is no git remote so CI has never run, and that every
+green result is local. All three clauses are now false. Replace it with:
+
+> CI runs on every push to `main` and independently reproduces the database layer
+> (9 suites, 468/468) and the API layer (148/148) on a clean runner. The six demo
+> flows and the authz matrix are **not** exercised in CI: the `app` job serves no
+> application, so all 185 of its specs skip. Gap remains open until CI starts the app
+> and ruling 9's ledger applies. No longer an owner escalation.
+
+Keep it open, with the scope narrowed. Do not close it, and do not let "CI green"
+stand unqualified in a status block while the `app` job proves nothing.
