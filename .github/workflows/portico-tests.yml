@@ -6,10 +6,17 @@ on:
     branches: [main]
     tags: ['*']
   pull_request:
+  # Nightly, on the default branch: the whole workflow plus the ledger red proof (job ledger-red, which is not a required check).
+  schedule:
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       strict:
         description: Fail (not skip) when a surface is missing
+        type: boolean
+        default: false
+      ledger_red:
+        description: Also run the ledger red proof (nine full mutation gate runs, about 15 minutes; not a required check)
         type: boolean
         default: false
 
@@ -312,6 +319,42 @@ jobs:
         with:
           name: mutation-gate
           path: ${{ runner.temp }}/mutation
+          retention-days: 3
+
+  # NOT part of the required gate, on purpose, and not in the gate job's `needs`. The ledger red proof runs the full mutation gate nine times against doctored
+  # ledgers and trees (a missing survivor, a killed one, bad JSON, an inert mutant, an infra failure, ...) and checks each exit code and message. That is too slow
+  # for a merge check, so it runs nightly and when someone starts the workflow by hand with ledger_red ticked. A red result here means the ledger check itself
+  # has stopped working: look at it the morning after. bin/check-registration.sh lists the script as a manual proof and fails if this job goes missing or
+  # is added to the gate.
+  ledger-red:
+    name: Ledger red proof (manual or nightly, not a required check)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.ledger_red)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: .
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v7
+      - name: Ledger red proof (nine cases, each with its own exit code and message)
+        run: db/tests/mutation-ledger-red.sh "$RUNNER_TEMP/ledger-red"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ledger-red
+          path: ${{ runner.temp }}/ledger-red
           retention-days: 3
 
   # The single required check (owner ruling 4). Required status checks are per job and the workflow name cannot be
