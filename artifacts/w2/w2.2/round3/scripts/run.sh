@@ -17,6 +17,13 @@ MAIN_SCRIPTS_REF="${MAIN_SCRIPTS_REF:-4f323b2}"
 if [ -z "${SERVE_APP:-}" ] || [ -z "${COUNT_PROBE:-}" ]; then
   MAIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/main-scripts.XXXXXX")"
   git -C "$ROOT" archive "$MAIN_SCRIPTS_REF" bin tests/fixtures/serve-othercity.sql | tar -x -C "$MAIN_DIR" || { echo "cannot read main's scripts at $MAIN_SCRIPTS_REF" >&2; exit 1; }
+  # main's serve-app.sh exports the scanner login into the WEB process, which now refuses to start with it (gap 21c). W6 owns serve-app.sh; until it takes this change the run applies it
+  # to the archived copy: the login goes to $WORK/scanner.connection instead, and this script starts the scanner process with it.
+  if [ -z "${SERVE_APP:-}" ]; then
+    echo "  sha256 $(shasum -a 256 "$MAIN_DIR/bin/serve-app.sh" | cut -d' ' -f1)  bin/serve-app.sh as committed at $MAIN_SCRIPTS_REF"
+    patch -s "$MAIN_DIR/bin/serve-app.sh" < "$ROOT/artifacts/w2/w2.4/serve-app-scanner-role.patch" || { echo "the serve-app patch does not apply" >&2; exit 1; }
+    echo "  (patched with artifacts/w2/w2.4/serve-app-scanner-role.patch)"
+  fi
   SERVE_APP="${SERVE_APP:-$MAIN_DIR/bin/serve-app.sh}"
   COUNT_PROBE="${COUNT_PROBE:-$MAIN_DIR/bin/count-probe.sh}"
 fi
@@ -41,11 +48,21 @@ export Scanner__Worker__IntervalSeconds=5
 
 "$SERVE_APP" "$ROOT" "$PORT" "$WORK" > "$LOG" 2>&1 &
 APP_PID=$!
-trap 'kill $APP_PID 2>/dev/null; wait $APP_PID 2>/dev/null' EXIT
+SCANNER_PID=""
+trap 'kill $SCANNER_PID 2>/dev/null; kill $APP_PID 2>/dev/null; wait $APP_PID 2>/dev/null' EXIT
 for i in $(seq 1 120); do
   curl -sk -o /dev/null --resolve "lakeforest.localhost:$PORT:127.0.0.1" "https://lakeforest.localhost:$PORT/register/commercial_registration" && break
   sleep 3
 done
+
+# The scanner as a process of its own (same binary, --role scanner), started once the web process has built the app and the database: it holds the scanner login and nothing else.
+for i in $(seq 1 60); do [ -s "$WORK/scanner.connection" ] && break; sleep 1; done
+SCANNER_LOG="$WORK/scanner.log"
+ConnectionStrings__Scanner="$(cat "$WORK/scanner.connection")" ASPNETCORE_ENVIRONMENT=Development Attachments__RootPath="$WORK/attachments" Scanner__Worker__IntervalSeconds=5 \
+  dotnet "$ROOT/src/Portico.Api/bin/Release/net10.0/Portico.Api.dll" --role scanner > "$SCANNER_LOG" 2>&1 &
+SCANNER_PID=$!
+for i in $(seq 1 60); do grep -q "Listening for scan wakes" "$SCANNER_LOG" && break; sleep 1; done
+grep -q "Listening for scan wakes" "$SCANNER_LOG" && echo "scanner process up (pid $SCANNER_PID): $(grep -c 'Scanner role check passed' "$SCANNER_LOG") role check, listening" || { echo "the scanner process did not come up:"; tail -5 "$SCANNER_LOG"; }
 
 export DATABASE_URL="postgresql://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT:-5432}/$APPDB"
 export PORTICO_ATTACH_ROOT="$WORK/attachments"
@@ -59,5 +76,5 @@ PORTICO_BASE_URL="https://lakeforest.localhost:$PORT" PORTICO_STRICT_SURFACES=1 
   timeout 500 npx playwright test -c ../artifacts/w2/w2.2/round1-review/e2e/playwright.local.config.ts --project=e2e \
   --output "$PW_OUTPUT" "${SPECS[@]}" --reporter=list
 status=$?
-echo "worker lines in the serve log:"; grep -cE "Scan pass|scan pass" "$LOG"
+echo "scan passes in the SCANNER process's log: $(grep -cE "Scan pass|scan pass" "$SCANNER_LOG"); the web process's log mentions the scanner login: $(grep -ciE "scanner_run_pw|portico_scanner" "$LOG") time(s)"
 exit $status

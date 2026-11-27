@@ -32,13 +32,16 @@ python3 "$SCRIPTS/eicar_docx.py" "$EICAR_DOCX" --ask-clamd | tee -a "$OUT/clamd-
 cd "$MAIN" || exit 1
 bin/serve-app.sh "$APP" "$PORT" "$WORK" > "$OUT/serve.log" 2>&1 &
 APP_PID=$!
-trap 'kill $APP_PID 2>/dev/null; wait $APP_PID 2>/dev/null' EXIT
+SCANNER_PID=""
+trap 'kill $SCANNER_PID 2>/dev/null; kill $APP_PID 2>/dev/null; wait $APP_PID 2>/dev/null' EXIT
 for i in $(seq 1 240); do
   kill -0 $APP_PID 2>/dev/null || { echo "the serve script exited before the app answered"; tail -40 "$OUT/serve.log"; exit 1; }
   code="$(curl -sk -o /dev/null -w '%{http_code}' --resolve "lakeforest.localhost:$PORT:127.0.0.1" "$PORTICO_BASE_URL/api/staff/submissions" || true)"
   bin/ready-status.sh "${code:-000}" && { echo "the app answers $code"; break; }
   sleep 1
 done
+SCANNER_PID="$("$SCRIPTS/start-scanner-process.sh" "$APP" "$WORK" "$OUT/scanner.log")" || exit 1
+echo "the scanner process is up (pid $SCANNER_PID), separate from the web process"
 PORTICO_E2E_DB="Host=$PGHOST;Port=${PGPORT:-5432};Database=$APPDB;Username=$PGUSER;Password=$PGPASSWORD" \
   dotnet run --project tests/E2eProvision -- --keys "$WORK/keys" --port "$PORT" --out "$PORTICO_TEST_ACCOUNTS" 2>&1 | tail -2
 cp "$SCRIPTS/real-clamd-paths.spec.ts" tests/e2e/real-clamd-paths.spec.ts
@@ -48,5 +51,6 @@ status=${PIPESTATUS[0]}
 rm -f e2e/real-clamd-paths.spec.ts
 echo "audit trail of the documents (action, detail):"
 psql -X -At -d "$APPDB" -c "select entity_id, action, coalesce(after->>'detail','') from audit_event where action like 'document.%' order by id" | tee "$OUT/audit-trail.txt"
-grep -E "Scan pass|scan pass|The scan pass failed|failed closed" "$OUT/serve.log" | cut -c1-200 | tee "$OUT/worker-log-lines.txt"
+grep -E "Scan pass|scan pass|The scan pass failed|failed closed" "$OUT/scanner.log" | cut -c1-200 | tee "$OUT/worker-log-lines.txt"
+kill $SCANNER_PID 2>/dev/null
 exit $status

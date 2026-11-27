@@ -92,14 +92,42 @@ python3 $M $IN 'app.UseRequestTimeouts();' 'app.UseRequestTimeouts(); app.Use(as
 # the files are written inside the request transaction again (no pause around the staging)
 python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentService.cs 'await db.PauseAsync(ct);' '/* MUTANT: the connection is kept while the files are written */' $O/dotnet-g22-staging-holds-the-connection.txt "gap 22: the connection is kept while the files are written" dotnet "$SU" --also src/Portico.Api/Features/Public/Attachments/AttachmentService.cs 'try { await db.ResumeAsync(ct); }' 'try { }'
 # the resumed transaction forgets the tenant (RLS would show the request nothing)
-python3 $M $RDB '        foreach (var (name, value) in _settings)
-            await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
-        foreach (var (name, value) in _promoted)' '        foreach (var (name, value) in _promoted)' $O/dotnet-g22-resume-forgets-the-tenant.txt "gap 22: the connection taken again after the files are written carries no tenant" dotnet "$SU|$F~Round4QuotaTests|$F~FileLifecycle"
+python3 $M $RDB '            foreach (var (name, value) in _settings)
+                await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+            foreach (var (name, value) in _promoted)
+                await ExecuteAsync' '            foreach (var (name, value) in _promoted)
+                await ExecuteAsync' $O/dotnet-g22-resume-forgets-the-tenant.txt "gap 22: the connection taken again after the files are written carries no tenant" dotnet "$SU|$F~Round4QuotaTests|$F~FileLifecycle"
 # a failed write leaves what it had already staged on disk
 python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentService.cs '            foreach (var one in staged) await store.DiscardAsync(one);
             System.Runtime' '            /* MUTANT: the staged files are not discarded */
             System.Runtime' $O/dotnet-g22-failed-write-keeps-the-staged-files.txt "gap 22: a request whose files cannot all be written leaves the ones it had written in the staging area" dotnet "$SU"
 # the guards
-python3 $M $WSV 'throw new InvalidOperationException("Scanner:Clamd:Endpoint must be configured outside Development and Testing (tcp://host:port or unix:///path).");' '{ }' $O/dotnet-guard-clamd-endpoint-not-required.txt "a missing Scanner:Clamd:Endpoint no longer stops a Production host" dotnet "$F~AttachmentRound1Tests"
+python3 $M src/Portico.Api/Features/Scanning/ScannerHost.cs 'throw new InvalidOperationException("Scanner:Clamd:Endpoint must be configured outside Development and Testing (tcp://host:port or unix:///path).");' '{ }' $O/dotnet-guard-clamd-endpoint-not-required.txt "a missing Scanner:Clamd:Endpoint no longer stops a Production scanner process" dotnet "$F~ScannerRoleTests"
 python3 $M $IN 'throw new InvalidOperationException("Intake:BodyDeadlineSeconds must be configured outside Development and Testing (whole seconds, at least 1): there is no default, because the deadline is a decision about how long one upload may hold the server.");' '{ }' $O/dotnet-guard-body-deadline-not-required.txt "a missing Intake:BodyDeadlineSeconds no longer stops a Production host" dotnet "$F~AttachmentRound1Tests"
-python3 $M $IN '|| seconds < 1)' ')' $O/dotnet-guard-body-deadline-zero-accepted.txt "a body deadline of 0 or less is accepted" dotnet "$F~AttachmentRound1Tests"
+python3 $M $IN 'seconds < 1 || seconds > MaxBodyDeadlineSeconds)' 'seconds > MaxBodyDeadlineSeconds)' $O/dotnet-guard-body-deadline-zero-accepted.txt "a body deadline of 0 or less is accepted" dotnet "$F~AttachmentRound1Tests"
+python3 $M $IN 'seconds < 1 || seconds > MaxBodyDeadlineSeconds)' 'seconds < 1)' $O/dotnet-guard-body-deadline-uncapped.txt "a body deadline above an hour is accepted" dotnet "$F~AttachmentRound1Tests"
+python3 $M $RDB 'if (_promoted.Count > 0) throw new InvalidOperationException("A request that has promoted its identity (a verified staff member or business) cannot pause its transaction.");' '/* MUTANT */' $O/dotnet-g22-pause-after-promotion-allowed.txt "gap 22 hardening: a request that has promoted its identity may pause" dotnet "$F~PauseResumeHardeningTests"
+python3 $M $RDB 'if (IsSignInConnection) throw new InvalidOperationException("The sign-in connection cannot be paused: its transaction is the sign-in itself.");' '/* MUTANT */' $O/dotnet-g22-pause-on-the-sign-in-connection-allowed.txt "gap 22 hardening: the sign-in connection may pause" dotnet "$F~PauseResumeHardeningTests"
+python3 $M $RDB '            _transaction = null;
+            _connection = null;
+            _completed = true;
+            throw;' '            throw;   // MUTANT: a failed resume keeps what it had' $O/dotnet-g22-failed-resume-keeps-its-connection.txt "gap 22 hardening: a resume that cannot replay its settings keeps its connection and transaction" dotnet "$F~PauseResumeHardeningTests"
+
+
+# ---- gap 21c: the scanner credential is not in the web process; the scanner is a process of its own ----
+PRG=src/Portico.Api/Program.cs
+SCH=src/Portico.Api/Features/Scanning/ScannerHost.cs
+WAK=src/Portico.Api/Features/Scanning/ScanWake.cs
+LIS=src/Portico.Api/Features/Scanning/ScanWakeListener.cs
+GRD=src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
+SR="$F~ScannerRoleTests"
+python3 $M $PRG 'services.AddHostedService<DbRoleGuard>();' 'services.AddHostedService<DbRoleGuard>(); services.AddPorticoScannerDataSource();   // MUTANT: the web process registers the scanner data source again' $O/dotnet-g21c-scanner-registered-in-the-web-role.txt "gap 21c: the web process registers the scanner data source (and so its credential)" dotnet "$SR|$F~ArchitectureTests"
+python3 $M $PRG 'PorticoRoles.AssertWebHoldsNoScannerCredential(builder.Configuration);' '/* MUTANT: the web process may hold the scanner credential */' $O/dotnet-g21c-web-accepts-the-scanner-credential.txt "gap 21c: the web process starts with ConnectionStrings:Scanner set" dotnet "$SR"
+python3 $M $SCH 'foreach (var other in new[] { "App", "Auth" })' 'foreach (var other in Array.Empty<string>())' $O/dotnet-g21c-scanner-accepts-the-app-login.txt "gap 21c: the scanner process starts with the App or Auth login beside its own" dotnet "$SR"
+python3 $M $WAK '_ = Task.Run(SendAsync);' '/* MUTANT: nothing is sent */' $O/dotnet-g21c-no-notify.txt "gap 21c: the web process never notifies the scanner" dotnet "$SR|$F~DocumentScanTests|$F~The_real_worker_loop"
+python3 $M $LIS 'await using (var listen = new NpgsqlCommand($"listen {ScanWake.Channel}", conn)) await listen.ExecuteNonQueryAsync(stoppingToken);' '/* MUTANT: never listens */' $O/dotnet-g21c-scanner-never-listens.txt "gap 21c: the scanner process never LISTENs (only its interval would find a file)" dotnet "$SR|$F~The_real_worker_loop"
+python3 $M $GRD 'if (user != "portico_scanner" || login != "portico_scanner")' 'if (false)' $O/dotnet-g21c-scanner-guard-identity-removed.txt "gap 21c: the scanner process does not check that its login is portico_scanner" dotnet "$SR"
+python3 $M $GRD '        "list_tenant_ids()",
+        "list_tenants_with_pending()",' '        "list_tenants_with_pending()",' $O/dotnet-g21c-scanner-guard-pin-drift.txt "gap 21c: the scanner guard's expected EXECUTE set no longer matches the pin" dotnet "$SR"
+python3 $M src/Portico.Api/Features/Scanning/DocumentScanService.cs 'public void RequestScan() => wake.Wake();' 'public void RequestScan() { }' $O/dotnet-g21c-request-path-does-not-ask.txt "gap 21c: a pending download no longer asks the scanner to look" dotnet "$SR|$F~DocumentScanTests|$F~The_real_worker_loop"
+python3 $M $SCH '_ = services.GetRequiredService<ClamdEndpointProvider>();' '/* MUTANT */' $O/dotnet-g21c-explicit-clamd-check-removed.txt "gap 21c: the scanner's explicit clamd endpoint check at start is removed" dotnet "$SR" --equivalent "the ScanWorker's constructor chain (ScanRunner, ClamdClient, ClamdEndpointProvider) resolves the same provider when the worker is created at start, so the refusal still happens; the explicit check keeps it independent of that chain"
