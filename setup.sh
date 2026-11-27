@@ -56,7 +56,8 @@ SUITES=(
   "hardening_005|hardening_005_test.sql|12|"
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
-  "control_coverage|control_coverage_test.sql|165|"
+  "control_coverage|control_coverage_test.sql|175|"
+  "write_split_009|write_split_009_test.sql|61|"
 )
 
 echo "==> test suites (one database per suite, from migrations)"

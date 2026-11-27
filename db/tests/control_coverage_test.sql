@@ -87,7 +87,7 @@ exception when sqlstate '42501' then
 end $fn$;
 
 -- The write must be REFUSED: SQLSTATE 42501 and the row-level-security message.
-create or replace function cc_expect_refused(p_sql text, label text)
+create or replace function cc_expect_refused(p_sql text, label text, p_msg_like text default '%row-level security%')
 returns void language plpgsql as $fn$
 declare refused boolean := false; msg text;
 begin
@@ -97,8 +97,8 @@ begin
     refused := true; msg := sqlerrm;
   end;
   if not refused then raise exception 'FAIL % : the write was accepted', label; end if;
-  if msg not like '%row-level security%' then
-    raise exception 'FAIL % : refused, but not by row-level security: %', label, msg;
+  if msg not like p_msg_like then
+    raise exception 'FAIL % : refused, but with the wrong message (wanted like %): %', label, p_msg_like, msg;
   end if;
   raise notice 'pass  %', label;
 end $fn$;
@@ -149,6 +149,49 @@ returns text language sql as $fn$
   select format('delete from %I where id::text = any (string_to_array(current_setting(%L), '',''))',
                 p_tbl, 'cc.' || p_tbl || '.' || p_which)
 $fn$;
+
+-- An unconditioned UPDATE that leaves a marker only a real write can leave. The marker column is
+-- one portico_app may update on every table (submission_document: scan_status only, per 009).
+create or replace function cc_mark(p_tbl text)
+returns text language sql as $fn$
+  select 'update ' || quote_ident(p_tbl) || ' set ' || case p_tbl
+    when 'app_session'         then 'user_agent = ''cc-marker'''
+    when 'auth_token'          then 'email = ''cc-marker@cc.test'''
+    when 'login_attempt'       then 'email = ''cc-marker@cc.test'''
+    when 'claim_token'         then 'token_hash = ''cc-marker-'' || id::text'
+    when 'submission_document' then 'scan_status = ''skipped'''
+    when 'upload_intent'       then 'declared_type = ''cc/marker'''
+  end
+$fn$;
+
+-- The privileged observer for the two helpers below. SECURITY DEFINER, owned by whoever loads
+-- this file (the superuser), so row-level security does not hide rows from it. Read-only.
+create or replace function cc_marked(p_tbl text, p_which text)
+returns bigint language plpgsql security definer set search_path = public, pg_temp as $fn$
+declare n bigint;
+begin
+  execute format('select count(*) from %I where id::text = any (string_to_array(current_setting(%L), '',''))',
+                 p_tbl, 'cc.' || p_tbl || '.' || p_which)
+    || ' and ' || case p_tbl
+         when 'app_session'         then 'user_agent = ''cc-marker'''
+         when 'auth_token'          then 'email = ''cc-marker@cc.test'''
+         when 'login_attempt'       then 'email = ''cc-marker@cc.test'''
+         when 'claim_token'         then 'token_hash like ''cc-marker-%'''
+         when 'submission_document' then 'scan_status = ''skipped'''
+         when 'upload_intent'       then 'declared_type = ''cc/marker'''
+       end
+    into n;
+  return n;
+end $fn$;
+
+create or replace function cc_alive(p_tbl text, p_which text)
+returns bigint language plpgsql security definer set search_path = public, pg_temp as $fn$
+declare n bigint;
+begin
+  execute format('select count(*) from %I where id::text = any (string_to_array(current_setting(%L), '',''))',
+                 p_tbl, 'cc.' || p_tbl || '.' || p_which) into n;
+  return n;
+end $fn$;
 
 -- ---------------------------------------------------------------- fixture (superuser)
 -- Pre-clean: anything an interrupted earlier run of this suite left behind.
@@ -314,7 +357,7 @@ end $t$;
 do $t$
 declare
   tbl text;
-  del_col text;
+  del_exp bigint;
 begin
   foreach tbl in array array['app_session','auth_token','login_attempt','claim_token','submission_document','upload_intent'] loop
     -- INSERT
@@ -335,34 +378,64 @@ begin
     -- UPDATE
     perform cc_ctx(current_setting('cc.ta'), 'staff', '');
     perform cc_assert_eq(cc_rows(cc_upd(tbl, 'a')), 2, format('[W6 %s] staff of tenant A can update both tenant A rows', tbl));
-    perform cc_expect_refused(cc_move(tbl, 'a'), format('[W7 %s] staff of tenant A cannot re-home a row to tenant B', tbl));
+    -- submission_document: 009 revoked UPDATE on tenant_id (column grant), so the refusal is
+    -- "permission denied" there, before row-level security is reached; elsewhere it is the policy.
+    perform cc_expect_refused(cc_move(tbl, 'a'), format('[W7 %s] staff of tenant A cannot re-home a row to tenant B', tbl),
+      case when tbl = 'submission_document' then 'permission denied%' else '%row-level security%' end);
 
+    -- W8-W10 run an UNCONDITIONED marker UPDATE and then ask, as the privileged observer, whether
+    -- any tenant A row carries the marker. A statement with a WHERE clause is also gated by the
+    -- table's SELECT policy, so a neutered UPDATE policy alone would hide behind it; with no WHERE
+    -- clause only the write policies stand in the way, and the marker shows what really changed.
     perform cc_ctx(current_setting('cc.tb'), 'staff', '');
-    perform cc_assert_eq(cc_rows(cc_upd(tbl, 'a')), 0, format('[W8 %s] staff of tenant B updates none of tenant A''s rows', tbl));
+    perform cc_rows(cc_mark(tbl));
+    perform cc_assert_eq(cc_marked(tbl, 'a'), 0, format('[W8 %s] staff of tenant B updates none of tenant A''s rows', tbl));
 
     perform cc_ctx(current_setting('cc.ta'), 'business', current_setting('cc.acct1'));
-    perform cc_assert_eq(cc_rows(cc_upd(tbl, 'a_hidden')), 0, format('[W9 %s] a business actor updates none of the rows that are not its own', tbl));
+    perform cc_rows(cc_mark(tbl));
+    perform cc_assert_eq(cc_marked(tbl, 'a'), 0, format('[W9 %s] a business actor updates none of tenant A''s rows, its own included', tbl));
 
     perform cc_ctx(current_setting('cc.ta'), 'none', '');
-    perform cc_assert_eq(cc_rows(cc_upd(tbl, 'a')), 0, format('[W10 %s] an anonymous actor updates nothing', tbl));
+    perform cc_rows(cc_mark(tbl));
+    perform cc_assert_eq(cc_marked(tbl, 'a'), 0, format('[W10 %s] an anonymous actor updates nothing', tbl));
 
-    -- DELETE. -1 means the role has no DELETE grant on the table at all; both outcomes delete nothing.
+    -- DELETE, with an EXACT expectation per table. -1 = portico_app holds no DELETE grant on the
+    -- table (42501 "permission denied", raised before any policy is consulted). 0 = it does, and
+    -- row-level security leaves no row visible to delete. The only table here with a DELETE grant
+    -- is claim_token; 009 revoked it on submission_document.
+    del_exp := case when tbl = 'claim_token' then 0 else -1 end;
     perform cc_ctx(current_setting('cc.tb'), 'staff', '');
-    perform cc_assert_true(cc_delete_outcome(cc_del(tbl, 'a')) in (0, -1), format('[W11 %s] staff of tenant B deletes none of tenant A''s rows', tbl));
+    perform cc_assert_eq(cc_delete_outcome(cc_del(tbl, 'a')), del_exp, format('[W11 %s] staff of tenant B deletes none of tenant A''s rows (%s)', tbl, del_exp));
 
     perform cc_ctx(current_setting('cc.ta'), 'business', current_setting('cc.acct1'));
-    perform cc_assert_true(cc_delete_outcome(cc_del(tbl, 'a_hidden')) in (0, -1), format('[W12 %s] a business actor deletes none of the rows that are not its own', tbl));
+    perform cc_assert_eq(cc_delete_outcome(cc_del(tbl, 'a_hidden')), del_exp, format('[W12 %s] a business actor deletes none of the rows that are not its own (%s)', tbl, del_exp));
 
     perform cc_ctx(current_setting('cc.ta'), 'none', '');
-    perform cc_assert_true(cc_delete_outcome(cc_del(tbl, 'a')) in (0, -1), format('[W13 %s] an anonymous actor deletes nothing', tbl));
+    perform cc_assert_eq(cc_delete_outcome(cc_del(tbl, 'a')), del_exp, format('[W13 %s] an anonymous actor deletes nothing (%s)', tbl, del_exp));
 
-    -- Control: where portico_app holds DELETE, staff of tenant A can delete the row it inserted in W1.
-    if tbl in ('claim_token', 'submission_document') then
-      del_col := case tbl when 'claim_token' then 'token_hash' else 'storage_key' end;
-      perform cc_ctx(current_setting('cc.ta'), 'staff', '');
+    -- W15: the same reasoning for DELETE. Unconditioned statements, then the observer counts what
+    -- is left of tenant A's two rows. (Staff of tenant B may legitimately remove its OWN claim_token
+    -- row here, which is why [I2] expects 0 for claim_token.)
+    perform cc_ctx(current_setting('cc.tb'), 'staff', '');
+    perform cc_delete_outcome(format('delete from %I', tbl));
+    perform cc_ctx(current_setting('cc.ta'), 'business', current_setting('cc.acct1'));
+    perform cc_delete_outcome(format('delete from %I', tbl));
+    perform cc_ctx(current_setting('cc.ta'), 'none', '');
+    perform cc_delete_outcome(format('delete from %I', tbl));
+    perform cc_assert_eq(cc_alive(tbl, 'a'), 2,
+      format('[W15 %s] unconditioned deletes by tenant B staff, a business and an anonymous actor leave tenant A''s rows alone', tbl));
+
+    -- Control. Where portico_app holds DELETE (claim_token), staff of tenant A can delete the row it
+    -- inserted in W1. Where it does not, staff cannot either: the revoke binds the strongest actor
+    -- (submission_document: documents are evidence and are never removed through an app session).
+    perform cc_ctx(current_setting('cc.ta'), 'staff', '');
+    if tbl = 'claim_token' then
       perform cc_assert_eq(
-        cc_rows(format('delete from %I where %I like ''cc-ins-%%'' and tenant_id = current_setting(''cc.ta'')::uuid', tbl, del_col)),
-        1, format('[W14 %s] staff of tenant A can delete the row it inserted', tbl));
+        cc_rows('delete from claim_token where token_hash like ''cc-ins-%'' and tenant_id = current_setting(''cc.ta'')::uuid'),
+        1, '[W14 claim_token] staff of tenant A can delete the row it inserted');
+    else
+      perform cc_assert_eq(cc_delete_outcome(cc_del(tbl, 'a')), -1,
+        format('[W14 %s] staff of tenant A holds no DELETE grant either', tbl));
     end if;
   end loop;
 end $t$;
@@ -379,7 +452,9 @@ begin
     perform cc_assert_eq(n, 2, format('[I1 %s] both tenant A rows are still there, still in tenant A', tbl));
     execute format('select count(*) from %I where tenant_id = current_setting(''cc.tb'')::uuid and id::text = any (string_to_array(current_setting(%L), '',''))',
                    tbl, 'cc.' || tbl || '.b') into n;
-    perform cc_assert_eq(n, 1, format('[I2 %s] the tenant B row is still there, still in tenant B', tbl));
+    perform cc_assert_eq(n, case when tbl = 'claim_token' then 0 else 1 end,
+      format('[I2 %s] the tenant B row is %s', tbl,
+             case when tbl = 'claim_token' then 'gone: tenant B staff removed its own (W15)' else 'still there, still in tenant B' end));
   end loop;
 end $t$;
 
@@ -389,7 +464,10 @@ drop function cc_del(text, text);
 drop function cc_move(text, text);
 drop function cc_upd(text, text);
 drop function cc_ins(text, text, text);
-drop function cc_expect_refused(text, text);
+drop function cc_expect_refused(text, text, text);
+drop function cc_mark(text);
+drop function cc_marked(text, text);
+drop function cc_alive(text, text);
 drop function cc_delete_outcome(text);
 drop function cc_rows(text);
 drop function cc_seen(text, text);
