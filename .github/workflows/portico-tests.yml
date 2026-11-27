@@ -214,8 +214,9 @@ jobs:
           pid=$!
           # The tests read the mail the app writes to its file outbox (W1.1c, W3 contract): same directory as Mail:OutboxPath.
           echo "PORTICO_OUTBOX_PATH=$RUNNER_TEMP/app/outbox" >> "$GITHUB_ENV"
-          # Ready = the app answers HTTP with anything below 500: 000 is "nothing listening yet" and 5xx is a broken start. (Main has no
-          # route that answers 2xx or 3xx yet; /api/staff/submissions answers 401, which is the app up and refusing an anonymous caller.)
+          # Ready = the probe answers 2xx, 3xx, 401 or 403 (bin/ready-status.sh; its table is pinned by tests/harness/ready-status.spec.ts).
+          # 000 is "nothing listening yet", 5xx is a broken start, and a 404 or 400 is a wrong route, a wrong host or another server on the
+          # port, none of which is the app up. /api/staff/submissions answers 401: the app up and refusing an anonymous caller.
           for i in $(seq 1 240); do
             if ! kill -0 "$pid" 2>/dev/null; then
               echo "::error::the serve script exited before the app answered"
@@ -223,7 +224,7 @@ jobs:
               exit 1
             fi
             code="$(curl -sk -o /dev/null -w '%{http_code}' "$PORTICO_BASE_URL/api/staff/submissions" || true)"
-            if [ "${code:-000}" != "000" ] && [ "${code:-000}" -lt 500 ]; then echo "the app answers $code after ${i}s"; exit 0; fi
+            if bin/ready-status.sh "${code:-000}"; then echo "the app answers $code after ${i}s"; exit 0; fi
             sleep 1
           done
           echo "::error::the app did not answer within 240 s (last status ${code:-none})"
