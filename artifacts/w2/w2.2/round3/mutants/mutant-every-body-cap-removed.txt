@@ -1,0 +1,46 @@
+0246d4b98234396c42745f2616d4fdb7c7b8f9d8
+command: sh /tmp/w22-limits.sh request-limits -g chunked|API|JSON|urlencoded  (served app rebuilt and restarted with the mutant)
+mutant: the 256 KB server cap on every request is removed (chunked non-multipart and /api bodies are unlimited)
+file: src/Portico.Api/Web/PublicIntakePipeline.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Web/PublicIntakePipeline.cs b/src/Portico.Api/Web/PublicIntakePipeline.cs
+index 7fa0c9a..c8ac1ec 100644
+--- a/src/Portico.Api/Web/PublicIntakePipeline.cs
++++ b/src/Portico.Api/Web/PublicIntakePipeline.cs
+@@ -41,7 +41,7 @@ public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartu
+     {
+         var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+         if (feature is null || feature.IsReadOnly) return;
+-        if (feature.MaxRequestBodySize is null || feature.MaxRequestBodySize > NonMultipartLimit) feature.MaxRequestBodySize = NonMultipartLimit;
++        /* MUTANT: no server cap on every body */
+     }
+ 
+     public static bool IsMultipart(HttpRequest request) =>
+
+--- served app: app: 200
+--- result ---
+  ✘  1 [e2e] › e2e/request-limits.spec.ts:68:3 › public form: request limits on the served app › a chunked 300 KB JSON post to the API is a 413 too: ONE limit for the form and for /api (1.2s)
+  ✓  2 [e2e] › e2e/request-limits.spec.ts:82:3 › public form: request limits on the served app › 5 MB urlencoded is a 413 page in plain words and stores nothing (863ms)
+  ✘  3 [e2e] › e2e/request-limits.spec.ts:95:3 › public form: request limits on the served app › a CHUNKED 5 MB urlencoded post to the form is a 413 (the 256 KB cap for non-multipart bodies holds with no declared length) (195ms)
+  ✘  4 [e2e] › e2e/request-limits.spec.ts:114:5 › public form: request limits on the served app › a 1 MB JSON post (declared) to staff sign-in is a 413 in the API's JSON, not read to the end (477ms)
+  ✘  5 [e2e] › e2e/request-limits.spec.ts:114:5 › public form: request limits on the served app › a 1 MB JSON post (chunked) to staff sign-in is a 413 in the API's JSON, not read to the end (512ms)
+  ✓  6 [e2e] › e2e/request-limits.spec.ts:140:3 › public form: request limits on the served app › a 57 MB multipart post with NO declared length (chunked) is the same 413 page, not a blank 400 (886ms)
+    Error: expect(received).toBe(expected) // Object.is equality
+    Expected: 413
+    Received: 500
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-3c803-it-for-the-form-and-for-api-e2e/error-context.md
+    Error: expect(received).toBe(expected) // Object.is equality
+    Expected: 413
+    Received: 400
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-092e6-ds-with-no-declared-length--e2e/error-context.md
+    Error: expect(received).toBe(expected) // Object.is equality
+    Expected: 413
+    Received: 500
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-5cab8--s-JSON-not-read-to-the-end-e2e/error-context.md
+    Error: expect(received).toBe(expected) // Object.is equality
+    Expected: 413
+    Received: 500
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-ca19a--s-JSON-not-read-to-the-end-e2e/error-context.md
+  4 failed
+  2 passed (6.0s)

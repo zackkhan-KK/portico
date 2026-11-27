@@ -78,12 +78,31 @@ public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
             if (owner != me)
                 throw new InvalidOperationException($"Attachments:RootPath '{Root}' is owned by user {owner} but this process runs as user {me}. Make this user the owner: chown '{Root}'");
         }
+        if (!OperatingSystem.IsWindows()) ProbeOwnership(ownerOf ?? UnixOwner.Of, (effectiveUser ?? UnixOwner.EffectiveUser)());
         var staging = Path.Combine(Root, StagingDir);
         var stagingExisted = Directory.Exists(staging);
         MakeDir(staging);
         if (!OperatingSystem.IsWindows() && stagingExisted && File.GetUnixFileMode(staging) != DirMode)
             throw new InvalidOperationException(
                 $"Attachments:RootPath '{Root}': the existing _staging directory must have mode 0700 (owner only), but it is {Convert.ToString((int)File.GetUnixFileMode(staging), 8)}. Run: chmod 700 '{staging}'");
+    }
+
+    /// <summary>
+    /// Makes a file in the root and asks who owns THAT. The directory's owner and mode say who may create files in it; what the process actually
+    /// creates there, and who the filesystem then says owns it, is the fact the rest relies on (a shared or remapped mount can disagree with the
+    /// directory). The probe is removed whatever happens.
+    /// </summary>
+    private void ProbeOwnership(Func<string, uint> ownerOf, uint me)
+    {
+        var probe = Path.Combine(Root, ".probe-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant());
+        try
+        {
+            using (new FileStream(probe, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite })) { }
+            var owner = ownerOf(probe);
+            if (owner != me)
+                throw new InvalidOperationException($"Attachments:RootPath '{Root}': a probe file this process created there is owned by user {owner}, not by user {me} (the process). The storage is not private to this process.");
+        }
+        finally { TryDelete(probe); }
     }
 
     public async Task<StagedFile> StageAsync(Stream content, CancellationToken ct)

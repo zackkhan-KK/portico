@@ -38,6 +38,7 @@ public sealed class RequestTooLargeSwallowedTests
         context.Request.Method = "POST";
         context.Request.Path = "/register/commercial_registration";
         context.Request.Body = body;
+        context.Request.ContentLength = 100;                    // a body is DECLARED
         context.Response.Body = new MemoryStream();
         var services = new ServiceCollection();
         services.AddSingleton(DesignTokens.LoadEmbedded());

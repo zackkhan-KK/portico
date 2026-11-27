@@ -42,7 +42,7 @@ public sealed class NonMultipartLimitTests
     {
         var (context, feature) = Request(contentType);
 
-        PublicIntakePipeline.LimitNonMultipartBody(context);
+        PublicIntakePipeline.LimitEveryBody(context);
 
         Assert.Equal(256L * 1024, feature.MaxRequestBodySize);
     }
@@ -50,13 +50,13 @@ public sealed class NonMultipartLimitTests
     [Theory]
     [InlineData("multipart/form-data; boundary=x")]
     [InlineData("MULTIPART/FORM-DATA; boundary=x")]
-    public void A_multipart_body_keeps_whatever_limit_the_page_sets(string contentType)
+    public void A_multipart_body_is_capped_at_256_KB_too_until_the_form_page_raises_it_with_RequestSizeLimit(string contentType)
     {
         var (context, feature) = Request(contentType, serverDefault: 30_000_000);
 
-        PublicIntakePipeline.LimitNonMultipartBody(context);
+        PublicIntakePipeline.LimitEveryBody(context);
 
-        Assert.Equal(30_000_000, feature.MaxRequestBodySize);
+        Assert.Equal(256L * 1024, feature.MaxRequestBodySize);
     }
 
     [Fact]
@@ -64,7 +64,7 @@ public sealed class NonMultipartLimitTests
     {
         var (context, feature) = Request("application/json", serverDefault: 1000);
 
-        PublicIntakePipeline.LimitNonMultipartBody(context);
+        PublicIntakePipeline.LimitEveryBody(context);
 
         Assert.Equal(1000, feature.MaxRequestBodySize);
     }
@@ -74,7 +74,7 @@ public sealed class NonMultipartLimitTests
     {
         var (context, feature) = Request("application/json", readOnly: true);
 
-        PublicIntakePipeline.LimitNonMultipartBody(context);
+        PublicIntakePipeline.LimitEveryBody(context);
 
         Assert.Equal(30_000_000, feature.MaxRequestBodySize);
     }
@@ -85,7 +85,7 @@ public sealed class NonMultipartLimitTests
         var context = new DefaultHttpContext();
         context.Request.ContentType = "application/json";
 
-        PublicIntakePipeline.LimitNonMultipartBody(context);          // must not throw
+        PublicIntakePipeline.LimitEveryBody(context);          // must not throw
     }
 
     private static AuthorizationFilterContext FilterContext(HttpContext http) =>

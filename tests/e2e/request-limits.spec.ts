@@ -8,7 +8,7 @@ import { counts, rawRequest, slowBody, writeInPieces } from '../lib/raw-http.ts'
  * limits, and the first real-Kestrel run found a defect no in-process test could: a chunked 57 MB body reached the antiforgery filter,
  * which turned the server's 413 into a bare 400, so a visitor with files saw a blank page. These tests are the regression for that, and for
  * the rest of the limits, and they COUNT what the app stored (files, _staging, database rows) rather than trust a status line.
- * Needs: PORTICO_ATTACH_ROOT and DATABASE_URL (or PORTICO_COUNT_CMD); see tests/lib/raw-http.ts.
+ * Needs: PORTICO_ATTACH_ROOT, DATABASE_URL and (optional, default 300) PORTICO_BODY_DEADLINE_SECONDS, the same names CI sets; see tests/lib/raw-http.ts and bin/count-probe.sh.
  */
 const MB = 1024 * 1024;
 const FORM = 'commercial_registration';
@@ -37,6 +37,47 @@ test.describe('public form: request limits on the served app', () => {
   async function expectNothingStored(before: ReturnType<typeof counts>) {
     expect(counts(), 'files, _staging entries and database rows are exactly what they were').toEqual(before);
   }
+
+  test('the count probe sees what the app stores: one valid small post is +1 submission, +1 document, +1 file', async ({ baseURL, request }, testInfo) => {
+    // Every "nothing was stored" assertion below is only as good as the probe: this shows it can SEE a change.
+    const { baseURL: base, insecure } = await run(testInfo, baseURL);
+    const form = await liveForm(request, FORM);
+    const page = await rawRequest(base, insecure, 'GET', PATH, {});
+    const cookie = (page.headers['set-cookie'] ?? []).map((c) => c.split(';')[0]).join('; ');
+    const hidden = (name: string) => new RegExp(`<input[^>]*name="${name}"[^>]*value="([^"]*)"`).exec(page.text)?.[1] ?? '';
+    const values = syntheticValues(form.fields.filter((f) => f.type !== 'file_multi'));
+    const before = counts();
+    const pieces: Buffer[] = [];
+    const text = (name: string, value: string) => pieces.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`));
+    text('__RequestVerificationToken', hidden('__RequestVerificationToken'));
+    text('idempotency_key', hidden('idempotency_key'));
+    text('form_version', hidden('form_version'));
+    for (const [key, value] of Object.entries(values)) if (value !== false) text(`f.${key}`, value === true ? 'on' : String(value));
+    pieces.push(Buffer.from(filePartHead('f.documents', 'tiny.pdf')), pdf(1024), Buffer.from(`\r\n--${boundary}--\r\n`));
+    const body = Buffer.concat(pieces);
+
+    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': body.length, Cookie: cookie }, (req) => writeInPieces(req, [body]));
+
+    expect(res.status).toBe(200);
+    const after = counts();
+    expect(after.submissions).toBe(before.submissions + 1);
+    expect(after.documents).toBe(before.documents + 1);
+    expect(after.files).toBe(before.files + 1);
+  });
+
+  test('a chunked 300 KB JSON post to the API is a 413 too: ONE limit for the form and for /api', async ({ baseURL }, testInfo) => {
+    const { baseURL: base, insecure } = await run(testInfo, baseURL);
+    // ONE valid JSON document of about 300 KB, sent as three chunks (a body that is not valid JSON would fail in the parser before the cap is reached, and prove nothing)
+    const whole = Buffer.from(JSON.stringify({ email: 'nobody@example.test', password: 'x'.repeat(300 * 1024) }));
+    const third = Math.ceil(whole.length / 3);
+    const pieces = [whole.subarray(0, third), whole.subarray(third, 2 * third), whole.subarray(2 * third)];
+
+    const res = await rawRequest(base, insecure, 'POST', '/api/auth/staff/login', { 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' }, (req) => writeInPieces(req, pieces));
+
+    expect(res.status).toBe(413);
+    expect(res.headers['content-type']).toContain('json');
+    expect(res.text).toContain('payload_too_large');
+  });
 
   test('5 MB urlencoded is a 413 page in plain words and stores nothing', async ({ baseURL }, testInfo) => {
     const { baseURL: base, insecure } = await run(testInfo, baseURL);

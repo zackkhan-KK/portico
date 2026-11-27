@@ -138,9 +138,9 @@ function walk(dir: string): number {
 
 /**
  * The counts, or an error that says what to set. The test runner must be able to see the served app's storage and database: set
- * PORTICO_ATTACH_ROOT to the app's Attachments:RootPath, and DATABASE_URL (psql) or PORTICO_COUNT_CMD (a command printing
- * "submissions|documents|intents", for example a docker exec psql). A test that cannot count FAILS: it never silently skips the part that
- * proves "nothing was stored".
+ * PORTICO_ATTACH_ROOT to the app's Attachments:RootPath, and DATABASE_URL (read with psql) to the app's database. These two names (and
+ * PORTICO_BODY_DEADLINE_SECONDS) are the ones CI sets and bin/count-probe.sh checks. A test that cannot count FAILS: it never silently
+ * skips the part that proves "nothing was stored".
  */
 export function counts(): Counts {
   const root = process.env.PORTICO_ATTACH_ROOT;
@@ -148,10 +148,8 @@ export function counts(): Counts {
   const staging = existsSync(join(root, '_staging')) ? readdirSync(join(root, '_staging')).length : 0;
   const files = walk(root) - staging;
   const sql = 'select (select count(*) from submission) || \'|\' || (select count(*) from submission_document) || \'|\' || (select count(*) from upload_intent)';
-  let out: string;
-  if (process.env.PORTICO_COUNT_CMD) out = execFileSync('sh', ['-c', process.env.PORTICO_COUNT_CMD], { encoding: 'utf8' });
-  else if (process.env.DATABASE_URL) out = execFileSync('psql', [process.env.DATABASE_URL, '-Atc', sql], { encoding: 'utf8' });
-  else throw new Error('Set DATABASE_URL (psql) or PORTICO_COUNT_CMD (a command that prints "submissions|documents|intents") so the test can count rows.');
+  if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL must name the served app\'s database (read with psql) so the test can count rows.');
+  const out = execFileSync('psql', [process.env.DATABASE_URL, '-Atc', sql], { encoding: 'utf8' });
   const [submissions, documents, intents] = out.trim().split('|').map(Number);
   return { files, staging, submissions: submissions!, documents: documents!, intents: intents! };
 }

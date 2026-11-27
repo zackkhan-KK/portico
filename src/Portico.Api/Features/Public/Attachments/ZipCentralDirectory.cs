@@ -6,7 +6,7 @@
 // in a bounded loop, and what was walked must equal what was declared. The rules:
 //   1. The EOCD is the candidate NEAREST the end of the file (the one the framework's own reader takes). It is never skipped for a
 //      friendlier one earlier: if it does not hold, the file is not vouched for.
-//   2. It must end the file (its comment length is exact), and the directory it names must lie before it.
+//   2. It must end the file (its comment length is exact), and the directory it names must END exactly where the record begins (offset + size == record).
 //   3. The directory may not be larger than 2000 entries of 1 KB each, so no walk is long.
 //   4. Each header must carry the signature 0x02014B50 and advance by 46 + name + extra + comment; the walk stops one past the limit.
 //   5. Walked == declared, and the headers must exactly fill the directory.
@@ -68,7 +68,7 @@ public static class ZipCentralDirectory
             // Rule 2: it ends the file, the directory is before it, and this is not zip64.
             if (i + EocdMinSize + comment != tailLength) return false;
             if (declared == ushort.MaxValue || declared == 0) return false;
-            if ((long)offset + size > recordAt) return false;
+            if ((long)offset + size != recordAt) return false;                 // the directory ENDS exactly where the record begins: no hole between them
             // Rule 3: no directory larger than 2000 entries could be.
             if (size > MaxDirectoryBytes || size < HeaderFixedSize) return false;
 

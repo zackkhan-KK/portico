@@ -127,13 +127,19 @@ public static class FileSniffer
             {
                 if (reader.NodeType != XmlNodeType.Element || !reader.LocalName.Equals("Relationship", StringComparison.OrdinalIgnoreCase)) continue;
                 if (!reader.HasAttributes) continue;
+                string? type = null, target = null;
+                var external = false;
                 for (var i = 0; i < reader.AttributeCount; i++)
                 {
                     reader.MoveToAttribute(i);
-                    if (reader.LocalName.Equals("TargetMode", StringComparison.OrdinalIgnoreCase)
-                        && reader.Value.Trim().Equals("External", StringComparison.OrdinalIgnoreCase)) return false;
+                    if (reader.LocalName.Equals("TargetMode", StringComparison.OrdinalIgnoreCase) && reader.Value.Trim().Equals("External", StringComparison.OrdinalIgnoreCase)) external = true;
+                    else if (reader.LocalName.Equals("Type", StringComparison.OrdinalIgnoreCase)) type = reader.Value.Trim();
+                    else if (reader.LocalName.Equals("Target", StringComparison.OrdinalIgnoreCase)) target = reader.Value.Trim();
                 }
                 reader.MoveToElement();
+                // A hyperlink to a web page opens nothing by itself (a reader clicks it). Any other external relationship (a template, an OLE
+                // object, a picture or style fetched from outside) makes the document load something on open, and is refused.
+                if (external && !IsWebHyperlink(type, target)) return false;
             }
             return true;
         }
@@ -141,6 +147,10 @@ public static class FileSniffer
         catch (InvalidOperationException) { return false; }
         catch (ArgumentException) { return false; }
     }
+
+    private static bool IsWebHyperlink(string? type, string? target) =>
+        type is not null && type.EndsWith("/hyperlink", StringComparison.OrdinalIgnoreCase)
+        && Uri.TryCreate(target, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.UserInfo.Length == 0;
 
     private static bool IsEmbeddedObjectPath(string name) =>
         name.Split('/', StringSplitOptions.RemoveEmptyEntries)

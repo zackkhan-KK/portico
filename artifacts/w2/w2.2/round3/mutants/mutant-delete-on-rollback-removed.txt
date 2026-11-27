@@ -1,0 +1,52 @@
+75ecff5e83c85c2c5a6b165ae06b367bd5d9e899
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~A_commit_the_database_refuses"
+mutant: the removal of files after a definitely-refused commit is deleted
+file: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index 459c51f..0600d75 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -66,7 +66,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+             await DeleteAsync(new StoredAttachments(keys, checksums, HasSavepoint: true));
+             // The database's own backstop (011: 54000 upload_quota_exceeded) is the visitor's "try again later", not a server fault. (Not an SQLSTATE of class 53: Npgsql
+             // reads that class as transient and ends the transaction, which would take the savepoint rollback with it.)
+-            if (e is PostgresException { SqlState: "54000" }) throw new UploadQuotaException();
++            if (IsUploadQuota(e)) throw new UploadQuotaException();
+             throw;
+         }
+         var stored = new StoredAttachments(keys, checksums, HasSavepoint: true);
+@@ -125,10 +125,15 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+         if (ReferenceEquals(_tracked, stored)) _tracked = null;
+     }
+ 
++    /// <summary>The 011 quota: SQLSTATE 54000 AND its message, so another program-limit error is never mistaken for it.</summary>
++    public static bool IsUploadQuota(Exception e) => e is PostgresException { SqlState: "54000", MessageText: "upload_quota_exceeded" };
++
+     /// <summary>True when the failure is an ANSWER from the database (it said no, so nothing was committed), however it is wrapped.</summary>
+     public static bool IsDefiniteRollback(Exception e) => e switch
+     {
+-        PostgresException => true,
++        // An ANSWER from a server that is still running a normal statement: severity ERROR, and not a connection failure (class 08) or an
++        // operator intervention (class 57: a shutdown, a terminated backend). Those arrive as FATAL while the commit may or may not have completed.
++        PostgresException pe => pe.Severity == "ERROR" && !pe.SqlState.StartsWith("08", StringComparison.Ordinal) && !pe.SqlState.StartsWith("57", StringComparison.Ordinal),
+         AggregateException a => a.InnerExceptions.Any(IsDefiniteRollback),
+         _ => e.InnerException is not null && IsDefiniteRollback(e.InnerException),
+     };
+@@ -145,8 +150,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+         if (_tracked is null) return;
+         foreach (var key in _tracked.Keys)
+         {
+-            try { await store.DeleteAsync(session.TenantId, key); }
+-            catch (Exception e) { log.LogWarning(e, "Could not remove stored attachment {Key} after a failed commit", key); }
++            await Task.CompletedTask; /* MUTANT: the files of a refused commit are not removed */
+         }
+         _tracked = null;
+     }
+
+--- result ---
+  Failed Portico.Api.Tests.Round3QaTests.A_commit_the_database_refuses_removes_the_file_that_was_written_and_a_control_post_keeps_its_file [3 s]
+  Error Message:
+   Assert.Contains() Failure: Item not found in collection
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 3 s - Portico.Api.Tests.dll (net10.0)

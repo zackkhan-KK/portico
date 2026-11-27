@@ -36,7 +36,7 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
         var limit = multipart ? LimitBytes : Math.Min(LimitBytes, NonMultipartLimit);
         // [RequestSizeLimit] (order 900) has just set the server's limit for the whole page, whatever the content type. Put the
         // smaller cap back for a body that is not multipart: this is what stops a CHUNKED one, which declares nothing to look at.
-        if (!multipart) PublicIntakePipeline.LimitNonMultipartBody(context.HttpContext);
+        if (!multipart) PublicIntakePipeline.LimitEveryBody(context.HttpContext);
         if (length is not { } declared || declared <= limit) return;
 
         var assets = context.HttpContext.RequestServices.GetRequiredService<SiteAssets>();
@@ -70,7 +70,7 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
         <h1>Sending took too long</h1>
         <p>Nothing was saved. The form and its files were still arriving when we stopped waiting, usually because the connection is slow.</p>
         <p>Send the form again. If you attached large files, try a faster connection or fewer files.</p>
-        {(backHref is null ? "" : $"<p><a href=\"{WebUtility.HtmlEncode(backHref)}\">Back to the form</a></p>")}
+        {(backHref is null ? "" : $"<p><a href=\"{WebUtility.HtmlEncode(backHref)}\">Back to the form</a> (it starts a blank form: you will need to enter your answers and choose your files again)</p>")}
         </main>
         </body>
         </html>
@@ -95,7 +95,7 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
         <h1>What you sent is too large</h1>
         <p>Nothing was saved. The most we can accept in one go is {limit}, and what you sent was bigger.</p>
         <p>Each file can be up to {Portico.Api.Features.Public.Attachments.AttachmentRules.FormatSize(Portico.Api.Features.Public.Attachments.AttachmentRules.HardMaxBytes)}, and you can attach up to {Portico.Api.Features.Public.Attachments.AttachmentRules.Plural(Portico.Api.Features.Public.Attachments.AttachmentRules.DefaultMaxFiles, "file")}. To fit, remove or shrink the largest files, then send the form again.</p>
-        {(backHref is null ? "" : $"<p><a href=\"{WebUtility.HtmlEncode(backHref)}\">Back to the form</a></p>")}
+        {(backHref is null ? "" : $"<p><a href=\"{WebUtility.HtmlEncode(backHref)}\">Back to the form</a> (it starts a blank form: you will need to enter your answers and choose your files again)</p>")}
         </main>
         </body>
         </html>

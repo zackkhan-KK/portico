@@ -82,16 +82,17 @@
       describe(input, status.id, true);
       if (field) field.classList.add('field--error');
     } else if (files.length === 0 && input.getAttribute('aria-required') === 'true' && input.hasAttribute('aria-invalid')) {
-      // The visitor cleared the choice, and a file is REQUIRED: nothing has fixed the problem, so the field stays invalid.
-      describe(input, status.id, false);
+      // The visitor cleared the choice, and a file is REQUIRED: nothing has fixed the problem, so the field stays invalid, and it keeps a REASON a
+      // screen reader reads on the input (an invalid field with nothing said about it is worse than none).
+      status.textContent = 'This field needs a file. Choose one.';
+      describe(input, status.id, true);
     } else {
       input.removeAttribute('aria-invalid');
       describe(input, status.id, false);
-      // A new valid choice answers the problem the server reported for the old one: the message, the marking and the red go with it.
-      if (files.length > 0) {
-        if (serverError) { describe(input, serverError.id, false); serverError.hidden = true; }
-        if (field) field.classList.remove('field--error');
-      }
+      // A new valid choice (or, on an optional field, no choice at all) answers the problem the server reported for the old one: the message, the
+      // marking and the red go with it.
+      if (serverError) { describe(input, serverError.id, false); serverError.hidden = true; }
+      if (field) field.classList.remove('field--error');
     }
   }
 

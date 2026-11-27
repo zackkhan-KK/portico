@@ -28,6 +28,9 @@ public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore st
     /// <summary>A file this old that no intent and no document names is an orphan (an intent lives 24 hours; this is twice that).</summary>
     public static readonly TimeSpan OrphanAge = TimeSpan.FromHours(48);
 
+    /// <summary>The most files one run of the reconcile pass examines, over all tenants (the next run goes on from where files remain).</summary>
+    public int ReconcileFileLimit { get; set; } = 50_000;
+
     public async Task<SweepResult> RunOnceAsync(CancellationToken ct)
     {
         int intents = 0, files = 0;
@@ -58,10 +61,12 @@ public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore st
 
         // Reconcile: files that outlived every row that named them (a crash between the row and the file, a rollback that was never seen).
         var orphans = 0;
+        var budget = ReconcileFileLimit;
         foreach (var tenant in await ListTenantsAsync(ct))
         {
             ct.ThrowIfCancellationRequested();
-            try { orphans += await ReconcileAsync(tenant, ct); }
+            if (budget <= 0) break;
+            try { orphans += await ReconcileAsync(tenant, ct, () => budget, used => budget -= used); }
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 log.LogError(e, "Upload reconcile failed for tenant {Tenant}; the next run retries", tenant);
@@ -78,10 +83,11 @@ public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore st
     /// Removes this tenant's files older than OrphanAge that the database knows nothing about. The file's age is read BEFORE the question is
     /// asked and checked again before the delete, so a file stored a moment ago is never judged by an old answer.
     /// </summary>
-    private async Task<int> ReconcileAsync(Guid tenant, CancellationToken ct)
+    private async Task<int> ReconcileAsync(Guid tenant, CancellationToken ct, Func<int> budget, Action<int> spend)
     {
         var cutoff = DateTime.UtcNow - OrphanAge;
-        var old = store.EnumerateTenantFiles(tenant).Where(f => f.LastWriteUtc < cutoff).ToList();
+        var old = store.EnumerateTenantFiles(tenant).Where(f => f.LastWriteUtc < cutoff).Take(budget()).ToList();
+        spend(old.Count);
         var removed = 0;
         foreach (var batch in old.Chunk(500))
         {

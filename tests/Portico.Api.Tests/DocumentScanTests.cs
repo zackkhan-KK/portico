@@ -376,4 +376,53 @@ public sealed class DocumentScanTests(PorticoFixture fx)
         Assert.Equal("clean", await StatusAsync(id));
         Assert.Equal(1, (await AuditAsync(id)).Count(a => a.Action == "document.scan_status_set"));
     }
+
+    // ---- W2.2 round 3, database 9: a scan that keeps failing is audited once, then given up on ----------------------------------------------------------------
+
+    private ScanFailureLedger Ledger => fx.Factory.Services.GetRequiredService<ScanFailureLedger>();
+
+    [Fact]
+    public async Task A_scan_that_cannot_run_is_audited_once_however_often_the_file_is_asked_for()
+    {
+        UseClamd(FakeClamd.ClosedEndpoint());
+        var id = await NewDocumentAsync();
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+
+        for (var i = 0; i < 4; i++)
+        {
+            var response = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+
+        Assert.Equal(1, (await AuditAsync(id)).Count(a => a.Action == "document.scan_failed"));
+        Assert.Equal("pending", await StatusAsync(id));
+    }
+
+    [Fact]
+    public async Task After_five_failed_attempts_spread_over_time_the_document_is_given_up_on_as_skipped_and_audited_as_such()
+    {
+        UseClamd(FakeClamd.ClosedEndpoint());
+        var id = await NewDocumentAsync();
+        var (client, cookie) = await StaffAsync(fx.LakeViewer);
+        var clock = DateTime.UtcNow;
+        var before = Ledger.Clock;
+        Ledger.Clock = () => clock;
+        try
+        {
+            for (var attempt = 1; attempt <= 5; attempt++)
+            {
+                await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+                clock = clock.AddMinutes(2);                                      // past the pause between attempts
+            }
+
+            Assert.Equal("skipped", await StatusAsync(id));
+            var audit = await AuditAsync(id);
+            Assert.Equal(5, audit.Count(a => a.Action == "document.scan_failed"));
+            Assert.Contains(audit, a => a.Action == "document.scan_status_set" && a.Detail.StartsWith("scan_unavailable: gave up after 5"));
+            var after = await SendAsync(client, cookie, HttpMethod.Get, $"/api/staff/documents/{id}/download");
+            Assert.Equal(HttpStatusCode.Forbidden, after.StatusCode);
+            Assert.Contains("was not checked", await after.Content.ReadAsStringAsync());
+        }
+        finally { Ledger.Clock = before; }
+    }
 }
