@@ -567,12 +567,14 @@ select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''
   '[M3] a caller that does not know the source (null ip_hash) is held to the tenant cap only');
 reset role;
 update upload_intent set consumed_at = now() where storage_key = 'mq1-1-' || :'slug';
-update upload_intent set expires_at = now() + interval '22 hours' where storage_key = 'mq1-2-' || :'slug';
+update upload_intent set created_at = now() - interval '2 hours', expires_at = now() + interval '22 hours' where storage_key in ('mq1-2-' || :'slug', 'mq1-3-' || :'slug');
 set role portico_app;
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'err=54000:%',
+  '[M4] a CONSUMED intent still counts (round 4: a consumed intent is a committed upload, and committed uploads are what the caps are about)');
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'ok',
-  '[M4] a consumed intent, or one created more than an hour ago, no longer counts: one slot is free');
+  '[M4] an intent created more than an hour ago no longer counts toward the count: one slot is free');
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'ok',
-  '[M4] the second freed slot is usable too');
+  '[M4] the second old one frees a second slot');
 select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'err=54000:%',
   '[M4] and a third is refused: two freed slots, not three');
 
@@ -597,7 +599,7 @@ select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''
   '[M6] the 2001st outstanding intent in a tenant is refused, from a source that has none');
 reset role;
 select s011_eq((select count(*) from upload_intent where tenant_id = :'tq3'::uuid), 2000, '[M6] and a refused call left nothing behind');
-update upload_intent set expires_at = now() + interval '22 hours' where tenant_id = :'tq3'::uuid and storage_key like 'mq3-1%';
+update upload_intent set created_at = now() - interval '2 hours', expires_at = now() + interval '22 hours' where tenant_id = :'tq3'::uuid and storage_key like 'mq3-1%';
 set role portico_app;
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq3', 'a-new-source')), 'ok',
   '[M7] intents created more than an hour ago free the tenant cap');
@@ -669,8 +671,8 @@ reset role;
 insert into tenant (slug, name) values (:'slug' || '-q5', 'Quota 5');
 select (select id::text from tenant where slug = :'slug' || '-q5') as tq5 \gset
 -- 19 x 10 MiB for one source, all created HOURS ago (outside the one-hour COUNT window) but still unswept: they still hold 190 MiB of disk.
-insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, expires_at)
-select :'tq5'::uuid, 'mq5-' || g || '-' || :'slug', 'application/pdf', 10485760, 'old-ip', now() + interval '12 hours' from generate_series(1, 19) g;
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, created_at, expires_at)
+select :'tq5'::uuid, 'mq5-' || g || '-' || :'slug', 'application/pdf', 10485760, 'old-ip', now() - interval '12 hours', now() + interval '12 hours' from generate_series(1, 19) g;
 select set_config('app.tenant_id', :'tq5', false), set_config('app.actor_type', '', false);
 set role portico_app;
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10485760, %L)', :'tq5', 'old-ip')), 'ok',
@@ -684,6 +686,37 @@ select s011_true(to_regclass('upload_intent_expiry_idx') is null, '[N3] the unus
 select s011_true(to_regclass('upload_intent_sweep_idx') is not null, '[N3] and the sweep index is there');
 select s011_true((select bool_and(convalidated) from pg_constraint where conname in ('submission_payload_hash_check', 'upload_intent_checksum_check', 'upload_intent_filename_check', 'submission_document_checksum_check')),
   '[N4] all four CHECKs were validated (the NOT VALID and VALIDATE steps ran in separate transactions)');
+
+-- ===========================================================================
+-- [Q] Round 4 (security 2 and 3): the quota counts COMMITTED uploads (every intent is consumed in the transaction that issued it, so counting only
+-- unconsumed ones counted nothing a real visitor ever produces); and the lock cannot be waited on for ever.
+-- ===========================================================================
+:to_priv
+insert into tenant (slug, name) values (:'slug' || '-q6', 'Quota 6');
+select (select id::text from tenant where slug = :'slug' || '-q6') as tq6 \gset
+-- 50 CONSUMED intents of one source, committed just now (what 50 real submissions leave behind).
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, expires_at, consumed_at)
+select :'tq6'::uuid, 'mq6-' || g || '-' || :'slug', 'application/pdf', 1000, 'real-ip', now() + interval '24 hours', now() from generate_series(1, 50) g;
+-- 19 x 10 MiB CONSUMED two hours ago, from another source: outside the count window, inside the 24 hour byte window.
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, created_at, expires_at, consumed_at)
+select :'tq6'::uuid, 'mq6b-' || g || '-' || :'slug', 'application/pdf', 10485760, 'big-ip', now() - interval '2 hours', now() + interval '22 hours', now() - interval '2 hours' from generate_series(1, 19) g;
+-- and 5 x 10 MiB CONSUMED thirty hours ago from a third source: outside both windows.
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, created_at, expires_at, consumed_at)
+select :'tq6'::uuid, 'mq6c-' || g || '-' || :'slug', 'application/pdf', 10485760, 'ancient-ip', now() - interval '30 hours', now() - interval '6 hours', now() - interval '30 hours' from generate_series(1, 5) g;
+select set_config('app.tenant_id', :'tq6', false), set_config('app.actor_type', '', false);
+:to_app
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq6', 'real-ip')), 'err=54000: upload_quota_exceeded%',
+  '[Q1] the 51st upload of one source within the hour is refused when the 50 before it were all CONSUMED (committed submissions)');
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10485760, %L)', :'tq6', 'big-ip')), 'ok',
+  '[Q2] 190 MiB of consumed uploads two hours ago plus one more 10 MiB is exactly 200 MiB: allowed (they are outside the count window)');
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'tq6', 'big-ip')), 'err=54000:%',
+  '[Q2] and one byte more is refused: committed bytes count over the whole 24 hours');
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10485760, %L)', :'tq6', 'ancient-ip')), 'ok',
+  '[Q3] uploads older than 24 hours count for nothing: 50 MiB of them leave a fresh 10 MiB allowed');
+:to_priv
+select s011_true((select 'lock_timeout=3s' = any (proconfig) from pg_proc where oid = 'issue_upload_intent(uuid, text, bigint, text, text, text)'::regprocedure),
+  '[Q4] issue_upload_intent waits for its tenant lock at most 3 seconds (55P03, which the application answers as "try again later"), never for ever');
+select s011_true(to_regclass('upload_intent_quota_idx') is not null, '[Q5] the quota counts are served by an index on (tenant_id, created_at)');
 
 -- ===========================================================================
 -- [O] Round 3 amendment (docs/reviews/W2.2-round3.md item 1): the scanner-only functions refuse what only a bug or a hostile caller would send.
