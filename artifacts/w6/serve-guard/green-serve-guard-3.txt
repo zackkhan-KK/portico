@@ -1,0 +1,62 @@
+9df8c6195105a499f81216e9fb71687816e2bacf
+tree under test: new = 9df8c6195105a499f81216e9fb71687816e2bacf; guard sha256 24197b9ef104ae50fd0c4c7c0ebbae9e71f10bb11deb7fb3d4a380eb23399223
+server: docker run --rm postgres:16, published on 127.0.0.1:<port> only, random password
+   server state: databases=[] marker=[default administrative connection database]
+
+### item 4. status.sh on an UNMARKED cluster: the SKIPPED line must say WHY
+   RESULT: exit 0
+database checks   SKIPPED  (the cluster at 127.0.0.1:<port> is not marked as a throwaway ('portico:e2e-throwaway-cluster' on its postgres database).; bin/mark-throwaway-cluster.sh marks a fresh server, see bin/throwaway-guard.sh)
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0
+   server state: databases=[] marker=[portico:e2e-throwaway-cluster]
+
+### CONTROL. setup.sh on the marked, fresh cluster still runs to the end
+   RESULT: exit 0; All 9 suites passed (10/10, 20/20, 12/12, 7/7, 21/21, 105/105, 181/181, 77/77, 35/35).
+   portico_guard comment: [portico:rig-database]
+
+### item 1. a database named like a rig one (portico_guard) that somebody else made, holding data, on the marked cluster: setup.sh must NOT drop it
+   before: important has 3 rows; comment []
+   RESULT: exit 2; Refusing: database 'portico_guard' exists and is not marked as made by this rig (comment 'portico:rig-database'), so this script will not drop it. If it is disposable, drop it yourself or comment it:  psql -d postgres -c "comment on database \"portico_guard\" 
+   after: important still has 3 rows: NOT dropped
+
+### item 2. rollback_008_check.sh and rollback_009_check.sh against a database the rig did not make (no comment): they must refuse before touching it
+-- rollback_008_check.sh on an uncommented database: exit 2; Refusing: database 'portico_t_rb008' is not marked as made by this rig (comment 'portico:rig-database'): this script writes to it. setup.sh and bin/serve-app.sh create such databases; mark one by hand only if you made it for this.
+   tables in it afterwards: 0
+-- rollback_009_check.sh on an uncommented database: exit 2; Refusing: database 'portico_t_rb009' is not marked as made by this rig (comment 'portico:rig-database'): this script writes to it. setup.sh and bin/serve-app.sh create such databases; mark one by hand only if you made it for this.
+   tables in it afterwards: 0
+-- control: the same check on a database that carries the rig's comment proceeds
+   exit 0; (no refusal) last line: rollback_008: down is idempotent, the suite fails on ownership [S1b] after it, nothing left depending on the role, search_path still pinned, 008 re-applies (105 passes)
+
+### item 3. a database this rig did not make appears while setup.sh is RUNNING: the next drop must re-check and refuse
+   customer_records created while setup.sh runs (portico_guard existed: yes)
+   RESULT: exit 2
+Refusing: the cluster at 127.0.0.1:<port> is marked as a throwaway but holds a database this rig did not make (customer_records): a script that drops databases will not run beside it.
+   suite databases left: 
+
+### item 1 (names). databases that the OLD pattern let through by name but that no rig ever makes: guard_customer_data and mg_<epoch>_<pid>_x
+-- with guard_customer_data on the cluster, status.sh: exit 0
+database checks   SKIPPED  (the cluster at 127.0.0.1:<port> is marked as a throwaway but holds a database this rig did not make (guard_customer_data): a script that drops databases will not run beside it.; bin/mark-throwaway-cluster.sh marks a fresh server, see bin/throwaway-guard.sh)
+-- with mg_<epoch>_<pid>_x on the cluster, status.sh: exit 0
+database checks   SKIPPED  (the cluster at 127.0.0.1:<port> is marked as a throwaway but holds a database this rig did not make (mg_<epoch>_<pid>_x): a script that drops databases will not run beside it.; bin/mark-throwaway-cluster.sh marks a fresh server, see bin/throwaway-guard.sh)
+
+### item 5. what a used server has beyond schemas, functions, extensions and roles: the helper must refuse to mark it
+roles left after the reset: []
+
+### freshness case G1-user-type
+Refusing: the cluster at 127.0.0.1:<port> is not fresh: its postgres database has 1 user type(s). Only a server created to be thrown away is marked.
+   mark exit=2
+   server state: databases=[] marker=[]
+
+### freshness case G2-event-trigger
+Refusing: the cluster at 127.0.0.1:<port> is not fresh: its postgres database has 1 event trigger(s). Only a server created to be thrown away is marked.
+   mark exit=2
+   server state: databases=[] marker=[]
+
+### freshness case G3-template1-table
+Refusing: the cluster at 127.0.0.1:<port> is not fresh: template1 holds 1 user object(s) (schemas, tables, functions or extensions): every new database would inherit them. Only a server created to be thrown away is marked.
+   mark exit=2
+   server state: databases=[] marker=[]
+
+### a fresh cluster is still markable
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0
