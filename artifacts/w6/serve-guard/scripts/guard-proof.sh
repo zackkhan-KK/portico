@@ -48,7 +48,7 @@ run_case() {
     echo "   RESULT: PROCEEDED (it got as far as creating a database)$(grep -m1 -E '^WARNING' "$log" | cut -c1-200 | sed 's/^/; /')"
   else
     wait "$pid" 2>/dev/null; local rc=$?
-    echo "   RESULT: exit $rc; $(grep -m1 -E 'Refusing|ERROR|SKIPPED|not fresh|already marked|marked ' "$log" | cut -c1-210)"
+    echo "   RESULT: exit $rc; $(grep -m1 -E 'Refusing|ERROR|SKIPPED|not fresh|already marked|marked |^connection +ok|apply from zero' "$log" | cut -c1-210)"
   fi
   state
   sleep 1; drop_all

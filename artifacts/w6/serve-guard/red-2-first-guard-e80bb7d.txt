@@ -1,81 +1,81 @@
-3a95badfc46af6ed05bf9768ee5f53f8a3b08d21
+d407794036287a90e9e370a319d1aeb3f059b90f
 tree under test: prev:e80bb7d = e80bb7dadd36cdb86e9d9923b2f694adfb78f531; serve-app.sh sha256 853ae1cce44a307fba896e8c3a5bf517146904d5cb8bfcab4dbd2142f37f4277; guard a12985518d00fa5aa89c1abed3466e3366a20623a6a786abb4484caacfefe078
-server: docker run --rm postgres:16, published on 127.0.0.1:57521 and 192.168.1.159:57521 only, random password; initial databases=3
+server: docker run --rm postgres:16, published on 127.0.0.1:<port> and $LAN:<port> only, random password; initial databases=3
    server state: databases=[] portico roles=[] marker=[default administrative connection database]
 
-### case A-non-loopback-host: PGHOST=192.168.1.159 -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-a
-   RESULT: exit 2; Refusing: PGHOST '192.168.1.159' is not this machine (a loopback address, localhost or a unix socket directory only). This script creates databases and sets role passwords.
+### case A-non-loopback-host: PGHOST=$LAN -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-a
+   RESULT: exit 2; Refusing: PGHOST '$LAN' is not this machine (a loopback address, localhost or a unix socket directory only). This script creates databases and sets role passwords.
    server state: databases=[] portico roles=[] marker=[default administrative connection database]
 
-### case B-unmarked-loopback: PGHOST=127.0.0.1 -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-b
-   RESULT: exit 2; Refusing: the cluster at 127.0.0.1:57521 is not marked as a throwaway ('portico:e2e-throwaway-cluster' on its postgres database).
+### case B-unmarked-loopback: PGHOST=127.0.0.1 -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-b
+   RESULT: exit 2; Refusing: the cluster at 127.0.0.1:<port> is not marked as a throwaway ('portico:e2e-throwaway-cluster' on its postgres database).
    server state: databases=[] portico roles=[] marker=[default administrative connection database]
 
-### case C-hostaddr-elsewhere: PGHOST=127.0.0.1 PGHOSTADDR=192.168.1.159 -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-c
-   RESULT: exit 2; Refusing: PGHOSTADDR '192.168.1.159' is not this machine: libpq connects to it whatever PGHOST says.
+### case C-hostaddr-elsewhere: PGHOST=127.0.0.1 PGHOSTADDR=$LAN -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-c
+   RESULT: exit 2; Refusing: PGHOSTADDR '$LAN' is not this machine: libpq connects to it whatever PGHOST says.
    server state: databases=[] portico roles=[] marker=[default administrative connection database]
 
-### case D-pgservice: PGHOST=127.0.0.1 PGSERVICE=anything -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-d
+### case D-pgservice: PGHOST=127.0.0.1 PGSERVICE=anything -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-d
    RESULT: exit 2; Refusing: PGSERVICE / PGSERVICEFILE are set: a service file can name any host, so this script does not use one.
    server state: databases=[] portico roles=[] marker=[default administrative connection database]
 
-### case E-host-list: PGHOST=127.0.0.1,192.168.1.159 -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-e
-   RESULT: exit 2; Refusing: PGHOST '127.0.0.1,192.168.1.159' is not this machine (a loopback address, localhost or a unix socket directory only). This script creates databases and sets role passwords.
+### case E-host-list: PGHOST=127.0.0.1,$LAN -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-e
+   RESULT: exit 2; Refusing: PGHOST '127.0.0.1,$LAN' is not this machine (a loopback address, localhost or a unix socket directory only). This script creates databases and sets role passwords.
    server state: databases=[] portico roles=[] marker=[default administrative connection database]
 
-### case H-socket-arm-host-list: PGHOST=/nonexistent,192.168.1.159 -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-h
-   RESULT: exit 2; Refusing: the cluster at /nonexistent,192.168.1.159:57521 is not marked as a throwaway ('portico:e2e-throwaway-cluster' on its postgres database).
+### case H-socket-arm-host-list: PGHOST=/nonexistent,$LAN -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-h
+   RESULT: exit 2; Refusing: the cluster at /nonexistent,$LAN:<port> is not marked as a throwaway ('portico:e2e-throwaway-cluster' on its postgres database).
    server state: databases=[] portico roles=[] marker=[default administrative connection database]
 
-### case I-pghost-unset: PGHOST= -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-i
-   RESULT: exit 2; Refusing: cannot read the marker on the cluster at the local socket:57521 (psql: error: connection to server on socket "/tmp/.s.PGSQL.57521" failed: No such file or directory).
+### case I-pghost-unset: PGHOST= -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-i
+   RESULT: exit 2; Refusing: cannot read the marker on the cluster at the local socket:<port> (psql: error: connection to server on socket "/tmp/.s.PGSQL.56969" failed: No such file or directory).
    server state: databases=[] portico roles=[] marker=[default administrative connection database]
 
-### case K-bad-database-name: PGHOST=127.0.0.1 APPDB=x;y -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-k
-   RESULT: exit 2; Refusing: the cluster at 127.0.0.1:57521 is not marked as a throwaway ('portico:e2e-throwaway-cluster' on its postgres database).
+### case K-bad-database-name: PGHOST=127.0.0.1 APPDB=x;y -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-k
+   RESULT: exit 2; Refusing: the cluster at 127.0.0.1:<port> is not marked as a throwaway ('portico:e2e-throwaway-cluster' on its postgres database).
    server state: databases=[] portico roles=[] marker=[default administrative connection database]
 
 ### the other scripts that create and drop databases, on the UNMARKED cluster
 
 ### case L-setup-sh: PGHOST=127.0.0.1 DB=portico_guard -- ./setup.sh
    RESULT: PROCEEDED (it got as far as creating a database)
-   server state: databases=[portico_guard,portico_guard_t_isolation] portico roles=[portico_app,portico_definer] marker=[default administrative connection database]
+   server state: databases=[portico_guard] portico roles=[portico_app] marker=[default administrative connection database]
 
-### case M-mutation-gate: PGHOST=127.0.0.1 -- db/tests/mutation_gate.sh --require-full --out-root /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/mg
+### case M-mutation-gate: PGHOST=127.0.0.1 -- db/tests/mutation_gate.sh --require-full --out-root <tmp>/mg
    RESULT: PROCEEDED (it got as far as creating a database)
-   server state: databases=[mg_1795783426_88509_tpl] portico roles=[portico_app,portico_definer] marker=[default administrative connection database]
+   server state: databases=[mg_<epoch>_<pid>_c1_isolation,mg_<epoch>_<pid>_c2_isolation,mg_<epoch>_<pid>_c3_isolation,mg_<epoch>_<pid>_c7_isolation,mg_<epoch>_<pid>_tpl] portico roles=[portico_app,portico_definer] marker=[default administrative connection database]
 
 ### case N-status-sh: PGHOST=127.0.0.1 -- bin/status.sh --brief
    RESULT: PROCEEDED (it got as far as creating a database)
-   server state: databases=[portico_status_88647] portico roles=[portico_app,portico_definer] marker=[default administrative connection database]
+   server state: databases=[portico_status_<pid>] portico roles=[portico_app,portico_definer] marker=[default administrative connection database]
 
 ### J: a cluster that is NOT fresh (a database with data in it) must not be markable
-marked 127.0.0.1:57521 as a throwaway cluster
+marked 127.0.0.1:<port> as a throwaway cluster
    mark exit=0
    server state: databases=[customer_records] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
 
 ### mark the now-fresh cluster through loopback (and again: it is idempotent)
-marked 127.0.0.1:57521 as a throwaway cluster
+marked 127.0.0.1:<port> as a throwaway cluster
    mark exit=0
-marked 127.0.0.1:57521 as a throwaway cluster
+marked 127.0.0.1:<port> as a throwaway cluster
    mark exit=0
    server state: databases=[] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
 (marking through the LAN address must refuse)
-Refusing: PGHOST '192.168.1.159' is not this machine (a loopback address, localhost or a unix socket directory only). This script creates databases and sets role passwords.
+Refusing: PGHOST '$LAN' is not this machine (a loopback address, localhost or a unix socket directory only). This script creates databases and sets role passwords.
 
-### case F-marked-loopback: PGHOST=127.0.0.1 -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-f
+### case F-marked-loopback: PGHOST=127.0.0.1 -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-f
    RESULT: PROCEEDED (it got as far as creating a database)
-   server state: databases=[guard_f_marked_loopback_87137] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+   server state: databases=[guard_f_marked_loopback_<pid>] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
 
-### case G-marked-non-loopback: PGHOST=192.168.1.159 -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-g
-   RESULT: exit 2; Refusing: PGHOST '192.168.1.159' is not this machine (a loopback address, localhost or a unix socket directory only). This script creates databases and sets role passwords.
+### case G-marked-non-loopback: PGHOST=$LAN -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-g
+   RESULT: exit 2; Refusing: PGHOST '$LAN' is not this machine (a loopback address, localhost or a unix socket directory only). This script creates databases and sets role passwords.
    server state: databases=[] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
 
-### case H2-marked-socket-arm: PGHOST=/nonexistent,192.168.1.159 -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-h2
+### case H2-marked-socket-arm: PGHOST=/nonexistent,$LAN -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-h2
    RESULT: PROCEEDED (it got as far as creating a database)
-   server state: databases=[guard_h2_marked_socket_arm_87137] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+   server state: databases=[guard_h2_marked_socket_arm_<pid>] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
 
-### case K2-marked-bad-db-name: PGHOST=127.0.0.1 APPDB=x;y -- bin/serve-app.sh /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/tree 7491 /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/work-k2
+### case K2-marked-bad-db-name: PGHOST=127.0.0.1 APPDB=x;y -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-k2
    RESULT: exit 1; ERROR:  syntax error at or near "y"
    server state: databases=[] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
 
@@ -83,6 +83,75 @@ Refusing: PGHOST '192.168.1.159' is not this machine (a loopback address, localh
    RESULT: PROCEEDED (it got as far as creating a database)
    server state: databases=[portico_guard] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
 
-### case M2-mutation-gate-marked: PGHOST=127.0.0.1 -- db/tests/mutation_gate.sh --require-full --out-root /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T//guard-proof.bywZcQ/mg2
+### case M2-mutation-gate-marked: PGHOST=127.0.0.1 -- db/tests/mutation_gate.sh --require-full --out-root <tmp>/mg2
    RESULT: PROCEEDED (it got as far as creating a database)
-   server state: databases=[mg_1795783445_89564_c1_isolation,mg_1795783445_89564_c2_isolation,mg_1795783445_89564_tpl] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+   server state: databases=[mg_<epoch>_<pid>_c1_security_003,mg_<epoch>_<pid>_c2_security_003,mg_<epoch>_<pid>_c3_security_003,mg_<epoch>_<pid>_c4_security_003,mg_<epoch>_<pid>_c5_security_003,mg_<epoch>_<pid>_c6_security_003,mg_<epoch>_<pid>_c7_security_003,mg_<epoch>_<pid>_c8_security_003,mg_<epoch>_<pid>_tpl] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+
+### the marker helper's freshness check: each case unmarks the cluster, adds ONE used-server trait, runs the helper (mark exit 2 + the reason is wanted), removes the trait
+roles left after the reset: []
+
+### freshness case F1-extra-schema
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0
+   server state: databases=[] portico roles=[] marker=[portico:e2e-throwaway-cluster]
+
+### freshness case F2-user-function
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0
+   server state: databases=[] portico roles=[] marker=[portico:e2e-throwaway-cluster]
+
+### freshness case F3-extension
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0
+   server state: databases=[] portico roles=[] marker=[portico:e2e-throwaway-cluster]
+
+### freshness case F4-extra-role
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0
+   server state: databases=[] portico roles=[] marker=[portico:e2e-throwaway-cluster]
+
+### a fresh cluster is still markable
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0
+
+### a connection string in the database name (libpq takes the host from it, not from PGHOST), on the MARKED cluster
+
+### case P1-pgdatabase-status: PGHOST=127.0.0.1 PGDATABASE=host=$LAN dbname=postgres -- bin/status.sh --brief
+   RESULT: exit 0; 
+   server state: databases=[] portico roles=[] marker=[portico:e2e-throwaway-cluster]
+
+### case P2-pgdatabase-serve: PGHOST=127.0.0.1 PGDATABASE=host=$LAN dbname=postgres -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-p2
+   RESULT: PROCEEDED (it got as far as creating a database)
+   server state: databases=[guard_p2_pgdatabase_serve_<pid>] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+
+### case P3-pgdatabase-url: PGHOST=127.0.0.1 PGDATABASE=postgresql://postgres@$LAN:<port>/postgres -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-p3
+   RESULT: PROCEEDED (it got as far as creating a database)
+   server state: databases=[guard_p3_pgdatabase_url_<pid>] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+
+### case P4-gate-admin-db: PGHOST=127.0.0.1 GATE_ADMIN_DB=host=$LAN dbname=postgres -- db/tests/mutation_gate.sh --require-full --out-root <tmp>/mg3
+   RESULT: PROCEEDED (it got as far as creating a database)
+   server state: databases=[mg_<epoch>_<pid>_tpl] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+
+### a MARKED cluster that holds a database this rig did not make (customer_records): the scripts that DROP refuse, serve-app.sh warns
+
+### case U1-setup-sh: PGHOST=127.0.0.1 DB=portico_guard -- ./setup.sh
+   RESULT: PROCEEDED (it got as far as creating a database)
+   server state: databases=[customer_records,portico_guard] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+
+### case U2-mutation-gate: PGHOST=127.0.0.1 -- db/tests/mutation_gate.sh --require-full --out-root <tmp>/mg4
+   RESULT: PROCEEDED (it got as far as creating a database)
+   server state: databases=[customer_records,mg_<epoch>_<pid>_c1_isolation,mg_<epoch>_<pid>_c3_isolation,mg_<epoch>_<pid>_tpl] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+
+### case U3-status-sh: PGHOST=127.0.0.1 -- bin/status.sh --brief
+   RESULT: PROCEEDED (it got as far as creating a database)
+   server state: databases=[customer_records,portico_status_t43480_s003] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+
+### case U4-serve-app-warns: PGHOST=127.0.0.1 -- bin/serve-app.sh <tmp>/tree 7491 <tmp>/work-u4
+   RESULT: PROCEEDED (it got as far as creating a database)
+   server state: databases=[customer_records,guard_u4_serve_app_warns_<pid>] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]
+
+### the expected names do not trip it: a portico_*, mg_ and guard_ database beside setup.sh
+
+### case U5-expected-names-ok: PGHOST=127.0.0.1 DB=portico_guard -- ./setup.sh
+   RESULT: PROCEEDED (it got as far as creating a database)
+   server state: databases=[guard_old_run,portico_e2e,portico_guard] portico roles=[portico_app,portico_definer] marker=[portico:e2e-throwaway-cluster]

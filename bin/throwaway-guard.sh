@@ -86,10 +86,10 @@ throwaway_freshness_problem() {
   [[ "$r" == 0 ]] || { echo "its postgres database has $r user object(s)"; return; }
   r="$(q "select string_agg(nspname, ', ' order by nspname) from pg_namespace where nspname not in ('public', 'information_schema') and nspname !~ '^pg_'")"
   [[ -z "$r" ]] || { echo "its postgres database has user schemas ($r)"; return; }
+  r="$(q "select string_agg(extname, ', ' order by extname) from pg_extension where extname <> 'plpgsql'")"
+  [[ -z "$r" ]] || { echo "its postgres database has extensions besides plpgsql ($r)"; return; }     # before the functions: an extension brings its own
   r="$(q "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema')")"
   [[ "$r" == 0 ]] || { echo "its postgres database has $r user function(s)"; return; }
-  r="$(q "select string_agg(extname, ', ' order by extname) from pg_extension where extname <> 'plpgsql'")"
-  [[ -z "$r" ]] || { echo "its postgres database has extensions besides plpgsql ($r)"; return; }
   r="$(q "select string_agg(rolname, ', ' order by rolname) from pg_roles where oid <> 10 and rolname !~ '^pg_'")"
   [[ -z "$r" ]] || { echo "the cluster has roles besides its bootstrap superuser ($r)"; return; }
 }
