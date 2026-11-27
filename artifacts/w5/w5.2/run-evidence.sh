@@ -17,7 +17,7 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 OUT="${EVIDENCE_DIR:-artifacts/w5/w5.2/logs}"   # base proof: EVIDENCE_DIR=artifacts/w5/w5.2/logs-base
 mkdir -p "$OUT"
-: "${PGHOST:?PGHOST must name the caller's own container}" "${PGPORT:?}" "${PGUSER:?}" "${PGPASSWORD:?}"
+: "${PGHOST:?PGHOST must name your own container}" "${PGPORT:?}" "${PGUSER:?}" "${PGPASSWORD:?}"
 export PORTICO_APP_PASSWORD="${PORTICO_APP_PASSWORD:-w52-app-pw-1}" PORTICO_AUTH_PASSWORD="${PORTICO_AUTH_PASSWORD:-w52-auth-pw-2}" PORTICO_SCANNER_PASSWORD="${PORTICO_SCANNER_PASSWORD:-w52-scan-pw-3}"
 
 run() {   # run <stage> <command...>: log = HEAD, the command, its output, its exit code
