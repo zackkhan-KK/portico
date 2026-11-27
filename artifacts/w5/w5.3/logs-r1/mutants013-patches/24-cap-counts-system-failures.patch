@@ -1,0 +1,29 @@
+--- db/migrations/012_export.sql	2026-11-27 11:32:31
++++ /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/tmp.479hAzTykS/012_export.sql	2026-11-27 11:35:35
+@@ -255,11 +255,11 @@
+     -- The cap on NEW exports, counted here, after the abandon rule and in the transaction that inserts: no second request can slip between
+     -- the count and the insert (the unique index below also serialises two requests for one tenant).
+     select count(*) into v_made from export_job j
+-    where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy' or (j.failure_code = 'abandoned' and j.attempts = 0));
++    where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours';
+     if v_made >= least(greatest(coalesce(p_max_per_24h, 3), 1), 20) then
+       -- (made - cap + 1) jobs must leave the window before one more is allowed: the wait is until the (made - cap + 1)th oldest does.
+       select j.created_at into v_oldest from export_job j
+-      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy' or (j.failure_code = 'abandoned' and j.attempts = 0))
++      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours'
+       order by j.created_at
+       offset greatest(v_made - least(greatest(coalesce(p_max_per_24h, 3), 1), 20), 0) limit 1;
+       v_wait := greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
+@@ -295,10 +295,10 @@
+     -- (db/tests/export_worker_013_check.sh, part W: two requests at a cap of 1 with the first job completed between them).
+     if v_inserted then
+       select count(*) into v_made from export_job j
+-      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy' or (j.failure_code = 'abandoned' and j.attempts = 0));
++      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours';
+       if v_made > least(greatest(coalesce(p_max_per_24h, 3), 1), 20) then
+         select j.created_at into v_oldest from export_job j
+-        where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy' or (j.failure_code = 'abandoned' and j.attempts = 0))
++        where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours'
+         order by j.created_at
+         offset greatest(v_made - 1 - least(greatest(coalesce(p_max_per_24h, 3), 1), 20), 0) limit 1;
+         v_wait := greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
