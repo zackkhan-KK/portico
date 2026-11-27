@@ -70,6 +70,7 @@ public sealed class ProcessIdentityTests
     {
         // Not an assertion about the machine: it proves the default is wired to the real euid, by agreeing with the explicit comparison.
         var guard = new RunAsRootGuard(new Env("Production"));
+        Assert.NotNull(UnixOwner.EffectiveUid());
         var asRoot = UnixOwner.EffectiveUid() == 0;
 
         if (asRoot) Assert.Throws<InvalidOperationException>(() => guard.Check());
@@ -118,6 +119,7 @@ public sealed class ProcessIdentityTests
         if (OperatingSystem.IsWindows()) return;
         var dir = FreshDirectory();
 
+        Assert.NotNull(UnixOwner.EffectiveUid());   // the real lookups answer on this platform (a stub that says null for both would otherwise agree with itself)
         Assert.Equal(UnixOwner.EffectiveUid(), UnixOwner.OwnerOf(dir));
     }
 
