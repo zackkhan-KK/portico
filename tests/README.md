@@ -54,3 +54,11 @@ Each spec declares the surfaces it needs (`e2e/flows.ts`). A surface is probed l
 - New flow → add it to `e2e/flows.ts` and one spec under `e2e/flows/` that calls `surfaces.require(FLOWS.Fx.surfaces)`.
 - UI routes → `e2e/routes.ts` only.
 - Open questions for other workstreams → `OPEN-ISSUES.md`.
+
+## Merge checklist: when W2.2 (the public form) lands
+
+The expected-skip ledger was measured on main's app, where the public form does not exist, so the F1, F4 (public half) and F6 specs are listed as skipped. When W2.2 merges:
+
+1. Serve the merged app the way CI does (`bin/serve-app.sh`), run `npx playwright test --project=authz --project=e2e` with `CI=true`, then `npm run skips:write -- test-results/results.json`.
+2. Review the diff of `tests/expected-skips.json`. The skip entries for F1, F4 (public half) and F6 must be gone, and `passes` must now contain F1's tenant test (a registration on the other tenant's host), the same-idempotency-key test and the antiforgery-token test, plus the F6 and `public-form-errors` specs.
+3. `npm run skips:check` fails on a test that passes without being pinned, so a forgotten re-measure cannot go green. Never edit the ledger by hand.

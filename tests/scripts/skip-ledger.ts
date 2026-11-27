@@ -9,7 +9,9 @@
  *   - a test is in the ledger but did not skip (it runs now, or it vanished): the ledger must shrink as each surface lands, or
  *   - a listed test still skips but for a different reason than the ledger says (the ledger documents what it waits on), or
  *   - a pinned PASS is no longer a pass (the test was deleted, renamed, skipped or fails): a deleted passing test or a drop in the
- *     number of passes can never turn the run green. Passes that are not pinned yet are reported, not failed.
+ *     number of passes can never turn the run green, or
+ *   - a test PASSES that is not pinned: the ledger is the complete record of what the run proves, so a new passing test (or one that
+ *     stopped skipping) fails the check until `skips:write` pins it and the diff is reviewed.
  * A missing or unreadable results.json exits 64. When the skip list is empty, the variable clause is gone and strict runs everywhere.
  *
  * The ledger is a snapshot of a run under the conditions CI creates (the app served, the database reachable, no accounts yet), so it
@@ -69,7 +71,7 @@ export type Verdict = {
   reasonChanged: { id: string; ledger: string[]; run: string[] }[];
   duplicates: string[];
   lostPasses: string[];
-  unpinnedPasses: number;
+  unpinnedPasses: string[];
 };
 
 export function compare(ledger: Entry[], skipped: Entry[], pinnedPasses: string[] = [], passed: string[] = pinnedPasses): Verdict {
@@ -86,7 +88,7 @@ export function compare(ledger: Entry[], skipped: Entry[], pinnedPasses: string[
       .map((e) => ({ id: e.id, ledger: inLedger.get(e.id)!.waitsOn, run: e.waitsOn })),
     duplicates: [...new Set([...dup(ledger.map((e) => e.id)), ...dup(skipped.map((e) => e.id)), ...dup(pinnedPasses)])],
     lostPasses: pinnedPasses.filter((id) => !ranPass.has(id)),
-    unpinnedPasses: passed.filter((id) => !pinned.has(id)).length,
+    unpinnedPasses: passed.filter((id) => !pinned.has(id)),
   };
 }
 
@@ -136,18 +138,18 @@ function main(argv: string[]): number {
   for (const e of v.stale) lines.push(`IN THE LEDGER BUT DID NOT SKIP (it runs now, or no longer exists; remove it from the ledger): ${e.id}`);
   for (const c of v.reasonChanged) lines.push(`STILL SKIPPED, DIFFERENT REASON (update the ledger): ${c.id}\n    ledger: ${c.ledger.join('; ')}\n    run:    ${c.run.join('; ')}`);
   for (const id of v.lostPasses) lines.push(`A PINNED PASS IS GONE (deleted, renamed, skipped or failing; a passing test cannot just disappear): ${id}`);
+  for (const id of v.unpinnedPasses) lines.push(`PASSES BUT IS NOT PINNED (re-measure with skips:write and review the diff; a new passing test must be recorded): ${id}`);
   for (const d of v.duplicates) lines.push(`DUPLICATE ID: ${d}`);
   console.log(
     `skip ledger: ${ledger.entries.length} skips listed, ${skipped.length} skipped in this run; ${ledger.passes.length} passes pinned, ${passed.length} passed` +
       (report.stats ? ` (${report.stats.expected ?? 0} passed, ${report.stats.unexpected ?? 0} failed)` : ''),
   );
-  if (v.unpinnedPasses > 0) console.log(`notice: ${v.unpinnedPasses} passing test(s) are not pinned yet; run skips:write to pin them`);
   if (lines.length) {
     console.error(`::error::the run does not match the ledger (${lines.length} difference${lines.length === 1 ? '' : 's'}); see the log`);
     console.error(lines.join('\n'));
     return 1;
   }
-  console.log('skip ledger: the skipped set equals the ledger exactly, and every pinned pass still passes');
+  console.log('skip ledger: the skipped set equals the ledger exactly, and every pass is pinned and every pinned pass still passes');
   return 0;
 }
 
