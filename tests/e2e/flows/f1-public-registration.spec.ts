@@ -146,9 +146,13 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     for (const d of docs) {
       const statusOf = () => queryRows<{ scan_status: string }>(`select scan_status from submission_document where id = '${d.id}'`)[0]!.scan_status;
       const before = statusOf();
-      const res = await api.get(`/api/staff/submissions/${submission!.id}/documents/${d.id}/download`);
+      // The route W2's scan feature serves (DocumentEndpoints: GET /api/staff/documents/{id}/download). W3's staff queue links to /api/staff/submissions/{id}/documents/{id}/download
+      // (tests/e2e/staff-queue.spec.ts); the two are not yet one route, and until they are this test follows the app that stores the attachments.
+      const res = await api.get(`/api/staff/documents/${d.id}/download`);
       const after = statusOf();
       const what = `download of the ${d.byte_size}-byte file (scan ${before} -> ${after}, HTTP ${res.status()})`;
+      // A route that does not exist answers 404, which would satisfy "refused" without testing anything: never accept it.
+      expect(res.status(), `${what}: the download route exists`).not.toBe(404);
       if (before === 'pending' && after === 'pending') {
         expect(res.status(), what).toBeGreaterThanOrEqual(400);
         expect(res.headers()['content-disposition'], what).toBeUndefined();
