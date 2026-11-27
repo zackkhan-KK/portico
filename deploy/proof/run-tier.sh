@@ -44,8 +44,9 @@ for s in "$@"; do
     refuse-no-init) PROOF_NO_INIT=1 PROOF_NONREFUSING="" PROOF_LOG="$tier-refuse-red-no-init" deploy/proof/prove.sh refuse "${keys%% *}" ;;   # the red record for `init: true`
     *) PROOF_LOG="$tier-$s" deploy/proof/prove.sh "$s" ;;
   esac | tail -12
+  st=${PIPESTATUS[0]}   # read at once: any test before it would replace PIPESTATUS
   # refuse-no-init is a RED record: the app without `init` must NOT refuse (it hangs), so its own verdict is FAIL and the step is right when it exits non-zero.
-  if [[ "$s" == refuse-no-init ]]; then [[ ${PIPESTATUS[0]} -ne 0 ]] || { echo "refuse-no-init: the red record did NOT reproduce (the app refused without init)"; rc=1; }
-  else [[ ${PIPESTATUS[0]} -eq 0 ]] || rc=1; fi
+  if [[ "$s" == refuse-no-init ]]; then [[ $st -ne 0 ]] || { echo "refuse-no-init: the red record did NOT reproduce (the app refused without init)"; rc=1; }
+  else [[ $st -eq 0 ]] || rc=1; fi
 done
 exit $rc
