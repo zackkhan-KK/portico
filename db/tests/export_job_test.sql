@@ -547,7 +547,9 @@ select ej_ctx(:'tg', 'staff', '', :'sg');
 select ej_detail(format($q$select * from export_request(%L::uuid, 'full', 'csv', 2)$q$, :'tg')) as d \gset
 select ej_assert_eq((:'d' ~ '^[0-9]+$' and :'d'::bigint between 50300 and 50400)::int, 1, '[X20] the wait is until the (made - cap + 1)th oldest job leaves the window (about 14 h), not the oldest''s (4 h)');
 select ej_hint(format($q$select * from export_request(%L::uuid, 'full', 'csv', 2)$q$, :'tg')) as h \gset
-select ej_assert_eq((case when :'h' ~ '^[0-9]+$' then abs(:'h'::bigint - :'d'::bigint) <= 2 else false end)::int, 1, '[X20b] the same number is in HINT, which is what the API (Npgsql hides DETAIL) reads for Retry-After');
+-- (a literal cast such as ''::bigint is evaluated when the statement is PARSED, so the numbers go through a values list: the cast then runs at
+-- execution, behind the CASE, and an empty HINT fails this assertion by name instead of erroring out of it)
+select ej_assert_eq((select case when v.h ~ '^[0-9]+$' then abs(v.h::bigint - v.d::bigint) <= 2 else false end from (values (:'h', :'d')) v(h, d))::int, 1, '[X20b] the same number is in HINT, which is what the API (Npgsql hides DETAIL) reads for Retry-After');
 reset role;
 
 -- The open ceiling: a job already opened 49 times allows one more with a cap of a million, then the 50th-open ceiling refuses.
