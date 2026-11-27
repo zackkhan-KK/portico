@@ -13,7 +13,8 @@
 //
 // The one difference is WHERE the expensive hash runs. Argon2id takes tens to hundreds of milliseconds, and
 // holding the per-account lock across it made every queued attempt wait for every hash ahead of it. So the
-// attempt is two short transactions with the hash between them and no lock held:
+// attempt is two short transactions on ONE connection with the hash between them. No LOCK is held across the hash, but the
+// connection is (it stays checked out, so the bounded pool, PoolDefaults, is what limits how many hashes run at once):
 //   1. lock, read the account, commit (the lock is released);
 //   2. verify the password (no lock, no open transaction work);
 //   3. lock again, RE-READ the account, and only then decide: if it is locked now, or its hash changed, a

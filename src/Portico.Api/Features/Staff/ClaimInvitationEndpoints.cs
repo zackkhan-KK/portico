@@ -25,9 +25,18 @@
 //   queued_at    string    ISO 8601 with offset, when the file was written
 // The token appears in this file and nowhere else (not in the response, the database, the audit log or any log line).
 //
-// Mail is sent before the request commits: a failing mailer throws, the transaction rolls back (no token, no audit
-// row) and the caller sees a 500 rather than an invitation that was never sent. (If the COMMIT itself fails after a
-// successful send, the link in the outbox names a token that does not exist, which is harmless.)
+// MAIL BEFORE COMMIT, deliberately (review W1.1c round 1, item 10). The message is handed to the mailer after token_issue and
+// BEFORE the request commits, so the two failure orders are:
+//   - the mailer fails: it throws, the transaction rolls back (no token, no claim.invited row, the previous link is not
+//     retired), the throttle slot is given back, and the caller sees a 500 and can try again at once. Nothing is reported
+//     as sent that was not.
+//   - the COMMIT fails after a successful send: the owner holds a link whose token was never stored. That is harmless: the
+//     claim endpoints answer an unknown token exactly as an expired or used one (410 claim_token_invalid, no distinction), so
+//     the dead link reveals nothing and grants nothing, and the previous link, whose retirement rolled back with it, still
+//     works. The cost is one confusing email and, since the handler already returned, the throttle slot stays used until its
+//     10 minute cooldown ends. Rare, bounded and fail-safe.
+// The alternative (queue in the transaction, deliver after commit) fails the other way: a committed token whose email never
+// went out, with the old link already retired and the business on cooldown, which strands the owner. Fail closed was chosen.
 using System.Security.Cryptography;
 using Npgsql;
 using Portico.Api.Infrastructure;

@@ -20,6 +20,11 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
     private const int Burst = 30;
     private const int LockThreshold = 10;
     private static readonly TimeSpan HeldFor = TimeSpan.FromMilliseconds(1500);
+    // The slow-hasher burst. If the hash ran INSIDE the account lock, the Nth queued attempt would wait (N-1) x HashDuration for it; the
+    // test can only tell the two designs apart if that reaches the function's lock_timeout (begin_staff_login, migration 007/010) for a small N.
+    private static readonly TimeSpan HashDuration = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(3);
+    private const int AttemptsBehindTheLockThatTimeOut = 3;   // the third queued attempt would wait 2 x HashDuration = LockTimeout
 
     // ---- Deterministic: the endpoints take the per-account lock -------------------------------
 
@@ -97,49 +102,73 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
     private sealed class SlowHasher(IPasswordHasher inner) : IPasswordHasher
     {
         public string Hash(string password) => inner.Hash(password);
-        public bool Verify(string password, string storedHash) { Thread.Sleep(1500); return inner.Verify(password, storedHash); }
+        public bool Verify(string password, string storedHash) { Thread.Sleep(HashDuration); return inner.Verify(password, storedHash); }
+    }
+
+    private static PorticoApiFactory SlowHashHost(string appConnectionString) => new(appConnectionString)
+    {
+        ExtraServices = services =>
+        {
+            services.Remove(services.Single(d => d.ServiceType == typeof(IPasswordHasher)));
+            services.AddSingleton<IPasswordHasher>(sp => new SlowHasher(new Argon2idPasswordHasher()));
+        },
+    };
+
+    /// <summary>Thirty parallel wrong passwords for one account against a host whose hash takes <see cref="HashDuration"/>.</summary>
+    private async Task AssertSlowBurstIsExactAsync(PorticoApiFactory host, StaffSeed staff)
+    {
+        // The margin that makes this test mean something: with the hash inside the lock, the third queued attempt waits
+        // (3 - 1) x HashDuration, which must reach the lock_timeout, or a lock held across the hash would go unnoticed.
+        Assert.True(HashDuration * (AttemptsBehindTheLockThatTimeOut - 1) >= LockTimeout,
+                    $"{AttemptsBehindTheLockThatTimeOut - 1} x {HashDuration.TotalSeconds}s must reach the {LockTimeout.TotalSeconds}s lock_timeout");
+
+        using var client = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false,
+        });
+        var statuses = await Task.WhenAll(Enumerable.Range(0, Burst).Select(async i =>
+            (await StaffLogin.PasswordStepAsync(client, staff.Email, $"wrong {i}")).Response.StatusCode));
+        if (statuses.Any(s => s != HttpStatusCode.Unauthorized))
+            Assert.Fail("not every sign-in under load was a plain 401 (" + string.Join(",", statuses.GroupBy(s => (int)s).Select(g => $"{g.Key}x{g.Count()}")) + "); the host logged: " + string.Join(" || ", host.CapturedLogs().Where(l => l.Contains(" Error:")).Select(l => l[..Math.Min(l.Length, 600)]).Take(2)));
+        Assert.All(statuses, s => Assert.Equal(HttpStatusCode.Unauthorized, s));
+
+        var state = await AuthAuditQueries.StaffStateAsync(fx, staff.Id);
+        Assert.NotNull(state.LockedUntil);
+        Assert.Equal(LockThreshold, state.FailedLogins);
+        Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", staff.Email, "wrong_password"));
+        Assert.Equal(Burst - LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", staff.Email, "locked"));
+        Assert.Equal(0, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", staff.Email, "lock_timeout"));
+        Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, staff.Id));
     }
 
     [Fact]
     public async Task A_slow_password_check_never_holds_the_account_lock_so_a_burst_is_still_exactly_ten_guesses_and_twenty_locked()
     {
-        // With the hash INSIDE the lock, each attempt would hold it for 1.5 s: the third queued attempt waits out the 3 s
-        // lock_timeout and is recorded as a timeout. Outside the lock the checks run in parallel and nobody waits.
-        // Pools of 8 (the sign-in connection string follows the app one): the 30 attempts queue for a free connection, as
-        // they must when a burst is bigger than the pool, instead of opening 30 + 30 connections on a server that also holds
-        // the idle pools of the shared host (that was the 53300 behind the 500s this test first showed).
+        // WHAT THIS PROVES: the account lock is not held across the hash (no lock_timeout, exactly ten guesses evaluated), and a
+        // BOUNDED pool queues a burst bigger than itself instead of failing it. The pools are small (8) on purpose, so thirty
+        // attempts must queue. It does NOT prove the shipped default pool sizes are enough for any server: that is the next test.
         var smallPools = new Npgsql.NpgsqlConnectionStringBuilder(fx.AppConnectionString) { MaxPoolSize = 8 }.ConnectionString;
-        using var host = new PorticoApiFactory(smallPools)
-        {
-            ExtraServices = services =>
-            {
-                var real = services.Single(d => d.ServiceType == typeof(IPasswordHasher));
-                services.Remove(real);
-                services.AddSingleton<IPasswordHasher>(sp => new SlowHasher(new Argon2idPasswordHasher()));
-            },
-        };
-        using var client = host.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
-        {
-            BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false,
-        });
-
-        var statuses = await Task.WhenAll(Enumerable.Range(0, Burst).Select(async i =>
-            (await StaffLogin.PasswordStepAsync(client, fx.LakeSlowHash.Email, $"wrong {i}")).Response.StatusCode));
-        if (statuses.Any(s => s != HttpStatusCode.Unauthorized))
-            Assert.Fail("not every sign-in under load was a plain 401 (" + string.Join(",", statuses.GroupBy(s => (int)s).Select(g => $"{g.Key}x{g.Count()}")) + "); the host logged: " + string.Join(" || ", host.CapturedLogs().Where(l => l.Contains(" Error:")).Select(l => l[..Math.Min(l.Length, 600)]).Take(2)));
-        Assert.All(statuses, s => Assert.Equal(HttpStatusCode.Unauthorized, s));
-
-        var state = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeSlowHash.Id);
-        Assert.NotNull(state.LockedUntil);
-        Assert.Equal(LockThreshold, state.FailedLogins);
-        var email = fx.LakeSlowHash.Email;
-        Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "wrong_password"));
-        Assert.Equal(Burst - LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "locked"));
-        Assert.Equal(0, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "lock_timeout"));
-        Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, fx.LakeSlowHash.Id));
+        using var host = SlowHashHost(smallPools);
+        await AssertSlowBurstIsExactAsync(host, fx.LakeSlowHash);
     }
 
-    // The Argon2id hash runs OUTSIDE the per-account lock (two short transactions with the hash between them), so no
+    [Fact]
+    public async Task The_same_slow_burst_with_the_shipped_default_pool_sizes_is_also_exact()
+    {
+        // No override: app 40 and sign-in 20, as PoolDefaults ships them. One instance on a 100-slot server. The idle pools the
+        // other hosts left behind are released first, because in production there is no other host on the server, and
+        // leaving them would double-count (that was how the 53300 first showed).
+        // Idle connections are released from BOTH kinds of pool: the static ones (the fixture's privileged connections) and the
+        // data-source ones, which ClearAllPools does not touch (the shared host's app and sign-in pools, up to 60 idle slots).
+        Npgsql.NpgsqlConnection.ClearAllPools();
+        fx.Factory.Services.GetRequiredService<Npgsql.NpgsqlDataSource>().Clear();
+        fx.Factory.Services.GetRequiredKeyedService<Npgsql.NpgsqlDataSource>(Portico.Api.Infrastructure.Db.AuthDataSource.Key).Clear();
+        using var host = SlowHashHost(fx.AppConnectionString);
+        await AssertSlowBurstIsExactAsync(host, fx.LakeSlowHashDefaults);
+    }
+
+    // The Argon2id hash runs OUTSIDE the per-account lock (two short transactions on ONE connection: the lock is released across the hash, the
+    // connection is not, so the bounded pool is what limits how many hashes run at once), so no
     // queued attempt waits for another's hash and none times out: exactly ten guesses are evaluated, the other twenty
     // meet an already-locked account, and no lock_timeout is ever audited. The assertions below are EXACT.
 

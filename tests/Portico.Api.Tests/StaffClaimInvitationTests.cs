@@ -185,14 +185,23 @@ public sealed class StaffClaimInvitationTests(PorticoFixture fx)
         var noEmail = await fx.SeedBusinessAsync(fx.LakeForestId, "No Address Co", null);
         var foreign = await fx.SeedBusinessAsync(fx.OtherCityId, "Other City Co", BusinessLogin.NewEmail("owner3"));
 
+        var cases = new (string Name, string Path)[]
+        {
+            ("an unknown id", Path(Guid.NewGuid())),
+            ("an id that is not a guid", "/api/staff/businesses/not-a-guid/claim-invitations"),
+            ("an already claimed business", Path(claimed)),
+            ("a business with no contact email", Path(noEmail)),
+            ("another tenant's business", Path(foreign)),
+        };
         var bodies = new List<string>();
-        foreach (var path in new[] { Path(Guid.NewGuid()), "/api/staff/businesses/not-a-guid/claim-invitations", Path(claimed), Path(noEmail), Path(foreign) })
+        foreach (var (name, path) in cases)
         {
             var response = await BusinessLogin.PostAsync(client, path, null, cookie);
-            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.True(response.StatusCode == HttpStatusCode.NotFound, $"{name}: expected 404, got {(int)response.StatusCode}");
             bodies.Add(await response.Content.ReadAsStringAsync());
         }
         Assert.Single(bodies.Distinct());                 // not an oracle for which of the reasons applied
+        Assert.Equal((0, 0), await TokensAsync(claimed)); // the claimed business gained no token (and its owner was not mailed)
         Assert.Equal(sentBefore, host.Outbox().Count);    // none of them sent anything
         Assert.Equal((0, 0), await TokensAsync(foreign));
         Assert.Equal((0, 0), await TokensAsync(noEmail));
@@ -278,14 +287,52 @@ public sealed class StaffClaimInvitationTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task The_invitation_endpoint_runs_on_the_auth_connection_and_mail_is_sent_through_one_interface()
+    public async Task The_host_resolves_exactly_one_claim_mailer_and_it_is_the_file_outbox()
     {
-        // The architecture rules (ArchitectureTests) forbid RequestDb in an auth-group handler and any other
-        // IClaimMailer implementation: this proves the wiring end to end, that the host resolves exactly one mailer.
+        // The architecture rules (ArchitectureTests) forbid any other IClaimMailer implementation; this proves the wiring end to end.
         using var host = new PorticoApiFactory(fx.AppConnectionString);
         var mailers = host.Services.GetServices<IClaimMailer>().ToList();
         Assert.Single(mailers);
         Assert.IsType<FileOutboxClaimMailer>(mailers[0]);
         await Task.CompletedTask;
+    }
+
+    /// <summary>Between token_issue and the commit (the mail is sent there) it asks the server which login the connection holding that call is.</summary>
+    private sealed class WhoIssuedMailer(PorticoFixture fx, string application) : IClaimMailer
+    {
+        public List<string> Logins { get; } = [];
+
+        public async Task SendAsync(ClaimInvitationMessage message, CancellationToken ct)
+        {
+            await using var db = await fx.OpenPrivilegedAsync();
+            Logins.AddRange(await db.QueryAsync<string>(
+                "select usename::text from pg_stat_activity where application_name = @application and pid <> pg_backend_pid() " +
+                "and state = 'idle in transaction' and query like '%from token_issue(%'", new { application }));
+        }
+    }
+
+    [Fact]
+    public async Task The_token_is_issued_on_a_portico_auth_connection_and_not_a_portico_app_one()
+    {
+        // token_issue is executable by portico_auth alone (990's pin), so a portico_app connection could not have issued it; this checks
+        // it from the server's side too: at the moment the mail is sent, the one connection sitting on that call logged in as portico_auth.
+        var application = "w11c-who-" + Guid.NewGuid().ToString("N")[..12];
+        var cs = new Npgsql.NpgsqlConnectionStringBuilder(fx.AppConnectionString) { ApplicationName = application }.ConnectionString;
+        var who = new WhoIssuedMailer(fx, application);
+        using var host = new PorticoApiFactory(cs)
+        {
+            ExtraServices = services =>
+            {
+                services.Remove(services.Single(d => d.ServiceType == typeof(IClaimMailer)));
+                services.AddSingleton<IClaimMailer>(who);
+            },
+        };
+        var client = Client(host);
+        var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Who Issued Co", BusinessLogin.NewEmail("owner"));
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        Assert.Equal(HttpStatusCode.Accepted, (await BusinessLogin.PostAsync(client, Path(business), null, cookie)).StatusCode);
+
+        Assert.Equal(["portico_auth"], who.Logins);
     }
 }
