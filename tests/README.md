@@ -51,6 +51,9 @@ with its own app, `tests/scripts/e2e-local.sh` does all of this.
 `PGHOST=127.0.0.1 PGPORT=... PGUSER=postgres PGPASSWORD=... bin/mark-throwaway-cluster.sh`, once, on a Postgres you just started to be thrown away (it sets the comment `portico:e2e-throwaway-cluster`
 on that server's `postgres` database; CI's app job does it in its own step). No variable overrides the refusal. Never mark a server that holds real data.
 
+**Not tested:** a `PGHOST` that is a unix-socket DIRECTORY (`/var/run/postgresql`, `/tmp`, ...). The guard accepts any value that starts with `/`; the proof (`artifacts/w6/serve-guard/`) ran 127.0.0.1 and this machine's LAN address
+only, because a Postgres socket cannot be reached through a bind mount from Docker Desktop on macOS. The path is the same `case` branch as the tested ones, but no run exercised it.
+
 ## Environment
 
 | Variable | Used for |
