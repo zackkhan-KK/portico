@@ -11,6 +11,10 @@ namespace Portico.Api.Tests;
 
 public sealed class ConcurrencyCapUnitTests
 {
+    // A refused request must come back at once. Without a bound, a request the cap should have refused would run into the held endpoint and wait
+    // for a gate that nobody opens, and the red run would hang instead of failing.
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
+
     private static ConcurrencyCapMiddleware Make(RequestDelegate next, int perClient, params string[] prefixes)
     {
         var data = new Dictionary<string, string?> { ["Http:Concurrency:PerClient"] = perClient.ToString() };
@@ -83,7 +87,7 @@ public sealed class ConcurrencyCapUnitTests
 
         var body = new ExplodingBody();
         var over = Request("203.0.113.7", body: body);
-        await cap.InvokeAsync(over);
+        await cap.InvokeAsync(over).WaitAsync(Bound);
 
         Assert.Equal(StatusCodes.Status429TooManyRequests, over.Response.StatusCode);
         Assert.True(over.Response.Headers.ContainsKey("Retry-After"));
@@ -102,11 +106,11 @@ public sealed class ConcurrencyCapUnitTests
         await Task.Delay(30);
 
         var other = Request("198.51.100.9");
-        await cap.InvokeAsync(other);
+        await cap.InvokeAsync(other).WaitAsync(Bound);
 
         Assert.NotEqual(StatusCodes.Status429TooManyRequests, other.Response.StatusCode);
         var same = Request("203.0.113.7");
-        await cap.InvokeAsync(same);
+        await cap.InvokeAsync(same).WaitAsync(Bound);
         Assert.Equal(StatusCodes.Status429TooManyRequests, same.Response.StatusCode);
         gate.SetResult();
         await held;
@@ -121,7 +125,7 @@ public sealed class ConcurrencyCapUnitTests
         await Task.Delay(30);
 
         var third = Request("2001:db8:1:2::ffff");
-        await cap.InvokeAsync(third);
+        await cap.InvokeAsync(third).WaitAsync(Bound);
         var otherNetwork = Request("2001:db8:1:3::1");
         var otherTask = cap.InvokeAsync(otherNetwork);
 
@@ -141,7 +145,7 @@ public sealed class ConcurrencyCapUnitTests
         for (var i = 0; i < 5; i++)
         {
             var ctx = Request("203.0.113.7");
-            await cap.InvokeAsync(ctx);
+            await cap.InvokeAsync(ctx).WaitAsync(Bound);
             Assert.NotEqual(StatusCodes.Status429TooManyRequests, ctx.Response.StatusCode);
         }
     }
@@ -154,7 +158,7 @@ public sealed class ConcurrencyCapUnitTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => cap.InvokeAsync(Request("203.0.113.7")));
         var next = Request("203.0.113.7");
-        await cap.InvokeAsync(next);
+        await cap.InvokeAsync(next).WaitAsync(Bound);
 
         Assert.NotEqual(StatusCodes.Status429TooManyRequests, next.Response.StatusCode);
     }
@@ -171,14 +175,14 @@ public sealed class ConcurrencyCapUnitTests
         await Task.Delay(30);
 
         var refused = Request("203.0.113.7", "/api/ok");
-        await cap.InvokeAsync(refused);
+        await cap.InvokeAsync(refused).WaitAsync(Bound);
         Assert.Equal(StatusCodes.Status429TooManyRequests, refused.Response.StatusCode);   // while it runs, its slot is taken
 
         await abort.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
 
         var after = Request("203.0.113.7", "/api/ok");
-        await cap.InvokeAsync(after);
+        await cap.InvokeAsync(after).WaitAsync(Bound);
         Assert.NotEqual(StatusCodes.Status429TooManyRequests, after.Response.StatusCode);  // the aborted request gave its slot back
     }
 
@@ -195,7 +199,7 @@ public sealed class ConcurrencyCapUnitTests
         var outside = Request("203.0.113.7", "/assets/site.css");
         var outsideTask = cap.InvokeAsync(outside);
         var register = Request("203.0.113.7", "/register/business");
-        await cap.InvokeAsync(register);
+        await cap.InvokeAsync(register).WaitAsync(Bound);
 
         Assert.Equal(StatusCodes.Status429TooManyRequests, register.Response.StatusCode);          // /register counts against the same client budget
         gate.SetResult();
@@ -208,8 +212,8 @@ public sealed class ConcurrencyCapUnitTests
         await Task.Delay(30);
         var apiAgain = Request("203.0.113.9", "/api/b");
         var regAgain = Request("203.0.113.9", "/register/x");
-        await defaults.InvokeAsync(apiAgain);
-        await defaults.InvokeAsync(regAgain);
+        await defaults.InvokeAsync(apiAgain).WaitAsync(Bound);
+        await defaults.InvokeAsync(regAgain).WaitAsync(Bound);
         Assert.Equal(StatusCodes.Status429TooManyRequests, apiAgain.Response.StatusCode);          // no configuration: /api is capped
         Assert.Equal(StatusCodes.Status429TooManyRequests, regAgain.Response.StatusCode);          // and so is /register
     }
