@@ -1,7 +1,10 @@
 # The machine bin/ci-rehearsal.mjs runs the workflow's jobs on: Ubuntu 24.04 (what `ubuntu-latest` is), the .NET SDK, Node 24, the PostgreSQL 16 client, GNU tools, UTC, and a
 # NON-root `runner` user with passwordless sudo (GitHub's runner is neither root nor without sudo: a test that expects a chmod to deny access passes as root for the wrong reason).
 # Built locally (never pushed): docker build -t portico-ci-base:w6 -f bin/ci-rehearsal.Dockerfile bin
-FROM mcr.microsoft.com/dotnet/sdk:10.0-noble
+# SDK: the .NET SDK tag. `10.0-noble` is the newest 10.0 SDK (global.json's rollForward allows it); setup-dotnet with global-json-file installs EXACTLY global.json's version, so the
+# build that matches the runner is  docker build --build-arg SDK=10.0.300-noble -t portico-ci-base:w6-sdk300 ...  and  node bin/ci-rehearsal.mjs --image portico-ci-base:w6-sdk300
+ARG SDK=10.0-noble
+FROM mcr.microsoft.com/dotnet/sdk:${SDK}
 ARG NODE_VERSION=24.22.3
 ENV TZ=UTC DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
