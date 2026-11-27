@@ -138,8 +138,9 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
     public async Task A_form_key_that_belongs_to_another_tenant_is_not_found()
     {
         await PublicForms.EnsureSeededAsync(fx);
+        var slug = await PublicForms.EnsureEmptyTenantAsync(fx);
 
-        var page = await RenderedForm.GetAsync(fx.ClientFor("othercity"), Commercial);
+        var page = await RenderedForm.GetAsync(fx.ClientFor(slug), Commercial);
 
         Assert.Equal(HttpStatusCode.NotFound, page.Status);
         Assert.DoesNotContain("Business Registration Form", page.Text);

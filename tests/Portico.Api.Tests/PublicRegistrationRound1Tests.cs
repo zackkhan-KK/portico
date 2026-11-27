@@ -143,14 +143,12 @@ public sealed class PublicRegistrationRound1Tests(PorticoFixture fx)
     [Fact]
     public async Task A_form_key_from_one_tenant_posted_to_another_tenants_host_gives_404_and_no_row()
     {
-        await using (var probe = await fx.OpenPrivilegedAsync())
-            Assert.Equal(0, await probe.ExecuteScalarAsync<long>(
-                "select count(*) from form_definition f join tenant t on t.id = f.tenant_id where t.slug = 'othercity' and f.key = 'commercial_registration'"));
+        var emptySlug = await PublicForms.EnsureEmptyTenantAsync(fx);   // owns no forms, so 404 is the only honest answer
         var (client, _) = await ClientAsync();
         var name = $"Cross Tenant LLC {Guid.NewGuid():N}";
         var page = await RenderedForm.GetAsync(client, Commercial);
 
-        var response = await page.PostAsync(fx.ClientFor("othercity"), Commercial, PublicForms.ValidCommercial(name));
+        var response = await page.PostAsync(fx.ClientFor(emptySlug), Commercial, PublicForms.ValidCommercial(name));
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal(0, await SubmissionsNamedAsync(name));

@@ -35,6 +35,22 @@ public static class PublicForms
         finally { Gate.Release(); }
     }
 
+    public const string EmptySlug = "noformtown";
+
+    /// <summary>
+    /// A tenant that owns NO forms, made by these tests and used by no other. Tests about "a form that belongs to
+    /// another tenant" must not borrow a fixture tenant such as othercity: another test class may give that
+    /// tenant a form of the same key (W4's staff tests do), and the result then depends on test order.
+    /// </summary>
+    public static async Task<string> EnsureEmptyTenantAsync(PorticoFixture fx)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        await db.ExecuteAsync("insert into tenant (slug, name) values (@EmptySlug, 'Town With No Forms') on conflict (slug) do nothing", new { EmptySlug });
+        if (await db.ExecuteScalarAsync<long>("select count(*) from form_definition f join tenant t on t.id = f.tenant_id where t.slug = @EmptySlug", new { EmptySlug }) != 0)
+            throw new InvalidOperationException($"{EmptySlug} must own no forms.");
+        return EmptySlug;
+    }
+
     public static string RepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
