@@ -11,7 +11,7 @@
 #   2. run db/rollback/011_down.sql, then run it AGAIN (idempotent);
 #   3. run submit_v2_011_test.sql: it must FAIL, and the first failure must be [A1] (payload_hash gone);
 #   4. the pre-011 state is back: the 004 signatures exist, owned by portico_definer, search_path pinned, executable by
-#      portico_app only; the six 011 signatures are gone; the three columns are gone; the three 011 definer
+#      portico_app only; the five functions 011 added are gone and the two it changed are back; the three columns are gone; the three 011 definer
 #      policies are gone; portico_definer has no DELETE anywhere again and no access to submission_document;
 #   5. re-applying 011 brings the suite back green with the same pass count (reversible).
 set -euo pipefail

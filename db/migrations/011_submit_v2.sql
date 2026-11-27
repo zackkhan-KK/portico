@@ -55,8 +55,9 @@ alter table submission    add column if not exists payload_hash text;
 alter table upload_intent add column if not exists filename     text;
 alter table upload_intent add column if not exists checksum     text;
 
--- Added NOT VALID, then validated: adding a check validated in one step holds an ACCESS EXCLUSIVE lock while it scans the
--- table; NOT VALID takes only a brief lock, and VALIDATE scans under a weaker one. It raises if an existing row breaks the rule.
+-- Added NOT VALID in THIS transaction and validated in the NEXT (the commit below ends the first): adding a check validated in one step holds an
+-- ACCESS EXCLUSIVE lock on the table for the whole scan; NOT VALID takes only a brief lock, and VALIDATE then scans under SHARE UPDATE EXCLUSIVE,
+-- which lets reads and writes go on. VALIDATE raises if an existing row breaks the rule. Both blocks skip what is already there (re-runnable).
 do $r$
 declare c record;
 begin
@@ -70,9 +71,23 @@ begin
     if not exists (select 1 from pg_constraint where conname = c.name and conrelid = c.tbl::regclass) then
       execute format('alter table %I add constraint %I check (%s) not valid', c.tbl, c.name, c.expr);
     end if;
-    execute format('alter table %I validate constraint %I', c.tbl, c.name);
   end loop;
 end $r$;
+commit;
+begin;
+do $r$
+declare c record;
+begin
+  for c in select conrelid::regclass::text as tbl, conname from pg_constraint
+           where conname in ('submission_payload_hash_check', 'upload_intent_checksum_check', 'upload_intent_filename_check', 'submission_document_checksum_check')
+             and not convalidated
+  loop
+    execute format('alter table %s validate constraint %I', c.tbl, c.conname);
+  end loop;
+end $r$;
+
+-- upload_intent_expiry_idx (003) served nothing the application asks, and upload_intent_sweep_idx below replaces it for the one query that reads by expiry.
+drop index if exists upload_intent_expiry_idx;
 
 -- The sweep and its list read by expiry, per tenant, over unconsumed rows only.
 create index if not exists upload_intent_sweep_idx on upload_intent (tenant_id, expires_at) where consumed_at is null;
@@ -171,24 +186,33 @@ begin
     raise exception 'checksum_invalid' using errcode = '22023';
   end if;
 
-  -- QUOTA (W2.2 round 2, security 3): a cap on what one source can have outstanding. Counted over UNCONSUMED intents of the last
-  -- hour (an intent lives 24 hours, so created in the last hour is expires_at more than 23 hours away), so a visitor whose
-  -- submissions succeed never feels it: success consumes the intents, and a refused request removes its own. Per source
-  -- (ip_hash, when the caller knows it): 50 intents and 200 MB. Per tenant, whoever it is: 2000 intents and 5 GB.
-  -- This is the database's backstop; the request rate limiter in front of it arrives with W1.1b and is required before public exposure.
+  -- QUOTA (W2.2 round 2, security 3): a cap on what one source can have outstanding.
+--   * COUNTS are over UNCONSUMED intents of the last hour (an intent lives 24 hours, so "created in the last hour" is expires_at more than 23
+--     hours away), so a visitor whose submissions succeed never feels it: success consumes the intents, and a refused request removes its own.
+--   * BYTES are over the intents' whole 24 hour life (every unconsumed, unexpired one): the disk an abandoned upload holds is held until the sweep
+--     removes it, however old, so the cap on it must count that long. Disk sizing: at the tenant cap, a tenant can hold 5 GiB of unswept uploads.
+--   Per source (ip_hash, when the caller knows it): 50 intents and 200 MiB. Per tenant, whoever it is: 2000 intents and 5 GiB.
+--   THE RACE: two requests that both count 49 and both insert would make 51. A per-tenant transaction advisory lock serialises the count and the
+--   insert (the counts below cannot be read by a concurrent request until this transaction ends). Held only for the quota's few index reads and
+--   one insert, released at commit or rollback; a concurrent test (tests/Portico.Api.Tests/QuotaRaceTests.cs) proves exactly one of N wins the last slot.
+--   This is the database's backstop. The request rate limiter in front of it (W1.1b) and a concurrency cap on POST /register are required before
+--   public exposure (docs/PILOT-READINESS.md).
+  perform pg_advisory_xact_lock(hashtextextended('portico.upload_quota:' || p_tenant::text, 0));
   if p_ip_hash is not null then
-    select count(*), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
+    select count(*) filter (where u.expires_at > now() + interval '23 hours'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
     from upload_intent u
-    where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at > now() + interval '23 hours' and u.ip_hash = p_ip_hash;
+    where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at > now() and u.ip_hash = p_ip_hash;
     if v_n >= 50 or v_bytes + p_max_bytes > 209715200 then
+      -- 54000 (program_limit_exceeded), NOT an SQLSTATE of class 53: Npgsql reads class 53 as transient and ends the transaction, which would take the
+      -- caller's savepoint rollback with it. The application matches this SQLSTATE AND this message, so another 54000 is never mistaken for it.
       raise exception 'upload_quota_exceeded' using errcode = '54000';
     end if;
   end if;
-  select count(*), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
+  select count(*) filter (where u.expires_at > now() + interval '23 hours'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
   from upload_intent u
-  where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at > now() + interval '23 hours';
+  where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at > now();
   if v_n >= 2000 or v_bytes + p_max_bytes > 5368709120 then
-    raise exception 'upload_quota_exceeded' using errcode = '54000';
+    raise exception 'upload_quota_exceeded' using errcode = '54000';   -- see the comment above: 54000, matched with the message
   end if;
 
   v_key := gen_random_uuid()::text || '/' || gen_random_uuid()::text;
@@ -234,6 +258,11 @@ begin
 
   if p_payload_hash is not null and p_payload_hash !~ '^[0-9a-f]{64}$' then
     raise exception 'payload_hash_invalid' using errcode = '22023';
+  end if;
+  -- A submission carries at most 20 files, whatever its form allows: the application's own limit is 5, and this stops a caller from handing the
+  -- function a list of thousands of keys to lock one by one.
+  if p_storage_keys is not null and cardinality(p_storage_keys) > 20 then
+    raise exception 'too_many_files' using errcode = '22023';
   end if;
 
   -- A key already used in this tenant: answer from the stored row, or refuse if the claim differs.
