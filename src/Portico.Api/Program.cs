@@ -110,6 +110,13 @@ services.AddSingleton<IEndpointModule, StaffBusinessDetailEndpoints>();
 
 var app = builder.Build();
 
+// A singleton is built on first use, and each of these three refuses a lifted value in its constructor when the environment is not
+// Development or Testing. Built here, a lifted test setting that reaches a real deployment stops the host at startup, not at the first
+// request (or never). Do not remove: the Production boot test (ProductionBootTests) depends on it.
+_ = app.Services.GetRequiredService<InvitationThrottle>();
+_ = app.Services.GetRequiredService<StaffRequestLimiter>();
+_ = app.Services.GetRequiredService<BusinessRequestLimiter>();
+
 app.UseExceptionHandler(e => e.Run(ctx =>
 {
     var error = ctx.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
