@@ -247,16 +247,16 @@ jobs:
       - name: Count probe (the specs count what the app writes)
         working-directory: .
         run: bin/count-probe.sh --expected-unverified tests/expected-probe-unverified.txt "$RUNNER_TEMP/app.log" "$PORTICO_ATTACH_ROOT"
-      # STUB until W4.2 merges: tests/E2eProvision is W4.2's account provisioner (loopback and an allow-listed database only). The step is
-      # OPT-IN, behind two conditions: the project exists AND the repository variable PORTICO_PROVISION_ACCOUNTS is '1'. That variable is
-      # the one deliberate switch left in this job; it is not a missing server and not a surface, so it cannot turn a run green by being
-      # forgotten: unset, no accounts exist, every spec that needs them skips, and the ledger lists each one as waiting on Platform/DevOps.
-      # The command line below is ASSUMED, not verified: check it against W4.2's README before setting the variable.
-      - name: Provision test accounts (stub for W4.2, unverified command line)
-        if: hashFiles('tests/E2eProvision/*.csproj') != '' && vars.PORTICO_PROVISION_ACCOUNTS == '1'
+      # The accounts the specs sign in with (W4.2's tests/E2eProvision). NO switch: this step always runs, because a run with no
+      # accounts skips every staff and business spec and the ledger would pin them as skipped for good. It writes the accounts into the
+      # database bin/serve-app.sh just made (APPDB), which that script marked as a throwaway ('portico:e2e-throwaway'): the provisioner
+      # refuses any database without the marker, and no variable can stand in for it. --keys is the app's own key ring (the TOTP
+      # secrets are protected with it), which serve-app.sh keeps in <work dir>/keys. Run from the repository root, not tests/.
+      - name: Provision test accounts
         working-directory: .
         run: |
-          dotnet run --project tests/E2eProvision -- --out "$RUNNER_TEMP/accounts.json"
+          PORTICO_E2E_DB="Host=$PGHOST;Port=5432;Database=$APPDB;Username=$PGUSER;Password=$PGPASSWORD" \
+            dotnet run --project tests/E2eProvision -- --keys "$RUNNER_TEMP/app/keys" --port "$PORTICO_PORT" --out "$RUNNER_TEMP/accounts.json"
           echo "PORTICO_TEST_ACCOUNTS=$RUNNER_TEMP/accounts.json" >> "$GITHUB_ENV"
       - name: Authz matrix and demo flows (ledger mode; strict when run manually with strict=true)
         run: npx playwright test --project=authz --project=e2e

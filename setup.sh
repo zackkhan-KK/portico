@@ -70,6 +70,13 @@ bin/check-registration.sh
 
 echo "==> creating database $DB"
 recreate "$DB"
+# A database that tests/E2eProvision may write known passwords into says so, here, and nowhere else: the provisioner reads this
+# comment and refuses a database without it. portico_e2e is that database by name; PORTICO_THROWAWAY=1 marks another one the
+# operator is creating on purpose. (A variable at the PROVISIONER'S run is not enough: it cannot make a database throwaway.)
+if [[ "$DB" == "portico_e2e" || "${PORTICO_THROWAWAY:-}" == "1" ]]; then
+  $PSQL -d postgres -c "comment on database \"$DB\" is 'portico:e2e-throwaway'" >/dev/null
+  echo "    $DB marked as a throwaway end-to-end database"
+fi
 
 echo "==> migrations"
 migrate "$DB"

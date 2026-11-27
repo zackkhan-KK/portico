@@ -154,6 +154,9 @@ paths:
       tags: [staff]
       summary: Review queue, newest first
       description: >
+        Every route under /api/staff is limited to 60 requests a minute per staff member (Limits:StaffRequestsPerMinute);
+        the 61st gets 429 rate_limited with a Retry-After header, and a refused request writes nothing. This exists so the
+        audit rows these routes write cannot be flooded.
         Min role staff_viewer. Keyset cursor on (submitted_at desc, id desc). limit
         defaults to 50 and is capped at 100 server-side (a larger value returns 100,
         not an error). Filters come from a fixed allowlist, validated against closed
@@ -170,6 +173,7 @@ paths:
         "400": [invalid_limit, invalid_cursor, invalid_status, invalid_form, unknown_parameter]
         "401": [unauthenticated]
         "403": [forbidden]
+        "429": [rate_limited]
       parameters:
         - { name: cursor, in: query, schema: { type: string } }
         - { name: limit,  in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
@@ -180,6 +184,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/staff/submissions/{id}:
     get:
@@ -195,12 +200,14 @@ paths:
       x-error-codes:
         "401": [unauthenticated]
         "403": [forbidden]
+        "429": [rate_limited]
         "404": [not_found]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: "OK. Body is SubmissionDetail; ETag header carries the version" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     patch:
       tags: [staff]
@@ -224,7 +231,16 @@ paths:
         submission_note. Writes one submission.decided audit row with before and
         after in the same transaction; if the audit write fails the decision is not
         persisted and the response is 500. A cross-tenant id is 404 not_found. The
-        body may not exceed 16 KB.
+        body may not exceed 16 KB. Every write under /api/staff must send Content-Type
+        application/json (else 415 unsupported_media_type) and, when the browser sends
+        Sec-Fetch-Site it must be same-origin, and when it sends Origin it must be this
+        origin (else 403 cross_site_request; same-site is not enough, because tenants
+        are sibling subdomains). A script that sends neither header is allowed. Every
+        READ under /api/staff is checked the same way before anything is read, audited or
+        counted toward the per-staff ceiling: Sec-Fetch-Site must be same-origin or none,
+        and Origin, when sent, this origin, so a page on a sibling tenant's host cannot
+        spend a staff member's quota or fill the audit log with their reads (403
+        cross_site_request).
         Every 400 code this operation returns: invalid_body (not a JSON object, not
         valid JSON text such as a lone surrogate, a duplicate member, or over 16 KB),
         unknown_field, validation_failed (status missing or not one of the five,
@@ -232,10 +248,12 @@ paths:
       x-error-codes:
         "400": [invalid_body, unknown_field, validation_failed, invalid_if_match]
         "401": [unauthenticated]
-        "403": [forbidden]
+        "403": [forbidden, cross_site_request]
+        "429": [rate_limited]
         "404": [not_found]
         "409": [invalid_transition]
         "412": [precondition_failed]
+        "415": [unsupported_media_type]
         "428": [precondition_required]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -250,10 +268,74 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "412": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
         "428": { $ref: "#/components/responses/Error" }
+
+  /api/staff/submissions/{id}/documents/{documentId}/download:
+    get:
+      tags: [staff]
+      summary: Download one attached file, only if it has passed the virus scan
+      description: >
+        Min role staff_viewer (reading a submission already includes its files). A file is downloaded ONLY when
+        its scan_status is clean. Attachments are stored pending and nothing marks them clean until a scanner is
+        chosen, so today every real file is refused. A pending, infected or skipped file is answered 409
+        document_not_clean with a JSON error body; storage is never asked for it and no byte is sent. A clean file
+        is returned as application/octet-stream with Content-Disposition attachment and X-Content-Type-Options
+        nosniff, never rendered inline. Every successful download writes a submission_document.downloaded audit
+        row in the same transaction, before any byte is returned; if the audit write fails the response is 500 and
+        nothing is sent. A document in another organisation, or one that does not belong to the submission in the
+        path, is 404 not_found, identical to an id that does not exist. While no document storage is registered a
+        clean file is answered 503 downloads_unavailable (downloads stay off rather than guess a path).
+        A refused download (409, or 503 for want of storage) writes one submission_document.download_refused audit
+        row whose after.reason says why (pending, infected, skipped, no_source, or changed_during_request when the
+        scan result changed while the file was being opened) and whose after.status is the file's scan status when it
+        was refused (for changed_during_request, the status it had by then), so an attempt to take an unscanned file
+        is on the record. The scan status is checked before storage is asked for the file and again before the first byte.
+        The stored key is opaque and database-issued; a key that is empty, rooted, holds a backslash or control
+        character, or has a "." or ".." segment is never passed to storage and reads as 404 document_missing.
+        The saved name is the server's cleaned download_name (control, format, bidirectional and separator
+        characters removed, at most 150 characters), never the raw filename.
+        Every code: 401 unauthenticated, 403 forbidden, 404 not_found or document_missing (storage no longer holds
+        the file), 409 document_not_clean, 503 downloads_unavailable.
+      x-error-codes:
+        "401": [unauthenticated]
+        "403": [forbidden]
+        "429": [rate_limited]
+        "404": [not_found, document_missing]
+        "409": [document_not_clean]
+        "503": [downloads_unavailable]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: documentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "The file's bytes, as an attachment. Only for a clean file." }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /api/staff/forms:
+    get:
+      tags: [staff]
+      summary: The forms this organisation has, with the words each uses for the five statuses
+      description: >
+        Min role staff_viewer. Active forms only, by title. Each item is { key, title, statuses: [{ key, label }] } with all
+        five statuses (submitted, in_review, needs_info, accepted, declined) in work order, using the form's own words where
+        its schema.statuses gives them and the plain default otherwise. The review console builds its Form and Status
+        filters from this. No audit row: a form definition holds no personal data.
+      x-error-codes:
+        "401": [unauthenticated]
+        "429": [rate_limited]
+      responses:
+        "200": { description: "OK. Body is { items: [{ key, title, statuses }] }" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /api/staff/businesses:
     get:
@@ -304,6 +386,27 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses: { "202": { description: Invitation sent } }
 
+  /api/auth/staff/logout:
+    post:
+      tags: [staff]
+      summary: Staff sign out
+      description: >
+        Min role staff_viewer (any signed-in staff member). Clears the staff session cookie and records an
+        auth.logout event for the tenant. Responds 204. LIMIT: staff sessions are stateless cookies, so this ends
+        the browser's session but cannot revoke a copy of the cookie someone already took; the cookie still expires
+        at its absolute lifetime and stops working at once if the staff member is suspended. Server-side revocation
+        needs app_session wired into sign-in. A sign-out must come from this origin: Sec-Fetch-Site same-origin and
+        Origin this origin when the browser sends them (else 403 cross_site_request, and nothing is changed); it needs
+        no body and no Content-Type. Keep this operation LAST in paths: the authorisation matrix signs each
+        role in once and reuses the session across operations, and a logout clears it.
+      x-error-codes:
+        "401": [unauthenticated]
+        "403": [cross_site_request]
+      responses:
+        "204": { description: Signed out. The session cookie is cleared. }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
 components:
   responses:
     Error:
@@ -335,12 +438,18 @@ components:
       enum: [submitted, in_review, needs_info, accepted, declined]
     SubmissionSummary:
       type: object
-      required: [id, status, form_key, form_version, submitted_at]
+      required: [id, status, status_label, form_key, form_version, submitted_at]
       properties:
         id: { type: string, format: uuid }
         reference: { type: [string, "null"] }
         status: { $ref: "#/components/schemas/SubmissionStatus" }
+        status_label:
+          type: string
+          description: >
+            The status in the form's own words ("Certified — letter issued"), or the plain default when the form names
+            none. Clients show this, never a label of their own.
         form_key: { type: string }
+        form_title: { type: [string, "null"] }
         form_version: { type: integer }
         business_id: { type: [string, "null"], format: uuid }
         business_name: { type: [string, "null"] }
@@ -350,7 +459,7 @@ components:
     SubmissionDocument:
       type: object
       description: Metadata only. File bytes and storage keys are never returned.
-      required: [id, filename, content_type, byte_size, scan_status, uploaded_at]
+      required: [id, filename, content_type, byte_size, scan_status, uploaded_at, downloadable, download_name]
       properties:
         id: { type: string, format: uuid }
         filename: { type: string }
@@ -358,19 +467,80 @@ components:
         byte_size: { type: integer, format: int64 }
         scan_status: { type: string, enum: [pending, clean, infected, skipped] }
         uploaded_at: { type: string, format: date-time }
+        download_name:
+          type: string
+          description: >
+            The filename cleaned for saving: control, format (zero-width and bidirectional), line and paragraph
+            separator characters, quotes, path separators and header delimiters removed, leading dots removed, at
+            most 150 characters, and "document" if nothing is left. Clients save under this, never under filename.
+        downloadable:
+          type: boolean
+          description: >
+            True only when scan_status is clean. The download endpoint enforces the same rule itself; this
+            field lets a client show the right control without holding a copy of the rule.
     SubmissionDetail:
       allOf:
         - { $ref: "#/components/schemas/SubmissionSummary" }
         - type: object
-          required: [data, documents, version]
+          required: [data, answers, documents, version, allowed_decisions, audit, form_statuses]
           properties:
             assigned_to: { type: [string, "null"], format: uuid }
             reviewed_by: { type: [string, "null"], format: uuid }
             version: { type: string, description: "Opaque. Also the ETag. Send it back as If-Match." }
+            form_statuses:
+              type: array
+              description: All five statuses with this form's words, in work order, so a client can name any status in its history.
+              items:
+                type: object
+                required: [key, label]
+                properties:
+                  key: { $ref: "#/components/schemas/SubmissionStatus" }
+                  label: { type: string }
             data: { type: object, additionalProperties: true }
+            answers:
+              type: array
+              description: >
+                The stored answers with the labels their form gave them, in the form's order, then any key the form
+                does not describe (with a readable label). Values are in words: Yes or No, "Not provided", lists
+                joined with commas, objects as "Name: value; Name: value". A client shows these and holds no labels.
+              items:
+                type: object
+                required: [key, label, value]
+                properties:
+                  key: { type: string }
+                  label: { type: string }
+                  value: { type: string }
             documents:
               type: array
               items: { $ref: "#/components/schemas/SubmissionDocument" }
+            allowed_decisions:
+              type: array
+              description: >
+                The statuses this staff member may move this submission to now, in the order a reviewer
+                works in. Empty for a staff_viewer and for a decided submission. Clients draw their
+                decision controls from this and keep no copy of the transition table or the role rule.
+              items: { $ref: "#/components/schemas/SubmissionStatus" }
+            audit:
+              type: array
+              description: >
+                The submission's history, oldest first: its creation and each decision. submission.read
+                events are not listed. At most the 100 most recent events.
+              items: { $ref: "#/components/schemas/SubmissionAuditEntry" }
+    SubmissionAuditEntry:
+      type: object
+      required: [action, at, actor]
+      properties:
+        action: { type: string, enum: [submission.created, submission.decided] }
+        at: { type: string, format: date-time }
+        actor:
+          type: object
+          required: [type]
+          properties:
+            type: { type: string, enum: [staff, business, system, platform] }
+            name: { type: [string, "null"], description: "The staff member's display name. Null for the system." }
+        from_status: { type: [string, "null"] }
+        to_status: { type: [string, "null"] }
+        note: { type: [string, "null"], description: "The internal note recorded with the decision." }
     SubmissionDecision:
       type: object
       additionalProperties: false

@@ -1,0 +1,111 @@
+/*
+  Staff console: the split-view review queue, and the sign-in card.
+
+  The chrome (command bar, rail, header, skip link, focus rings, buttons and their variants, fields, notices, alerts,
+  .status, .state, .stack, .actions, .toolbar) is the shared shell: portico.css, drawn by the one _Layout from a
+  ShellModel. Nothing of that is repeated here. Colour comes only from the shared custom properties; no hex value
+  belongs in this file. Solid surfaces throughout: no glass anywhere on this console.
+
+  Nothing depends on colour alone: the selected row has a bar and an underline and aria-current; status is words;
+  errors say so in text.
+*/
+
+/* ---- sign-in: a card in the shell's main area -------------------------------------------------------------- */
+.signin { max-width: 26rem; margin: 2rem auto; padding: 1.5rem; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 0.375rem; }
+.signin .lede { color: var(--color-muted); }
+
+/* ---- a failed sign-out is told beside the button, in the dark bar: dark text on the light alert, and a ring that shows on it ---- */
+#signout-alert .error-summary { margin: 0.5rem 0 0; padding: 0.5rem 0.75rem; max-width: 22rem; color: var(--color-ink); border-width: 2px; }
+#signout-alert .error-summary:focus { outline-color: var(--color-surface); }   /* drawn on the navy header: surface on ink is a declared 3:1 pair */
+
+/* ---- messages, sized for a pane ---------------------------------------------------------------------------- */
+.pane .error-summary, .signin .error-summary, #queue > .error-summary { margin: 0 0 1rem; padding: 0.75rem 1rem; border-width: 2px; }
+.error-summary > p:last-child { margin-bottom: 0; }
+.error-summary .actions { margin-top: 0.75rem; }
+/* The outcome of what the reader just did sits above the panes, outside anything that can be busy. */
+#announce.notice { margin: 0 0 1rem; font-weight: 600; }
+#announce.notice:empty { display: none; }
+
+/* ---- split view -------------------------------------------------------------------------------------------- */
+.split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; align-items: start; margin-top: 0.75rem; }
+.pane { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 0.375rem; padding: 1rem; min-width: 0; }
+
+@media (min-width: 56rem) {
+  .split { grid-template-columns: minmax(20rem, 28rem) minmax(0, 1fr); }
+  /* Sticky, but never taller than the window, so a long application scrolls inside the pane and nothing is cut off. */
+  .pane--detail { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; }
+  .back-to-list { display: none; }
+}
+
+/* The Form and Status filters are shared .field + .toolbar; a hidden one stays hidden although .toolbar is flex. */
+.filters { margin-bottom: 0.25rem; }
+.filters .toolbar[hidden] { display: none; }
+.pane--list > .hint { margin: 0 0 0.75rem; }
+
+/* ---- the application table -------------------------------------------------------------------------------- */
+/* Fixed layout and wrapping, so three columns fit a 320px screen without a sideways scroll (WCAG 1.4.10). */
+table.queue { width: 100%; border-collapse: collapse; table-layout: fixed; }
+table.queue caption { text-align: left; font-size: 0.875rem; color: var(--color-muted); padding-bottom: 0.5rem; }
+table.queue th, table.queue td { text-align: left; vertical-align: top; padding: 0.55rem 0.4rem; border-top: 1px solid var(--color-border); overflow-wrap: anywhere; }
+table.queue thead th { font-size: 0.8125rem; font-weight: 600; color: var(--color-muted); border-top: 0; border-bottom: 2px solid var(--color-border); }
+table.queue tbody th { font-weight: 400; }
+table.queue col.c-business { width: 44%; }
+table.queue col.c-status { width: 30%; }
+table.queue col.c-when { width: 26%; }
+table.queue a.row-link { color: var(--color-ink); font-weight: 600; text-decoration: none; }
+table.queue a.row-link:hover { text-decoration: underline; }
+.row-sub { display: block; font-size: 0.8125rem; color: var(--color-muted); }
+
+/* At the narrowest widths the Status and Submitted columns fold into the first cell as sub-lines, so each
+   application is one readable block and the table never needs more width than the screen has. */
+.row-sub--narrow { display: none; }
+@media (max-width: 30rem) {
+  table.queue col.c-business { width: 100%; }
+  table.queue col.c-status, table.queue col.c-when,
+  table.queue thead th:nth-child(2), table.queue thead th:nth-child(3),
+  table.queue tbody td { display: none; }
+  .row-sub--narrow { display: block; }
+}
+
+/* The selected row: a bar on the first cell's edge (a real border, which every engine paints the same) and an
+   underline, besides aria-current, so selection never rests on colour alone. Every first cell reserves the width. */
+table.queue tbody th, table.queue thead th:first-child { border-left: 4px solid transparent; }
+table.queue tr.is-selected { background: var(--color-base); }
+table.queue tr.is-selected > th:first-child { border-left-color: var(--color-accent); }
+table.queue tr.is-selected a.row-link { text-decoration: underline; }
+
+.more { margin: 0.75rem 0 0; }
+
+/* ---- the detail pane --------------------------------------------------------------------------------------- */
+.pane--detail section { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--color-border); }
+.pane--detail section > h3 { margin-bottom: 0.5rem; font-size: 1.0625rem; }
+.pane--detail h2 { overflow-wrap: anywhere; }
+/* A heading that takes focus (after choosing an application, or reloading) must show it. */
+.pane--detail h2[tabindex="-1"]:focus { outline: 3px solid var(--color-accent); outline-offset: 2px; }
+.meta { color: var(--color-muted); }
+
+dl.facts { display: grid; grid-template-columns: fit-content(12rem) minmax(0, 1fr); gap: 0.25rem 1rem; margin: 0; }
+dl.facts dt { font-weight: 600; overflow-wrap: anywhere; }
+dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 30rem) { dl.facts { grid-template-columns: minmax(0, 1fr); } dl.facts dd { margin-bottom: 0.5rem; } }
+
+.docs { list-style: none; margin: 0; padding: 0; }
+.docs li { padding: 0.5rem 0; border-top: 1px solid var(--color-border); }
+.docs li:first-child { border-top: 0; }
+.docs p { margin: 0 0 0.25rem; }
+
+.decision-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.decision-form { margin-top: 0.5rem; padding: 0.75rem; border: 1px solid var(--color-border); border-radius: 0.25rem; }
+.decision-form > * + * { margin-top: 0.75rem; }
+.decision-form .field { margin: 0; }
+.unsent-note .field { margin: 0; }
+
+.history { list-style: none; margin: 0; padding: 0; }
+.history li { padding: 0.6rem 0; border-top: 1px solid var(--color-border); }
+.history li:first-child { border-top: 0; }
+.history p { margin: 0; }
+.history .note { margin-top: 0.25rem; padding-left: 0.75rem; border-left: 3px solid var(--color-border); }
+
+@media (forced-colors: active) {
+  table.queue tr.is-selected > th:first-child { border-left-color: Highlight; }
+}
