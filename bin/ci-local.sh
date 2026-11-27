@@ -6,7 +6,9 @@
 #   --log FILE      write the run's record to FILE in its final form: first line `git rev-parse HEAD`, then the sha256 of the files the run depends on, paths as <repo>/<tmp>
 #   --skips-write   run `npm run skips:write` before `skips:check` (to regenerate tests/expected-skips.json from this run; review the diff)
 # env: PGHOST PGPORT PGUSER PGPASSWORD  a SUPERUSER connection to a THROWAWAY Postgres 16 (default 127.0.0.1:5432 postgres/postgres). The script creates a database
-#      portico_ci_<port> and bin/serve-app.sh marks it as a throwaway; nothing else on the server is touched.
+#      portico_ci_<port> and bin/serve-app.sh marks it as a throwaway; nothing else on the server is touched. bin/serve-app.sh REFUSES a server that is not on this machine and one that
+#      was not marked as a throwaway CLUSTER by whoever created it: run `bin/mark-throwaway-cluster.sh` (same PG* env) once on a Postgres you just started to be thrown away.
+#      This script does not mark the server itself on purpose (a marker set by the script that is pointed at the server marks nothing); no variable overrides the refusal.
 # Needs: dotnet, node (npm ci done in tests/), psql, openssl, curl. It stops only the processes it started.
 # Exit: 0 the ledger check passed; the exit code of `skips:check` otherwise; 1 the build or the app did not come up.
 set -u

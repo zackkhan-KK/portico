@@ -41,7 +41,9 @@ test.describe(`${FLOWS.F3.id}: ${FLOWS.F3.title}`, () => {
     await page.getByRole('button', { name: /request (more )?information|needs info/i }).click();
     await page.getByLabel(/note|message/i).fill('Please attach a current certificate of insurance.');
     await page.getByRole('button', { name: /send|save|confirm/i }).click();
-    await expect(page.getByRole('status')).toBeVisible();
+    // Wait for the OUTCOME, not for a live region that exists from the first paint: the audit row is written when the decision's request is
+    // answered, and a status element that is always there said "visible" before that, so the read below raced the write.
+    await expect(page.locator('#announce')).toContainText(/Decision recorded/i);
 
     const rows = queryRows<{ action: string; before: { status?: string }; after: { status?: string } }>(
       `select action, before, after from audit_event where entity_id = '${id}' and created_at >= '${started.toISOString()}' order by id`,
