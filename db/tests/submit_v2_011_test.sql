@@ -788,11 +788,12 @@ select set_config('app.tenant_id', :'ts1', false);
 select s011_text(s011_run(format('select record_upload_refusal(%L::uuid, ''source_count_1h'', %L)', :'ts1', 'h-src')), 'ok', '[S2] the request path records a refusal (portico_app)');
 select s011_text(s011_run(format('select record_upload_refusal(%L::uuid, ''source_count_1h'', %L)', :'ts1', 'h-src')), 'ok', '[S2] and again (the database writes what it is asked for; de-duplication is the application''s)');
 select s011_text(s011_run(format('select record_upload_refusal(%L::uuid, ''no_such_reason'', %L)', :'ts1', 'h-src')), 'err=22023: reason_invalid', '[S2] a reason outside the closed list is refused');
-select s011_like(s011_run(format('select record_upload_refusal(%L::uuid, ''source_count_1h'', %L)', :'tb', 'h-src')), 'err=%', '[S2] and only for the session''s own tenant');
+select s011_like(s011_run(format('select record_upload_refusal(%L::uuid, ''source_count_1h'', %L)', :'tb', 'h-src')), 'err=42501: tenant_mismatch%', '[S2] and only for the session''s own tenant (assert_session_tenant, not whatever else would have refused it)');
 :to_priv
 select s011_eq((select count(*) from audit_event where tenant_id = :'ts1'::uuid and action = 'upload.refused' and after->>'reason' = 'source_count_1h' and after->>'ip_hash' = 'h-src'), 2,
   '[S2] an audit row per call, with the reason and the source');
 select s011_text((select distinct actor_type from audit_event where tenant_id = :'ts1'::uuid and action = 'upload.refused'), 'system', '[S2] written as the system');
+select s011_eq((select count(*) from audit_event where tenant_id = :'tb'::uuid and action = 'upload.refused'), 0, '[S2] and nothing was written for the other tenant');
 
 -- the scanner finds the tenants that have pending documents, in one call, and leaves the session's tenant setting as it found it
 :to_scanner
@@ -802,10 +803,21 @@ select s011_true((select count(*) from list_tenants_with_pending() where tenant_
 select s011_text(current_setting('app.tenant_id'), :'ta', '[S3] and the caller''s tenant setting is exactly what it was');
 select set_config('app.tenant_id', '', false);
 select s011_true((select count(*) from list_tenants_with_pending() where tenant_id = :'ta'::uuid) = 1, '[S3] with NO tenant in the session it still lists them');
+select s011_true((select count(*) from list_tenants_with_pending() where tenant_id = :'ts1'::uuid) = 0, '[S3] and, seeing EVERY tenant, it still lists only those with a pending document');
 select s011_text(coalesce(nullif(current_setting('app.tenant_id'), ''), 'none'), 'none', '[S3] and leaves the session tenantless');
 :to_app
 select s011_like(s011_run('select * from list_tenants_with_pending()'), 'err=42501%', '[S3] the request path cannot ask which tenants have pending files');
 :to_priv
+-- The SECOND wall of the tenant list, on its own: a login that is not portico_scanner but holds EXECUTE is refused inside the function.
+do $probe$ begin if not exists (select 1 from pg_roles where rolname = 's011_probe') then create role s011_probe nologin; end if; end $probe$;
+grant usage on schema public to s011_probe;
+grant execute on function list_tenants_with_pending() to s011_probe;
+set session authorization s011_probe;
+select s011_like(s011_run('select * from list_tenants_with_pending()'), 'err=42501: scanner_only%', '[S3] a session that logged in as anything but portico_scanner is refused INSIDE the tenant list too, even holding EXECUTE');
+:to_priv
+revoke execute on function list_tenants_with_pending() from s011_probe;
+revoke usage on schema public from s011_probe;
+drop role s011_probe;
 select s011_true((select i.indnkeyatts = 2 and i.indnatts = 4 from pg_index i where i.indexrelid = to_regclass('upload_intent_quota_idx')),
   '[S4] the quota index is (tenant_id, created_at) INCLUDING (ip_hash, max_bytes): the counts are answered from the index alone');
 

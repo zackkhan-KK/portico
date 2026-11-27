@@ -4,10 +4,11 @@
 #
 #   db/tests/grants_990_scanner_check.sh <database>
 #
-# <database> must already exist and be EMPTY. Connection comes from the standard PG* env vars; superuser required.
+# <database> must already exist and be EMPTY, and portico_scanner must already exist in the cluster (an earlier run of the chain created it). Connection comes from the
+# standard PG* env vars; superuser required.
 # Found by W2 when migration 011 created the role: 990 appended the role name to its list of roles with an UNTYPED string literal
 # (`roles || 'portico_scanner'`), which PostgreSQL reads as the text of an array when the other operand is text[], so the migration
-# aborted. W1.1b fixed the line (array_append) and wrote this check, which creates the role first, exactly the state a later migration leaves, and requires the
+# aborted. W1.1b fixed the line (array_append) and wrote this check, which runs on a cluster where the role already exists, exactly the state a later migration leaves, and requires the
 # whole chain plus two more applications of 990 to succeed.
 #
 # REWRITTEN for the chain WITH 011 (it asserted zero scanner grants and zero pins, which is true only before 011): after the chain and the repeats,
@@ -15,8 +16,7 @@
 #   * it holds EXECUTE on no definer function that is pinned to another role;
 #   * and the pin has exactly those seven rows for it.
 # portico_scanner is a CLUSTER-wide role, so this is a sequential shell check and not a suite (the mutation gate runs suites in parallel against clones of one
-# cluster and must never see a role appear mid-run). The role is removed at the end ONLY if this check created it, with `drop owned by` first (it holds
-# privileges in this database) and with every failure reported: nothing here swallows an error.
+# cluster and must never see a role appear or vanish mid-run). Nothing here creates or drops the role.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 DBN="${1:?usage: grants_990_scanner_check.sh <empty database>}"
@@ -25,18 +25,11 @@ fail() { echo "GRANTS 990 SCANNER CHECK FAILED: $*" >&2; exit 1; }
 q() { psql -X -At -d "$DBN" -c "$1"; }
 quiet() { PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" "$@" >/dev/null; }
 
-created=0
-if [[ "$(psql -X -At -d postgres -c "select count(*) from pg_roles where rolname = 'portico_scanner'")" == 0 ]]; then
-  psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "create role portico_scanner nologin" || fail "could not create portico_scanner"
-  created=1
-fi
-cleanup() {
-  [[ "$created" == 1 ]] || return 0
-  # The role holds privileges in this database (EXECUTE on the pinned functions, USAGE on the schema): release them first, then drop it. A failure is the check's.
-  psql -X -q -v ON_ERROR_STOP=1 -d "$DBN" -c "drop owned by portico_scanner" || { echo "GRANTS 990 SCANNER CHECK FAILED: drop owned by portico_scanner failed" >&2; exit 1; }
-  psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "drop role portico_scanner" || { echo "GRANTS 990 SCANNER CHECK FAILED: drop role portico_scanner failed (does another database in this cluster still depend on it?)" >&2; exit 1; }
-}
-trap cleanup EXIT
+# portico_scanner is a CLUSTER-wide role, and in both places this check runs (setup.sh, and CI after the migrations of the main database) an earlier migration run has ALREADY
+# created it: that is the state this check exists to prove 990 survives. The role is therefore required, never created or dropped here (a create-and-drop path was
+# unreachable in both callers, and a drop would have taken the role from every other database in the cluster).
+[[ "$(psql -X -At -d postgres -c "select count(*) from pg_roles where rolname = 'portico_scanner'")" == 1 ]] \
+  || fail "portico_scanner does not exist: run the migrations on another database of this cluster first (011 creates it); this check proves 990 with the role already present"
 
 for f in db/migrations/*.sql; do quiet -f "$f" || fail "$f does not apply with portico_scanner present"; done
 quiet -f db/migrations/990_role_grants.sql || fail "990 does not apply a second time with portico_scanner present"
