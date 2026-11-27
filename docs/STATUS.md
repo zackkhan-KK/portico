@@ -322,3 +322,26 @@ Pushed:         yes, origin/main = this commit (CI did not run: billing)
 Demo flows:     0 of 6 passing end to end. F4 staff half proven green against W4.2 (3 passed); flow 3 and flow 4 land with W4.2
 Confidence:     LOW for 8 Dec on flows 2 and 5 while the W1.1b merge is blocked; medium for 1, 3, 4, 6
 ```
+
+```
+Cycle:          27 Nov, cycle 15
+Gate:           w6/followup-1 (5b8db6a) — REJECT narrow. Reproduced: 9 suites exact, migrate-twice 9/9, gate 73/79, dotnet 450/450,
+                harness 154/214/0, ledger-red 8/8; served app 1 FAILED (new F8 test needs 011, not on main). QA: count-probe CI step
+                in the wrong directory (would fail every app job). ledger-red exits 0 with no argument. One list out.
+                W1.1c round 2: security REJECT narrow (Transfer-Encoding bypass of the body guard); QA APPROVE with merge conditions.
+                W5.1 (export request, 012): database APPROVE-PENDING-REBASE, security APPROVE conditional; round-1 list out
+                (legacy planted rows, stuck jobs, one-open unique index, pin rollback, body mutants).
+                PILOT-READINESS: gap 9 deployment constraints, gap 17 export case, new gap 18 (per-IP concurrency cap).
+Merged:         none this cycle
+Open:           Implementation (4/4): W1 (rebase w1.1c + w5.1 onto W1.1b 2be8f1d, then both lists, then export API) ·
+                W2 (W2.2/011 round 3) · W4 (W4.2 round 3) · W6 (followup-1 round 1, then deployment slice w6/deploy-1)
+                Held: w6/gate-grants c3bd4f2 (106 mutants, 17 survived: 6 ledgered + 11 EXECUTE-to-PUBLIC that W1.1b's 990 kills)
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** — blocks W1.1b, 011/W2.2 (flow 1), W1.1c,
+                W5 (flow 5), W3 (flow 2), gate-grants.
+                Owner: code-owner review; gap 17 written acceptance (now incl. exports); proposal into the repo; letter scope.
+Build:          main green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     0 of 6 passing end to end; flows 3 and 4 land with W4.2
+Confidence:     LOW for 8 Dec on flows 2 and 5 while the W1.1b merge is blocked; medium for 1, 3, 4, 6
+```
