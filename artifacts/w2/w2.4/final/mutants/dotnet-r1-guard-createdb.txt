@@ -1,0 +1,32 @@
+de3270fc45b34a6f86f5acfbc6f2be076954d5fd
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerWakePathTests"
+mutant: 21c round 1: the guard no longer refuses CREATEDB
+files: src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs b/src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs
+index 564c9563..c71684ac 100644
+--- a/src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs
++++ b/src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs
+@@ -63,7 +63,7 @@ public sealed class ScannerRoleGuard(ScannerDataSource source, ILogger<ScannerRo
+         var attributes = await conn.QuerySingleOrDefaultAsync<(bool CreateRole, bool CreateDb, bool Replication)>(
+             "select rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = @role", new { role });
+         if (attributes.CreateRole) throw new InvalidOperationException($"Refusing to start: {role} can create roles (CREATEROLE). The scanner calls definer functions and nothing else.");
+-        if (attributes.CreateDb) throw new InvalidOperationException($"Refusing to start: {role} can create databases (CREATEDB). The scanner calls definer functions and nothing else.");
++        if (false) throw new InvalidOperationException($"Refusing to start: {role} can create databases (CREATEDB). The scanner calls definer functions and nothing else.");
+         if (attributes.Replication) throw new InvalidOperationException($"Refusing to start: {role} can replicate (REPLICATION). The scanner calls definer functions and nothing else.");
+ 
+         var schemas = (await conn.QueryAsync<string>(
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanner_process_refuses_to_start_when_its_role_can(what: "createdb", grant: "alter role portico_scanner createdb", revoke: "alter role portico_scanner nocreatedb", words: "create databases") [178 ms]
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_web_process_refuses_to_start_when_the_scanner_role_can(what: "createdb", grant: "alter role portico_scanner createdb", revoke: "alter role portico_scanner nocreatedb", words: "create databases") [526 ms]
+Failed!  - Failed:     2, Passed:    19, Skipped:     0, Total:    21, Duration: 22 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 2
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanner_process_refuses_to_start_when_its_role_can(what: "createdb", grant: "alter role portico_scanner createdb", revoke: "alter role portico_scanner
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_web_process_refuses_to_start_when_the_scanner_role_can(what: "createdb", grant: "alter role portico_scanner createdb", revoke: "alter role portico_sca
+
+verdict: KILLED
+tree after the restore: clean

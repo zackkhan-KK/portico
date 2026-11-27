@@ -1,0 +1,30 @@
+de3270fc45b34a6f86f5acfbc6f2be076954d5fd
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerWakePathTests"
+mutant: 21c round 1: the scanner never polls (only a wake could get a file scanned)
+files: src/Portico.Api/Features/Scanning/ScanWorker.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanWorker.cs b/src/Portico.Api/Features/Scanning/ScanWorker.cs
+index 0e304046..b0bd97be 100644
+--- a/src/Portico.Api/Features/Scanning/ScanWorker.cs
++++ b/src/Portico.Api/Features/Scanning/ScanWorker.cs
+@@ -97,7 +97,7 @@ public sealed class ScanWorker(
+             {
+                 var pass = await scans.RunOnceAsync(ct);
+                 backoff = null;
+-                wait = pass.MoreWaiting ? TimeSpan.Zero : ScanInterval;
++                wait = pass.MoreWaiting ? TimeSpan.Zero : TimeSpan.FromDays(1);   // MUTANT: the scanner never polls
+                 // One line a pass, whatever it found: the scanner serves no HTTP, so this is its heartbeat (an operator alerts on its absence) and the state tests wait on.
+                 var number = Interlocked.Increment(ref _passes);
+                 log.LogInformation("Scan pass {Pass} finished: {Examined} examined, {Clean} clean, {Infected} infected, {Failed} not scanned, {Skipped} given up, {Lost} decided elsewhere",
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWakePathTests.With_no_NOTIFY_at_all_a_pending_file_still_turns_clean_on_the_scanners_interval [17 s]
+Failed!  - Failed:     1, Passed:    20, Skipped:     0, Total:    21, Duration: 33 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.ScannerWakePathTests.With_no_NOTIFY_at_all_a_pending_file_still_turns_clean_on_the_scanners_interval [17 s]
+
+verdict: KILLED
+tree after the restore: clean

@@ -1,0 +1,30 @@
+de3270fc45b34a6f86f5acfbc6f2be076954d5fd
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerWakePathTests"
+mutant: 21c round 1: no gap between NOTIFYs (every wake is one)
+files: src/Portico.Api/Features/Scanning/ScanWake.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanWake.cs b/src/Portico.Api/Features/Scanning/ScanWake.cs
+index 6360620d..a41b36c6 100644
+--- a/src/Portico.Api/Features/Scanning/ScanWake.cs
++++ b/src/Portico.Api/Features/Scanning/ScanWake.cs
+@@ -23,7 +23,7 @@ public interface IScanWake
+ 
+ public sealed class PgNotifyScanWake(NpgsqlDataSource app, ILogger<PgNotifyScanWake> log) : IScanWake
+ {
+-    public static readonly TimeSpan MinGap = TimeSpan.FromSeconds(1);
++    public static readonly TimeSpan MinGap = TimeSpan.Zero;
+     private readonly object _gate = new();
+     private long _wakes, _notified;
+     private DateTime _lastSentUtc = DateTime.MinValue;
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWakePathTests.A_burst_of_wakes_is_one_NOTIFY_now_and_one_more_at_the_end_of_the_gap_and_a_later_wake_gets_its_own [614 ms]
+Failed!  - Failed:     1, Passed:    20, Skipped:     0, Total:    21, Duration: 17 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.ScannerWakePathTests.A_burst_of_wakes_is_one_NOTIFY_now_and_one_more_at_the_end_of_the_gap_and_a_later_wake_gets_its_own [614 ms]
+
+verdict: KILLED
+tree after the restore: clean

@@ -1,0 +1,30 @@
+de3270fc45b34a6f86f5acfbc6f2be076954d5fd
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~AttachmentRound1Tests"
+mutant: 21c round 1: a body deadline of exactly an hour is refused (>= instead of >)
+files: src/Portico.Api/Web/PublicIntakePipeline.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Web/PublicIntakePipeline.cs b/src/Portico.Api/Web/PublicIntakePipeline.cs
+index f859353a..de84a7c1 100644
+--- a/src/Portico.Api/Web/PublicIntakePipeline.cs
++++ b/src/Portico.Api/Web/PublicIntakePipeline.cs
+@@ -34,7 +34,7 @@ public sealed class PublicIntakePipeline(IConfiguration configuration, IHostEnvi
+                 throw new InvalidOperationException("Intake:BodyDeadlineSeconds must be configured outside Development and Testing (whole seconds, at least 1): there is no default, because the deadline is a decision about how long one upload may hold the server.");
+             return TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds);
+         }
+-        if (!int.TryParse(raw.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds < 1 || seconds > MaxBodyDeadlineSeconds)
++        if (!int.TryParse(raw.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds < 1 || seconds >= MaxBodyDeadlineSeconds)
+             throw new InvalidOperationException($"Intake:BodyDeadlineSeconds must be a whole number of seconds, from 1 to {MaxBodyDeadlineSeconds} (it is '{raw}').");
+         return TimeSpan.FromSeconds(seconds);
+     }
+
+--- result ---
+  Failed Portico.Api.Tests.AttachmentRound1Tests.A_body_deadline_of_exactly_an_hour_is_accepted [82 ms]
+Failed!  - Failed:     1, Passed:    39, Skipped:     0, Total:    40, Duration: 1 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.AttachmentRound1Tests.A_body_deadline_of_exactly_an_hour_is_accepted [82 ms]
+
+verdict: KILLED
+tree after the restore: clean

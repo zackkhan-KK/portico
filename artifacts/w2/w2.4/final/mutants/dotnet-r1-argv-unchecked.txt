@@ -1,0 +1,34 @@
+de3270fc45b34a6f86f5acfbc6f2be076954d5fd
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerWakePathTests"
+mutant: 21c round 1: the scanner process accepts any command-line argument
+files: src/Portico.Api/Features/Scanning/ScannerHost.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScannerHost.cs b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+index c78de699..59f6c8f2 100644
+--- a/src/Portico.Api/Features/Scanning/ScannerHost.cs
++++ b/src/Portico.Api/Features/Scanning/ScannerHost.cs
+@@ -51,7 +51,7 @@ public static class ScannerHost
+     /// <summary>The scanner process takes `--role scanner` (or `--role=scanner`) and NOTHING else on its command line: a credential or a setting on argv is visible to every process on the machine.</summary>
+     private static void AssertOnlyTheRoleArgument(string[] args)
+     {
+-        var ok = args.Length == 0 || (args.Length == 2 && args[0] == "--role" && args[1] == "scanner") || (args.Length == 1 && args[0] == "--role=scanner");
++        var ok = true || args.Length == 0 || (args.Length == 2 && args[0] == "--role" && args[1] == "scanner") || (args.Length == 1 && args[0] == "--role=scanner");
+         if (!ok)
+             throw new InvalidOperationException(
+                 "Refusing to start the scanner process: it takes no command-line argument but --role scanner. Settings and the scanner login come from the environment " +
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanner_process_takes_no_argument_but_the_role_so_no_credential_can_arrive_on_argv(argument: "--Scanner:Clamd:Endpoint=tcp://x:1") [124 ms]
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanner_process_takes_no_argument_but_the_role_so_no_credential_can_arrive_on_argv(argument: "scanner") [90 ms]
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanner_process_takes_no_argument_but_the_role_so_no_credential_can_arrive_on_argv(argument: "--ConnectionStrings:Scanner=Host=x;Password=secret") [94 ms]
+Failed!  - Failed:     3, Passed:    18, Skipped:     0, Total:    21, Duration: 21 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 3
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanner_process_takes_no_argument_but_the_role_so_no_credential_can_arrive_on_argv(argument: "--Scanner:Clamd:Endpoint=tcp://x:1") [124 ms]
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanner_process_takes_no_argument_but_the_role_so_no_credential_can_arrive_on_argv(argument: "scanner") [90 ms]
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanner_process_takes_no_argument_but_the_role_so_no_credential_can_arrive_on_argv(argument: "--ConnectionStrings:Scanner=Host=x;Password=secret") [94
+
+verdict: KILLED
+tree after the restore: clean

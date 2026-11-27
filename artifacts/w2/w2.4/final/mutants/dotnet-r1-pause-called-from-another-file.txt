@@ -1,0 +1,30 @@
+de3270fc45b34a6f86f5acfbc6f2be076954d5fd
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ArchitectureTests"
+mutant: 21c round 1: a request service calls PauseAsync (the caller pin)
+files: src/Portico.Api/Features/Scanning/DocumentScanService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/DocumentScanService.cs b/src/Portico.Api/Features/Scanning/DocumentScanService.cs
+index 3c2be7bb..dc9dbb06 100644
+--- a/src/Portico.Api/Features/Scanning/DocumentScanService.cs
++++ b/src/Portico.Api/Features/Scanning/DocumentScanService.cs
+@@ -24,7 +24,7 @@ public sealed class DocumentScanService(RequestDb db, SessionContext session, IA
+     public string PathFor(DocumentRow doc) => store.PathFor(session.TenantId, doc.StorageKey);
+ 
+     /// <summary>Asks the scanner process to look (a NOTIFY on the scan channel): a document somebody needs is still pending. It does not wait for the answer.</summary>
+-    public void RequestScan() => wake.Wake();
++    public void RequestScan() { db.PauseAsync(); wake.Wake(); }
+ }
+ 
+ /// <summary>Passes reads through and takes the SHA-256 of exactly the bytes that were read.</summary>
+
+--- result ---
+  Failed Portico.Api.Tests.ArchitectureTests.Pause_and_resume_of_the_request_transaction_are_called_by_the_attachment_service_and_defined_by_the_request_db_and_by_nothing_else [14 ms]
+Failed!  - Failed:     1, Passed:    12, Skipped:     0, Total:    13, Duration: 113 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.ArchitectureTests.Pause_and_resume_of_the_request_transaction_are_called_by_the_attachment_service_and_defined_by_the_request_db_and_by_nothing_else [14 ms]
+
+verdict: KILLED
+tree after the restore: clean

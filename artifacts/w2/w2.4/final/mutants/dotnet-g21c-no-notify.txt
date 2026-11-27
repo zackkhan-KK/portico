@@ -1,4 +1,4 @@
-64ce45d73452472c7fbd026032ebfe021aeaf587
+de3270fc45b34a6f86f5acfbc6f2be076954d5fd
 git status --porcelain (untracked files included, the output directory excluded): clean
 command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerRoleTests|FullyQualifiedName~DocumentScanTests|FullyQualifiedName~The_real_worker_loop"
 mutant: gap 21c: the web process never notifies the scanner
@@ -6,30 +6,29 @@ files: src/Portico.Api/Features/Scanning/ScanWake.cs
 
 --- patch ---
 diff --git a/src/Portico.Api/Features/Scanning/ScanWake.cs b/src/Portico.Api/Features/Scanning/ScanWake.cs
-index 4c84dad..3e9fdad 100644
+index 6360620d..f5107404 100644
 --- a/src/Portico.Api/Features/Scanning/ScanWake.cs
 +++ b/src/Portico.Api/Features/Scanning/ScanWake.cs
-@@ -38,7 +38,7 @@ public sealed class PgNotifyScanWake(NpgsqlDataSource app, ILogger<PgNotifyScanW
-         var last = Interlocked.Read(ref _lastTicks);
-         if (last != 0 && now - last < MinGap.TotalMilliseconds) return;                  // a NOTIFY went out a moment ago: it covers this one
-         if (Interlocked.CompareExchange(ref _lastTicks, now, last) != last) return;      // another request is sending it
--        _ = Task.Run(SendAsync);
-+        /* MUTANT: nothing is sent */
+@@ -49,7 +49,7 @@ public sealed class PgNotifyScanWake(NpgsqlDataSource app, ILogger<PgNotifyScanW
+             else if (_trailingScheduled) return;                                     // the one at the end of the gap already covers this ask
+             else { _trailingScheduled = true; wait = MinGap - since; }
+         }
+-        if (wait is null) _ = Task.Run(SendAsync);
++        if (wait is null) { }   // MUTANT: nothing is sent
+         else _ = Task.Run(async () => { await Task.Delay(wait.Value); lock (_gate) { _trailingScheduled = false; _lastSentUtc = DateTime.UtcNow; } await SendAsync(); });
      }
  
-     private async Task SendAsync()
 
 --- result ---
-  Failed Portico.Api.Tests.ScannerWorkerTests.The_real_worker_loop_clears_a_pending_file_after_a_request_woke_it_and_stops_cleanly_with_the_host [33 s]
+  Failed Portico.Api.Tests.ScannerWorkerTests.The_real_worker_loop_clears_a_pending_file_after_a_request_woke_it_and_stops_cleanly_with_the_host [32 s]
   Failed Portico.Api.Tests.ScannerRoleTests.The_web_process_asks_for_a_scan_by_notifying_a_channel_a_pending_download_is_a_403_and_the_scanner_hears_it [15 s]
-  Failed Portico.Api.Tests.ScannerRoleTests.A_pending_file_becomes_clean_and_downloadable_across_two_processes_the_web_one_asks_and_the_scanner_one_decides [34 s]
-      Scanner role check passed: connected as portico_scanner
-Failed!  - Failed:     3, Passed:    46, Skipped:     0, Total:    49, Duration: 1 m 32 s - Portico.Api.Tests.dll (net10.0)
+  Failed Portico.Api.Tests.ScannerRoleTests.A_pending_file_becomes_clean_and_downloadable_across_two_processes_the_web_one_asks_and_the_scanner_one_decides [12 s]
+Failed!  - Failed:     3, Passed:    46, Skipped:     0, Total:    49, Duration: 1 m 9 s - Portico.Api.Tests.dll (net10.0)
 
 failing tests named: 3
-  Failed Portico.Api.Tests.ScannerWorkerTests.The_real_worker_loop_clears_a_pending_file_after_a_request_woke_it_and_stops_cleanly_with_the_host [33 s]
+  Failed Portico.Api.Tests.ScannerWorkerTests.The_real_worker_loop_clears_a_pending_file_after_a_request_woke_it_and_stops_cleanly_with_the_host [32 s]
   Failed Portico.Api.Tests.ScannerRoleTests.The_web_process_asks_for_a_scan_by_notifying_a_channel_a_pending_download_is_a_403_and_the_scanner_hears_it [15 s]
-  Failed Portico.Api.Tests.ScannerRoleTests.A_pending_file_becomes_clean_and_downloadable_across_two_processes_the_web_one_asks_and_the_scanner_one_decides [34 s]
+  Failed Portico.Api.Tests.ScannerRoleTests.A_pending_file_becomes_clean_and_downloadable_across_two_processes_the_web_one_asks_and_the_scanner_one_decides [12 s]
 
 verdict: KILLED
 tree after the restore: clean

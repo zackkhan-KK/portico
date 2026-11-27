@@ -1,0 +1,32 @@
+de3270fc45b34a6f86f5acfbc6f2be076954d5fd
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerWakePathTests"
+mutant: 21c round 1: the guard no longer refuses CREATE on a schema
+files: src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs b/src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs
+index 564c9563..b5119465 100644
+--- a/src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs
++++ b/src/Portico.Api/Infrastructure/Db/ScannerRoleGuard.cs
+@@ -68,7 +68,7 @@ public sealed class ScannerRoleGuard(ScannerDataSource source, ILogger<ScannerRo
+ 
+         var schemas = (await conn.QueryAsync<string>(
+             "select n.nspname from pg_namespace n where n.nspname !~ '^pg_' and n.nspname <> 'information_schema' and has_schema_privilege(@role, n.oid, 'CREATE') order by 1", new { role })).ToList();
+-        if (schemas.Count > 0) throw new InvalidOperationException($"Refusing to start: {role} holds CREATE on a schema ({string.Join(", ", schemas)}). It may create nothing.");
++        if (false) throw new InvalidOperationException($"Refusing to start: {role} holds CREATE on a schema ({string.Join(", ", schemas)}). It may create nothing.");
+         if (await conn.ExecuteScalarAsync<bool>("select has_database_privilege(@role, current_database(), 'CREATE')", new { role }))
+             throw new InvalidOperationException($"Refusing to start: {role} holds CREATE on the database. It may create nothing.");
+     }
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanner_process_refuses_to_start_when_its_role_can(what: "schema create", grant: "grant create on schema public to portico_scanner", revoke: "revoke create on schema public from portico_scanne"···, words: "CR
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_web_process_refuses_to_start_when_the_scanner_role_can(what: "schema create", grant: "grant create on schema public to portico_scanner", revoke: "revoke create on schema public from portico_scanne"···, words:
+Failed!  - Failed:     2, Passed:    19, Skipped:     0, Total:    21, Duration: 20 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 2
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanner_process_refuses_to_start_when_its_role_can(what: "schema create", grant: "grant create on schema public to portico_scanner", revoke: "revoke c
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_web_process_refuses_to_start_when_the_scanner_role_can(what: "schema create", grant: "grant create on schema public to portico_scanner", revoke: "revo
+
+verdict: KILLED
+tree after the restore: clean

@@ -1,0 +1,30 @@
+de3270fc45b34a6f86f5acfbc6f2be076954d5fd
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerWakePathTests"
+mutant: 21c round 1: the scanner's connection has no keepalive
+files: src/Portico.Api/Infrastructure/Db/ScannerDb.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Infrastructure/Db/ScannerDb.cs b/src/Portico.Api/Infrastructure/Db/ScannerDb.cs
+index 57622b60..31d80e21 100644
+--- a/src/Portico.Api/Infrastructure/Db/ScannerDb.cs
++++ b/src/Portico.Api/Infrastructure/Db/ScannerDb.cs
+@@ -49,7 +49,7 @@ public sealed class ScannerDataSource(NpgsqlDataSource? source) : IAsyncDisposab
+         if (!builder.ConnectionString.Contains("Pool Size", StringComparison.OrdinalIgnoreCase)) builder.MaxPoolSize = DefaultMaxPoolSize;
+         if (string.IsNullOrWhiteSpace(builder.ApplicationName)) builder.ApplicationName = "portico-scanner";
+         // A LISTEN connection that dies silently (a dropped route, a restarted proxy) would otherwise be noticed only by the next interval: probe it.
+-        if (!builder.ConnectionString.Contains("Keepalive", StringComparison.OrdinalIgnoreCase)) builder.KeepAlive = DefaultKeepaliveSeconds;
++        if (!builder.ConnectionString.Contains("Keepalive", StringComparison.OrdinalIgnoreCase)) { }   // MUTANT: no keepalive
+         return new ScannerDataSource(new NpgsqlDataSourceBuilder(builder.ConnectionString).Build());
+     }
+ }
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanners_connection_uses_keepalive_unless_the_connection_string_chooses_one [3 ms]
+Failed!  - Failed:     1, Passed:    20, Skipped:     0, Total:    21, Duration: 21 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.ScannerWakePathTests.The_scanners_connection_uses_keepalive_unless_the_connection_string_chooses_one [3 ms]
+
+verdict: KILLED
+tree after the restore: clean

@@ -1,0 +1,30 @@
+de3270fc45b34a6f86f5acfbc6f2be076954d5fd
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerWakePathTests"
+mutant: 21c round 1: the listener does not reconnect after its connection is terminated
+files: src/Portico.Api/Features/Scanning/ScanWakeListener.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanWakeListener.cs b/src/Portico.Api/Features/Scanning/ScanWakeListener.cs
+index 064fabbf..264dc347 100644
+--- a/src/Portico.Api/Features/Scanning/ScanWakeListener.cs
++++ b/src/Portico.Api/Features/Scanning/ScanWakeListener.cs
+@@ -32,7 +32,7 @@ public sealed class ScanWakeListener(ScannerDataSource data, ScanSignal signal,
+             catch (Exception e)
+             {
+                 log.LogWarning(e, "The scan listener lost its connection; trying again in {Seconds} s (the interval poll covers the gap)", (int)pause.TotalSeconds);
+-                try { await Task.Delay(pause, stoppingToken); } catch (OperationCanceledException) { return; }
++                return;   // MUTANT: no reconnect
+                 pause = TimeSpan.FromTicks(Math.Min(pause.Ticks * 2, MaxPause.Ticks));
+             }
+         }
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWakePathTests.A_listener_whose_connection_is_terminated_listens_again_and_a_NOTIFY_afterwards_still_gets_a_file_scanned [42 s]
+Failed!  - Failed:     1, Passed:    20, Skipped:     0, Total:    21, Duration: 54 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.ScannerWakePathTests.A_listener_whose_connection_is_terminated_listens_again_and_a_NOTIFY_afterwards_still_gets_a_file_scanned [42 s]
+
+verdict: KILLED
+tree after the restore: clean
