@@ -52,6 +52,12 @@ Each step regenerates the skip ledger, and the diff is reviewed.
    - PILOT-READINESS: main's rows, plus W2's rows 19 and 20 renumbered after main's.
    - `tests/expected-probe-unverified.txt` empties.
    - Remove the `api:idempotency-conflict` probe, its F8 use, its ledger entry and its harness spec, then re-measure m11 so the F8 assertions kill it. W6 runs `run-mutants.sh` at the merged head for pristine and m1-m13.
+   - **There are two staff document-download routes (W6, 27 Nov).**
+     - W4.2's, on main: the staff-queue route, which refuses with 409 `document_not_clean`.
+     - W2's: `/api/staff/documents/{id}/download`, which refuses with 403 `document_not_released`.
+     - Ruling: ONE route and ONE refusal survives. Main's W4.2 route and console links win. W2's scan gate, worker wake and audit move behind it, and the refusal code is the one main's openapi and console already use.
+     - W2's endpoint is deleted, not kept as an alias. F1's assertion (w6/serve-roles 4f9c855) moves to the surviving route.
+     - The authz matrix and openapi carry one entry.
    - Run main's F1, F6 and a11y-sweep served. Flow 1 passes only then.
    - Merged-tree forwarded-headers tests: an untrusted peer's XFF is ignored; a trusted peer's changes both `ip_hash` and the W1.1e key; both keys agree on IPv4, IPv6 /64, mapped and null.
    - W1.1e's order test re-run with W2's startup filter.
