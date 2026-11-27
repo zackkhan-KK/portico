@@ -181,14 +181,14 @@ begin
     from upload_intent u
     where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at > now() + interval '23 hours' and u.ip_hash = p_ip_hash;
     if v_n >= 50 or v_bytes + p_max_bytes > 209715200 then
-      raise exception 'upload_quota_exceeded' using errcode = '53400';
+      raise exception 'upload_quota_exceeded' using errcode = '54000';
     end if;
   end if;
   select count(*), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
   from upload_intent u
   where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at > now() + interval '23 hours';
   if v_n >= 2000 or v_bytes + p_max_bytes > 5368709120 then
-    raise exception 'upload_quota_exceeded' using errcode = '53400';
+    raise exception 'upload_quota_exceeded' using errcode = '54000';
   end if;
 
   v_key := gen_random_uuid()::text || '/' || gen_random_uuid()::text;
