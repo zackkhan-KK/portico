@@ -12,6 +12,7 @@
 //     Origin, when sent, must equal this request's origin
 //       A foreign read is refused BEFORE the per-staff ceiling counts it and before anything is read or audited, so a page
 //       on another tenant's host cannot spend a staff member's quota or fill the audit log with their reads.
+//     Sec-Purpose containing "prefetch"                      refused: the browser fetched it ahead of a click, so nobody asked for it (W1.2)
 //   neither header (a script, curl, a test client)           allowed: a cross-site BROWSER request always sends one
 //
 // Returns null when the request may go on, or the refusal. This file is the one copy.
@@ -42,7 +43,11 @@ public static class SameOriginWrites
 
         var siteOk = fetchSite.Length == 0 || fetchSite == "same-origin" || (read && fetchSite == "none");
         var originOk = origin.Length == 0 || string.Equals(origin, thisOrigin, StringComparison.OrdinalIgnoreCase);
-        return siteOk && originOk
+        // A PREFETCH (Sec-Purpose: prefetch, or prefetch;prerender) is a read the browser makes AHEAD of a click, when a page asks it to (<link rel=prefetch>,
+        // speculation rules). It is same-origin, so the two checks above let it through, and it would spend what a read spends (the per-staff ceiling, an
+        // audit row, a download) for a request nobody made. Reads only: a write is never speculative.
+        var prefetch = read && request.Headers["Sec-Purpose"].ToString().Contains("prefetch", StringComparison.OrdinalIgnoreCase);
+        return siteOk && originOk && !prefetch
             ? null
             : Http.ApiErrors.Of(StatusCodes.Status403Forbidden, "cross_site_request",
                 "This request didn't come from this site, so it was refused. Nothing was changed.");
