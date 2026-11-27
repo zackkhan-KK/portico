@@ -18,8 +18,11 @@ Source: W7 export_job coverage, 27 Nov (`w7/export-job`, 9d1d65b). These are con
    - The API test repeats the check, but it is not the only guard.
 
 ## Tests that W5 must rewrite
-`db/tests/export_job_test.sql` (34 passes) pins today's behaviour in two tags.
+`db/tests/export_job_test.sql` (35 passes) pins today's behaviour in three tags.
 - `[P1]`: a `staff_viewer` session can queue an export today. After W5, it must be refused (item 5).
 - `[P2]`: a tenant-B `requested_by` is accepted today. After W5, the caller cannot set `requested_by` at all (item 1).
+- `[P3]`: an unknown `requested_by` is refused with 23503 (plain FK) today. It holds only while the table accepts direct inserts.
+  - Once direct INSERT is revoked (item 5), a direct insert gives 42501 instead.
+  - Re-point P3 at what `export_request()` does with an unknown or foreign requester. Do not just delete it, because P2's meaning rests on it.
 
-W5 rewrites both, red first against the current migration, and does not delete them. The gate's 2/2 kills on `export_job` carry over. Any new policy or definer function needs the same coverage, red first.
+W5 rewrites all three, red first against the current migration, and deletes none of them. The gate's 2/2 kills on `export_job` carry over. Any new policy or definer function needs the same coverage, red first.
