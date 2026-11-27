@@ -48,7 +48,10 @@ run_case() {
     echo "   RESULT: PROCEEDED (it got as far as creating a database)$(grep -m1 -E '^WARNING' "$log" | cut -c1-200 | sed 's/^/; /')"
   else
     wait "$pid" 2>/dev/null; local rc=$?
-    echo "   RESULT: exit $rc; $(grep -m1 -E 'Refusing|ERROR|SKIPPED|not fresh|already marked|marked |^connection +ok|apply from zero' "$log" | cut -c1-210)"
+    local said; said="$(grep -m1 -E 'Refusing|ERROR|SKIPPED|not fresh|already marked|marked |^connection +ok|apply from zero' "$log" | cut -c1-210)"
+    # a script that ran to the end without refusing says so, with the first thing it printed, so an empty result is never mistaken for a refusal
+    [[ -n "$said" || "$rc" -ne 0 ]] || said="(no refusal) $(grep -m1 -v '^[[:space:]]*$' "$log" | cut -c1-180)"
+    echo "   RESULT: exit $rc; $said"
   fi
   state
   sleep 1; drop_all
