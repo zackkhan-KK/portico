@@ -1,0 +1,817 @@
+mutant 001  kind=R  target=portico_app  cmd/name=
+mutation: alter role portico_app bypassrls
+state before: false
+state after:  true
+---- suite isolation: fail, passes 0/10, psql exit 3  [psql:isolation_test.sql:36: ERROR:  FAIL staff in tenant A sees all 3 businesses : expected 3, got 4]
+CREATE FUNCTION
+Output format is unaligned.
+SET
+e0f45ba5-b30a-4d5c-97fa-b23b0a385bea
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: ERROR:  FAIL staff in tenant A sees all 3 businesses : expected 3, got 4
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+---- suite security_003: fail, passes 0/20, psql exit 3  [psql:security_003_test.sql:42: ERROR:  FAIL [D1] business cannot read staff_user password hashes : expected 0, got 1]
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ a289f216-c159-4398-a590-2c9ca249d57d
+
+ business
+
+ 754945a2-adc1-496f-8ab2-1fb8788047a1
+
+SET
+psql:<repo>/db/tests/security_003_test.sql:42: ERROR:  FAIL [D1] business cannot read staff_user password hashes : expected 0, got 1
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+---- suite hardening_005: fail, passes 2/12, psql exit 3  [psql:hardening_005_test.sql:36: ERROR:  FAIL [H1] staff_user itself is still unreadable : expected 0, got 1]
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ d1413eea-5828-4a8b-8ce9-9b0428b3e214
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:36: ERROR:  FAIL [H1] staff_user itself is still unreadable : expected 0, got 1
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+---- suite auth_audit_006: fail, passes 6/7, psql exit 3  [psql:auth_audit_006_test.sql:63: ERROR:  FAIL [A5] 006 reopened direct forgery]
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 525a06e9-f333-482c-ad21-b5eac425b244
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:<repo>/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:63: ERROR:  FAIL [A5] 006 reopened direct forgery
+CONTEXT:  PL/pgSQL function inline_code_block line 4 at RAISE
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ db5af266-44eb-40ab-b502-03a1a3cd4405 | 6b15a261-23b7-4643-a7a9-ea1c70dd8a1f | 60a0e8b3-3e8b-4156-ac08-2af788b3370a | 7c60bb2c-268d-4ccb-b417-f914bab5debb
+(1 row)
+
+              set_config              
+--------------------------------------
+ db5af266-44eb-40ab-b502-03a1a3cd4405
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:<repo>/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 05:28:51.322136+00
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:<repo>/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:<repo>/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite definer_008: fail, passes 23/105, psql exit 3  [psql:definer_008_test.sql:409: ERROR:  FAIL [F1] portico_app with no actor cannot read tenant directly : expected 0, got 2]
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+psql:<repo>/db/tests/definer_008_test.sql:79: NOTICE:  pass  [S1a] the security definer functions are exactly the thirteen expected; differences: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:86: NOTICE:  pass  [S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:95: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:101: NOTICE:  pass  [S2] portico_definer exists as NOLOGIN, not superuser, not bypassrls
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:112: NOTICE:  pass  [S3] every security definer function has search_path = pg_catalog, public, pg_temp; missing: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:121: NOTICE:  pass  [S4] portico_app is not a member of portico_definer
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:127: NOTICE:  pass  [S4b] portico_definer is a member of no role
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:132: NOTICE:  pass  [S4b] nobody but the owner can create objects in schema public
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:174: NOTICE:  pass  [S4c] the definer policies are exactly the 23 expected (table, name, command, kind); differences: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:201: NOTICE:  pass  [S5] table-level SELECT and INSERT match the matrix exactly; mismatches: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:213: NOTICE:  pass  [S5] no table-level UPDATE, and no DELETE, TRUNCATE, REFERENCES or TRIGGER anywhere; found on: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:222: NOTICE:  pass  [S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at; got: business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:230: NOTICE:  pass  [S5] SELECT on tenant is exactly (id, slug, name, branding); got: branding, id, name, slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:239: NOTICE:  pass  [S5] no UPDATE on staff_user credentials, and no SELECT or UPDATE on audit_event
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:249: NOTICE:  pass  [S6] mfa_last_used_step and both password_changed_at columns exist
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:256: NOTICE:  pass  [S7] begin_staff_login has lock_timeout=3s
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:262: NOTICE:  pass  [S8] TEMP on the database is revoked from public
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:274: NOTICE:  pass  [S10] portico_definer has an explicit EXECUTE grant on all six helper functions
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+INSERT 0 2
+INSERT 0 4
+INSERT 0 5
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ aeed9e63-abd2-4d7b-b1e6-826375553706 | a59e9e3d-4c55-478d-9a1d-31e443fd00b9
+(1 row)
+
+   set_config    |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+-----------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ s008-66a65c25d7 | a98d5120-9269-4e08-8d4d-d09adcb10c31 | d399c42f-a376-4f14-9f2e-188cf3f0e23b | 6249d3e3-0243-4c91-816e-8e66b23b83a0 | 41db8f3c-cc5f-4526-b923-a5828de08d06 | efeabe16-5439-452a-a469-34f781925158 | ed1fe1b5-36d4-49bc-ba53-178e2b1e40dd | 69fe8789-2a6d-491c-867c-462d879891c3 | 2c883be4-d013-4146-a85a-73c67fc688d8 | 44e44b41-75e3-46b7-9b42-5a5226ba8013 | d6af0bf9-306c-41f8-9810-5dc82ea8e2b0 | f0615083-ddbd-46e0-9876-260a3942ee13
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:356: NOTICE:  pass  [S9] auth_token carries the num_nonnulls(staff_id, account_id) <= 1 check
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:376: NOTICE:  pass  [S9] a token with both actors is refused
+psql:<repo>/db/tests/definer_008_test.sql:376: NOTICE:  pass  [S9] a token with one actor, or none, is accepted
+DO
+              set_config              
+--------------------------------------
+ a98d5120-9269-4e08-8d4d-d09adcb10c31
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+SET
+RESET
+psql:<repo>/db/tests/definer_008_test.sql:394: NOTICE:  pass  [F1] resolve_tenant returns the tenant for its slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/definer_008_test.sql:395: NOTICE:  pass  [F1] resolve_tenant returns nothing for an unknown slug
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ a98d5120-9269-4e08-8d4d-d09adcb10c31
+(1 row)
+
+SET
+ set_config 
+------------
+ staff
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+RESET
+psql:<repo>/db/tests/definer_008_test.sql:409: ERROR:  FAIL [F1] portico_app with no actor cannot read tenant directly : expected 0, got 2
+CONTEXT:  PL/pgSQL function pg_temp_3.s008_assert_eq(bigint,bigint,text) line 4 at RAISE
+---- suite control_coverage: fail, passes 1/181, psql exit 3  [psql:control_coverage_test.sql:375: ERROR:  FAIL [R2 app_session] staff of tenant A sees none of tenant B's rows : expected 0, got 1]
+DO
+psql:<repo>/db/tests/control_coverage_test.sql:41: NOTICE:  function cc_expect_refused(text,text) does not exist, skipping
+DROP FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+REVOKE
+REVOKE
+GRANT
+GRANT
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 82495166-4aa4-4804-bc74-b871fb8ad1e8 | 63c1fb7f-6f74-4ca9-a91c-e8a4aea8c65c | 29ddce63-2a71-4388-af16-bde556a63355 | 86525c73-d7fd-4038-a91a-bef2d42135e0 | a26b7704-8c4b-4f26-bba5-1c74d9e728be | eb16b982-d640-40d4-8f94-49afde8c57fb | 3f3bc4fe-ef73-4e06-97a3-f64d05996317 | 5977d458-8a40-439e-9a3c-a01fa9b76fc6
+(1 row)
+
+                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              | set_config | set_config | set_config |                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |              set_config              |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+------------+------------+------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+--------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------
+ 1bde68b3-889b-488d-8d07-148d9b65b252,a13ff54d-d249-4924-b3b6-4018af4c9f30 | 1bde68b3-889b-488d-8d07-148d9b65b252,a13ff54d-d249-4924-b3b6-4018af4c9f30 | e11fc201-5a7f-44f9-9777-cf90ebee2ba5 | 2fc102ca-48c2-4132-8461-424cbbd9c0f8,e9be672e-b242-4d70-bb4e-31bfd782be71 | 2fc102ca-48c2-4132-8461-424cbbd9c0f8,e9be672e-b242-4d70-bb4e-31bfd782be71 | 2751b3bf-3b71-4a6e-a898-da12f4774fa6 | 1,2        | 1,2        | 3          | 22e84dac-9b27-4091-ab02-08eecf2d28f9,7547c92a-1947-4130-a396-d7cb5c4c43da | 22e84dac-9b27-4091-ab02-08eecf2d28f9,7547c92a-1947-4130-a396-d7cb5c4c43da | 96fc00fe-8b24-4edb-8104-46e4c830c26a | 5f66fd73-900b-46b0-bb2f-70637f68d8d0,ff3be2d5-9f8a-49a4-8c82-2f71a93eb5ba | ff3be2d5-9f8a-49a4-8c82-2f71a93eb5ba | 5c053baa-f1af-44e5-b85e-13f62746664a | eeb51c62-e6a3-48f5-9769-888eced0f82a,abd29e5f-eb1f-429d-8c3b-b4259eff8016 | eeb51c62-e6a3-48f5-9769-888eced0f82a,abd29e5f-eb1f-429d-8c3b-b4259eff8016 | d32dfa16-dd90-4b5b-83c8-d8edb21d8cea
+(1 row)
+
+DO
+SET
+psql:<repo>/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:<repo>/db/tests/control_coverage_test.sql:375: ERROR:  FAIL [R2 app_session] staff of tenant A sees none of tenant B's rows : expected 0, got 1
+CONTEXT:  PL/pgSQL function cc_assert_eq(bigint,bigint,text) line 4 at RAISE
+SQL statement "SELECT cc_assert_eq(cc_seen(tbl, 'b'), 0, format('[R2 %s] staff of tenant A sees none of tenant B''s rows', tbl))"
+PL/pgSQL function inline_code_block line 13 at PERFORM
+---- suite write_split_009: fail, passes 1/77, psql exit 3  [psql:write_split_009_test.sql:180: ERROR:  FAIL [A2] staff of tenant A reads no tenant B submission : expected 0, got 1]
+DO
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 5
+INSERT 0 5
+INSERT 0 2
+INSERT 0 5
+INSERT 0 2
+INSERT 0 6
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |    set_config     
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+-------------------
+ 4d27416e-51d6-4a05-b23c-ed81eb027d38 | de6e0525-2281-4da8-a6d3-2e760af71174 | 4e9b6a72-1554-4425-9cb2-e7d8528d5a0d | e5aa2d4d-aef5-4a36-9b9d-46027e8f0cd8 | 9c9d45dd-56d2-43e1-a571-96a876957b45 | 326b6081-5c4c-4115-99d1-834bf99f8302 | 4e171be4-dd64-46b3-8592-a85ef4cbda7e | a70bd656-3657-45a4-9d6c-2ba2bbb79fea | b01c91c6-9c0f-4035-8d10-1319d0c1c1c6 | e2192926-0863-4729-9f12-a3f1afa5cb96 | 6f9a51fd-11c8-461d-a9e3-604e289581a7 | 9eee7cfa-598e-4f26-8487-bf54afd78b82 | 693a54d9-6ba7-4b9e-97e6-ff750651159c | ad4879d5-17e3-4ddb-8235-5e879776dc0f | 7e92d98e-2d47-49bd-a16f-0545840a0bff | 97f40e64-7501-4fc6-a988-dd3f875c99aa | ws-009-eaa92b860d
+(1 row)
+
+SET
+ ws_ctx 
+--------
+ 
+(1 row)
+
+psql:<repo>/db/tests/write_split_009_test.sql:179: NOTICE:  pass  [A1] staff of tenant A reads its four submissions
+ ws_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/write_split_009_test.sql:180: ERROR:  FAIL [A2] staff of tenant A reads no tenant B submission : expected 0, got 1
+CONTEXT:  PL/pgSQL function ws_assert_eq(bigint,bigint,text) line 4 at RAISE
+---- suite export_job: fail, passes 3/35, psql exit 3  [psql:export_job_test.sql:112: ERROR:  FAIL [R2] staff of tenant A sees no tenant B job : expected 0, got 1]
+DO
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+INSERT 0 2
+INSERT 0 3
+INSERT 0 1
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 05db0dde-29e8-44fe-bc1b-77c8a0ca8336 | 1e709d2e-d4a1-46aa-9999-1a779ce1dc46 | a3d7f5ff-9e39-435c-85fd-074e78abac49 | ca7d602d-99e3-42fa-82bf-ceddc90838d0
+(1 row)
+
+psql:<repo>/db/tests/export_job_test.sql:104: NOTICE:  pass  [F1] fixture: two tenant A jobs
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/export_job_test.sql:105: NOTICE:  pass  [F2] fixture: one tenant B job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+SET
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:<repo>/db/tests/export_job_test.sql:111: NOTICE:  pass  [R1] staff of tenant A sees both tenant A jobs
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/export_job_test.sql:112: ERROR:  FAIL [R2] staff of tenant A sees no tenant B job : expected 0, got 1
+CONTEXT:  PL/pgSQL function ej_assert_eq(bigint,bigint,text) line 4 at RAISE
+---- confirming kill (1 of 3): re-running suite isolation on a fresh clone of the mutant
+---- suite isolation: fail, passes 0/10, psql exit 3  [psql:isolation_test.sql:36: ERROR:  FAIL staff in tenant A sees all 3 businesses : expected 3, got 4]
+CREATE FUNCTION
+Output format is unaligned.
+SET
+bc9469b4-ec04-4c15-842c-ffb51149529e
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: ERROR:  FAIL staff in tenant A sees all 3 businesses : expected 3, got 4
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+---- confirming kill (2 of 3): re-running suite isolation on a fresh clone of the mutant
+---- suite isolation: fail, passes 0/10, psql exit 3  [psql:isolation_test.sql:36: ERROR:  FAIL staff in tenant A sees all 3 businesses : expected 3, got 4]
+CREATE FUNCTION
+Output format is unaligned.
+SET
+82880f42-59ad-4d8b-9722-471be292c48e
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: ERROR:  FAIL staff in tenant A sees all 3 businesses : expected 3, got 4
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+---- confirming kill (3 of 3): re-running suite isolation on a fresh clone of the mutant
+---- suite isolation: fail, passes 0/10, psql exit 3  [psql:isolation_test.sql:36: ERROR:  FAIL staff in tenant A sees all 3 businesses : expected 3, got 4]
+CREATE FUNCTION
+Output format is unaligned.
+SET
+b9122e9e-9715-4308-987f-e94ab0dfb96b
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: ERROR:  FAIL staff in tenant A sees all 3 businesses : expected 3, got 4
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+RESULT: KILLED by suite isolation (reproduced 3 of 3 reruns): psql:isolation_test.sql:36: ERROR:  FAIL staff in tenant A sees all 3 businesses : expected 3, got 4

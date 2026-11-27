@@ -4,7 +4,7 @@
 # Needs the standard PG* env vars (superuser, throwaway Postgres 16).
 #
 # Usage: artifacts/mutation/proofs/run-all.sh [proof-ids...]
-#   ids: a b c d e f f-rf g h i k k2 k3 m n l      (no ids = all). An unknown id exits 64.
+#   ids: a b c d e f f-rf g h i k k2 k3 m n o l      (no ids = all). An unknown id exits 64.
 # Output: <proof>/output*.txt, <proof>/<out-root>/<run>/ (gate run dir), proofs/last-run.txt, and the block
 #         between the authoritative-runs markers in proofs/README.md. Both are rewritten on every full run.
 # Only proofs run in this invocation are reported; nothing here is claimed from memory.
@@ -16,7 +16,7 @@ cd "$(dirname "$0")/../../.." || exit 99
 REPO="$(pwd)"
 G=db/tests/mutation_gate.sh
 P=artifacts/mutation/proofs
-KNOWN=(a b c d e f f-rf g h i k k2 k3 m n l)
+KNOWN=(a b c d e f f-rf g h i k k2 k3 m n o l)
 WANT=("$@")
 for w in ${WANT[@]+"${WANT[@]}"}; do
   ok=0; for k in "${KNOWN[@]}"; do [[ "$k" == "$w" ]] && ok=1; done
@@ -51,7 +51,7 @@ check() {
 }
 
 if want a; then check a $P/a-broken-control $P/a-broken-control 2 'CONTROL FAILED' -- $G --setup-file $P/a-broken-control/fixture/setup-a.sh --out-root $P/a-broken-control; fi
-if want b; then KILLED='suite=isolation' check b $P/b-known-tested-policy $P/b-known-tested-policy 0 'All mutants killed' -- $G --only-policy business.business_access --only-policy submission.submission_access --out-root $P/b-known-tested-policy; fi
+if want b; then KILLED='suite=isolation' check b $P/b-known-tested-policy $P/b-known-tested-policy 0 'All mutants killed' -- $G --only-policy business.business_access --only-policy submission.submission_select --out-root $P/b-known-tested-policy; fi
 if want c; then mig $T/mig-c $P/c-function-killed/fixture/008_proof_definer_owner.sql
   KILLED='suite=definer_owner_proof' check c $P/c-function-killed $P/c-function-killed 0 'All mutants killed' -- $G --migrations-dir $T/mig-c --setup-file $P/c-function-killed/fixture/setup-c.sh --only-function resolve_tenant --out-root $P/c-function-killed; fi
 if want d; then check d $P/d-infra-not-killed $P/d-infra-not-killed 3 'INFRA / GATE ERRORS' -- $G --setup-file $P/d-infra-not-killed/fixture/setup-d.sh --only-policy form_definition.form_definition_access --out-root $P/d-infra-not-killed; fi
@@ -74,6 +74,29 @@ if want m; then
   OUTF=output-uuid.txt KILLED='suite=varying_uuid' check m-uuid $P/m-varying-fail $P/m-varying-fail/uuid 0 'All mutants killed' -- $G --setup-file $P/m-varying-fail/fixture/setup-m-uuid.sh --only-policy contact_segment.staff_only --out-root $P/m-varying-fail/uuid; fi
 if want n; then export MG_N_MARKER="$T/n-marker"
   KILLED='suite=steady_second' check n $P/n-fallthrough $P/n-fallthrough 0 'All mutants killed' -- $G --setup-file $P/n-fallthrough/fixture/setup-n.sh --only-policy contact_segment.staff_only --out-root $P/n-fallthrough; fi
+if want o; then
+  # Grant classes E (execute), W (table write), R (role bypassrls), D (trigger drop). See o-grants/README section in proofs/README.md.
+  O=$P/o-grants; OF=$O/fixture
+  check o-exec-survivor $O/exec-survivor $O/exec-survivor 1 'SURVIVORS \(1\)' -- $G --only-grant 'resolve_tenant(text) to public' --out-root $O/exec-survivor
+  KILLED='suite=grant_exec_proof' check o-exec-killed $O/exec-killed $O/exec-killed 0 'All mutants killed' -- $G --setup-file $OF/setup-o-exec.sh --only-grant 'resolve_tenant(text) to public' --out-root $O/exec-killed
+  check o-trigger-survivor $O/trigger-survivor $O/trigger-survivor 1 'SURVIVORS \(1\)' -- $G --only-grant 'business_touch on business' --out-root $O/trigger-survivor
+  KILLED='suite=trigger_proof' check o-trigger-killed $O/trigger-killed $O/trigger-killed 0 'All mutants killed' -- $G --setup-file $OF/setup-o-trigger.sh --only-grant 'business_touch on business' --out-root $O/trigger-killed
+  KILLED='suite=security_003' check o-table-killed $O/w-killed $O/w-killed 0 'All mutants killed' -- $G --only-grant 'update on audit_event to portico_app' --only-grant 'delete on business to portico_app' --out-root $O/w-killed
+  KILLED='suite=isolation' check o-role-killed $O/r-killed $O/r-killed 0 'All mutants killed' -- $G --only-grant portico_app --only-grant portico_definer --out-root $O/r-killed
+  OUTF=roles-after-r.txt check o-role-restored $O/r-killed $O/none 0 'ROLES CLEAN' -- $O/roles-clean.sh
+  check o-infra $O/boom-infra $O/boom-infra 3 'psql exit 3 without a FAIL assertion' -- $G --setup-file $OF/setup-o-boom.sh --only-grant 'resolve_tenant(text) to public' --out-root $O/boom-infra
+  check o-varying $O/varying-coinflip $O/varying-coinflip 3 'kill did not reproduce' -- $G --setup-file $OF/setup-o-varying.sh --only-grant 'resolve_tenant(text) to public' --out-root $O/varying-coinflip
+  for s in INT HUP; do
+    out="$O/output-interrupt-$s.txt"; "$O/interrupt-r.sh" "$s" > "$out" 2>&1; rc=$?
+    st=PASS; [[ $rc -eq 0 ]] || st=FAIL
+    grep -q 'GRANT INTERRUPT PROOF: PASS' "$out" || st=FAIL
+    results+=("o-interrupt-$s $st exit=$rc (wanted 0) pattern='GRANT INTERRUPT PROOF: PASS' run=$out"); echo "proof o-interrupt-$s: $st"
+  done
+  out="$O/output-red-norestore.txt"; "$O/red-norestore.sh" > "$out" 2>&1; rc=$?
+  st=PASS; [[ $rc -eq 0 ]] || st=FAIL
+  grep -q 'RED RECORD: PASS' "$out" || st=FAIL
+  results+=("o-red-norestore $st exit=$rc (wanted 0) pattern='RED RECORD: PASS' run=$out"); echo "proof o-red-norestore: $st"
+fi
 if want l; then
   for s in INT HUP; do
     out="$P/l-interrupt/output-$s.txt"; "$P/l-interrupt/run.sh" "$s" > "$out" 2>&1; rc=$?

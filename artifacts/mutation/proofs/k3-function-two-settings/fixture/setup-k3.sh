@@ -56,7 +56,7 @@ SUITES=(
   "hardening_005|hardening_005_test.sql|12|"
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
-  "control_coverage|control_coverage_test.sql|165|"
+  "control_coverage|control_coverage_test.sql|181|"
   "two_settings_proof|two_settings_proof_test.sql|1|"
 )
 
