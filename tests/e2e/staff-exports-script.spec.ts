@@ -135,7 +135,7 @@ test.describe('export page script', () => {
     await expect(button).toHaveAttribute('aria-disabled', 'true');
     await expect(button).not.toHaveAttribute('disabled', /.*/);
     await expect(button).toBeFocused();                                              // a disabled button would have dropped focus
-    await button.click();
+    await button.click({ force: true });                                             // Playwright treats aria-disabled as disabled and would wait: force the click a person could make
     release();
 
     await expect(button).not.toHaveAttribute('aria-disabled', 'true');

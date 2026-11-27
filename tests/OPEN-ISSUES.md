@@ -102,3 +102,28 @@ stripped psql meta-commands, so it failed with `syntax error at or near "set"`, 
 `tests/db/isolation.spec.ts` was deleted. The suite runs with real psql in `setup.sh` and the CI job `postgres16`.
 Later, port the three psql suites (`isolation_test.sql`, `security_003_test.sql`, `hardening_005_test.sql`) to a
 driver-agnostic form, with ids captured by the runner and passed as parameters, so the harness can run them too.
+
+## W3.2 round 1 notes (docs/reviews/W3.2-round1.md)
+
+**18. What asserts the staff business-detail route's minimum role now** (item 23)
+`GET /api/staff/businesses/{id}` was on `StaffGateTests.KnownUnbuilt` ("business detail: W3/W4 staff pages"). It is built, so W3.2 removed it
+from that ledger (the test fails on a stale entry). Its minimum role (staff_viewer) is now asserted by
+`StaffGateTests.Every_api_staff_route_carries_the_minimum_role_the_contract_names` (the route is in `api/openapi.yaml` with `x-min-role`, and the
+test compares that to the `RequireStaff` on the endpoint), and `tests/harness/contract.spec.ts` ("every /api/staff operation declares x-min-role").
+The page that fronts it is pinned by `StaffBusinessExportPagesTests` (a viewer is told why not, not offered the invitation: mutant
+`artifacts/w3/w3.2/round1/red/mutation-offer-invite-to-viewer.patch` is caught; and a read audits: `mutation-drop-business-read-audit.patch`).
+
+**19. `claim_failed` audit growth** (item 27, optional) — P2
+An unauthenticated caller can make the claim endpoints write an audit row per failed attempt. The sign-in limiter bounds it per address, and the
+served test app lifts that budget (`RateLimit:Auth:*`), so the .NET suite is what proves the bound. Decide whether failed claims should be counted
+in a table with a cap or sampled before the pilot; until then the audit log can grow by the limiter's rate per address.
+
+**20. The served e2e run no longer exercises three W1.1c ceilings** (item 3)
+`bin/serve-app.sh` lifts the sign-in limiter's budget (`RateLimit:Auth:PerIpPerMinute`, `PerEmailPerMinute`), the per-business invitation cooldown
+(`Invitations:PerBusinessCooldownSeconds`) and the staff ceiling (`Limits:StaffRequestsPerMinute`) for the test app only. CI's served run
+therefore does not prove them; `AuthRateLimiter`, `InvitationThrottleTests`, `StaffRateLimitTests` and `RigCeilingGuardTests` (the host refuses to
+start with them lifted outside Development and Testing) do.
+
+**21. The invitation mailer is a file** (item 28) — P1
+`FileOutboxClaimMailer` is the only `IClaimMailer`; the staff page and script say "ready in the outbox, not emailed". Its message text still says
+"has a record with the City" (W1's file). A real mailer sets `IClaimMailer.Delivery` to `Email`, and the page then says it was emailed.
