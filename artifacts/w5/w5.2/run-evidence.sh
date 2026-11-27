@@ -40,6 +40,7 @@ for stage in "$@"; do
     dotnet-exports) run dotnet-exports dotnet test tests/Portico.Api.Tests -nologo --filter "FullyQualifiedName~Export" || rc=1 ;;
     suite)   DB=w52_suite run suite ./setup.sh || rc=1 ;;
     suite013)      TS="$(date +%s)"; (cd "${TREE:-.}" && run suite013 "$SELF/run-013-suite.sh" "w52_s013_$TS") || rc=1 ;;
+    explain)       TS="$(date +%s)"; run explain "$SELF/explain-pages.sh" "w52_ex_$TS" || rc=1 ;;
     mutants013)    TS="$(date +%s)"; run mutants013 db/tests/export_013_mutants.sh "w52_m13_$TS" "$OUT/mutants013-patches" || rc=1 ;;
     mutants012)    TS="$(date +%s)"; run mutants012 db/tests/export_012_mutants.sh "w52_m12_$TS" "$OUT/mutants012-patches" || rc=1 ;;
     deficient012)  TS="$(date +%s)"; run deficient012 db/tests/rollback_012_deficient_check.sh "w52_d12_$TS" || rc=1 ;;

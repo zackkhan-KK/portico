@@ -47,14 +47,15 @@
 --
 -- PRIVILEGES (column level, as 012 did for the request side). The definer already held: INSERT (tenant_id, requested_by, scope, format); SELECT (id, tenant_id,
 -- requested_by, scope, format, status, storage_key, row_count, created_at, completed_at, lease_until, opens); UPDATE (status, failure_code, opens). This file adds:
---     SELECT attempts, failure_code     UPDATE storage_key, row_count, completed_at, lease_until, attempts
+--     SELECT attempts (012 now grants failure_code for the cap)     UPDATE storage_key, row_count, completed_at, lease_until, attempts
 -- and two policies for portico_definer on export_job (the table's own staff_only policy needs a STAFF actor, and the worker has none): definer_select and
 -- definer_update, both tenant_id = app_tenant() AND app_actor_type() = 'none': they are the WORKER's alone (the scanner connection sets no actor), so a
 -- session that carries a staff or business actor gets nothing from them. The request path's rights on export_job are not touched.
 --
 -- THE PAGE INDEXES. The page functions run  where tenant_id = $1 and id > $after order by id limit N  on business and submission, which had no index on
--- (tenant_id, id): every page would sort the tenant's whole book. 013 creates business (tenant_id, id) and submission (tenant_id, id); the cursor is written
--- id > coalesce($after, the zero uuid) so that even a generic (cached) plan is a plain index range condition. artifacts/w5/w5.2/explain-pages.sh seeds a
+-- (tenant_id, id): every page would sort the tenant's whole book. 013 creates business (tenant_id, id) and submission (tenant_id, id); no cursor is
+-- turned into the zero uuid first, so the query is a plain  id > $after  range and even a generic (cached) plan runs it as an index CONDITION (a coalesce inside the query
+-- made it a filter: the plan read the tenant's rows from the start and threw the earlier ones away). artifacts/w5/w5.2/explain-pages.sh seeds a
 -- multi-tenant dataset and commits the EXPLAIN (ANALYZE) showing an index scan per page.
 --
 -- THE KEY IS BOUND TO THE ROW. export_job_storage_key_check: a row a worker ran (attempts > 0) can hold no storage_key but exports/<its tenant>/<its id>.zip, the one
@@ -71,7 +72,7 @@ begin;
 -- ---------------------------------------------------------------------------
 -- 1. Privileges and policies for the definer
 -- ---------------------------------------------------------------------------
-grant select (attempts, failure_code) on export_job to portico_definer;
+grant select (attempts) on export_job to portico_definer;
 grant update (storage_key, row_count, completed_at, lease_until, attempts) on export_job to portico_definer;
 
 do $r$
@@ -211,12 +212,13 @@ begin
                  where j.id = p_job and j.tenant_id = p_tenant and j.status = 'running' and j.attempts = p_attempt and j.lease_until > now()) then
     raise exception 'export_lease_lost' using errcode = '22023';
   end if;
+  p_after := coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid);   -- no cursor = before every id: the query below is then a plain "id > parameter" range, which a cached plan runs as an index condition
   return query
     select b.id, b.legal_name, b.dba, b.business_type, b.naics, b.contact_name, b.contact_email::text, b.contact_phone,
            b.address_line1, b.address_line2, b.city, b.state, b.postal_code, b.website, b.status, b.source,
            (b.account_id is not null), b.created_at, b.updated_at
     from business b
-    where b.tenant_id = p_tenant and b.id > coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid)
+    where b.tenant_id = p_tenant and b.id > p_after
     order by b.id
     limit least(greatest(coalesce(p_limit, 500), 1), 1000);
 end $fn$;
@@ -235,11 +237,12 @@ begin
                  where j.id = p_job and j.tenant_id = p_tenant and j.status = 'running' and j.attempts = p_attempt and j.lease_until > now()) then
     raise exception 'export_lease_lost' using errcode = '22023';
   end if;
+  p_after := coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid);
   return query
     select s.id, s.business_id, f.key, s.form_version, s.status, s.submitter_email::text, s.submitted_at, s.reviewed_at, s.data::text
     from submission s
     join form_definition f on f.id = s.form_definition_id and f.tenant_id = p_tenant
-    where s.tenant_id = p_tenant and s.id > coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid)
+    where s.tenant_id = p_tenant and s.id > p_after
     order by s.id
     limit least(greatest(coalesce(p_limit, 500), 1), 1000);
 end $fn$;

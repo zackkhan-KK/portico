@@ -3,7 +3,7 @@
 -- to run without them).
 --
 -- Removes everything 013 added: the seven functions, their seven role_execute_pin rows, the definer's two policies on export_job and the column rights it granted
--- (SELECT attempts, failure_code; UPDATE storage_key, row_count, completed_at, lease_until, attempts), putting the definer back to exactly what 012 granted. Jobs the
+-- (SELECT attempts; UPDATE storage_key, row_count, completed_at, lease_until, attempts), putting the definer back to exactly what 012 granted. Jobs the
 -- worker already ran keep their rows (status, storage_key, row_count): they are data, not schema. Files the worker wrote are not in the database: DELETE THE
 -- OBJECTS under the export store's exports/ prefix first if the rows are to be removed with 012_down.
 begin;
@@ -37,7 +37,7 @@ begin
     alter table export_job drop constraint if exists export_job_storage_key_check;
     drop policy if exists definer_select on export_job;
     drop policy if exists definer_update on export_job;
-    revoke select (attempts, failure_code) on export_job from portico_definer;
+    revoke select (attempts) on export_job from portico_definer;
     revoke update (storage_key, row_count, completed_at, lease_until, attempts) on export_job from portico_definer;
   end if;
 end $r$;
