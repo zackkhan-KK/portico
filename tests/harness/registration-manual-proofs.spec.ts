@@ -56,6 +56,29 @@ test.describe('registration guard: manual proofs', () => {
     expect(r.stderr + r.stdout).toContain('must not block a merge');
   });
 
+  test('the same, with the gate job\'s needs written as a BLOCK: the guard fails too', () => {
+    const root = copyOfRepo();
+    const wf = readFileSync(join(root, WF), 'utf8');
+    const edited = wf.replace(/(\n  gate:[\s\S]*?\n)    needs: \[([^\]]*)\]/, (_m, head: string, list: string) => `${head}    needs:\n${[...list.split(',').map((s) => s.trim()), 'ledger-red'].map((n) => `      - ${n}`).join('\n')}`);
+    expect(edited).not.toBe(wf);
+    expect(edited).toContain('      - ledger-red');
+    writeFileSync(join(root, WF), edited);
+    const r = guard(root);
+    expect(r.status).toBe(1);
+    expect(r.stderr + r.stdout).toContain('must not block a merge');
+  });
+
+  test('the gate job\'s needs as a block WITHOUT ledger-red: the guard passes (the block form is read, not mistaken for an empty line)', () => {
+    const root = copyOfRepo();
+    const wf = readFileSync(join(root, WF), 'utf8');
+    const edited = wf.replace(/(\n  gate:[\s\S]*?\n)    needs: \[([^\]]*)\]/, (_m, head: string, list: string) => `${head}    needs:\n${list.split(',').map((s) => s.trim()).map((n) => `      - ${n}`).join('\n')}`);
+    expect(edited).not.toBe(wf);
+    writeFileSync(join(root, WF), edited);
+    const r = guard(root);
+    expect(r.stderr + r.stdout).toContain('registration ok');
+    expect(r.status).toBe(0);
+  });
+
   test('the proof script itself is gone: the guard fails', () => {
     const root = copyOfRepo();
     execFileSync('rm', [join(root, 'db', 'tests', 'mutation-ledger-red.sh')]);

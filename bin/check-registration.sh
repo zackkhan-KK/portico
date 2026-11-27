@@ -132,7 +132,14 @@ done < <(grep -E '^db/tests/[^/]*rollback[^/]*\.sh$' <<< "$candidates")
 # omission: it must exist, a job of the workflow must run it (workflow_dispatch and the nightly schedule), and that job must not be one of the `gate` job's
 # needs, so a red proof can never block a merge and a merge can never silently stop running it.
 MANUAL_PROOFS=(db/tests/mutation-ledger-red.sh)
-gate_needs="$(awk '/^  gate:/ { g = 1; next } g && /^  [a-z]/ { g = 0 } g && /^    needs:/ { print; exit }' "$CI")"
+# needs: may be written inline (`needs: [a, b]`), as a scalar (`needs: a`) or as a block (`needs:` then `      - a` lines); all three are read.
+gate_needs="$(awk '
+  /^  gate:/ { g = 1; next }
+  g && /^  [a-z]/ { g = 0 }
+  g && /^    needs:/ { n = 1; sub(/^    needs:[ ]*/, ""); if (length($0) > 0) print; next }
+  n && /^ +-[ ]/ { sub(/^ *-[ ]*/, ""); print; next }
+  n && /^    [a-z]/ { n = 0 }
+' "$CI")"
 [[ -n "$gate_needs" ]] || fail "the gate job's needs: line could not be read from $CI"
 for mp in "${MANUAL_PROOFS[@]}"; do
   [[ -f "$mp" ]] || { fail "$mp is listed as a manual proof but does not exist"; continue; }
