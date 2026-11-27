@@ -32,9 +32,8 @@
 // WHO IS "ONE CLIENT". Connection.RemoteIpAddress: the TCP peer. IPv4 is keyed by address, IPv6 by its /64 (one subscriber holds a whole
 // /64, so per-address keys would hand one host 2^64 free budgets), IPv4-mapped IPv6 is the IPv4 client. This is exactly the key the sign-in
 // limiter uses (AuthRateLimiter.NormalizeIp), and the same rule as W2's IpHasher.Network: one rule, three users. A listener that is not TCP
-// (a Unix socket) has no peer address, so every client would share ONE key: Kestrel refuses to bind one (KestrelTcpOnly, a ConfigureEndpointDefaults
-// check at bind time, so a socket asked for in `urls`, in Kestrel:Endpoints or in CODE is caught alike; the round 1 TcpListenerGuard, which only saw the
-// first two, was removed as redundant).
+// (a Unix socket, a named pipe, a file handle: ListenHandle and systemd-activated sockets included) has no peer address, so every client would share ONE
+// key: TcpOnlyListenerFactory refuses to bind one, however it was asked for (see its comment for why it is a listener factory and not an endpoint default).
 //
 // BEHIND A PROXY. By default X-Forwarded-For is IGNORED (any client can send it). It is believed only from proxies named in
 // Http:TrustedProxies (addresses and CIDR ranges). Refused at start: a malformed entry, "*", an empty one; any range that overlaps the IPv6
@@ -214,15 +213,29 @@ public sealed class ConcurrencyCapMiddleware
     }
 }
 
-/// <summary>Kestrel refuses to BIND any endpoint that is not an IP endpoint (a Unix socket, a named pipe, a file handle), however it was asked for.</summary>
-public static class KestrelTcpOnly
+/// <summary>
+/// Refuses to bind any endpoint that is not an IP endpoint (a Unix socket, a named pipe, a file handle or a systemd-activated socket), however it was asked
+/// for: in `urls`, in Kestrel:Endpoints, or in code (`ListenUnixSocket`, `ListenNamedPipe`, `ListenHandle`). Such a connection has no peer address, so every
+/// client would share ONE per-client cap key (and one sign-in limiter key).
+///
+/// WHY A LISTENER FACTORY AND NOT ConfigureEndpointDefaults. On net10 ConfigureEndpointDefaults REPLACES the previous default instead of chaining to it, so a
+/// guard written as one is lifted by any later call, and a `ListenUnixSocket` made before it is never seen by it (round 2 closure, security 1). Kestrel asks
+/// each registered IConnectionListenerFactory whether it CanBind an endpoint (the most recently registered first): this one says yes to everything that is not
+/// an IP endpoint and refuses to bind it, and says no to IP endpoints, which the socket transport then takes as before. Nothing the options do afterwards can
+/// remove a registration. A test boots the real host and asserts the registration; another asserts that no source file calls ConfigureEndpointDefaults.
+/// </summary>
+public sealed class TcpOnlyListenerFactory : IConnectionListenerFactory, IConnectionListenerFactorySelector
 {
-    public static void Apply(KestrelServerOptions options) =>
-        options.ConfigureEndpointDefaults(listen =>
-        {
-            if (listen.EndPoint is not IPEndPoint)
-                throw new InvalidOperationException($"Kestrel was asked to listen on an endpoint that is not TCP ({listen.EndPoint}): a client has no peer address there, so every client would share ONE per-client cap key. Listen on TCP and name the proxy in Http:TrustedProxies.");
-        });
+    public bool CanBind(EndPoint endpoint) => endpoint is not IPEndPoint;
+
+    public ValueTask<IConnectionListener> BindAsync(EndPoint endpoint, CancellationToken cancellationToken = default) =>
+        throw new InvalidOperationException($"Kestrel was asked to listen on an endpoint that is not TCP ({endpoint}): a client has no peer address there, so every client would share ONE per-client cap key. Listen on TCP and name the proxy in Http:TrustedProxies.");
+}
+
+public static class TcpOnlyListeners
+{
+    /// <summary>Registers <see cref="TcpOnlyListenerFactory"/> AFTER the transports (registration order matters: the latest wins).</summary>
+    public static IServiceCollection AddTcpOnlyListeners(this IServiceCollection services) => services.AddSingleton<IConnectionListenerFactory, TcpOnlyListenerFactory>();
 }
 
 /// <summary>A WARNING at start in Production when Http:TrustedProxies is empty: behind a load balancer every client is the balancer, so they would all share one budget.</summary>
@@ -343,16 +356,4 @@ public static class TrustedProxies
     }
 
     private static bool Overlaps(byte[] a, int aLength, byte[] b, int bLength) => Covers(a, aLength, b, bLength) || Covers(b, bLength, a, aLength);
-}
-
-/// <summary>RED STUB (W1.1e.1): refuses nothing.</summary>
-public sealed class TcpOnlyListenerFactory : IConnectionListenerFactory, IConnectionListenerFactorySelector
-{
-    public bool CanBind(EndPoint endpoint) => false;
-    public ValueTask<IConnectionListener> BindAsync(EndPoint endpoint, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-}
-
-public static class TcpOnlyListeners
-{
-    public static IServiceCollection AddTcpOnlyListeners(this IServiceCollection services) => services.AddSingleton<IConnectionListenerFactory, TcpOnlyListenerFactory>();
 }
