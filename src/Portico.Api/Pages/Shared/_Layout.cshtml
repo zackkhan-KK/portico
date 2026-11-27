@@ -3,6 +3,9 @@
 @{
     var title = ViewData["Title"] as string;
     var pageTitle = string.IsNullOrWhiteSpace(title) ? Tenant.PortalTitle : $"{title} - {Tenant.PortalTitle}";
+    // A page that sets ViewData["Shell"] gets the console chrome (rail, command bar); every other page gets the public chrome.
+    var shell = ViewData["Shell"] as ShellModel;
+    var console = shell is not null;
 }
 <!DOCTYPE html>
 <html lang="en">
@@ -21,18 +24,89 @@
 </head>
 <body>
     <a class="skip-link" href="#main">Skip to main content</a>
-    <header class="site-header">
-        <div class="wrap">
+    <header class="site-header@(console ? " site-header--console" : "")">
+        <div class="@(console ? "shell-wrap shell-header" : "wrap")">
+            @if (console)
+            {
+                <div class="shell-brand">
+                    <p class="org">@Tenant.Name</p>
+                    <p class="site-title">@(shell!.HeaderTitle ?? Tenant.PortalTitle)</p>
+                </div>
+                @if (shell.CommandBar is { } bar)
+                {
+                    <div class="command-bar">
+                        @if (bar.Search is { } search)
+                        {
+                            <form class="command-search" role="search" action="@search.Action" method="get">
+                                <label for="command-search">@search.Label</label>
+                                <input type="search" id="command-search" name="@search.Name" value="@search.Value" autocomplete="off">
+                                <button type="submit" class="button">Search</button>
+                            </form>
+                        }
+                        @if (bar.Account is not null || bar.Controls is { Count: > 0 })
+                        {
+                            <div class="account">
+                                @if (bar.Account is not null)
+                                {
+                                    <p class="account-name">@bar.Account</p>
+                                }
+                                @foreach (var control in bar.Controls ?? [])
+                                {
+                                    if (control.Href is null)
+                                    {
+                                        <button type="button" class="button" id="@control.Id">@control.Label</button>
+                                    }
+                                    else
+                                    {
+                                        <a class="button" href="@control.Href" id="@control.Id">@control.Label</a>
+                                    }
+                                    if (control.AlertId is not null)
+                                    {
+                                        <div id="@control.AlertId"></div>
+                                    }
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            }
+            else
+            {
             <p class="org">@Tenant.Name</p>
             @if (!string.Equals(Tenant.PortalTitle, Tenant.Name, StringComparison.Ordinal))
             {
                 <p class="site-title">@Tenant.PortalTitle</p>
             }
+            }
         </div>
     </header>
+    @if (console)
+    {
+        <div class="shell@(shell!.Rail is { Count: > 0 } ? " shell--with-rail" : "")">
+            @if (shell.Rail is { Count: > 0 } rail)
+            {
+                <nav class="rail" aria-label="@(shell.LandmarkLabel ?? "Main")">
+                    <ul>
+                        @foreach (var item in rail)
+                        {
+                            <li><a class="rail-link" href="@item.Href" aria-current="@(Context.Request.Path.StartsWithSegments(item.Href) ? "page" : null)">@item.Label</a></li>
+                        }
+                    </ul>
+                </nav>
+            }
+            <main id="main" tabindex="-1">
+                @RenderBody()
+            </main>
+        </div>
+    }
+    else
+    {
     <main id="main" class="wrap" tabindex="-1">
         @RenderBody()
     </main>
+    }
+    @if (!console)
+    {
     <footer class="site-footer">
         <div class="wrap">
             @if (Tenant.SupportEmail is not null || Tenant.SupportPhone is not null)
@@ -61,5 +135,6 @@
             <p>@Tenant.Name</p>
         </div>
     </footer>
+    }
 </body>
 </html>
