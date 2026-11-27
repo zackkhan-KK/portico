@@ -134,6 +134,38 @@ test.describe('count probe (bin/count-probe.sh): item 7, the probe reads the app
     expect(r.out).toContain('is mode 755');
   });
 
+  // item 8: the tables the spec counts must answer a count (a stub psql on PATH stands in for the database)
+  test('check 4, green: the three tables answer a count', () => {
+    const s = scene();
+    const r = probe(s, [s.log, s.root], { STUB_PSQL: 'ok', STUB_COUNT: '7' });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('count probe ok');
+  });
+
+  test('check 4, red: psql answers an ERROR for the tables (a wrong database, a missing migration)', () => {
+    const s = scene();
+    const r = probe(s, [s.log, s.root], { STUB_PSQL: 'error' });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('select count(*) from submission did not answer an integer: ERROR:');
+    expect(r.out).toContain('select count(*) from upload_intent did not answer an integer');
+  });
+
+  test('the attachment root is a regular file, not a directory', () => {
+    const s = scene();
+    const file = join(s.dir, 'attachments-file');
+    writeFileSync(file, 'not a directory');
+    const r = probe(s, [s.log, file], { PORTICO_BODY_DEADLINE_SECONDS: '5' });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(`${file} is not a directory`);
+  });
+
+  test('the attachment root does not exist at all', () => {
+    const s = scene();
+    const r = probe(s, [s.log, join(s.dir, 'missing')]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('is not a directory');
+  });
+
   test('no app log: the app never started', () => {
     const s = scene();
     const r = probe(s, [join(s.dir, 'nope.log'), s.root]);
