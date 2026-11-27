@@ -98,8 +98,10 @@ M = [
     ('staff-not-capped', CAP, sub('["/api", "/register", "/account", "/staff"]', '["/api", "/register", "/account"]'),
      'The_account_and_staff_pages_are_capped_with_the_API_budget'),
     # ---- the listener items ----
-    ('program-adds-UseSockets-after-the-factory', PROGRAM, sub('services.AddTcpOnlyListeners();', 'services.AddTcpOnlyListeners();\nbuilder.WebHost.UseSockets();   // MUTANT: a transport factory registered after ours'),
+    ('program-registers-a-listener-factory-after-ours', PROGRAM, sub('services.AddTcpOnlyListeners();', 'services.AddTcpOnlyListeners();\nservices.AddSingleton<Microsoft.AspNetCore.Connections.IConnectionListenerFactory, Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets.SocketTransportFactory>();   // MUTANT: a transport factory registered after ours'),
      'The_tcp_only_listener_factory_is_the_LAST_IConnectionListenerFactory_on_the_real_host'),
+    ('program-adds-UseSockets', PROGRAM, sub('services.AddTcpOnlyListeners();', 'services.AddTcpOnlyListeners();\nbuilder.WebHost.UseSockets();   // MUTANT'),
+     'No_source_file_calls_ConfigureEndpointDefaults_UseSockets_UseNamedPipes_or_UseQuic'),
     ('program-adds-UseNamedPipes', PROGRAM, sub('services.AddTcpOnlyListeners();', 'services.AddTcpOnlyListeners();\nbuilder.WebHost.UseNamedPipes();   // MUTANT'),
      'No_source_file_calls_ConfigureEndpointDefaults_UseSockets_UseNamedPipes_or_UseQuic'),
     ('program-adds-UseQuic', PROGRAM, sub('services.AddTcpOnlyListeners();', 'services.AddTcpOnlyListeners();\nbuilder.WebHost.UseQuic();   // MUTANT'),
