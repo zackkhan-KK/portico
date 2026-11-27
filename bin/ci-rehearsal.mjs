@@ -29,7 +29,9 @@ const sh = (cmd, a, o = {}) => spawnSync(cmd, a, { encoding: 'utf8', maxBuffer: 
 const git = (...a) => sh('git', ['-C', ROOT, ...a]).stdout.trim();
 const REF = opt('--ref', 'HEAD');                                             // what is tested: HEAD by default, or any branch/sha of this repository (its own workflow file is used)
 const CPUS = opt('--cpus', ''), MEMORY = opt('--memory', '');
-const NO_IPV6 = args.includes('--no-ipv6');                                   // negative control: a job container without ::1
+const NO_IPV6 = args.includes('--no-ipv6');
+const MANGLE_HOSTS = args.includes('--mangle-hosts');                        // /etc/hosts without a final newline, before the job starts
+const UNTIL = opt('--until', '');                                             // stop after the step whose name contains this (and report whether the tenant hosts resolve)                                   // negative control: a job container without ::1
 const HEAD = git('rev-parse', REF);                                           // the stamp of every log is the sha of the tree that was tested
 const dirty = REF === 'HEAD' ? git('status', '--porcelain') : '';
 if (dirty) console.error('WARNING: uncommitted changes are NOT part of the rehearsal (it runs a git archive of HEAD):\n' + dirty);
@@ -133,7 +135,16 @@ function runJob(id, job, results) {
       GITHUB_EVENT_NAME: EVENT, GITHUB_SHA: HEAD, GITHUB_REF: 'refs/heads/rehearsal', GITHUB_REPOSITORY: 'local/portico', TZ: 'UTC', LANG: 'C.UTF-8' };
     for (const [k, v] of Object.entries(job.env ?? {})) jobEnv[k] = interpolate(v, ctx);
     let n = 0;
+    if (MANGLE_HOSTS) {   // the runner-images #12192 / #15347 shape: /etc/hosts WITHOUT a final newline
+      sh('docker', ['exec', '-u', 'root', ctr, 'bash', '-c', 'printf "%s" "$(cat /etc/hosts)" > /tmp/h && cat /tmp/h > /etc/hosts']);
+      log(`/etc/hosts made to end without a newline: last bytes ${JSON.stringify(inCtr(ctr, 'tail -c 30 /etc/hosts').stdout)}`);
+    }
     for (const step of job.steps) {
+      if (UNTIL && n > 0 && String(job.steps[n - 1]?.name ?? '').includes(UNTIL)) {   // --until <name>: stop after the step whose name contains it, and show what the next steps would depend on
+        const g = inCtr(ctr, 'getent hosts lakeforest.localhost othercity.localhost; echo "getent exit $?"; tail -n 3 /etc/hosts | cat -A');
+        log(`\n### (rehearsal) stopped after "${UNTIL}"; do the tenant hosts resolve?\n${g.stdout.trim()}`);
+        break;
+      }
       n++; const name = step.name ?? step.uses ?? String(step.run).split('\n')[0].slice(0, 70);
       const stepCtx = makeCtx(state); stepCtx.__needsResults = state.needsResults;
       if (!truthy(step.if, stepCtx)) { log(`\n### [${n}] ${name}\nskipped (if: ${step.if ?? 'success()'}, job ${state.failed ? 'has failed' : 'ok'})`); continue; }
