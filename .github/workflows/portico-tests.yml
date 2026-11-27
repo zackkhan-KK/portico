@@ -102,6 +102,10 @@ jobs:
           cache: npm
           cache-dependency-path: tests/package-lock.json
       - run: npm ci
+      # This job's postgres service was created for this run: mark it a throwaway (bin/throwaway-guard.sh). The suites below create and drop their own databases on it.
+      - name: Mark this job's postgres service as a throwaway
+        working-directory: .
+        run: bin/mark-throwaway-cluster.sh
       - name: Registration guard (every db suite, Playwright spec and .NET test project is wired into CI)
         run: ../bin/check-registration.sh
       - name: DB suites, each on its own database built from migrations (fails the job on any FAIL or count mismatch)
@@ -217,6 +221,11 @@ jobs:
       # tests/fixtures/serve-othercity.sql, both loaded by bin/serve-app.sh) get their names here.
       - name: Tenant hosts
         run: echo "127.0.0.1 lakeforest.localhost othercity.localhost" | sudo tee -a /etc/hosts
+      # bin/serve-app.sh creates a database and sets role passwords, and refuses a server that was not marked as a throwaway by whoever created it (bin/throwaway-guard.sh). This
+      # job created this service container for this run, so this step is where it is marked. PGHOST is localhost (the job env above); the helper refuses anything else.
+      - name: Mark this job's postgres service as a throwaway
+        working-directory: .
+        run: bin/mark-throwaway-cluster.sh
       # Built here, so a compile error fails THIS step with its own message instead of showing up as a start-up timeout below.
       - name: Build the app
         working-directory: .
@@ -313,6 +322,10 @@ jobs:
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v7
+      # The gate builds a template database and one clone per suite and mutant, and drops them: it refuses a server that is not a marked throwaway (bin/throwaway-guard.sh). This job's
+      # postgres service was created for this run, so this step is where it is marked.
+      - name: Mark this job's postgres service as a throwaway
+        run: bin/mark-throwaway-cluster.sh
       # The kill confirmation compares assertion lines after norm_line: a uuid-only difference confirms, a digit difference does not.
       - name: Gate self-test (norm_line)
         run: db/tests/mutation_gate_selftest.sh
@@ -353,6 +366,8 @@ jobs:
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v7
+      - name: Mark this job's postgres service as a throwaway
+        run: bin/mark-throwaway-cluster.sh
       - name: Ledger red proof (nine cases, each with its own exit code and message)
         run: db/tests/mutation-ledger-red.sh "$RUNNER_TEMP/ledger-red"
       - if: always()

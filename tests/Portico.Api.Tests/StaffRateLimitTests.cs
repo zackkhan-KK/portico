@@ -99,6 +99,77 @@ public sealed class StaffRateLimitTests(PorticoFixture fx)
         Assert.Equal(audited + 3, await db.ExecuteScalarAsync<int>("select count(*) from audit_event where actor_id = @a and action = 'submission.read'", new { a = me.Id }));
     }
 
+    // A prefetch is not a click (W1.2): it is refused BEFORE the ceiling counts it.
+    [Theory]
+    [InlineData("Sec-Purpose", "prefetch")]
+    [InlineData("Sec-Purpose", "prefetch;prerender")]
+    [InlineData("Sec-Purpose", "prerender;prefetch")]     // either token, either position
+    [InlineData("Sec-Purpose", "  PREFETCH  ")]           // case and padding
+    [InlineData("Purpose", "prefetch")]                   // the older spelling
+    [InlineData("Purpose", "Prefetch")]
+    [InlineData("X-Moz", "prefetch")]                     // Firefox's own
+    [InlineData("X-Moz", "PREFETCH")]
+    public async Task A_prefetch_read_is_refused_and_never_counts_toward_the_ceiling_so_the_plain_reads_after_it_are_200_not_429(string header, string value)
+    {
+        using var client = ClientWithLimit(3, out var factory);
+        await using var _ = factory;
+        var me = await NewStaffAsync();
+        var cookie = await StaffLogin.SignInAsync(client, me);
+        await using var db = await fx.OpenPrivilegedAsync();
+        var audited = await db.ExecuteScalarAsync<int>("select count(*) from audit_event where actor_id = @a and action = 'submission.read'", new { a = me.Id });
+
+        // Ceiling N = 3; send N + 1 and then some. Were the refusal after the limiter these would spend the budget and the reads below would be 429.
+        for (var i = 0; i < 10; i++)
+        {
+            var refused = await GetWith(client, "/api/staff/submissions?limit=1", cookie, (header, value));
+            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+            Assert.Equal("cross_site_request", await StaffBusinessesTests.ErrorCode(refused));
+        }
+
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(HttpStatusCode.OK, (await GetWith(client, "/api/staff/submissions?limit=1", cookie)).StatusCode);   // the budget is whole
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await GetWith(client, "/api/staff/submissions?limit=1", cookie)).StatusCode);
+        Assert.Equal(audited + 3, await db.ExecuteScalarAsync<int>("select count(*) from audit_event where actor_id = @a and action = 'submission.read'", new { a = me.Id }));   // the prefetches audited nothing
+    }
+
+    [Theory]
+    [InlineData("Sec-Purpose", "navigate")]
+    [InlineData("Sec-Purpose", "prefetching")]            // a token is matched whole: this is not "prefetch"
+    [InlineData("Purpose", "preview")]
+    [InlineData("X-Moz", "mozilla")]
+    public async Task Anything_that_is_not_the_token_prefetch_is_an_ordinary_read(string header, string value)
+    {
+        using var client = ClientWithLimit(50, out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, await NewStaffAsync());
+
+        Assert.Equal(HttpStatusCode.OK, (await GetWith(client, "/api/staff/submissions?limit=1", cookie, (header, value))).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_prefetch_of_one_submission_is_refused_and_writes_no_submission_read_row()
+    {
+        using var client = ClientWithLimit(50, out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, await NewStaffAsync());
+        await using var db = await fx.OpenPrivilegedAsync();
+        var submission = await db.ExecuteScalarAsync<Guid>("""
+            insert into submission (tenant_id, form_definition_id, form_version, data, status)
+            select f.tenant_id, f.id, f.version, '{}'::jsonb, 'submitted'
+            from form_definition f where f.tenant_id = @t and f.key = 'commercial_registration' and f.is_active
+            returning id
+            """, new { t = fx.LakeForestId });
+        const string reads = "select count(*) from audit_event where action = 'submission.read' and entity_id = @s";
+
+        var refused = await GetWith(client, $"/api/staff/submissions/{submission}", cookie, ("Sec-Purpose", "prefetch"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        Assert.Equal("cross_site_request", await StaffBusinessesTests.ErrorCode(refused));
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>(reads, new { s = submission }));   // nothing was read, so nothing is audited
+        Assert.Equal(HttpStatusCode.OK, (await GetWith(client, $"/api/staff/submissions/{submission}", cookie)).StatusCode);   // the same read, plain, works
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>(reads, new { s = submission }));   // and writes its one row
+    }
+
     [Fact]
     public async Task The_ceiling_is_per_staff_member_not_shared()
     {
