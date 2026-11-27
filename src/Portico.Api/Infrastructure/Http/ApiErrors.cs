@@ -21,6 +21,10 @@ public static class ApiErrors
     public static IResult Forbidden() =>
         Of(StatusCodes.Status403Forbidden, "forbidden", "Your role does not allow this.");
 
+    /// <summary>The Host header is not one label under the configured base domain (see PublicUrls). No tenant was looked up.</summary>
+    public static IResult InvalidHost() =>
+        Of(StatusCodes.Status400BadRequest, "invalid_host", "This address is not served here.");
+
     public static IResult TenantNotFound() =>
         Of(StatusCodes.Status404NotFound, "tenant_not_found", "No organisation is served at this address.");
 

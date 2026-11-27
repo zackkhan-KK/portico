@@ -53,7 +53,7 @@ public sealed class ClaimInvitationEndpoints : IEndpointModule
         ApiErrors.Of(StatusCodes.Status404NotFound, "not_found", "No such business record.");
 
     private static async Task<IResult> CreateAsync(
-        string id, HttpContext ctx, AuthDb db, SessionContext session, IClaimMailer mailer, CancellationToken ct)
+        string id, AuthDb db, SessionContext session, IClaimMailer mailer, PublicUrls urls, CancellationToken ct)
     {
         if (!Guid.TryParse(id, out var businessId)) return NotFound();
 
@@ -80,7 +80,7 @@ public sealed class ClaimInvitationEndpoints : IEndpointModule
         if (issued is null) return NotFound();
 
         var expires = DateTime.SpecifyKind(issued.ExpiresAt, DateTimeKind.Utc);
-        var link = $"https://{ctx.Request.Host}/account/claim?token={Uri.EscapeDataString(token)}";
+        var link = urls.ClaimLink(session.TenantSlug, token);   // configured host, never the request's
         await mailer.SendAsync(
             new ClaimInvitationMessage(session.TenantSlug, businessId, issued.Email, issued.LegalName, link, new DateTimeOffset(expires)), ct);
 

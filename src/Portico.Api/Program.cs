@@ -33,6 +33,13 @@ services.AddScoped<SessionContext>();
 services.AddScoped<AuditWriter>();
 services.AddHttpContextAccessor();
 
+// The public address comes from configuration, never from a request: it names which Host values are ours (one label under
+// the base domain) and where mailed links point. Startup refuses outside Development/Testing without Public:BaseUrlTemplate.
+// ASP.NET's own host filtering is narrowed to the same domain, so a foreign Host is refused before it reaches any of our code.
+var publicUrls = PublicUrls.Create(builder.Configuration, builder.Environment);
+services.AddSingleton(publicUrls);
+builder.Configuration["AllowedHosts"] = publicUrls.AllowedHostsPattern;
+
 // Data protection encrypts session cookies and TOTP secrets. Outside Development/Testing the
 // key ring must be persistent and shared, or every deploy signs everyone out and strands MFA secrets.
 var dp = services.AddDataProtection().SetApplicationName("portico");

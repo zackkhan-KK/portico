@@ -20,7 +20,6 @@
 // TenantSessionSecurity.cs took the rule that a session is re-validated against
 // the database on every request. KynexOne isolates tenants with EF query filters;
 // Portico uses Postgres RLS, so the set_config handshake is new.
-using System.Text.RegularExpressions;
 using Npgsql;
 using Portico.Api.Infrastructure.Auth;
 using Portico.Api.Infrastructure.Db;
@@ -28,9 +27,9 @@ using Portico.Api.Infrastructure.Http;
 
 namespace Portico.Api.Infrastructure.Session;
 
-public sealed partial class SessionContextMiddleware(RequestDelegate next)
+public sealed class SessionContextMiddleware(RequestDelegate next)
 {
-    public async Task InvokeAsync(HttpContext ctx, NpgsqlDataSource dataSource, RequestDb db, SessionContext session)
+    public async Task InvokeAsync(HttpContext ctx, NpgsqlDataSource dataSource, RequestDb db, SessionContext session, PublicUrls urls)
     {
         if (!ctx.Request.Path.StartsWithSegments("/api"))
         {
@@ -38,10 +37,12 @@ public sealed partial class SessionContextMiddleware(RequestDelegate next)
             return;
         }
 
-        var slug = TenantSlug(ctx.Request.Host.Host);
+        // The tenant is named by a host under OUR configured base domain, one label deep. Any other Host is refused
+        // before a connection is opened or a tenant looked up: a header the caller controls does not choose a tenant.
+        var slug = urls.TenantSlug(ctx.Request.Host.Host);
         if (slug is null)
         {
-            await ApiErrors.TenantNotFound().ExecuteAsync(ctx);
+            await ApiErrors.InvalidHost().ExecuteAsync(ctx);
             return;
         }
 
@@ -127,15 +128,4 @@ public sealed partial class SessionContextMiddleware(RequestDelegate next)
         return row is null ? null : row with { TokenHash = hash };
     }
 
-    /// <summary>The tenant slug is the first DNS label of the host: lakeforest.portico.app -> lakeforest.</summary>
-    internal static string? TenantSlug(string host)
-    {
-        var dot = host.IndexOf('.');
-        if (dot <= 0) return null;
-        var label = host[..dot].ToLowerInvariant();
-        return SlugPattern().IsMatch(label) ? label : null;
-    }
-
-    [GeneratedRegex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
-    private static partial Regex SlugPattern();
 }
