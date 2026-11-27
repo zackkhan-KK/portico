@@ -36,7 +36,7 @@ trap 'rm -rf "$stage"' EXIT
 
 echo "==> decrypt"
 # A wrong key and a changed byte both end here: age authenticates every chunk of the file. The members are listed and checked BEFORE anything is extracted.
-want_members="attachments.tgz db.dump globals.sql manifest.txt outbox.tgz SHA256SUMS"
+want_members="SHA256SUMS attachments.tgz db.dump globals.sql manifest.txt outbox.tgz"   # in C-locale sort order (LC_ALL=C above)
 { age -d -i "$PORTICO_BACKUP_IDENTITY" < "$bk/data.tar.age" > "$stage/data.tar"; } 2> "$stage/age.err" || { echo "restore: data.tar.age did not decrypt ($(head -1 "$stage/age.err")); nothing was changed" >&2; exit 1; }
 got_members="$(tar -tf "$stage/data.tar" | sort | tr '\n' ' ' | sed 's/ $//')"
 [[ "$got_members" == "$want_members" ]] || { echo "restore: data.tar.age holds unexpected members ($got_members); nothing was changed" >&2; exit 1; }
