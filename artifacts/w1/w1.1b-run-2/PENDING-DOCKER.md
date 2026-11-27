@@ -3,11 +3,20 @@
 Branch `w1.1b`, on top of the merge of `integration/c6` (W1.1a fdb5069, registration guard, W4.1, W7 009).
 
 ## Ran, with evidence
-- `dotnet build Portico.slnx`: 0 errors.
+- `dotnet build Portico.slnx`: 0 errors. `tests/db/sessions-010.spec.ts` is new, see the next section.
 - Docker-free .NET tests: `ArchitectureTests` (3) + `AuthRateLimiterUnitTests` (14): 17/17 green.
 - Harness `contract.spec.ts` + `authz-matrix.spec.ts` on the merged `api/openapi.yaml`: 15/15 green
   (the merge left two `schemas:` blocks and two `Error` schemas; one closed-enum `Error` now covers W4's codes).
 - `bin/check-registration.sh`: ok on the merged tree.
+
+## Ran WITHOUT Docker: 010 against the real migrations in PGlite (in-process Postgres)
+`tests/db/sessions-010.spec.ts` (in the harness `db` project, so CI runs it): 8 behaviours as portico_app and portico_definer with real rows:
+no app writes on the three tables, session_create (context identity, locked refusal, tenant mismatch, audit), token_issue (reviewer floor,
+recipient binding, one open token), leaked link refused / invited account binds, contact-email change burns the token, password change kills
+sessions, every definer function owned by portico_definer with a pinned search_path and no PUBLIC execute, integrity constraints,
+session_revoke_all and replace-on-login. 8/8 green on this tree (`green-1-pglite-smoke-on-f24f426-010.log`);
+RED on the previous 010 (66343ea): the app role could still insert into app_session (`red-1-pglite-smoke-on-66343ea-010.log`;
+the file is serial, so the first failure stops the rest). PGlite has one connection: no concurrency, and it is not the PostgreSQL 16 suite.
 
 ## Written, NOT run (all need PostgreSQL / Testcontainers)
 1. `010`: `revoke insert, update, delete on app_session, auth_token, login_attempt from portico_app`; suite checks P1-P3.
