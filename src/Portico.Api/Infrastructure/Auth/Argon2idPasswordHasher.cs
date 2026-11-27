@@ -35,6 +35,9 @@ public sealed class Argon2idPasswordHasher : IPasswordHasher
 
     public string Hash(string password)
     {
+        // A hash of an empty password could never be verified (Verify answers false for one): refuse to make it, with a clear error,
+        // rather than let the library fail deep inside Argon2. Callers enforce a minimum length first; this is the last line.
+        if (string.IsNullOrEmpty(password)) throw new ArgumentException("A password must not be empty.", nameof(password));
         var salt = RandomNumberGenerator.GetBytes(SaltBytes);
         var hash = Derive(password, salt, MemoryKib, Iterations, Parallelism, HashBytes);
         return $"$argon2id$v=19$m={MemoryKib},t={Iterations},p={Parallelism}${B64(salt)}${B64(hash)}";

@@ -117,7 +117,9 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         var audit = db.Audit;
         var email = body.Email?.Trim() ?? "";
         var password = body.Password ?? "";
-        if (email.Length is 0 or > MaxEmailLength || password.Length is 0 or > MaxPasswordLength)
+        // An EMPTY or blank password is not rejected here: it is a failed sign-in like any other (the hasher answers false for it, never throws),
+        // so it is counted, audited and costs the same hash as a wrong one. Only a malformed email, or a password too long to hash, short-circuits.
+        if (email.Length is 0 or > MaxEmailLength || password.Length > MaxPasswordLength)
         {
             hasher.Verify(password.Length <= MaxPasswordLength ? password : "", dummy.Value);
             return InvalidCredentials();
