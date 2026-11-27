@@ -30,7 +30,7 @@ npm run seed:lakeforest           # writes tests/.generated/lakeforest-synthetic
 
 Each spec declares the surfaces it needs (`e2e/flows.ts`). A surface is probed live (API route answers something other than 404/405/501; page renders a non-"not found" `h1`; env configured). Missing → skipped with the owning workstream named. A 5xx counts as present, so a broken surface fails rather than skips.
 
-`PORTICO_STRICT_SURFACES=1` turns every skip into a failure. CI sets it on `main` and tags once the app is wired in.
+`PORTICO_STRICT_SURFACES=1` turns every skip into a failure. CI does not set it: it serves the app itself (`bin/serve-app.sh`) and runs in ledger mode, where the skipped set must equal `expected-skips.json` exactly (`npm run skips:check`). A test that regresses into skipping fails; a test that starts passing while still listed fails too, so the ledger shrinks as surfaces land. `npm run skips:write -- test-results/results.json` re-measures it (run it under CI conditions: app served, no accounts, no mail sink). When the ledger is empty, strict runs everywhere.
 
 ## Environment
 
@@ -41,7 +41,8 @@ Each spec declares the surfaces it needs (`e2e/flows.ts`). A surface is probed l
 | `PORTICO_TEST_ACCOUNTS` | path to test-accounts JSON; shape in `fixtures/accounts.ts` |
 | `PORTICO_MAILPIT_URL` | captured mail (claim invitations) |
 | `DATABASE_URL` | audit-row and export-count assertions (privileged, read only) |
-| `PORTICO_STRICT_SURFACES` | `1` = release gate |
+| `PORTICO_STRICT_SURFACES` | `1` = every skip is a failure (manual `strict` run; CI uses the ledger) |
+| `PORTICO_IGNORE_HTTPS_ERRORS` | `1` = accept the self-signed certificate of a locally served app; refused unless the base URL is loopback |
 
 ## Synthetic data
 
