@@ -61,6 +61,17 @@ Decision for the supervisor: the plan numbers are stale for W2's 64ce45d; compar
 PILOT-READINESS rows, `tests/expected-probe-unverified.txt`, the `api:idempotency-conflict` probe removal, CI env block and `bin/serve-app.sh` scanner patch,
 and the one-route ruling for staff document downloads (see the openapi row above). None was attempted; the real integration does them.
 
+## D2. After the base merge: what 013 changed in the same files (so the real integration can add its own on top)
+
+The base merge above is commit 81bba6b (green: `logs-base/`). The worker commits then change these merge-touched files again; the numbers the real integration must reach
+once 013 is in: 990 portico_app 13, portico_auth 14, **portico_scanner 14** (011's 7 + 013's 7); definer_008 S1a **42**, S4c **36** (two new `export_job` definer policies:
+`definer_select`, `definer_update`), S5c **23** (five new `export_job` update columns: attempts, completed_at, lease_until, row_count, storage_key); sessions_010 E3b 14;
+SUITES gains `export_worker_013|export_worker_013_test.sql|97` in setup.sh, CI and bin/status.sh; rollback order `013_down, 012_down, 990_down, 011_down, 010_down`;
+`rollback_011_check` and `rollback_010_check` run `013_down` first and re-apply 013 before 990; `990_before_012.sql` is the merged 990 minus EVERY export pin line (012's two and
+013's seven) and `990_before_013.sql` minus the seven worker lines. 012's `export_request` also counts the cap again after its insert (the residual window of 7b). One decision
+changed the file shape after the first plan: supervisor decisions 8-11 (27 Nov) made the export ONE ZIP (`exports/<tenant>/<job>.zip`: businesses.csv, submissions.csv, manifest.csv),
+so `IExportStore`'s read regex, the download's content type and W5.1's store tests moved from `.csv` to `.zip`, and the f6 e2e unzips.
+
 ## E. Kept as instructed
 
 `tests/authz/matrix.ts`: w5.1's rows for `POST /api/staff/exports` (scope `full` only) kept as they merged. `SameOrigin.cs`: w5.1's kept, not deleted.
