@@ -842,12 +842,13 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     const a = createSubmission({ tenant: 'lakeforest', businessName: named('Move A'), minutesAhead: 66 });
     const b = createSubmission({ tenant: 'lakeforest', businessName: named('Move B'), minutesAhead: 67 });
     let patched = false;
+    let refreshHeld = false;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     await page.route(DETAIL(a.id), async (route) => {
       const method = route.request().method();
       if (method === 'PATCH') { patched = true; return route.continue(); }
-      if (method === 'GET' && patched) { await gate; return route.continue(); }
+      if (method === 'GET' && patched) { refreshHeld = true; await gate; return route.continue(); }
       return route.fallback();
     });
     await page.goto(ROUTES.staffSubmission(a.id));
@@ -855,6 +856,7 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await detail.getByRole('button', { name: 'Decline' }).click();
     await detail.getByRole('button', { name: 'Confirm decision' }).click();
 
+    await expect.poll(() => refreshHeld).toBe(true);                                       // the decision is saved and its refresh is out
     await queueTable(page).getByRole('link', { name: b.businessName }).click();            // move on while the refresh is still out
     await expect(detail.getByRole('heading', { level: 2, name: b.businessName })).toBeVisible();
     release();
