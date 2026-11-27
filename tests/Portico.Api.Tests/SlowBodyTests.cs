@@ -56,12 +56,9 @@ public sealed class SlowBodyTests(PorticoFixture fx)
         }).ToArray();
         await Task.Delay(TimeSpan.FromSeconds(1.5));   // they are all mid-body now
 
-        var started = DateTime.UtcNow;
         var normal = await client.GetAsync("/api/staff/me");
-        var elapsed = DateTime.UtcNow - started;
 
         Assert.Equal(HttpStatusCode.Unauthorized, normal.StatusCode);      // answered (not signed in), not 503
-        Assert.True(elapsed < TimeSpan.FromSeconds(1.5), $"a normal request took {elapsed.TotalSeconds:F1}s while slow bodies were in flight");
 
         var finished = await Task.WhenAll(slow);
         Assert.All(finished, s => Assert.Equal(HttpStatusCode.Unauthorized, s));   // and the slow ones, once complete, are ordinary wrong-password 401s

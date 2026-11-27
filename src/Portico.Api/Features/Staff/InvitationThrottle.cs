@@ -6,6 +6,9 @@
 // invitation (refused, not found, mail down) gives its slot back, and ONLY its own: TryAcquire returns a handle, and Release is
 // a no-op unless that exact handle is still held, so a concurrent attempt's slot is never taken by mistake.
 //
+// Elapsed time is measured with the MONOTONIC clock (TimeProvider.GetTimestamp), so a step of the wall clock (NTP, an operator,
+// a VM resume) neither ends a cooldown early nor holds one forever.
+//
 // DEPLOYMENT REQUIREMENT: ONE INSTANCE. The counters are in memory (app-side, no migration, as the brief asked), so each
 // instance counts for itself and with N instances the real limits are N times these. Running more than one needs a shared
 // store first; this is recorded in PILOT-READINESS (gap 9).
@@ -17,17 +20,20 @@ public class InvitationThrottle(IConfiguration config, TimeProvider clock)
     private readonly TimeSpan _cooldown = TimeSpan.FromSeconds(Math.Max(0, config.GetValue("Invitations:PerBusinessCooldownSeconds", 600)));
     private readonly int _perStaffPerHour = Math.Max(1, config.GetValue("Invitations:PerStaffPerHour", 30));
 
+    private static readonly TimeSpan PruneEvery = TimeSpan.FromMinutes(1);
     private readonly object _gate = new();
+    private long _lastPrune;
     private readonly Dictionary<(Guid Tenant, Guid Business), Slot> _business = new();
     private readonly Dictionary<(Guid Tenant, Guid Staff), List<Slot>> _staff = new();
 
     /// <summary>One reserved attempt. Compared by reference.</summary>
-    public sealed class Slot(Guid tenant, Guid staff, Guid business, DateTimeOffset at)
+    public sealed class Slot(Guid tenant, Guid staff, Guid business, long at)
     {
         public Guid Tenant { get; } = tenant;
         public Guid Staff { get; } = staff;
         public Guid Business { get; } = business;
-        public DateTimeOffset At { get; } = at;
+        /// <summary>A monotonic timestamp (TimeProvider.GetTimestamp), not a date.</summary>
+        public long At { get; } = at;
     }
 
     /// <summary>Either a held <see cref="Slot"/>, or how long until the attempt would be allowed.</summary>
@@ -38,16 +44,19 @@ public class InvitationThrottle(IConfiguration config, TimeProvider clock)
 
     public virtual Acquisition TryAcquire(Guid tenant, Guid staff, Guid business)
     {
-        var now = clock.GetUtcNow();
+        var now = clock.GetTimestamp();
         lock (_gate)
         {
             Prune(now);
-            if (_cooldown > TimeSpan.Zero && _business.TryGetValue((tenant, business), out var last) && now - last.At < _cooldown)
-                return new Acquisition(null, _cooldown - (now - last.At));
+            if (_cooldown > TimeSpan.Zero && _business.TryGetValue((tenant, business), out var last))
+            {
+                var since = clock.GetElapsedTime(last.At, now);
+                if (since < _cooldown) return new Acquisition(null, _cooldown - since);
+            }
 
             if (!_staff.TryGetValue((tenant, staff), out var window)) _staff[(tenant, staff)] = window = [];
-            window.RemoveAll(s => now - s.At >= Hour);
-            if (window.Count >= _perStaffPerHour) return new Acquisition(null, Hour - (now - window[0].At));
+            window.RemoveAll(s => clock.GetElapsedTime(s.At, now) >= Hour);
+            if (window.Count >= _perStaffPerHour) return new Acquisition(null, Hour - clock.GetElapsedTime(window[0].At, now));
 
             var slot = new Slot(tenant, staff, business, now);
             window.Add(slot);
@@ -67,10 +76,12 @@ public class InvitationThrottle(IConfiguration config, TimeProvider clock)
         }
     }
 
-    private void Prune(DateTimeOffset now)
+    /// <summary>Drops what has expired, at most once a minute (so the work done under the lock per request is O(1) amortised, not O(keys)).</summary>
+    private void Prune(long now)
     {
-        if (_business.Count < 1024 && _staff.Count < 1024) return;
-        foreach (var key in _business.Where(kv => now - kv.Value.At >= _cooldown).Select(kv => kv.Key).ToList()) _business.Remove(key);
-        foreach (var key in _staff.Where(kv => kv.Value.All(s => now - s.At >= Hour)).Select(kv => kv.Key).ToList()) _staff.Remove(key);
+        if (clock.GetElapsedTime(_lastPrune, now) < PruneEvery && _lastPrune != 0) return;
+        _lastPrune = now;
+        foreach (var key in _business.Where(kv => clock.GetElapsedTime(kv.Value.At, now) >= _cooldown).Select(kv => kv.Key).ToList()) _business.Remove(key);
+        foreach (var key in _staff.Where(kv => kv.Value.All(s => clock.GetElapsedTime(s.At, now) >= Hour)).Select(kv => kv.Key).ToList()) _staff.Remove(key);
     }
 }

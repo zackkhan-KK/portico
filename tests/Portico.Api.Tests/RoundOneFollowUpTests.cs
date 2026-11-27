@@ -109,13 +109,15 @@ public sealed class RoundOneFollowUpTests(PorticoFixture fx)
 
     // ---- security 4: once the mail is in the outbox the commit must not depend on the client staying connected ----
 
-    private sealed class CancelsTheClientAfterSending(CancellationTokenSource client, IClaimMailer inner) : IClaimMailer
+    private sealed class CancelsTheClientAfterSending(CancellationTokenSource client, IClaimMailer inner, IHttpContextAccessor http) : IClaimMailer
     {
         public async Task SendAsync(ClaimInvitationMessage message, CancellationToken ct)
         {
             await inner.SendAsync(message, ct);
+            var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = http.HttpContext!.RequestAborted.Register(() => aborted.TrySetResult());
             await client.CancelAsync();                       // the client goes away right after the mail is queued...
-            await Task.Delay(TimeSpan.FromMilliseconds(500), CancellationToken.None);   // ...and the server notices before it commits
+            await aborted.Task.WaitAsync(TimeSpan.FromSeconds(10));   // ...and we continue only once the SERVER has noticed (RequestAborted), before it commits
         }
     }
 
@@ -128,7 +130,7 @@ public sealed class RoundOneFollowUpTests(PorticoFixture fx)
             ExtraServices = services =>
             {
                 services.Remove(services.Single(d => d.ServiceType == typeof(IClaimMailer)));
-                services.AddSingleton<IClaimMailer>(sp => new CancelsTheClientAfterSending(clientGone, new FileOutboxClaimMailer(sp.GetRequiredService<OutboxLocation>())));
+                services.AddSingleton<IClaimMailer>(sp => new CancelsTheClientAfterSending(clientGone, new FileOutboxClaimMailer(sp.GetRequiredService<OutboxLocation>()), sp.GetRequiredService<IHttpContextAccessor>()));
             },
         };
         var client = ClientFor(host);

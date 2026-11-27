@@ -76,12 +76,13 @@ public sealed class ClaimInvitationEndpoints : IEndpointModule
         try
         {
             var result = await IssueAndSendAsync(businessId, db, session, mailer, urls, ct);
-            sent = result.Sent;
             // The mail is in the outbox: the owner now holds a link to this token. From here the commit must not depend on the
             // client staying connected. The group's commit uses RequestAborted, and a client that disconnects between the mail
             // and that commit would roll the token back while the link stands (the owner holds a dead link and the previous one
             // is un-retired). Commit now, with no cancellation; the group's later commit is then a no-op.
-            if (sent) await db.CommitAsync(CancellationToken.None);
+            // The slot is kept ONLY if that commit succeeds: a failed commit means nothing was invited, so the cooldown must not stand.
+            if (result.Sent) await db.CommitAsync(CancellationToken.None);
+            sent = result.Sent;
             return result.Response;
         }
         finally
@@ -117,8 +118,9 @@ public sealed class ClaimInvitationEndpoints : IEndpointModule
 
         var expires = DateTime.SpecifyKind(issued.ExpiresAt, DateTimeKind.Utc);
         var link = urls.ClaimLink(session.TenantSlug, token);   // configured host, never the request's
+        // No cancellation from here: the token row exists, so the owner must be told even if the client has gone (see CreateAsync).
         await mailer.SendAsync(
-            new ClaimInvitationMessage(session.TenantSlug, businessId, issued.Email, issued.LegalName, link, new DateTimeOffset(expires)), ct);
+            new ClaimInvitationMessage(session.TenantSlug, businessId, issued.Email, issued.LegalName, link, new DateTimeOffset(expires)), CancellationToken.None);
 
         return (Results.Json(new { expires_at = expires }, statusCode: StatusCodes.Status202Accepted), true);
     }

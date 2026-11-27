@@ -8,6 +8,22 @@ public sealed class OutboxSweeper(OutboxLocation location, TimeProvider clock, I
     public static readonly TimeSpan MaxAge = TimeSpan.FromHours(24);
     public static readonly TimeSpan Interval = TimeSpan.FromHours(1);
 
+    /// <summary>
+    /// Takes the directory at startup: created 0700 if new, tightened to 0700 if it already exists. Tightening fails for a directory
+    /// this service does not own (a shared /var/tmp, someone else's home), and then the host refuses to start rather than put one-time
+    /// claim links where another account can read or replace them.
+    /// </summary>
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        try { location.Ensure(); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            throw new InvalidOperationException(
+                $"Mail:OutboxPath ({location.Directory}) must be a directory this service owns (new, empty, or already its own): it could not be made private to this account. {ex.Message}", ex);
+        }
+        return base.StartAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(Interval, clock);

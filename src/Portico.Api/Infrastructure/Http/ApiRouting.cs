@@ -96,7 +96,8 @@ public static class ApiRouting
             var db = ctx.HttpContext.RequestServices.GetRequiredService<AuthDb>();
             await db.OpenAsync(ctx.HttpContext, ctx.HttpContext.RequestAborted);
             var result = await next(ctx);
-            await db.CommitAsync(ctx.HttpContext.RequestAborted);
+            // Commit and give the portico_auth connection back before the result is written (a slow reader must not hold one).
+            await db.CommitAndReleaseAsync(ctx.HttpContext.RequestAborted);
             return result;
         });
         return group;

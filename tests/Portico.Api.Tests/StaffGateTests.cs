@@ -111,6 +111,13 @@ public sealed class StaffGateTests(PorticoFixture fx)
         return map;
     }
 
+    /// <summary>Contract operations under /api/staff that no route serves yet, and who owes them.</summary>
+    private static readonly Dictionary<(string, string), string> KnownUnbuilt = new()
+    {
+        [("GET", "/api/staff/businesses/{}")] = "business detail: W3/W4 staff pages",
+        [("POST", "/api/staff/exports")] = "export request: W5.1 API half",
+    };
+
     [Fact]
     public void Every_api_staff_route_carries_the_minimum_role_the_contract_names()
     {
@@ -119,31 +126,42 @@ public sealed class StaffGateTests(PorticoFixture fx)
         var contract = ContractRoles();
         Assert.NotEmpty(contract);
 
-        var routes = host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
-            .Where(e => e.RoutePattern.RawText!.StartsWith("/api/staff/", StringComparison.Ordinal) && !e.RoutePattern.RawText.Contains("/_probe/"))
-            .ToList();
+        var testAssembly = typeof(StaffGateTests).Assembly;
+        var allRoutes = host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().ToList();
+        // /api/staff EXACTLY, and everything under it. The only exemption is a route whose handler lives in THIS test assembly (the probe modules).
+        bool UnderStaff(RouteEndpoint e) => e.RoutePattern.RawText!.TrimEnd('/') == "/api/staff" || e.RoutePattern.RawText.StartsWith("/api/staff/", StringComparison.Ordinal);
+        bool IsTestOnly(RouteEndpoint e) => e.Metadata.OfType<System.Reflection.MethodInfo>().Any(m => m.DeclaringType?.Assembly == testAssembly || m.DeclaringType?.DeclaringType?.Assembly == testAssembly);
+        var routes = allRoutes.Where(e => UnderStaff(e) && !IsTestOnly(e)).ToList();
         Assert.NotEmpty(routes);
+        Assert.True(allRoutes.Any(e => UnderStaff(e) && IsTestOnly(e)), "the probe route is the one the exemption is for: if it is gone the exemption is dead code");
 
         var problems = new List<string>();
+        var seen = new HashSet<(string, string)>();
         foreach (var route in routes)
         {
             var metadata = route.Metadata.GetMetadata<RequiresStaffRole>();
             foreach (var method in route.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods)
             {
                 var key = (method, Normalise(route.RoutePattern.RawText!));
+                seen.Add(key);
                 if (metadata is null) { problems.Add($"{method} {route.RoutePattern.RawText}: no RequireStaff, so no minimum role"); continue; }
                 if (!contract.TryGetValue(key, out var expected)) { problems.Add($"{method} {route.RoutePattern.RawText}: not in api/openapi.yaml with an x-min-role"); continue; }
                 if (expected != "staff_" + metadata.Minimum.ToString().ToLowerInvariant())
                     problems.Add($"{method} {route.RoutePattern.RawText}: contract says {expected}, endpoint requires {metadata.Minimum}");
             }
         }
+        // The other direction: a contract entry for /api/staff with no route behind it is a promise nothing keeps. The ones that exist today
+        // are NAMED here with an owner; a new gap fails the test, and so does a ledger entry that has since been built (delete it then).
+        var unbuilt = contract.Keys.Where(k => (k.Item2.TrimEnd('/') == "/api/staff" || k.Item2.StartsWith("/api/staff/", StringComparison.Ordinal)) && !seen.Contains(k)).ToHashSet();
+        foreach (var entry in unbuilt.Except(KnownUnbuilt.Keys)) problems.Add($"{entry.Item1} {entry.Item2}: in the contract (x-min-role) but no route serves it, and it is not on the ledger");
+        foreach (var entry in KnownUnbuilt.Keys.Except(unbuilt)) problems.Add($"{entry.Item1} {entry.Item2}: on the unbuilt ledger ({KnownUnbuilt[entry]}) but a route now serves it: remove it from the ledger");
         Assert.True(problems.Count == 0, string.Join("; ", problems));
     }
 
     // ---- Kestrel's socket limits are what Program.cs says they are ----
 
     [Fact]
-    public void The_kestrel_limits_that_bound_a_slow_client_on_the_wire_are_configured()
+    public void The_kestrel_options_program_cs_configures_are_present_in_the_host_a_configuration_pin_not_a_wire_test()
     {
         using var host = new PorticoApiFactory(fx.AppConnectionString);
         using var _ = host.CreateClient();

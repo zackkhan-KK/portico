@@ -93,6 +93,37 @@ public sealed class InvitationThrottleTests(PorticoFixture fx)
     }
 
     [Fact]
+    public async Task Two_parallel_invitations_for_one_business_give_exactly_one_202_one_429_and_one_token()
+    {
+        using var host = Host(fx);
+        var client = Client(host);
+        var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Parallel Co", BusinessLogin.NewEmail("owner"));
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var statuses = await Task.WhenAll(Enumerable.Range(0, 2).Select(async _ => (int)(await BusinessLogin.PostAsync(client, Path(business), null, cookie)).StatusCode));
+
+        Assert.Equal([202, 429], statuses.Order().ToArray());
+        var tokens = await TokensAsync(business);
+        Assert.Equal((1L, 1L), (tokens.Open, tokens.Total));
+        Assert.Single(host.Outbox());
+    }
+
+    [Fact]
+    public void The_shipped_defaults_are_ten_minutes_per_business_and_thirty_per_staff_per_hour()
+    {
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        var throttle = new Portico.Api.Features.Staff.InvitationThrottle(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), clock);   // no configuration at all
+        var tenant = Guid.NewGuid(); var staff = Guid.NewGuid(); var business = Guid.NewGuid();
+
+        Assert.True(throttle.TryAcquire(tenant, staff, business).Granted);
+        var refused = throttle.TryAcquire(tenant, staff, business);
+        Assert.False(refused.Granted);
+        Assert.Equal(TimeSpan.FromSeconds(600), refused.RetryAfter);
+        for (var i = 0; i < 29; i++) Assert.True(throttle.TryAcquire(tenant, staff, Guid.NewGuid()).Granted, $"invitation {i + 2} of the first 30 is allowed");
+        Assert.False(throttle.TryAcquire(tenant, staff, Guid.NewGuid()).Granted);   // the 31st inside the hour is not
+    }
+
+    [Fact]
     public async Task A_staff_member_is_capped_per_hour_and_the_cap_is_theirs_alone()
     {
         using var host = Host(fx, cooldownSeconds: "0", perStaffPerHour: "2");
