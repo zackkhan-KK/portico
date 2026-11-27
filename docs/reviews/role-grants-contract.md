@@ -21,6 +21,14 @@ Decision (supervisor, integration owner):
      - Only the scan and sweep worker holds this connection (`ConnectionStrings:Scanner`).
      - `set_document_scan_status` checks `session_user` membership of `portico_scanner`, which `set_config` cannot forge. The actor check is kept only as a tripwire.
    - `portico_app`: everything the request path calls, and nothing else.
+   - **Amendment (27 Nov, sme-database on 011):** the request path must remove a refused or replayed request's OWN intents. Split the delete function:
+     - `delete_own_unconsumed_upload_keys(p_tenant, p_keys)` goes to `portico_app`.
+       - It deletes only the named keys.
+       - It has no interval parameter and takes effect immediately.
+       - The array is capped at 20.
+     - `delete_unconsumed_upload_keys(p_tenant, p_keys, p_older_than)` (the sweep), `list_unconsumed_upload_keys` and `known_storage_keys` (reconcile) go to `portico_scanner` only.
+       - `list_unconsumed_upload_keys` raises on a negative interval.
+       - Arrays are capped at 1000.
 6. **Rollback.** Each `NNN_down.sql` removes its own functions, and re-running 990 restores the previous lists.
    - The rollback checks assert "equals the state before NNN", not a hard-coded count.
    - `008_down` runs only after `010_down` and `011_down`.
