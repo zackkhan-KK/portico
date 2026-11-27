@@ -3,7 +3,8 @@
 # up under its OWN Compose project name on loopback ports, and tears it down. Every log starts with `git rev-parse HEAD`.
 #
 #   deploy/proof/prove.sh <step> [args]
-#   steps: up | migrate-twice | ledger | refuse <config key>... | clamd-down | backup-restore | down
+#   steps: up | migrate-twice | ledger | refuse <config key>... | provision | clamd-down | backup-restore | down
+#   (PROOF_PROVISIONER_SRC: a tree with tests/E2eProvision, branch w4.2, for `provision`; PROOF_ACCOUNTS: the accounts file it wrote)
 #   env:   PROOF_PROJECT (default portico-proof)   PROOF_DIR (secrets and certificate; default $TMPDIR/portico-proof/<project>)
 #          PROOF_PORT (app, default 7870)  PROOF_DBPORT (database, default 55876)  PROOF_TAG (image tag, default local)
 #          PROOF_SRC (the source tree to build; default this repository. A git archive of another branch works: it needs only to contain
@@ -39,7 +40,11 @@ wait_health() {   # wait_health <want> <seconds>
 served_env() {    # the environment the served Playwright specs run with (same as the CI app job)
   export PORTICO_BASE_URL="https://lakeforest.localhost:$PORT" PORTICO_IGNORE_HTTPS_ERRORS=1 CI=1
   export DATABASE_URL="postgresql://postgres:$(envval POSTGRES_PASSWORD)@127.0.0.1:$DBPORT/$(envval POSTGRES_DB)"
-  unset PORTICO_STRICT_SURFACES PORTICO_OUTBOX_PATH PORTICO_TEST_ACCOUNTS
+  # The composed app's outbox is a volume the host cannot read. The CI app job gives the specs an existing (empty) directory for the same reason: the outbox probe
+  # only asks that the directory exists, so the skip set matches CI's. A spec that needs a claim mail still skips (its other surfaces are missing).
+  mkdir -p "$DIR/outbox-empty"; export PORTICO_OUTBOX_PATH="$DIR/outbox-empty"
+  unset PORTICO_STRICT_SURFACES PORTICO_TEST_ACCOUNTS
+  [[ -n "${PROOF_ACCOUNTS:-}" ]] && export PORTICO_TEST_ACCOUNTS="$PROOF_ACCOUNTS"
 }
 playwright_ledger() {   # authz + e2e in ledger mode, then the skip-ledger check
   served_env
@@ -130,6 +135,78 @@ case "$step" in
       echo; echo "REFUSE: $([[ $fails -eq 0 ]] && echo "PASS (every listed setting refuses when missing)" || echo "$fails setting(s) do NOT refuse")"
     } 2>&1 | sanitise > "$LOG"
     grep -E "^-- without|^REFUSE" "$LOG" ;;
+
+  provision)
+    # Test accounts for the proofs that sign a reviewer in: W4.2's own provisioner (tests/E2eProvision), run against the proof database with the app's key ring copied from
+    # the container (the TOTP secrets are protected with it). PROOF_PROVISIONER_SRC is a checkout or archive of a tree that has tests/E2eProvision (branch w4.2).
+    ensure_env
+    prov="${PROOF_PROVISIONER_SRC:?set PROOF_PROVISIONER_SRC to a tree that contains tests/E2eProvision}"
+    kdir="$DIR/keys-$(date +%s)"
+    docker cp "${PROJECT}-app-1:/data/keys" "$kdir" > /dev/null
+    PORTICO_E2E_CONFIRM=1 PORTICO_E2E_DB="Host=127.0.0.1;Port=$DBPORT;Database=$(envval POSTGRES_DB);Username=postgres;Password=$(envval POSTGRES_PASSWORD)" \
+      dotnet run --project "$prov/tests/E2eProvision" -- --keys "$kdir" --port "$PORT" --domain localhost --out "$DIR/accounts.json" 2>&1 | tail -2 | sanitise
+    chmod 600 "$DIR/accounts.json" ;;
+
+  clamd-down)
+    # Malware scanning FAILS CLOSED (owner ruling 2): a file is served only when its scan verdict is clean. With clamd down an uploaded file must stay pending and be
+    # refused on download; when clamd returns, the same file is scanned, becomes clean, and is served. Needs an app that has attachments (W2.2) and a reviewer account
+    # (the `provision` step).
+    ensure_env
+    acc="${PROOF_ACCOUNTS:-$DIR/accounts.json}"
+    cname="${PROJECT}-clamd-1"; base="https://lakeforest.localhost:$PORT"
+    jget() { node -e 'const j = JSON.parse(require("fs").readFileSync(0, "utf8")); const v = process.argv[1].split(".").reduce((o, k) => (o == null ? o : o[k]), j); console.log(v === null || v === undefined ? "" : v)' "$1"; }
+    {
+      header
+      echo "### clamd up: the app is healthy"
+      echo "clamd: $(docker inspect -f '{{.State.Health.Status}}' "$cname"); app: $(app_health)"
+      echo; echo "### an anonymous visitor registers a business with ONE attached PDF"
+      up="$(cd "$ROOT" && node deploy/proof/upload-proof.mjs upload "$base")"; echo "$up" | sed -E 's/"legal_name":"[^"]*",//'
+      legal="$(jget legal_name <<< "$up")"; sha="$(jget sha256 <<< "$up")"
+      doc="$(psql_db -c "select d.id from submission_document d join submission s on s.id = d.submission_id where s.data->>'legal_name' = '${legal//\'/\'\'}'")"
+      echo "document id: $doc"; echo "scan_status right after the upload: $(psql_db -c "select scan_status from submission_document where id = '$doc'")"
+      echo; echo "### clamd KILLED (docker compose stop clamd)"
+      dc stop clamd 2>&1 | grep -E "Stopped|Stopping" | head -1
+      wait_health unhealthy 150 && echo "app container health: unhealthy (the health check needs clamd to answer PING)" || echo "app container health: $(app_health) (EXPECTED unhealthy)"
+      for i in 1 2; do
+        r="$(cd "$ROOT" && node deploy/proof/upload-proof.mjs download "$base" "$acc" "$doc" --sha "$sha")"
+        echo "download attempt $i with clamd down: $(jget status <<< "$r") $(jget error.code <<< "$r") ($(jget content_type <<< "$r")), bytes served: $(jget bytes <<< "$r"), the uploaded file: $(jget is_the_uploaded_file <<< "$r")"
+        echo "  scan_status in the database: $(psql_db -c "select scan_status from submission_document where id = '$doc'")"
+        [[ "$(jget status <<< "$r")" == 403 && "$(jget is_the_uploaded_file <<< "$r")" == false ]] || { echo "CLAMD DOWN: FAIL (the file was served, or not refused with 403)"; fail=1; }
+      done
+      echo; echo "### clamd back (docker compose start clamd)"
+      dc start clamd 2>&1 | grep -E "Started|Starting" | head -1
+      for _ in $(seq 1 60); do [[ "$(docker inspect -f '{{.State.Health.Status}}' "$cname")" == healthy ]] && break; sleep 3; done
+      echo "clamd: $(docker inspect -f '{{.State.Health.Status}}' "$cname")"
+      wait_health healthy 150 && echo "app container health: healthy again" || echo "app container health: $(app_health) (EXPECTED healthy)"
+      r="$(cd "$ROOT" && node deploy/proof/upload-proof.mjs download "$base" "$acc" "$doc" --sha "$sha")"
+      echo "download after clamd returned: $(jget status <<< "$r") ($(jget content_type <<< "$r")), bytes: $(jget bytes <<< "$r"), the uploaded file: $(jget is_the_uploaded_file <<< "$r")"
+      echo "  scan_status in the database: $(psql_db -c "select scan_status from submission_document where id = '$doc'")"
+      echo "  audit rows for this document: $(psql_db -c "select string_agg(action, ', ' order by created_at) from audit_event where entity_id = '$doc'" 2>/dev/null)"
+      ok_after=0; [[ "$(jget status <<< "$r")" == 200 && "$(jget is_the_uploaded_file <<< "$r")" == true && "$(psql_db -c "select scan_status from submission_document where id = '$doc'")" == clean ]] && ok_after=1
+      echo; if [[ "${fail:-0}" -eq 0 && $ok_after -eq 1 ]]; then echo "CLAMD DOWN: PASS (never served while clamd was down; scanned clean and served once it returned)"; else echo "CLAMD DOWN: FAIL"; fi
+    } 2>&1 | sanitise > "$LOG"
+    tail -14 "$LOG" ;;
+
+  backup-restore)
+    # Backup a running stack that holds data and an uploaded file, restore it into a FRESH stack (down -v), verify it, and run the served specs against the restored app.
+    ensure_env
+    bk="${PROOF_BACKUP_DIR:-$DIR/backup}"
+    {
+      header
+      export PORTICO_ENV_FILE="$DIR/env" PORTICO_PROJECT="$PROJECT" PORTICO_COMPOSE_EXTRA="-f $ROOT/deploy/compose.proof.yaml" PORTICO_SRC="$SRC" PORTICO_TAG="$TAG"
+      echo "### backup of the running stack"
+      "$ROOT/deploy/backup.sh" "$bk" 2>&1
+      echo; echo "### manifest (first lines)"; sed -n '1,8p' "$bk/manifest.txt"; echo "..."; grep -c . "$bk/manifest.txt" | sed 's/^/manifest lines: /'
+      echo "files are mode: $(stat -f %Lp "$bk" 2>/dev/null || stat -c %a "$bk") (dir) $(stat -f %Lp "$bk/db.dump" 2>/dev/null || stat -c %a "$bk/db.dump") (db.dump)"
+      before_md5="$(sed -n 's/^schema md5: //p' "$bk/manifest.txt")"
+      echo; echo "### destroy the stack and its volumes (down -v), then restore into a fresh one"
+      dc down -v --remove-orphans 2>&1 | grep -E "Volume .*Removed" | wc -l | sed 's/^/volumes removed: /'
+      echo "volumes left in this project: $(docker volume ls --filter "label=com.docker.compose.project=$PROJECT" -q | wc -l | tr -d ' ')"
+      "$ROOT/deploy/restore.sh" "$bk" 2>&1
+      rc=$?
+      echo "restore exit code: $rc"
+    } 2>&1 | sanitise > "$LOG"
+    tail -14 "$LOG" ;;
 
   down) dc down -v --remove-orphans 2>&1 | tail -3 ;;
 
