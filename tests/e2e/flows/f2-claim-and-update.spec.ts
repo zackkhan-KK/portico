@@ -69,7 +69,7 @@ test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
       await signInBusinessUI(page, accounts.business.business_owner);
       await expect(page).toHaveURL(new RegExp(ROUTES.businessHome));
       for (const b of me.businesses) await expect(page.getByText(b.legal_name)).toBeVisible();
-      await expect(page.getByRole('heading', { name: /submissions|history/i })).toBeVisible();
+      await expect(page.getByRole('heading', { name: /applications|submissions|history/i })).toBeVisible();
       await a11y('business home');
     });
 

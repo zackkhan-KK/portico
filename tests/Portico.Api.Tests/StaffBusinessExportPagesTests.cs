@@ -19,19 +19,22 @@ namespace Portico.Api.Tests;
 [Collection(PorticoCollection.Name)]
 public sealed class StaffBusinessExportPagesTests(PorticoFixture fx)
 {
-    /// <summary>Maps the routes W1.1c and W5.1 will map, answering nothing useful: only their EXISTENCE is under test.</summary>
+    /// <summary>Maps the route W5.1 will map, answering nothing useful: only its EXISTENCE is under test. (W1.1c's claim invitation is the
+    /// real endpoint on this tree: "served" leaves it in, "not served" takes its module out of the app.)</summary>
     private sealed class ServedStub : IEndpointModule
     {
-        public void Map(IEndpointRouteBuilder app)
-        {
-            app.MapPost("/api/staff/businesses/{id}/claim-invitations", () => Results.StatusCode(202));
-            app.MapPost("/api/staff/exports", () => Results.StatusCode(202));
-        }
+        public void Map(IEndpointRouteBuilder app) => app.MapPost("/api/staff/exports", () => Results.StatusCode(202));
     }
 
     private HttpClient Client(bool served, out WebApplicationFactory<Program> factory)
     {
-        factory = fx.Factory.WithWebHostBuilder(b => b.ConfigureTestServices(s => { if (served) s.AddSingleton<IEndpointModule, ServedStub>(); }));
+        factory = fx.Factory.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+        {
+            if (served) s.AddSingleton<IEndpointModule, ServedStub>();
+            else
+                foreach (var d in s.Where(d => d.ServiceType == typeof(IEndpointModule) && d.ImplementationType == typeof(Portico.Api.Features.Staff.ClaimInvitationEndpoints)).ToList())
+                    s.Remove(d);
+        }));
         return factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false });
     }
 

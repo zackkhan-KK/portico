@@ -13,6 +13,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing.Patterns;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Auth;
 using Portico.Api.Infrastructure.Db;
@@ -141,6 +142,18 @@ public abstract class StaffPageModel : PublicPageModel
     /// </summary>
     protected bool Serves(string method, string pattern) =>
         HttpContext.RequestServices.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
-            .Any(e => string.Equals(e.RoutePattern.RawText, pattern, StringComparison.OrdinalIgnoreCase)
+            .Any(e => string.Equals(Template(e.RoutePattern), pattern, StringComparison.OrdinalIgnoreCase)
                       && e.Metadata.GetMetadata<HttpMethodMetadata>() is { } m && m.HttpMethods.Contains(method, StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The route as a template ("/api/staff/exports", "/api/staff/businesses/{id}/claim-invitations"), rebuilt from its segments:
+    /// an endpoint mapped through a route group (MapGroup + MapPost("")) does not keep the full text in RawText.
+    /// </summary>
+    private static string Template(RoutePattern pattern) =>
+        "/" + string.Join('/', pattern.PathSegments.Select(segment => string.Concat(segment.Parts.Select(part => part switch
+        {
+            RoutePatternLiteralPart literal => literal.Content,
+            RoutePatternParameterPart parameter => "{" + parameter.Name + "}",
+            _ => "",
+        }))));
 }

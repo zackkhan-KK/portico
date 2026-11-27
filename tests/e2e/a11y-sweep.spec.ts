@@ -11,10 +11,11 @@ import type { SurfaceId } from '../fixtures/surfaces.ts';
  * two things axe cannot see: keyboard operability (2.1.1) and reflow (1.4.10).
  */
 const forms = readFormDefinitions(readFileSync(join(REPO_ROOT, 'db/seed/001_lakeforest.sql'), 'utf8'));
-const PAGES: { name: string; path: string; surface: SurfaceId; primary: RegExp }[] = [
+const PAGES: { name: string; path: string; surface: SurfaceId; primary: RegExp; role?: 'button' | 'link' }[] = [
   ...forms.map((f) => ({ name: `form ${f.key}`, path: ROUTES.publicForm(f.key), surface: 'ui:public-form' as const, primary: /submit|register|certify/i })),
   { name: 'business sign-in', path: ROUTES.businessSignIn, surface: 'ui:business-portal', primary: /sign in|log in/i },
-  { name: 'claim landing', path: ROUTES.businessClaimBase, surface: 'ui:business-claim', primary: /.+/ },
+  // No token: the page says the link is not valid and offers sign-in, a link (there is nothing to submit).
+  { name: 'claim landing', path: ROUTES.businessClaimBase, surface: 'ui:business-claim', primary: /sign in/i, role: 'link' },
   { name: 'staff sign-in', path: ROUTES.staffSignIn, surface: 'ui:staff-console', primary: /sign in|log in|continue/i },
 ];
 
@@ -30,7 +31,7 @@ for (const p of PAGES) {
 
     test('the primary action is reachable by keyboard alone with a visible focus', async ({ page }) => {
       await page.goto(p.path);
-      const target = page.getByRole('button', { name: p.primary }).first();
+      const target = page.getByRole(p.role ?? 'button', { name: p.primary }).first();
       let reached = false;
       for (let i = 0; i < 80 && !reached; i++) {
         await page.keyboard.press('Tab');
