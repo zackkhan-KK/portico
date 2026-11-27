@@ -4,6 +4,7 @@ import { test, expect } from '../fixtures/test.ts';
 import { FLOWS } from './flows.ts';
 import { ROUTES } from './routes.ts';
 import { signInStaffUI } from './helpers.ts';
+import { signIn } from '../fixtures/sessions.ts';
 import { freshTotp } from '../lib/totp.ts';
 import { queryRows } from '../lib/db.ts';
 import { addDocument, clearFixtures, createManySubmissions, createSubmission, setStatus, touchSubmission } from '../lib/db-write.ts';
@@ -39,6 +40,15 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
   async function sessionFor(context: BrowserContext, as: (r: Role) => Promise<{ storageState(): Promise<{ cookies: any[] }> }>, role: Role) {
     const state = await (await as(role)).storageState();
     await context.addCookies(state.cookies);
+  }
+
+  /**
+   * A session this test owns: a fresh sign-in through the real endpoints, not the cached one every other test in the worker borrows.
+   * With server-side sessions a logout ends that session for good, so a test that logs out must never hold the cached one.
+   * (A second sign-in for the same secret waits for the next TOTP window, hence the longer timeout on the tests that use it.)
+   */
+  async function ownSession(role: Role, baseURL: string, accounts: Parameters<typeof signIn>[2]) {
+    return signIn(role, baseURL, accounts);
   }
 
   /** Holds the first request that matches until released, so a state can be inspected for as long as needed. */
@@ -262,8 +272,11 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     expect(queryRows<{ status: string }>(`select status from submission where id = '${a.id}'`)[0]!.status).toBe('accepted');
   });
 
-  test('sign out ends the session and returns to sign-in; the rail marks where you are from the route', async ({ page, context, as }) => {
-    await sessionFor(context, as, 'staff_viewer');       // the API session helper: signing in through the page waits for a TOTP window
+  test('sign out ends the session and returns to sign-in; the rail marks where you are from the route', async ({ page, context, baseURL, accounts }) => {
+    test.setTimeout(90_000);                              // its own sign-in may wait for the next TOTP window
+    const own = await ownSession('staff_viewer', baseURL!, accounts);
+    await context.addCookies((await own.storageState()).cookies);
+    await own.dispose();
     await page.goto(ROUTES.staffQueue);
     await expect(page.getByRole('navigation', { name: 'Staff' }).getByRole('link', { name: 'Applications' })).toHaveAttribute('aria-current', 'page');
 
@@ -1302,6 +1315,8 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     page.once('dialog', (d) => { void d.accept(); });
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}(\\?.*)?$`));         // one step from the list: it really was adjacent
+    await expect(detail.getByText('Select an application from the list to review it.')).toBeVisible();   // the list, with nothing open
+    await expect(queueTable(page).locator('a[aria-current="true"]')).toHaveCount(0);                      // and no row still marked as current
   });
 
   test('after Try again on the forms alert, focus lands on the filter that now exists, or on the new alert if it fails again', async ({ page, context, as }) => {
@@ -1320,12 +1335,12 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(page.getByLabel('Form')).toBeFocused();                               // the filter that now exists
   });
 
-  // Last on purpose: its logout ends the cached viewer session every other test in this worker borrows.
-  test('after sign-out the old cookie is refused: sign in, copy the cookie, log out, replay it', async ({ as, request }) => {
+  test('after sign-out the old cookie is refused: sign in, copy the cookie, log out, replay it', async ({ baseURL, accounts, request }) => {
+    test.setTimeout(90_000);                              // its own sign-in may wait for the next TOTP window
     // SELF-DETECTING. Until W1.1b's server-side sessions are on the app a logout cannot revoke a signed cookie, so the replay still
     // answers 200 and this skips with the ledger's reason; the moment revocation exists the replay is 401 and the test PASSES (the ledger
     // then asks to be re-measured, which is the point). No one has to remember to remove a skip line.
-    const staff = await as('staff_viewer');
+    const staff = await ownSession('staff_viewer', baseURL!, accounts);     // its own session: the logout below ends only this one
     const cookies = (await staff.storageState()).cookies;
     const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
     const out = await staff.post('/api/auth/staff/logout', { data: {} });
