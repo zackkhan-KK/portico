@@ -8,6 +8,11 @@
 # runs in the foreground (start it with &). Used by the CI app job and, locally, for strict proofs against a served app.
 # Needs: psql, openssl, dotnet. The app role portico_app gets a password only here (environment provisioning).
 set -euo pipefail
+# GUARD, before anything else (bin/throwaway-guard.sh): this script runs `create database` and `alter role ... password` on whatever PG* points at. It refuses a connection that is not
+# to this machine, and a cluster that was not marked as a throwaway by whoever created it (bin/mark-throwaway-cluster.sh). No variable overrides either.
+. "$(dirname "${BASH_SOURCE[0]}")/throwaway-guard.sh"
+throwaway_refuse_unless_loopback
+throwaway_refuse_unless_marked
 SRC="${1:?checkout dir}"; PORT="${2:?port}"; WORK="${3:-$(mktemp -d "${TMPDIR:-/tmp}/portico-serve.XXXXXX")}"
 APPDB="${APPDB:-portico_serve_$$}"
 APP_PW="portico_app_serve_pw"
