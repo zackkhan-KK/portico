@@ -795,3 +795,65 @@ Ten findings from W8 and ten from W9 is twenty reports per cycle arriving at the
 one reviewer that ruling 11 identified as the constraint on 8 Dec. So when both
 are at their cap, the supervisor takes W8's first, because defects outrank
 polish, and may defer W9's report by one cycle. Not two.
+
+---
+
+## 16. Windows coordinate directly. Supersedes 15.3.
+
+The owner is right and ruling 15.3 was over-restrictive. Routing every question
+between nine windows through the supervisor makes it a relay, and ruling 11
+already established the supervisor's queue as the one constraint on 8 Dec. A
+topology that adds load to the constraint to protect something already protected
+elsewhere is a bad design.
+
+### 16.1 Why the restriction was unnecessary
+
+The supervisor's control point is the **merge gate**, not the conversation.
+Nothing reaches `main` without the supervisor reproducing it on a trial merge
+(§5.3), the SMEs reviewing it (§5.4), and the mutation gate proving the controls
+load-bearing. The thing 15.3 was guarding against, two windows quietly agreeing
+a lower standard, cannot survive any of those three. The conversation was never
+what was holding the line.
+
+### 16.2 What goes direct, from now
+
+Windows ask each other for things, answer each other, and hand artefacts over
+directly, through `docs/coordination/`. W2 asks W9 for a component. W5 asks W2
+about the upload contract. W9 asks W4 which console entry point a new page should
+hang off. No relay, no waiting for a cycle boundary.
+
+The mechanism is a committed file per thread, since the repository is the only
+channel: `docs/coordination/<from>-to-<to>-<topic>.md`, with a `Status:` line,
+answered by appending to the same file. `docs/coordination/README.md` has the
+convention.
+
+**A request never blocks.** If an answer has not arrived by the time you need it,
+proceed on your best reading, record that reading in the file, and carry on. The
+point is removing a stall.
+
+### 16.3 What still does not go direct
+
+- **No window approves another's work.** Agreement between windows is not a
+  merge. Only the supervisor merges.
+- **No window rejects another's work.** A finding or an objection is advice until
+  the supervisor rules on it. Nobody can stop another window's slice.
+- **One writer per artefact.** You may ask the owner of an artefact to change it.
+  You may not change it yourself. Rulings 14.4 and this clause are unchanged.
+- **W8's findings still go up, not sideways.** An auditor that negotiates with
+  the audited has stopped auditing. W8 may ask factual questions in
+  `docs/coordination/`; defects go to the supervisor.
+- **Escalations go up.** The six in §1 reach the owner through the supervisor.
+
+### 16.4 The supervisor still sees everything
+
+`docs/coordination/` is committed and the supervisor reads the whole directory
+each cycle. Direct coordination is visible coordination, which is why it is safe.
+It is also evidence: when a slice arrives built on an assumption, the thread
+shows what was asked and what was answered.
+
+### 16.5 Dispatch is unchanged
+
+The supervisor still decides which slice each window starts, still cuts slices,
+still rejects and reworks, and still writes the status file. §1 is untouched.
+Windows now coordinate on the work they already have; they do not assign
+themselves new work.

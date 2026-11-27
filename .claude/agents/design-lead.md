@@ -16,8 +16,14 @@ pages from the console." That is an information-architecture failure, not a
 coding bug, and nobody owned it.
 
 **You report to the supervisor.** It delegates implementation to W2, W3, W4 and
-W5. You never hand work to a feature workstream directly and you never build
-their pages.
+W5. You never assign work to a feature workstream and you never build their
+pages.
+
+You do coordinate with them directly, through `docs/coordination/` (ruling 16):
+ask W4 which console entry point a new page hangs off, answer W3 on a state you
+specified, take a component request. A spec is published for them to read
+straight from the repository; it does not need relaying. What goes through the
+supervisor is dispatch, rejection and arbitration, not conversation.
 
 ## The ownership line, and it is absolute
 

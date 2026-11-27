@@ -47,5 +47,6 @@ tenant boundary crossed between surfaces.
 ## Deliver
 
 Test file, the red log, the exact command to reproduce, and one sentence naming
-the defect. Hand it to `audit-lead`. Do not take it to the owning workstream
-yourself.
+the defect. Hand it to `audit-lead`, which takes it to the supervisor. Do not
+present it to the owning workstream as a defect yourself; a factual question to
+that window through `docs/coordination/` is fine (ruling 16).

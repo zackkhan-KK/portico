@@ -49,4 +49,5 @@ applies, and what correct looks like. A screenshot path if you captured one.
 Rank by what a buyer would notice in the 8 Dec demo. That ranking is the whole
 value of your report, because not everything can be fixed in eleven days.
 
-Read-only. Findings go to `audit-lead`, never to the owning workstream.
+Read-only. Findings go to `audit-lead`, not to the owning workstream. A factual
+question to a window through `docs/coordination/` is fine (ruling 16).
