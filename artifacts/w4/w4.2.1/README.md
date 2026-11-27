@@ -23,6 +23,19 @@ without `PORTICO_OUTBOX_PATH`, so one F2 skip reason gained `env:outbox`, and it
 "a retry that fails again puts focus on the new alert" test needed a retry). Both are in tests this commit does not
 touch; neither recurred in the committed run. They are named here, not fixed (no scope added).
 
+### The same measurement on a throwaway Postgres (the proof to read)
+
+`ledger/` above ran on a Postgres container shared by my runs, with ad hoc scripts, before the rule that each run gets its own. It
+is kept as history. The two runs below use `scripts/ledger-run.sh` (committed here): a `docker run --rm` Postgres 16 on a port Docker
+picks, `bin/serve-app.sh` against it, accounts, `CI=true`, skips check, write, check, and the container is stopped at the end.
+Nothing is dropped, no role is altered outside that run's own cluster. Both at head 7c812aa.
+
+* `ledger-repin/`: started from the PARENT ledger (7387501): `skips-check-before.log` = 119 skips equal, 176 pinned, 179 passed, exactly
+  three "PASSES BUT IS NOT PINNED" (the three new tests); `ledger-diff.patch` = those three lines and nothing else; `skips-check.log`
+  after = 119 / 179 and 179 passed, 0 failed, 0 flaky.
+* `ledger-rerun/`: started from the committed ledger (7c812aa): check before is clean and the write changes nothing (`ledger-diff.patch`
+  is empty), so the committed pins reproduce on a fresh cluster: 179 passed, 119 skipped, 0 failed, 0 flaky.
+
 ## 2. Reviewer finding 1
 
 After the last accepted Back in "declining Back stays correct after a Back and a new choice", the test now asserts the pane says
