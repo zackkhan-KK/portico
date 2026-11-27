@@ -25,6 +25,10 @@ sleep 2
 q() { docker exec -e PGPASSWORD="$PW" "$NAME" psql -X -At -U postgres -d postgres -c "$1"; }
 kill_tree() { local p=$1 c; for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$c"; done; kill "$p" 2>/dev/null; return 0; }   # only the PIDs this script started
 state() { echo "   server state: databases=[$(q "select coalesce(string_agg(datname, ',' order by datname), '') from pg_database where datname not in ('postgres','template0','template1')")] portico roles=[$(q "select coalesce(string_agg(rolname, ',' order by rolname), '') from pg_roles where rolname like 'portico\_%'")] marker=[$(q "select coalesce(shobj_description(oid,'pg_database'),'') from pg_database where datname='postgres'")]"; }
+# The committed record is NORMALISED as it is written (never by hand afterwards): this machine's LAN address becomes $LAN, local paths <repo> / <tmp>, the published port, process ids and the gate's
+# epoch/pid in database names become placeholders. ci-local.sh --log does the same for its paths.
+LANRE="$(printf '%s' "$LAN" | sed 's/\./\\./g')"
+norm() { sed -E "s#$LANRE#\$LAN#g; s#$(printf '%s' "$T" | sed 's/[.[\*^$]/\\&/g')#<tmp>#g; s#$(printf '%s' "$PWD" | sed 's/[.[\*^$]/\\&/g')#<repo>#g; s#/(private/)?var/folders/[A-Za-z0-9_/.-]*#<tmp>#g; s#/Users/[A-Za-z0-9._-]+#<home>#g; s#:$PORT#:<port>#g; s#(guard_[a-z0-9_]*)_$$#\\1_<pid>#g; s#mg_[0-9]+_[0-9]+#mg_<epoch>_<pid>#g; s#portico_status_[0-9]+#portico_status_<pid>#g; s#_$$([^0-9])#_<pid>\\1#g"; }
 drop_all() { for d in $(q "select datname from pg_database where datname not in ('postgres','template0','template1')"); do docker exec -e PGPASSWORD="$PW" "$NAME" dropdb -U postgres --force "$d" 2>/dev/null; done; }
 # run a script from the tree with an environment; stop it once it has either exited or created a database (it then serves or runs for minutes). $1 name, $2 what to wait for, then env words, then `--`, then the command.
 run_case() {
@@ -41,7 +45,7 @@ run_case() {
   done
   if kill -0 "$pid" 2>/dev/null; then
     kill_tree "$pid"; wait "$pid" 2>/dev/null
-    echo "   RESULT: PROCEEDED (it got as far as creating a database)"
+    echo "   RESULT: PROCEEDED (it got as far as creating a database)$(grep -m1 -E '^WARNING' "$log" | cut -c1-200 | sed 's/^/; /')"
   else
     wait "$pid" 2>/dev/null; local rc=$?
     echo "   RESULT: exit $rc; $(grep -m1 -E 'Refusing|ERROR|SKIPPED|not fresh|already marked|marked ' "$log" | cut -c1-210)"
@@ -87,4 +91,33 @@ mark_loopback() {  # the helper of this tree, through loopback
   run_case K2-marked-bad-db-name    '.'         PGHOST=127.0.0.1 APPDB='x;y'               -- "$S" "$TREE" 7491 "$W-k2"
   run_case L2-setup-sh-marked       '^portico'  PGHOST=127.0.0.1 DB=portico_guard          -- ./setup.sh
   run_case M2-mutation-gate-marked  '^mg_'      PGHOST=127.0.0.1                           -- db/tests/mutation_gate.sh --require-full --out-root "$T/mg2"
-} 2>&1 | tee "$OUT"
+  # ---- serve-guard.2 cases. Everything above runs against the cluster as before; these run on the MARKED cluster.
+  echo; echo "### the marker helper's freshness check: each case unmarks the cluster, adds ONE used-server trait, runs the helper (mark exit 2 + the reason is wanted), removes the trait"
+  # the cases above made the portico_* roles (the migrations create roles, which outlive their databases): a real throwaway has none, so remove them to put the cluster back to a FRESH state
+  for r in $(q "select rolname from pg_roles where oid <> 10 and rolname !~ '^pg_'"); do docker exec -e PGPASSWORD="$PW" "$NAME" psql -X -q -U postgres -d postgres -c "drop role \"$r\"" > /dev/null 2>&1; done
+  echo "roles left after the reset: [$(q "select coalesce(string_agg(rolname, ','), '') from pg_roles where oid <> 10 and rolname !~ '^pg_'")]"
+  fresh_case() {  # name, SQL that adds the trait, SQL that removes it
+    q "comment on database postgres is ''" > /dev/null; q "$2" > /dev/null
+    echo; echo "### freshness case $1"; mark_loopback; state; q "$3" > /dev/null
+  }
+  fresh_case F1-extra-schema     "create schema customer_data"                                                   "drop schema customer_data"
+  fresh_case F2-user-function    "create function public.lookup() returns int language sql as 'select 1'"          "drop function public.lookup()"
+  fresh_case F3-extension        "create extension pgcrypto"                                                      "drop extension pgcrypto"
+  fresh_case F4-extra-role       "create role report_reader"                                                      "drop role report_reader"
+  q "comment on database postgres is ''" > /dev/null; echo; echo "### a fresh cluster is still markable"; mark_loopback
+  echo; echo "### a connection string in the database name (libpq takes the host from it, not from PGHOST), on the MARKED cluster"
+  CS="host=$LAN dbname=postgres"
+  run_case P1-pgdatabase-status     '^portico_status' PGHOST=127.0.0.1 PGDATABASE="$CS"                  -- bin/status.sh --brief
+  run_case P2-pgdatabase-serve      '^guard_'    PGHOST=127.0.0.1 PGDATABASE="$CS"                       -- "$S" "$TREE" 7491 "$W-p2"
+  run_case P3-pgdatabase-url        '^guard_'    PGHOST=127.0.0.1 PGDATABASE="postgresql://postgres@$LAN:$PORT/postgres" -- "$S" "$TREE" 7491 "$W-p3"
+  run_case P4-gate-admin-db         '^mg_'       PGHOST=127.0.0.1 GATE_ADMIN_DB="$CS"                    -- db/tests/mutation_gate.sh --require-full --out-root "$T/mg3"
+  echo; echo "### a MARKED cluster that holds a database this rig did not make (customer_records): the scripts that DROP refuse, serve-app.sh warns"
+  withdb() { docker exec -e PGPASSWORD="$PW" "$NAME" createdb -U postgres customer_records; "$@"; }
+  withdb run_case U1-setup-sh        '^portico'        PGHOST=127.0.0.1 DB=portico_guard                  -- ./setup.sh
+  withdb run_case U2-mutation-gate   '^mg_'            PGHOST=127.0.0.1                                   -- db/tests/mutation_gate.sh --require-full --out-root "$T/mg4"
+  withdb run_case U3-status-sh       '^portico_status' PGHOST=127.0.0.1                                   -- bin/status.sh --brief
+  withdb run_case U4-serve-app-warns '^guard_'         PGHOST=127.0.0.1                                   -- "$S" "$TREE" 7491 "$W-u4"
+  echo; echo "### the expected names do not trip it: a portico_*, mg_ and guard_ database beside setup.sh"
+  docker exec -e PGPASSWORD="$PW" "$NAME" createdb -U postgres portico_e2e; docker exec -e PGPASSWORD="$PW" "$NAME" createdb -U postgres guard_old_run
+  run_case U5-expected-names-ok      '^portico_guard'  PGHOST=127.0.0.1 DB=portico_guard                  -- ./setup.sh
+} 2>&1 | norm | tee "$OUT"

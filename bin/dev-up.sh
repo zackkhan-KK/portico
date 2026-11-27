@@ -7,6 +7,11 @@
 #
 # Overridable: PGPORT, PGPASSWORD (superuser), PORTICO_APP_PASSWORD,
 # PORTICO_AUTH_PASSWORD, DB. Defaults are local-only development values.
+#
+# MARKING. setup.sh (run below) refuses a Postgres that was not marked as a throwaway (bin/throwaway-guard.sh), and this script never marks one itself: a marker set by the script that is
+# pointed at the server marks nothing. On the FRESH volume this script makes (bin/dev-up.sh --reset, then --no-app, or just let setup.sh refuse once), mark it yourself, once:
+#   PGHOST=localhost PGPORT=5432 PGUSER=postgres PGPASSWORD=postgres bin/mark-throwaway-cluster.sh
+# The helper refuses a volume that already holds anything (a database, a user object, schema, function, extension or role): `bin/dev-up.sh --reset` first.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 

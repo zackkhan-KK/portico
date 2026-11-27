@@ -50,13 +50,19 @@ Every script that creates or drops databases, or sets role passwords, from `PG*`
 `bin/mark-throwaway-cluster.sh`, and the database sections of `bin/status.sh` (skipped, not stopped, when the rule fails).
 
 **The marker is the control; the loopback check is a convenience.** A port-forward (`ssh -L`, a Docker published port, a Kubernetes port-forward) makes `127.0.0.1` a remote server, and nothing on the client side can see that.
-What stops these scripts from touching a server that holds real data is that the cluster carries the marker `portico:e2e-throwaway-cluster` (the comment on its `postgres` database), and that the only thing that sets it,
-`bin/mark-throwaway-cluster.sh`, refuses a cluster that is not fresh: any database besides `postgres` and the templates, or any user object in `postgres`. A server somebody has used cannot be marked. Run it once, on a server you just
-started to be thrown away: `PGHOST=127.0.0.1 PGPORT=... PGUSER=postgres PGPASSWORD=... bin/mark-throwaway-cluster.sh` (re-running it on a marked cluster is harmless). CI marks each job's own postgres service in its own step.
-`setup.sh` therefore no longer runs on a developer's own Postgres that has other databases: use a throwaway container.
+What stops these scripts from touching a server that holds real data is that the cluster carries the marker `portico:e2e-throwaway-cluster` (the comment on its `postgres` database), and that the SANCTIONED way to set it,
+`bin/mark-throwaway-cluster.sh`, refuses a cluster that is not fresh: a database besides `postgres` and the templates, a user object, schema or function in `postgres`, an extension other than `plpgsql`, or a role other than
+the bootstrap superuser and the `pg_*` roles. A server somebody has used is not marked by it. **This guards against mistakes, not against a person:** anyone with superuser rights can run `comment on database postgres is '...'`
+by hand and defeat it, by design, and nothing here can tell a throwaway from a used server if the person marking it says otherwise. Run the helper once, on a server you just started to be thrown away:
+`PGHOST=127.0.0.1 PGPORT=... PGUSER=postgres PGPASSWORD=... bin/mark-throwaway-cluster.sh` (re-running it on a marked cluster is harmless). CI marks each job's own postgres service in its own step.
+`setup.sh` therefore no longer runs on a developer's own Postgres that has other databases: use a throwaway container. `bin/dev-up.sh` never marks (see its header for the one command on its fresh volume).
+
+A marked cluster is checked again when a script is about to DROP databases: `setup.sh`, `db/tests/mutation_gate.sh` and `bin/status.sh` refuse (status.sh skips its database sections) when the cluster holds a database this rig did not
+make, that is, one that is not `postgres`, a template, or named `portico`, `portico_*`, `mg_<n>_<n>[_*]` or `guard_*`. `bin/serve-app.sh` only creates and alters, so it prints a warning instead.
 
 The loopback part refuses: an unset `PGHOST`, a `PGHOST` or `PGHOSTADDR` that is not `127.0.0.1`, `::1`, `localhost` or one socket directory, any COMMA in either (a host list `/nonexistent,db.example.com` makes libpq try the socket and
-then connect to the remote host), a non-loopback `PGHOSTADDR`, and `PGSERVICE` or `PGSERVICEFILE`. No variable overrides the rule.
+then connect to the remote host), a non-loopback `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE`, and a `PGDATABASE` or `GATE_ADMIN_DB` that is a connection string (contains `=`, or starts with `postgres://` or `postgresql://`: libpq takes the
+host from it, not from `PGHOST`). No variable overrides the rule.
 
 **Not tested:** a `PGHOST` that is a unix-socket DIRECTORY (`/var/run/postgresql`, `/tmp`, ...) used on its own. The guard accepts one value that starts with `/` and has no comma; the proof (`artifacts/w6/serve-guard/`) ran 127.0.0.1,
 this machine's LAN address and the host-list cases only, because a Postgres socket cannot be reached through a bind mount from Docker Desktop on macOS. The path is the same `case` branch as the tested ones, but no run exercised it.

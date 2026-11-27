@@ -55,11 +55,11 @@ sec "DATABASE"
 if throwaway_ok; then DB_OK=1; else DB_OK=0; fi
 if [ "$DB_OK" = 0 ]; then
   echo "database checks   SKIPPED  (PG* does not point at a marked throwaway on this machine: bin/mark-throwaway-cluster.sh on a fresh server; see bin/throwaway-guard.sh)"
-elif command -v psql >/dev/null && psql -c 'select 1' >/dev/null 2>&1; then
+elif command -v psql >/dev/null && psql -d postgres -c 'select 1' >/dev/null 2>&1; then   # every psql here names its database (-d): a PGDATABASE connection string could redirect one without it
   echo "connection        ok  (${PGHOST:-local socket}:${PGPORT:-5432})"
   echo "migrations        $(ls db/migrations/*.sql 2>/dev/null | wc -l | tr -d ' ') files"
   TDB=portico_status_$$
-  psql -q -c "create database $TDB" >/dev/null 2>&1
+  psql -q -d postgres -c "create database $TDB" >/dev/null 2>&1
   CLEAN=yes
   for f in db/migrations/*.sql; do
     psql -q -d "$TDB" -v ON_ERROR_STOP=1 -f "$f" >/dev/null 2>&1 || CLEAN="FAILED at $f"
@@ -70,7 +70,7 @@ elif command -v psql >/dev/null && psql -c 'select 1' >/dev/null 2>&1; then
     psql -q -d "$TDB" -v ON_ERROR_STOP=1 -f "$f" >/dev/null 2>&1 || RERUN="FAILED at $f"
   done
   echo "idempotent        $RERUN"
-  psql -q -c "drop database $TDB" >/dev/null 2>&1
+  psql -q -d postgres -c "drop database $TDB" >/dev/null 2>&1
 else
   echo "connection        UNREACHABLE  (source .envrc?)"
 fi
@@ -82,12 +82,12 @@ sec "TESTS"
 # tenant and collides with 001_lakeforest.sql, so the two never share a database.
 # The other suites seed their own fixture tenants. A suite shows N/expected only when
 # psql exits 0 and the count matches exactly; anything else is labelled, never a clean count.
-if [ "$DB_OK" = 1 ] && psql -c 'select 1' >/dev/null 2>&1; then
+if [ "$DB_OK" = 1 ] && psql -d postgres -c 'select 1' >/dev/null 2>&1; then
   run_suite(){ # name file expected [extra seed]
     local name="$1" file="$2" expected="$3" extra="${4:-}" tdb="portico_status_t$$_${5:-x}" out rc passes f bad=""
     if [ ! -f "$file" ]; then printf "%-22s %s\n" "$name" "missing ($file)"; return; fi
     # Setup must succeed end to end; a failed step prints SETUP FAILED and no count.
-    if ! psql -q -v ON_ERROR_STOP=1 -c "create database $tdb" >/dev/null 2>&1; then
+    if ! psql -q -v ON_ERROR_STOP=1 -d postgres -c "create database $tdb" >/dev/null 2>&1; then
       printf "%-22s %s\n" "$name" "SETUP FAILED (create database $tdb)"; return
     fi
     for f in db/migrations/*.sql; do
@@ -97,12 +97,12 @@ if [ "$DB_OK" = 1 ] && psql -c 'select 1' >/dev/null 2>&1; then
       psql -q -v ON_ERROR_STOP=1 -d "$tdb" -f "$extra" >/dev/null 2>&1 || bad="$extra"
     fi
     if [ -n "$bad" ]; then
-      psql -q -c "drop database if exists $tdb" >/dev/null 2>&1
+      psql -q -d postgres -c "drop database if exists $tdb" >/dev/null 2>&1
       printf "%-22s %s\n" "$name" "SETUP FAILED ($bad)"; return
     fi
     out="$(psql -v ON_ERROR_STOP=1 -d "$tdb" -f "$file" 2>&1)"; rc=$?
     passes="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
-    psql -q -c "drop database if exists $tdb" >/dev/null 2>&1
+    psql -q -d postgres -c "drop database if exists $tdb" >/dev/null 2>&1
     if [ "$rc" -eq 0 ] && [ "$passes" -eq "$expected" ]; then
       printf "%-22s %s/%s\n" "$name" "$passes" "$expected"
     elif [ "$rc" -ne 0 ]; then
