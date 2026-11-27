@@ -44,8 +44,10 @@ sees the bridge gateway, so `PORTICO_TRUSTED_PROXY=172.28.0.1` (required in `dep
 one budget for everyone (gap 18); with a wildcard anyone could pick their own address. `deploy/proof/check-config.sh` fails the build if a proxied stack has the list empty or too wide.
 The setting is read by the W1.1e build (`Http:TrustedProxies`); an older build ignores it and is unsafe behind a proxy.
 
-**Gap 24 is visible, on purpose.** Behind a TLS proxy the app sees plain HTTP. Until W1 makes the same-origin check honour `X-Forwarded-Proto`, a browser write through the proxy is
-refused with 403. The proof overlay serves the app exactly this way, so the served specs show it instead of hiding it behind an app that serves HTTPS itself.
+**Gap 24 is visible, on purpose.** Behind a TLS proxy the app sees plain HTTP. **Measured** (`prove.sh proxy-form`): the trees that predate the W1.1e line (main, W2.2, W1.1c, W2.4) answer **500
+on every form page** behind the plain-HTTP proxy ("AntiforgeryOptions.Cookie.SecurePolicy = Always, but the current request is not an SSL request"), so they are served with TLS of their own in
+the proofs (`compose.proof-direct-tls.yaml`) and **cannot be deployed behind this proxy yet**. The W1.1e tree is served through the proxy by the proofs (`t3`): its pages do not answer 5xx and a
+same-origin write to `/api/staff/**` is not refused. W1.1e.2 (gap 24) is the end-to-end proof of that tier when it lands.
 
 ## What the stack guarantees
 
@@ -73,9 +75,12 @@ refused with 403. The proof overlay serves the app exactly this way, so the serv
   characters or a repeated one **for the superuser (`PGPASSWORD`) too**, and fails if any `portico_%` role has SUPERUSER or BYPASSRLS. Role passwords reach psql through `\getenv`, never
   on a command line. The migrations run as the real `postgres` superuser.
 - **The dedicated scanner (gap 21c), when the build has it.** `docker compose -f deploy/compose.yaml -f deploy/compose.scanner.yaml ...`. The scanner is its own container (so its own PID
-  namespace and user: a compromise of the web process cannot read `/proc/<scanner>/environ`), takes `--role scanner` as its only argument, mounts the attachments read-only and holds the
+  namespace and user: a compromise of the web process cannot read `/proc/<scanner>/environ`), takes `--role scanner` as its only argument and holds the
   scanner connection string and clamd's address. The web service gets neither (the web process refuses to start with the scanner credential). The scanner serves no HTTP: it is supervised
-  by Compose, its health check is clamd's, and you should alert when its `Scan pass N finished` log line stops appearing.
+  by Compose (`restart: unless-stopped`), its health check is clamd's, and you should alert when its `Scan pass N finished` log line stops appearing. It waits for a HEALTHY clamd, and at
+  start-up it runs W2.8's canary: it sends a generated password-protected PDF to clamd and **exits 1 unless clamd calls it encrypted** (so a clamd without `AlertEncrypted yes` or
+  `ScanPDF yes` keeps the scanner down, visibly, instead of releasing files it never read: `prove.sh scanner-canary` shows green, red and green again). The attachments volume is mounted
+  READ-WRITE for the scanner because the build's start-up check of the attachments root writes a probe file there (read-only killed the scanner: measured); W2 can remove that write.
 
 ## Configuration, and whether the app refuses to start without it
 
@@ -139,6 +144,11 @@ What the encryption does and does not do. A file does not open without the right
 made a file:** anyone with the public recipient file can make a valid archive. Keep the recipient files as private as the identities if that is in your threat model, and compare the sha256 of
 the two `.age` files where they arrive with the values `backup.sh` printed on the VM.
 
+**The exports-root marker (W5.4).** The export store writes `exports/.portico-exports-root` into the data volume when it creates `exports/`, and its retention sweep refuses a directory without
+it (so an unmounted volume is never read as "nothing to keep"). Mount the data volume at the attachments/data ROOT, never at `exports/` itself; if a deployment must mount at `exports/`, put the
+marker there once (`docker compose exec app touch /data/attachments/exports/.portico-exports-root`). The marker is an ordinary file in the attachments volume, so `backup.sh` carries it
+(the manifest says whether it was there) and `restore.sh` checks it came back (`exports root marker: present in the backup and present after the restore`, else DIFFER).
+
 The manifest records the schema md5, the exact row count of every public table AT THE DUMP'S SNAPSHOT (one repeatable-read transaction: `pg_dump --snapshot` and the counts read the same
 snapshot, so a live app cannot make them disagree) and the sha256 of every file read from the attachments ARCHIVE, not from the live volume.
 
@@ -182,12 +192,14 @@ Alert on these, from the VM, with whatever you run:
 ## Running the proofs
 
 ```
-deploy/proof/run-tier.sh t0 config up migrate-twice migrate-checks seed-once pool-budget refuse refuse-no-init signatures proxy-config
-deploy/proof/run-tier.sh t1 up provision clamd-down backup-restore restore-safety restored-download specs
-deploy/proof/run-tier.sh t3 up proxy                     # w1.1e: Http:TrustedProxies
-deploy/proof/run-tier.sh t4 up provision scanner-separation clamd-down    # w2.4-scanner, with the scanner overlay
-deploy/proof/prove.sh scanner-check                      # check-scanner.sh: red with AlertEncrypted off, green with it on
+deploy/proof/run-tier.sh t0 config up migrate-twice migrate-checks seed-once pool-budget refuse refuse-no-init signatures proxy-config scanner-check
+deploy/proof/run-tier.sh t1 up provision clamd-down seed-doc backup-restore restore-safety restored-download specs
+deploy/proof/run-tier.sh t3 up proxy-form proxy          # w1.1e: Http:TrustedProxies, served THROUGH the reference proxy
+deploy/proof/run-tier.sh t4 up provision scanner-separation scanner-canary clamd-down    # w2.4-scanner, with the scanner overlay
+PROOF_PROXIED=1 deploy/proof/run-tier.sh t1 up proxy-form   # gap 24: the older trees behind the plain-HTTP proxy (500 on every form page)
 ```
+`t0`, `t1`, `t2` and `t4` are served with TLS of their own (see "Gap 24"); only `t3` goes through the proxy. `scanner-check` runs `check-scanner.sh` against two throwaway clamd containers:
+exit 1 with `AlertEncrypted no` in the file or in the running daemon, 0 with it on, 64 with no clamd to ask.
 
 Each tier is `git archive <ref>` plus this directory's `deploy/` (`proof/make-tree.sh`); every log names its tree, the archive's sha256, the deploy commit and the time, and every proof's exit code
 is read from its own `PASS`/`FAIL` verdict lines. A tree is built for testing only: nothing is merged. The specs and the ledger run from this checkout's `tests/`, whose tree id is printed

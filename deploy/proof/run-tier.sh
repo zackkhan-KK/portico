@@ -44,7 +44,7 @@ for s in "$@"; do
   case "$s" in
     refuse) PROOF_NONREFUSING="$pins" PROOF_LOG="$tier-refuse" deploy/proof/prove.sh refuse $keys $pins ;;
     refuse-no-init) PROOF_NO_INIT=1 PROOF_NONREFUSING="" PROOF_LOG="$tier-refuse-red-no-init" deploy/proof/prove.sh refuse "${keys%% *}" ;;   # the red record for `init: true`
-    *) PROOF_LOG="$tier-$s" deploy/proof/prove.sh "$s" ;;
+    *) PROOF_LOG="$tier-$s${PROOF_LOG_SUFFIX:-}" deploy/proof/prove.sh "$s" ;;   # PROOF_LOG_SUFFIX=-long writes t1-clamd-down-long.txt next to t1-clamd-down.txt
   esac | tail -12
   st=${PIPESTATUS[0]}   # read at once: any test before it would replace PIPESTATUS
   # refuse-no-init is a RED record: the app without `init` must NOT refuse (it hangs), so its own verdict is FAIL and the step is right when it exits non-zero.
