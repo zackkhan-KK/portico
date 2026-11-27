@@ -185,7 +185,16 @@ case "$step" in
       for _ in $(seq 1 60); do [[ "$(docker inspect -f '{{.State.Health.Status}}' "$cname")" == healthy ]] && break; sleep 3; done
       echo "clamd: $(docker inspect -f '{{.State.Health.Status}}' "$cname")"
       wait_health healthy 150 && echo "app container health: healthy again" || echo "app container health: $(app_health) (EXPECTED healthy)"
-      r="$(cd "$ROOT" && node deploy/proof/upload-proof.mjs download "$base" "$acc" "$doc" --sha "$sha")"
+      # A scan that failed (clamd unreachable) is not retried at once: W2.2 round 3 pauses the document for about a minute after a failed scan, so the download is
+      # tried every 10 s for up to 150 s. It must be refused until the file is clean, and served as soon as it is (never the other way round).
+      for t in $(seq 0 10 150); do
+        r="$(cd "$ROOT" && node deploy/proof/upload-proof.mjs download "$base" "$acc" "$doc" --sha "$sha")"
+        st="$(psql_db -c "select scan_status from submission_document where id = '$doc'")"
+        echo "  +${t}s: download $(jget status <<< "$r") (scan_status $st)"
+        [[ "$(jget status <<< "$r")" == 200 ]] && break
+        [[ "$(jget status <<< "$r")" == 403 && "$st" != clean ]] || [[ "$st" == clean ]] || { echo "  unexpected: refused or served inconsistently with the scan status"; fail=1; }
+        sleep 10
+      done
       echo "download after clamd returned: $(jget status <<< "$r") ($(jget content_type <<< "$r")), bytes: $(jget bytes <<< "$r"), the uploaded file: $(jget is_the_uploaded_file <<< "$r")"
       echo "  scan_status in the database: $(psql_db -c "select scan_status from submission_document where id = '$doc'")"
       echo "  audit rows for this document: $(psql_db -c "select string_agg(action, ', ' order by created_at) from audit_event where entity_id = '$doc'" 2>/dev/null)"
@@ -197,7 +206,8 @@ case "$step" in
   backup-restore)
     # Backup a running stack that holds data and an uploaded file, restore it into a FRESH stack (down -v), verify it, and run the served specs against the restored app.
     ensure_env
-    bk="${PROOF_BACKUP_DIR:-$DIR/backup}"
+    # backup.sh refuses a directory that exists, so each run makes a new one (a stale one would be "restored" instead of this run's data); restored-download reads the name back.
+    bk="${PROOF_BACKUP_DIR:-$DIR/backup-$(date -u +%Y%m%dT%H%M%S)}"; echo "$bk" > "$DIR/last-backup"
     {
       header
       export PORTICO_ENV_FILE="$DIR/env" PORTICO_PROJECT="$PROJECT" PORTICO_COMPOSE_EXTRA="-f $ROOT/deploy/compose.proof.yaml" PORTICO_SRC="$SRC" PORTICO_TAG="$TAG"
@@ -242,7 +252,7 @@ case "$step" in
       r="$(cd "$ROOT" && node deploy/proof/upload-proof.mjs download "$base" "$acc" "$doc")"
       got="$(jget sha256 <<< "$r")"
       echo "download as the restored reviewer: $(jget status <<< "$r") ($(jget content_type <<< "$r")), bytes: $(jget bytes <<< "$r"), sha256 $got"
-      want="$(sed -n '/^## attachments/,$p' "${PROOF_BACKUP_DIR:-$DIR/backup}/manifest.txt" | grep -c "$got")"
+      want="$(sed -n '/^## attachments/,$p' "${PROOF_BACKUP_DIR:-$(cat "$DIR/last-backup")}/manifest.txt" | grep -c "$got")"
       echo "that sha256 appears in the backup manifest's attachment list: $([[ "$want" -ge 1 ]] && echo yes || echo NO)"
       if [[ "$(jget status <<< "$r")" == 200 && "$want" -ge 1 ]]; then echo "RESTORED DOWNLOAD: PASS (the restored file, served to the restored account, byte for byte)"; else echo "RESTORED DOWNLOAD: FAIL"; fi
     } 2>&1 | sanitise > "$LOG"
