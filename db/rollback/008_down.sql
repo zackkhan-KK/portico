@@ -2,8 +2,9 @@
 --
 -- Puts every security-definer function back under the migration superuser and removes
 -- portico_definer with everything it was granted. Tested by db/tests/rollback_008_check.sh:
--- after this file, db/tests/definer_008_test.sql must FAIL on function ownership, and the
--- role must be gone.
+-- after this file, db/tests/definer_008_test.sql must FAIL on function ownership, and
+-- nothing in this database may depend on the role. A role is cluster-wide: it is dropped
+-- only when no other database in the cluster still depends on it (see step 5).
 --
 -- What it deliberately does NOT do:
 --   * reset search_path. The pinned `pg_catalog, public, pg_temp` is strictly safer than
@@ -12,6 +13,11 @@
 --     account). The two-argument function stays, owned by the migration role. Re-applying
 --     004 recreates the old one if somebody truly wants it.
 --   * drop the three columns (additive, nullable). The auth_token check IS dropped.
+--
+-- ROLL BACK 009 AND LATER FIRST. After the thirteen functions are handed back (step 1) the
+-- file refuses to continue, and the transaction rolls back, if portico_definer still OWNS
+-- anything in this database: a later migration's function or table would otherwise be
+-- silently reassigned or dropped along with the role's grants.
 --
 -- `drop owned by` and `drop role` below are the directed rollback of 008's role, not ad hoc.
 
@@ -49,6 +55,23 @@ begin
       execute format('alter function %s owner to %I', f, current_user);
     end if;
   end loop;
+end $r$;
+
+-- 1b. Guard: nothing but those thirteen may have been owned by the definer.
+do $r$
+declare v_left text;
+begin
+  select string_agg(coalesce(p.oid::regprocedure::text, d.classid::regclass::text || ' ' || d.objid), ', ')
+    into v_left
+  from pg_shdepend d
+  left join pg_proc p on d.classid = 'pg_proc'::regclass and p.oid = d.objid
+  where d.dbid = (select oid from pg_database where datname = current_database())
+    and d.deptype = 'o'
+    and d.refclassid = 'pg_authid'::regclass
+    and d.refobjid = (select oid from pg_roles where rolname = 'portico_definer');
+  if v_left is not null then
+    raise exception 'portico_definer still owns objects that are not 008''s: %. Roll back 009 and later first.', v_left;
+  end if;
 end $r$;
 
 -- 2. The bounded wait comes off begin_staff_login (its search_path stays pinned).

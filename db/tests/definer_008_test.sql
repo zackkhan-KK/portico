@@ -120,6 +120,59 @@ select pg_temp.s008_assert_true(
                     and m.member = (select oid from pg_roles where rolname = 'portico_app')),
   '[S4] portico_app is not a member of portico_definer');
 
+-- [S4b] The definer is a member of NO role (it would inherit that role's privileges), and nobody
+-- but a superuser can create objects in public.
+select pg_temp.s008_assert_true(
+  not exists (select 1 from pg_auth_members m where m.member = (select oid from pg_roles where rolname = 'portico_definer')),
+  '[S4b] portico_definer is a member of no role');
+select pg_temp.s008_assert_true(
+  not has_schema_privilege('public', 'public', 'create')
+  and not has_schema_privilege('portico_app', 'public', 'create')
+  and not has_schema_privilege('portico_definer', 'public', 'create'),
+  '[S4b] nobody but the owner can create objects in schema public');
+
+-- [S4c] The EXACT set of policies that name only portico_definer: (table, name, command, kind).
+-- A stale draft, a permissive policy where a restrictive one is meant, or an extra one, fails here.
+select coalesce(string_agg(x.k, ', ' order by x.k), 'none') as s4c_diff
+from (
+  (select format('%s.%s %s %s', c.relname, pol.polname,
+                 case pol.polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' else '*' end,
+                 case when pol.polpermissive then 'PERMISSIVE' else 'RESTRICTIVE' end) as k
+   from pg_policy pol join pg_class c on c.oid = pol.polrelid join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public'
+     and pol.polroles = array[(select oid from pg_roles where rolname = 'portico_definer')]::oid[]
+   except
+   select e from unnest(array[
+     'tenant.definer_select SELECT PERMISSIVE', 'staff_user.definer_select SELECT PERMISSIVE', 'staff_user.definer_update UPDATE PERMISSIVE',
+     'business_account.definer_select SELECT PERMISSIVE', 'business.definer_select SELECT PERMISSIVE', 'business.definer_insert INSERT PERMISSIVE',
+     'business.definer_update UPDATE PERMISSIVE', 'claim_token.definer_select SELECT PERMISSIVE', 'claim_token.definer_update UPDATE PERMISSIVE',
+     'form_definition.definer_select SELECT PERMISSIVE', 'submission.definer_select SELECT PERMISSIVE', 'submission.definer_insert INSERT PERMISSIVE',
+     'submission_document.definer_insert INSERT PERMISSIVE', 'upload_intent.definer_select SELECT PERMISSIVE', 'upload_intent.definer_insert INSERT PERMISSIVE',
+     'upload_intent.definer_update UPDATE PERMISSIVE', 'app_session.definer_select SELECT PERMISSIVE', 'login_attempt.definer_select SELECT PERMISSIVE',
+     'login_attempt.definer_insert INSERT PERMISSIVE', 'audit_event.definer_insert INSERT PERMISSIVE',
+     'audit_event.definer_insert_actor_type INSERT RESTRICTIVE', 'business.definer_insert_account_in_tenant INSERT RESTRICTIVE',
+     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE']) as e)
+  union all
+  (select 'MISSING ' || e from unnest(array[
+     'tenant.definer_select SELECT PERMISSIVE', 'staff_user.definer_select SELECT PERMISSIVE', 'staff_user.definer_update UPDATE PERMISSIVE',
+     'business_account.definer_select SELECT PERMISSIVE', 'business.definer_select SELECT PERMISSIVE', 'business.definer_insert INSERT PERMISSIVE',
+     'business.definer_update UPDATE PERMISSIVE', 'claim_token.definer_select SELECT PERMISSIVE', 'claim_token.definer_update UPDATE PERMISSIVE',
+     'form_definition.definer_select SELECT PERMISSIVE', 'submission.definer_select SELECT PERMISSIVE', 'submission.definer_insert INSERT PERMISSIVE',
+     'submission_document.definer_insert INSERT PERMISSIVE', 'upload_intent.definer_select SELECT PERMISSIVE', 'upload_intent.definer_insert INSERT PERMISSIVE',
+     'upload_intent.definer_update UPDATE PERMISSIVE', 'app_session.definer_select SELECT PERMISSIVE', 'login_attempt.definer_select SELECT PERMISSIVE',
+     'login_attempt.definer_insert INSERT PERMISSIVE', 'audit_event.definer_insert INSERT PERMISSIVE',
+     'audit_event.definer_insert_actor_type INSERT RESTRICTIVE', 'business.definer_insert_account_in_tenant INSERT RESTRICTIVE',
+     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE']) as e
+   where e not in (
+     select format('%s.%s %s %s', c.relname, pol.polname,
+                 case pol.polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' else '*' end,
+                 case when pol.polpermissive then 'PERMISSIVE' else 'RESTRICTIVE' end)
+     from pg_policy pol join pg_class c on c.oid = pol.polrelid join pg_namespace n on n.oid = c.relnamespace
+     where n.nspname = 'public' and pol.polroles = array[(select oid from pg_roles where rolname = 'portico_definer')]::oid[]))
+) x \gset
+select pg_temp.s008_assert_true(:'s4c_diff' = 'none',
+  '[S4c] the definer policies are exactly the 23 expected (table, name, command, kind); differences: ' || :'s4c_diff');
+
 -- [S5] The definer role's privileges are EXACTLY the intended matrix. Table level
 -- first (select, insert), over every table in public so a new table with an
 -- accidental grant, or a missing one, shows up.
@@ -692,7 +745,9 @@ select pg_temp.s008_assert_true(
 
 -- A second token for the now-claimed business, a consumed token, another tenant's token.
 insert into claim_token (tenant_id, business_id, token_hash, expires_at)
-values (:'ta'::uuid, :'claim_biz_id'::uuid, 'tok-a2-' || :'slug', now() + interval '1 day');
+values (:'ta'::uuid, :'claim_biz_id'::uuid, 'tok-a2-' || :'slug', now() + interval '1 day'),
+       -- tenant A's token pointing at tenant B's business: the business is not in this tenant
+       (:'ta'::uuid, :'bizb_id'::uuid,      'tok-orphan-' || :'slug', now() + interval '1 day');
 select set_config('app.account_id', :'acct2_id', false);
 set role portico_app;
 do $t$
@@ -701,7 +756,8 @@ begin
   for c in select * from (values
     ('a business that is already claimed',        'tok-a2-' || current_setting('t008.slug'), 'business_already_claimed'),
     ('a consumed claim token',                    'tok-a-'  || current_setting('t008.slug'), 'claim_token_invalid'),
-    ('another tenant''s claim token',             'tok-b-'  || current_setting('t008.slug'), 'claim_token_invalid')
+    ('another tenant''s claim token',             'tok-b-'  || current_setting('t008.slug'), 'claim_token_invalid'),
+    ('a token whose business is not in the tenant', 'tok-orphan-' || current_setting('t008.slug'), 'claim_token_invalid')
   ) as v(label, token, expected)
   loop
     msg := null;
