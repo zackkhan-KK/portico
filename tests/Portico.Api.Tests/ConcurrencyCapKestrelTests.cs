@@ -38,8 +38,8 @@ public sealed class ConcurrencyCapKestrelTests
             host.App = builder.Build();
             host.App.UsePorticoForwardedHeaders(builder.Configuration);
             host.App.UseMiddleware<ConcurrencyCapMiddleware>();
-            host.App.MapGet("/api/slow", async () => { Interlocked.Increment(ref host.Reached); await host.Gate.Task; return Results.Ok("slow"); });
-            host.App.MapGet("/register/slow", async () => { Interlocked.Increment(ref host.Reached); await host.Gate.Task; return Results.Ok("slow"); });
+            host.App.MapGet("/api/slow", async (HttpContext c) => { Interlocked.Increment(ref host.Reached); await host.Gate.Task.WaitAsync(c.RequestAborted); return Results.Ok("slow"); });
+            host.App.MapGet("/register/slow", async (HttpContext c) => { Interlocked.Increment(ref host.Reached); await host.Gate.Task.WaitAsync(c.RequestAborted); return Results.Ok("slow"); });
             host.App.MapGet("/api/fast", () => Results.Ok("fast"));
             host.App.MapGet("/api/ip", (HttpContext c) => Results.Text(c.Connection.RemoteIpAddress?.ToString() ?? "none"));
             await host.App.StartAsync();
@@ -52,6 +52,8 @@ public sealed class ConcurrencyCapKestrelTests
         public async ValueTask DisposeAsync() { Gate.TrySetResult(); await App.DisposeAsync(); }
     }
 
+    // The slow endpoints stop when their client goes away, like any real endpoint that honours RequestAborted: a handler that ignores the abort is
+    // still running, and its slot is rightly still taken.
     private static Task<HttpResponseMessage> Hold(HttpClient c, string path) => c.GetAsync(path, HttpCompletionOption.ResponseHeadersRead);
 
     private static async Task WaitForAsync(Func<bool> condition)
@@ -140,7 +142,9 @@ public sealed class ConcurrencyCapKestrelTests
 
         var seen = await (await v4.SendAsync(request)).Content.ReadAsStringAsync();
 
-        Assert.Equal("127.0.0.1", seen);   // the TCP peer, not what the client claimed
+        // The TCP peer (a dual-stack socket reports IPv4 as ::ffff:127.0.0.1, which is the same client), not what the client claimed.
+        Assert.Equal("127.0.0.1", ClientNetwork.Key(IPAddress.Parse(seen)));
+        Assert.NotEqual("203.0.113.50", ClientNetwork.Key(IPAddress.Parse(seen)));
     }
 
     [Fact]
