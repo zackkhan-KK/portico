@@ -213,6 +213,39 @@ case "$step" in
     } 2>&1 | sanitise > "$LOG"
     tail -14 "$LOG" ;;
 
+  specs)
+    # The public-intake specs (F1 with attachments, F6, the failed-submit page checks), STRICT, against the stack as it is now (after backup-restore: the RESTORED stack).
+    ensure_env
+    {
+      header
+      served_env
+      export PORTICO_STRICT_SURFACES=1
+      for f in tests/e2e/flows/f1-public-registration.spec.ts tests/e2e/flows/f6-screen-reader.spec.ts tests/e2e/public-form-errors.spec.ts; do echo "sha256 $(shasum -a 256 "$ROOT/$f" | cut -d' ' -f1)  $f"; done
+      ( cd "$ROOT/tests" && npx playwright test e2e/flows/f1-public-registration.spec.ts e2e/flows/f6-screen-reader.spec.ts e2e/public-form-errors.spec.ts --project=e2e --retries=0 2>&1 \
+          | grep -E "^  [0-9]+ (passed|failed|skipped)|✘" | sed -E 's/ \([0-9.]+m?s\)//' | tail -8 )
+    } 2>&1 | sanitise > "$LOG"
+    tail -5 "$LOG" ;;
+
+  restored-download)
+    # After backup-restore: the RESTORED stack serves the restored file to a restored staff account. That needs all three parts of the backup: the database (the document row and the
+    # account), the attachments volume (the bytes) and the keys volume (the staff TOTP secret and the session cookies are protected with the restored key ring).
+    ensure_env
+    acc="${PROOF_ACCOUNTS:-$DIR/accounts.json}"; base="https://lakeforest.localhost:$PORT"
+    jget() { node -e 'const j = JSON.parse(require("fs").readFileSync(0, "utf8")); const v = process.argv[1].split(".").reduce((o, k) => (o == null ? o : o[k]), j); console.log(v === null || v === undefined ? "" : v)' "$1"; }
+    {
+      header
+      doc="$(psql_db -c "select id from submission_document limit 1")"
+      [[ -n "$doc" ]] || { echo "RESTORED DOWNLOAD: FAIL (no document row in the restored database)"; exit 0; }
+      echo "document in the restored database: $doc (scan_status $(psql_db -c "select scan_status from submission_document where id = '$doc'"))"
+      r="$(cd "$ROOT" && node deploy/proof/upload-proof.mjs download "$base" "$acc" "$doc")"
+      got="$(jget sha256 <<< "$r")"
+      echo "download as the restored reviewer: $(jget status <<< "$r") ($(jget content_type <<< "$r")), bytes: $(jget bytes <<< "$r"), sha256 $got"
+      want="$(sed -n '/^## attachments/,$p' "${PROOF_BACKUP_DIR:-$DIR/backup}/manifest.txt" | grep -c "$got")"
+      echo "that sha256 appears in the backup manifest's attachment list: $([[ "$want" -ge 1 ]] && echo yes || echo NO)"
+      if [[ "$(jget status <<< "$r")" == 200 && "$want" -ge 1 ]]; then echo "RESTORED DOWNLOAD: PASS (the restored file, served to the restored account, byte for byte)"; else echo "RESTORED DOWNLOAD: FAIL"; fi
+    } 2>&1 | sanitise > "$LOG"
+    tail -6 "$LOG" ;;
+
   down) dc down -v --remove-orphans 2>&1 | tail -3 ;;
 
   *) sed -n '2,14p' "$0"; exit 64 ;;
