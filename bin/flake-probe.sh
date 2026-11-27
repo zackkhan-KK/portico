@@ -5,13 +5,30 @@
 #   bin/flake-probe.sh --fresh  N  <spec> [playwright args]   N separate `playwright test` processes, each a fresh worker (what the first test of a CI run is)
 # env: PGHOST PGPORT PGUSER PGPASSWORD (a superuser on a throwaway Postgres 16), PORT (default 7471), LOG (write the record there, in its final form)
 # Output: one line per run (passed / flaky / failed, with the duration) and a summary; first line `git rev-parse HEAD`. It stops only the app it started.
+# FLAKE_REF=<rev>  test the tree of another commit (a "before the fix" run): this script archives it ITSELF, checks that the archive's commit id (git get-tar-commit-id) is the sha it stamps,
+#                  and re-runs itself from that tree. A stamp that is not the tree's own sha is refused: there is no FLAKE_STAMP to type any more. The tree is labelled in the record.
 set -u
+if [[ -n "${FLAKE_STAMP:-}" || -n "${FLAKE_LABEL:-}" ]] && [[ -z "${FLAKE_INNER:-}" ]]; then echo "FLAKE_STAMP / FLAKE_LABEL are no longer accepted: use FLAKE_REF=<rev>" >&2; exit 64; fi
 cd "$(dirname "$0")/.." || exit 1
+if [[ -n "${FLAKE_REF:-}" && -z "${FLAKE_INNER:-}" ]]; then
+  want="$(git rev-parse --verify "$FLAKE_REF^{commit}")" || exit 64
+  TREE="$(mktemp -d "${TMPDIR:-/tmp}/flake-tree.XXXXXX")"
+  git archive --format=tar "$want" > "$TREE.tar" || exit 1
+  got="$(git get-tar-commit-id < "$TREE.tar")"
+  [[ "$got" == "$want" ]] || { echo "the archive's commit id ($got) is not $want: refusing" >&2; exit 1; }
+  tar -x -C "$TREE" -f "$TREE.tar"
+  ln -sfn "$PWD/tests/node_modules" "$TREE/tests/node_modules"
+  mkdir -p "$TREE/bin"; cp "$PWD/bin/flake-probe.sh" "$PWD/bin/cpu-load.sh" "$TREE/bin/"            # this checkout's probe drives the old tree
+  export FLAKE_INNER=1 FLAKE_STAMP="$want" FLAKE_LABEL="git archive $FLAKE_REF ($want; commit id of the archive verified), driven by the probe of $(git rev-parse HEAD)"
+  exec "$TREE/bin/flake-probe.sh" "$@"
+fi
+[[ -z "${FLAKE_INNER:-}" ]] || { [[ "$FLAKE_STAMP" =~ ^[0-9a-f]{40}$ ]] || exit 64; }
 mode="${1:?--repeat N | --fresh N}"; n="${2:?count}"; spec="${3:?spec file under tests/}"; shift 3
 PORT="${PORT:-7471}"; W="$(mktemp -d "${TMPDIR:-/tmp}/flake-probe.XXXXXX")"
 export APPDB="portico_flake_$PORT" PORTICO_PORT="$PORT" PORTICO_BASE_URL="https://lakeforest.localhost:$PORT" PORTICO_IGNORE_HTTPS_ERRORS=1 PORTICO_BODY_DEADLINE_SECONDS=20 CI=true
 export PORTICO_OUTBOX_PATH="$W/app/outbox" PORTICO_ATTACH_ROOT="$W/app/attachments" DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$APPDB"
 dotnet build src/Portico.Api -c Release --nologo > "$W/build.log" 2>&1 || { tail -8 "$W/build.log"; exit 1; }
+[[ -x bin/mark-throwaway-cluster.sh ]] && { bin/mark-throwaway-cluster.sh || exit 3; }   # trees that have the throwaway guard (w6/serve-guard) need the cluster marked; it refuses one that is not fresh
 bin/serve-app.sh "$PWD" "$PORT" "$W/app" > "$W/app.log" 2>&1 &
 spid=$!
 kill_tree() { local p=$1 c; for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$c"; done; kill "$p" 2>/dev/null; return 0; }
