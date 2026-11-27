@@ -89,10 +89,14 @@ export function rowsForLegalName(legalName: string): { businesses: number; submi
 }
 
 /** A minimal, valid PDF (correct magic bytes) for upload tests. */
-export const tinyPdf = (name: string) => ({
+export const tinyPdf = (name: string, extraBytes = 0) => ({
   name,
   mimeType: 'application/pdf',
-  buffer: Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n'),
+  // extraBytes pads after %%EOF (still a PDF to the sniffer), so two attachments can have different sizes.
+  buffer: Buffer.concat([
+    Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n'),
+    Buffer.alloc(extraBytes, 0x20),
+  ]),
 });
 
 export async function signInStaffUI(page: Page, creds: { email: string; password: string; totpSecret: string }) {

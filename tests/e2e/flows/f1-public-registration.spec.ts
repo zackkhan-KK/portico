@@ -83,26 +83,71 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     expect(posts[0]!.headers()['content-type'] ?? '', 'form POST content type').toMatch(/^multipart\/form-data; boundary=/);
   });
 
-  test('both attachments are stored against the one registration, awaiting their virus scan', async ({ page, request, surfaces }) => {
+  // The two attachments differ in size, so a registration that stored one file twice, or only the first, cannot pass.
+  const LEASE = tinyPdf('lease.pdf');
+  const INSURANCE = tinyPdf('insurance.pdf', 137);
+
+  test('both attachments are stored against the one registration, in the right tenant, awaiting their virus scan', async ({ page, request, surfaces, baseURL }) => {
     await surfaces.require(PUBLIC_WITH_DB);
     const form = await liveForm(request, FORM);
     const values = syntheticValues(form.fields);
     await page.goto(ROUTES.publicForm(FORM));
     await fillForm(page, form.fields, values);
     const files = form.fields.find((f) => f.type === 'file_multi')!;
-    await page.getByLabel(files.label, { exact: true }).setInputFiles([tinyPdf('lease.pdf'), tinyPdf('insurance.pdf')]);
+    await page.getByLabel(files.label, { exact: true }).setInputFiles([LEASE, INSURANCE]);
     await submitButton(page).click();
     await expect(page.getByRole('heading', { level: 1 })).toContainText(/received|thank you|submitted/i);
+    const shownReference = (await page.getByText(/your reference number is/i).locator('strong').textContent())?.trim();
+    expect(shownReference).toMatch(/[A-Z0-9][A-Z0-9-]{5,}/);
 
     const name = String(values.legal_name);
     expect(rowsForLegalName(name)).toEqual({ businesses: 1, submissions: 1, documents: 2 });
-    // Not asserted: the file NAMES. The database stores the storage key in submission_document.filename, so the visitor's
-    // original names are not kept anywhere (reported to W2; migration 011's upload metadata is where it belongs).
-    const docs = queryRows<{ content_type: string; scan_status: string; byte_size: number }>(
-      `select d.content_type, d.scan_status, d.byte_size from submission_document d join submission s on s.id = d.submission_id where s.data->>'legal_name' = '${name.replace(/'/g, "''")}'`,
+    const lit = name.replace(/'/g, "''");
+
+    // Tenant isolation is never on trust: every row belongs to the tenant of the HOST the form was posted to.
+    const slug = new URL(baseURL!).hostname.split('.')[0]!;
+    const [tenant] = queryRows<{ id: string }>(`select id from tenant where slug = '${slug}'`);
+    expect(tenant, `tenant ${slug} exists`).toBeDefined();
+    const [business] = queryRows<{ id: string; tenant_id: string }>(`select id, tenant_id from business where legal_name = '${lit}'`);
+    const [submission] = queryRows<{ id: string; tenant_id: string; business_id: string; reference: string }>(
+      `select id, tenant_id, business_id, reference from submission where data->>'legal_name' = '${lit}'`,
     );
+    const docs = queryRows<{ tenant_id: string; submission_id: string; content_type: string; scan_status: string; byte_size: number }>(
+      `select d.tenant_id, d.submission_id, d.content_type, d.scan_status, d.byte_size from submission_document d join submission s on s.id = d.submission_id where s.data->>'legal_name' = '${lit}' order by d.byte_size`,
+    );
+    expect(business!.tenant_id, 'business tenant').toBe(tenant!.id);
+    expect(submission!.tenant_id, 'submission tenant').toBe(tenant!.id);
+    for (const d of docs) expect(d.tenant_id, 'document tenant').toBe(tenant!.id);
+    // The submission is linked to THIS registration's business, and every document to THIS submission.
+    expect(submission!.business_id, 'submission.business_id').toBe(business!.id);
+    for (const d of docs) expect(d.submission_id, 'document.submission_id').toBe(submission!.id);
+    // What the visitor was told is what was stored.
+    expect(shownReference).toBe(submission!.reference);
+
+    // Both files, with their own sizes, awaiting a scan. Not asserted: the file NAMES. The database stores the storage key in
+    // submission_document.filename, so the visitor's original names are not kept anywhere (migration 011, item 3, is where they go).
+    expect(docs.map((d) => d.byte_size)).toEqual([LEASE.buffer.length, INSURANCE.buffer.length]);
     expect(docs.map((d) => [d.content_type, d.scan_status])).toEqual([['application/pdf', 'pending'], ['application/pdf', 'pending']]);
-    for (const d of docs) expect(d.byte_size).toBe(tinyPdf('x.pdf').buffer.length);
+  });
+
+  test('a double click on Submit creates one registration, and the page that answers shows its reference', async ({ page, request, surfaces }) => {
+    await surfaces.require(PUBLIC_WITH_DB);
+    const form = await liveForm(request, FORM);
+    const fields = form.fields.filter((f) => f.type !== 'file_multi');
+    const values = syntheticValues(fields);
+    await page.goto(ROUTES.publicForm(FORM));
+    await fillForm(page, fields, values);
+    const posts: Request[] = [];
+    page.on('request', (r) => { if (isFormPost(r)) posts.push(r); });
+    await submitButton(page).dblclick();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(/received|thank you|submitted/i);
+    const shown = (await page.getByText(/your reference number is/i).locator('strong').textContent())?.trim();
+
+    // However many POSTs left the browser, they carry one idempotency key, so the database holds one registration.
+    expect(posts.length, 'POSTs sent by a double click').toBeGreaterThanOrEqual(1);
+    expect(rowsForLegalName(String(values.legal_name))).toEqual({ businesses: 1, submissions: 1, documents: 0 });
+    const [stored] = queryRows<{ reference: string }>(`select reference from submission where data->>'legal_name' = '${String(values.legal_name).replace(/'/g, "''")}'`);
+    expect(shown).toBe(stored!.reference);
   });
 
   // An attachment that is refused is refused as a whole: the POST answers 400, the summary names the file and says what is
