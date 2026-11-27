@@ -651,3 +651,22 @@ Pushed:         yes, origin/main = this commit (CI did not run: billing)
 Demo flows:     2 of 6 on main (3, 4). Flows 1, 2, 5 and 6 each have an approved branch, and all of them wait behind the
                 owner's W1.1b merge (flows 1 and 6 also need W2.6).
 ```
+
+```
+Cycle:          27 Nov, cycle 26
+Gate:           W5.4 MET (supervisor check): an unmounted or markerless exports volume is refused, not read as empty;
+                partial index on (tenant_id, id), with no Sort at 108k rows. w5.3 merge input 7ee78c0a. Measured: dotnet
+                1355/1355; SQL mutants 013 74 killed + 3 equivalent; app mutants 22/22; gate 119/125 (the same 6
+                owner-cut survivors).
+                W2.8 handed back at 07577bae (code 9622c629): dotnet 1166/1166 in 3 orders; 100 of 102 mutants killed (Q10
+                survives as before, 1 equivalent); real-clamd canary red then green. In security check now. One e2e flake
+                (request-limits:82, ECONNRESET on a 413) is counted as a FAILURE: W2.8.1 makes it deterministic before
+                integration.
+Dispatched:     W1.1e.2 (gaps 24 and 18, F3 prefixes, listener pins) cross-staffed to W5 on new branch w1.1e.2 from
+                041f368f, because W1 is blocked on owner actions · W6 given the scanner-waits-for-clamd and exports-marker
+                deploy inputs.
+In progress:    W6 deploy-1 round 1 · W2.8.1 · W1.1e.2 · W2.8 security check.
+Blocked:        W1.1b merge (owner) · W1 and W9 worktrees (owner) · W4.3's commit (owner ruling).
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 on main (3, 4); flows 1, 2, 5 and 6 approved on branches behind the W1.1b merge.
+```
