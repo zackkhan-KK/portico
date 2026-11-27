@@ -1,0 +1,216 @@
+// PILOT-READINESS gap 22 (W2.4 database review): an upload in flight must not pin a database connection of the application's pool while it is still arriving.
+// The pool of the application login is small (a test makes it 4 and the wait for a connection 3 seconds), twelve visitors upload at once, and the claims are measured on the
+// DATABASE, not inferred from the code:
+//   * while twelve bodies are half sent, the server holds ZERO connections of that login (pg_stat_activity, after the pool's idle connections are cleared);
+//   * while twelve requests are inside the staging of their files (a gate in the store), it holds zero too: the connection is taken for the intents, the rename, the
+//     submission and the commit, not for the time spent receiving and writing the files;
+//   * and in both, a staff request (which needs a connection of that same pool) completes at once.
+using System.Net;
+using Dapper;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Npgsql;
+using Portico.Api.Features.Public.Attachments;
+using Portico.Api.Tests.Infrastructure;
+
+namespace Portico.Api.Tests;
+
+[Collection(PorticoCollection.Name)]
+public sealed class SlowUploadConnectionTests(PorticoFixture fx)
+{
+    private const int Uploads = 12;
+    private const int PoolSize = 4;
+
+    private static string FormSchema() =>
+        """{"sections":[{"title":"You","fields":[{"key":"legal_name","label":"Your name","type":"text","required":true,"maps_to":"business.legal_name"},{"key":"proof","label":"Proof","type":"file_multi","required":false,"accept":["application/pdf"],"max_files":5,"max_bytes":1048576}]}]}""";
+
+    private async Task<string> NewTenantAsync()
+    {
+        var slug = $"slow-{Guid.NewGuid():N}"[..18];
+        await using var db = await fx.OpenPrivilegedAsync();
+        var tenant = await db.ExecuteScalarAsync<Guid>("insert into tenant (slug, name) values (@slug, 'Slow Town') returning id", new { slug });
+        await db.ExecuteAsync("insert into form_definition (tenant_id, key, version, title, is_active, schema) values (@tenant, 'docs', 1, 'Docs', true, @schema::jsonb)", new { tenant, schema = FormSchema() });
+        return slug;
+    }
+
+    /// <summary>The application's connection string with a pool of 4, a 3 second wait for a connection, and a name only this host's connections carry.</summary>
+    private string SmallPool(string appName) =>
+        new NpgsqlConnectionStringBuilder(fx.AppConnectionString) { MaxPoolSize = PoolSize, Timeout = 3, ApplicationName = appName }.ConnectionString;
+
+    /// <summary>The connections of that login that a request HOLDS: in a transaction or running something. A connection the pool keeps idle (state 'idle', nobody's) is not held by anyone,
+    /// and the pool is emptied of those first; one that is returned a moment after the clearing would otherwise be counted as if a request still had it.</summary>
+    private async Task<long> AppConnectionsAsync(string appName)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<long>("select count(*) from pg_stat_activity where usename = 'portico_app' and application_name = @appName and state is distinct from 'idle'", new { appName });
+    }
+
+    /// <summary>What the held connections are doing, for the message of a failed assertion.</summary>
+    private async Task<string> DescribeAsync(string appName)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        var rows = await db.QueryAsync<(string State, string Query)>("select coalesce(state, '?'), left(coalesce(query, ''), 90) from pg_stat_activity where usename = 'portico_app' and application_name = @appName and state is distinct from 'idle'", new { appName });
+        return string.Join(" | ", rows.Select(r => $"{r.State}: {r.Query}"));
+    }
+
+    private static HttpClient Client(WebApplicationFactory<Program> factory, string slug, string? ip = null)
+    {
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri($"https://{slug}.portico.test"), HandleCookies = false, AllowAutoRedirect = false });
+        if (ip is not null) client.DefaultRequestHeaders.Add("X-Test-Remote-Ip", ip);
+        return client;
+    }
+
+    /// <summary>A finished body that is sent in two halves, and does not send the second until the gate opens: a visitor on a slow line.</summary>
+    private sealed class HalfSentContent(byte[] bytes, TaskCompletionSource gate, Action halfSent) : HttpContent
+    {
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            var half = bytes.Length / 2;
+            await stream.WriteAsync(bytes.AsMemory(0, half));
+            await stream.FlushAsync();
+            halfSent();
+            await gate.Task;
+            await stream.WriteAsync(bytes.AsMemory(half));
+        }
+
+        protected override bool TryComputeLength(out long length) { length = bytes.Length; return true; }
+    }
+
+    /// <summary>Delays the staging of every file until the gate opens, and counts how many requests are inside it.</summary>
+    private sealed class GatedStore(IAttachmentStore inner, TaskCompletionSource gate) : IAttachmentStore
+    {
+        public int Staging;
+        public string Root => inner.Root;
+
+        public async Task<StagedFile> StageAsync(Stream content, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Staging);
+            await gate.Task.WaitAsync(ct);
+            return await inner.StageAsync(content, ct);
+        }
+
+        public Task CommitAsync(StagedFile staged, Guid tenantId, string storageKey, CancellationToken ct) => inner.CommitAsync(staged, tenantId, storageKey, ct);
+        public Task DiscardAsync(StagedFile staged) => inner.DiscardAsync(staged);
+        public Task DeleteAsync(Guid tenantId, string storageKey) => inner.DeleteAsync(tenantId, storageKey);
+        public Task<int> SweepStagingAsync(TimeSpan olderThan) => inner.SweepStagingAsync(olderThan);
+        public string PathFor(Guid tenantId, string storageKey) => inner.PathFor(tenantId, storageKey);
+        public IEnumerable<StoredFileInfo> EnumerateTenantFiles(Guid tenantId) => inner.EnumerateTenantFiles(tenantId);
+    }
+
+    /// <summary>Watches the application login's connections for a moment, taking the highest count seen. A bound on the observation, not a wait for something to happen.</summary>
+    private async Task<long> HighestAppConnectionsAsync(string appName, int samples = 30)
+    {
+        long highest = 0;
+        for (var i = 0; i < samples; i++)
+        {
+            highest = Math.Max(highest, await AppConnectionsAsync(appName));
+            if (highest > 0) break;
+            await Task.Delay(50);
+        }
+        return highest;
+    }
+
+    private async Task<(HttpStatusCode Status, TimeSpan Took)> StaffRequestAsync(WebApplicationFactory<Program> factory)
+    {
+        var staff = Client(factory, "lakeforest");
+        var cookie = await StaffLogin.SignInAsync(staff, fx.LakeViewer);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var response = await StaffLogin.GetAsync(staff, "/api/staff/businesses", cookie);
+        return (response.StatusCode, clock.Elapsed);
+    }
+
+    [Fact]
+    public async Task Twelve_visitors_with_bodies_half_sent_hold_no_application_connection_and_a_staff_request_completes()
+    {
+        var slug = await NewTenantAsync();
+        var appName = $"slowbody-{Guid.NewGuid():N}";
+        using var factory = new PorticoApiFactory(SmallPool(appName));
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var halfSent = 0;
+
+        // every visitor has the page (a GET: a connection, handed back) and is about to send a file
+        var visitors = new List<(HttpClient Client, RenderedForm Page)>();
+        for (var i = 0; i < Uploads; i++)
+        {
+            var client = Client(factory, slug, $"198.51.100.{20 + i}");
+            visitors.Add((client, await RenderedForm.GetAsync(client, "/register/docs")));
+        }
+
+        var posts = visitors.Select((v, i) => Task.Run(() => v.Page.PostMultipartAsync(v.Client, "/register/docs", new Dictionary<string, string> { ["legal_name"] = $"Slow Visitor {i}" },
+            [new UploadPart("f.proof", $"doc{i}.pdf", AttachmentUnitTests.PdfBytes())],
+            wrap: async content => new HalfSentContent(await content.ReadAsByteArrayAsync(), gate, () => Interlocked.Increment(ref halfSent)).WithHeadersOf(content)))).ToList();
+        try
+        {
+            var until = DateTime.UtcNow.AddSeconds(20);
+            while (Volatile.Read(ref halfSent) < Uploads && DateTime.UtcNow < until) await Task.Delay(10);
+            Assert.Equal(Uploads, Volatile.Read(ref halfSent));
+
+            NpgsqlConnection.ClearAllPools();                       // the idle connections the page loads left in the pool: what remains is what is IN USE
+            var held = await HighestAppConnectionsAsync(appName);
+            Assert.True(held == 0, $"{held} connections held while twelve bodies were half sent: {await DescribeAsync(appName)}");   // twelve bodies are arriving, and the pool of four is not touched by them
+
+            var (staffStatus, staffTook) = await StaffRequestAsync(factory);
+            Assert.Equal(HttpStatusCode.OK, staffStatus);
+            Assert.True(staffTook < TimeSpan.FromSeconds(2), $"the staff request took {staffTook.TotalSeconds:N1} s while twelve uploads were arriving");
+        }
+        finally { gate.TrySetResult(); }
+
+        var responses = await Task.WhenAll(posts);
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));       // and once the rest of every body arrives, every submission is received
+    }
+
+    [Fact]
+    public async Task Twelve_visitors_whose_files_are_being_written_hold_no_application_connection_and_a_staff_request_completes()
+    {
+        var slug = await NewTenantAsync();
+        var appName = $"slowstage-{Guid.NewGuid():N}";
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var baseFactory = new PorticoApiFactory(SmallPool(appName));
+        GatedStore? store = null;
+        using var factory = baseFactory.WithWebHostBuilder(b => b.ConfigureServices(s =>
+        {
+            s.RemoveAll<IAttachmentStore>();
+            s.AddSingleton<IAttachmentStore>(sp => store = new GatedStore(new LocalDiskAttachmentStore(Path.Combine(Path.GetTempPath(), $"portico-slowstage-{Guid.NewGuid():N}"), AppContext.BaseDirectory), gate));
+        }));
+
+        var visitors = new List<(HttpClient Client, RenderedForm Page)>();
+        for (var i = 0; i < Uploads; i++)
+        {
+            var client = Client(factory, slug, $"198.51.100.{60 + i}");
+            visitors.Add((client, await RenderedForm.GetAsync(client, "/register/docs")));
+        }
+
+        var posts = visitors.Select((v, i) => Task.Run(() => v.Page.PostMultipartAsync(v.Client, "/register/docs", new Dictionary<string, string> { ["legal_name"] = $"Staging Visitor {i}" },
+            [new UploadPart("f.proof", $"doc{i}.pdf", AttachmentUnitTests.PdfBytes())]))).ToList();
+        try
+        {
+            var until = DateTime.UtcNow.AddSeconds(10);
+            while ((store is null || Volatile.Read(ref store.Staging) < Uploads) && DateTime.UtcNow < until) await Task.Delay(10);
+            var inside = store is null ? 0 : Volatile.Read(ref store.Staging);
+            NpgsqlConnection.ClearAllPools();
+            var held = await HighestAppConnectionsAsync(appName);
+            // Not only "zero": all twelve got as far as staging, which twelve requests cannot do if each holds one of a pool of four while it gets there.
+            Assert.True(inside == Uploads && held == 0, $"{inside} of {Uploads} requests reached the staging of their files, and the application login held {held} connections while they were there: {await DescribeAsync(appName)}");
+
+            var (staffStatus, staffTook) = await StaffRequestAsync(factory);
+            Assert.Equal(HttpStatusCode.OK, staffStatus);
+            Assert.True(staffTook < TimeSpan.FromSeconds(2), $"the staff request took {staffTook.TotalSeconds:N1} s while twelve uploads were being written");
+        }
+        finally { gate.TrySetResult(); }
+
+        var responses = await Task.WhenAll(posts);
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+    }
+}
+
+internal static class HttpContentExtensions
+{
+    /// <summary>Copies the headers of the content this one stands in for (the multipart boundary is in its Content-Type).</summary>
+    public static HttpContent WithHeadersOf(this HttpContent target, HttpContent source)
+    {
+        target.Headers.Clear();
+        foreach (var h in source.Headers) target.Headers.TryAddWithoutValidation(h.Key, h.Value);
+        return target;
+    }
+}

@@ -139,7 +139,7 @@ public sealed record RenderedForm(HttpStatusCode Status, string Html, string Coo
     /// fields and `f.&lt;key&gt;` text parts, and file parts named `f.&lt;key&gt;`.
     /// </summary>
     public async Task<HttpResponseMessage> PostMultipartAsync(HttpClient client, string path, IDictionary<string, string> fields,
-        IEnumerable<UploadPart> files, string? idempotencyKey = null)
+        IEnumerable<UploadPart> files, string? idempotencyKey = null, Func<MultipartFormDataContent, Task<HttpContent>>? wrap = null)
     {
         var content = new MultipartFormDataContent();
         if (Token is not null) content.Add(new StringContent(Token), "__RequestVerificationToken");
@@ -159,7 +159,8 @@ public sealed record RenderedForm(HttpStatusCode Status, string Html, string Coo
             }
             else content.Add(part, f.Field, f.FileName);
         }
-        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
+        // `wrap` lets a test choose HOW the finished body is sent (a body that stalls half way, say) without changing what is in it.
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = wrap is null ? content : await wrap(content) };
         if (Cookie.Length > 0) request.Headers.Add("Cookie", Cookie);
         return await client.SendAsync(request);
     }
