@@ -34,6 +34,8 @@ public sealed partial class TenantView
         }
     }
 
+    public static bool IsSafeEmail(string s) => EmailPattern().IsMatch(s);   // STUB for the red run
+
     internal void Set(string name, string? brandingJson, DesignTokens tokens)
     {
         Name = name;

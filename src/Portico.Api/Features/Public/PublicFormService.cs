@@ -29,6 +29,8 @@ public sealed class PublicFormService(RequestDb db, SessionContext session, ILog
         Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
+    public static string? ClientIp(System.Net.IPAddress? ip) => ip?.ToString();   // STUB for the red run
+
     public static bool IsIssuedKeyShape(string? key) =>
         key is { Length: >= 22 and <= 128 } && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 

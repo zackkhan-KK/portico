@@ -16,6 +16,7 @@ public sealed record FieldError(string? FieldKey, string Message);
 
 public sealed record ValidationOutcome(IReadOnlyDictionary<string, object> Data, IReadOnlyList<FieldError> Errors)
 {
+    public IReadOnlyList<FieldError> AllErrors => Errors;   // STUB for the red run
     public bool IsValid => Errors.Count == 0;
 }
 

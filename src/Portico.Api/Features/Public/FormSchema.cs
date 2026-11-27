@@ -44,6 +44,8 @@ public sealed record FormField(
     /// <summary>Whether a visitor can supply this field through the pages and JSON endpoint of this slice.</summary>
     public bool IsCollected => Type != FieldTypes.FileMulti;
 
+    public string? Autocomplete => null;   // STUB for the red run
+
     public bool DefaultChecked => Type == FieldTypes.Checkbox && Default is "true";
 }
 
