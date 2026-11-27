@@ -16,6 +16,10 @@
 // reviewed_by and reviewed_at mean DECIDED: they are set only when the status becomes accepted or declined.
 // in_review and needs_info are working states and leave them as they were (null on the way to a decision).
 //
+// Internal notes (ruling R5): a decision's note is shown in the history to EVERY staff role, a viewer included, for
+// the demo. This is UNVERIFIED against the proposal's role matrix (owner ruling 7). If the matrix says notes are
+// reviewer-only, the history query in GetAsync is the one place to filter.
+//
 // shortcut: xmin exposes cluster-wide xid and repeat wraparound; upgrade version column in later migration.
 //
 // Concurrency. submission has no version column and this slice has no migration, so the version is the
@@ -82,13 +86,14 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     public sealed record Page(IReadOnlyList<SubmissionSummary> Items, string? NextCursor);
 
     public sealed record DocumentMetadata(
-        Guid Id, string Filename, string ContentType, long ByteSize, string ScanStatus, DateTime UploadedAt, bool Downloadable);
+        Guid Id, string Filename, string ContentType, long ByteSize, string ScanStatus, DateTime UploadedAt, bool Downloadable,
+        string DownloadName);
 
     public sealed record SubmissionDetail(
         Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail, Guid? AssignedTo,
         DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version,
-        JsonElement Data, IReadOnlyList<DocumentMetadata> Documents,
+        JsonElement Data, IReadOnlyList<AnswerEntry> Answers, IReadOnlyList<DocumentMetadata> Documents,
         IReadOnlyList<string> AllowedDecisions, IReadOnlyList<AuditEntry> Audit);
 
     public sealed record AuditActor(string Type, string? Name);
@@ -104,7 +109,7 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     private sealed record DetailRow(
         Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail, Guid? AssignedTo,
-        DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version, string Data);
+        DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version, string Data, string? FormSchema);
 
     private sealed record UpdatedRow(Guid? ReviewedBy, DateTime? ReviewedAt, string Version);
 
@@ -190,7 +195,7 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
             select s.id, s.reference, s.status, f.key as form_key, s.form_version,
                    s.business_id, b.legal_name as business_name, s.submitter_email::text as submitter_email,
                    s.assigned_to, s.submitted_at, s.reviewed_at, s.reviewed_by,
-                   s.xmin::text as version, s.data::text as data
+                   s.xmin::text as version, s.data::text as data, f.schema::text as form_schema
             from submission s
             join form_definition f on f.id = s.form_definition_id
             left join business b on b.id = s.business_id
@@ -200,11 +205,14 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
 
         var documents = (await db.QueryAsync<DocumentMetadata>("""
             select id, filename, content_type, byte_size, scan_status, uploaded_at,
-                   scan_status = 'clean' as downloadable
+                   scan_status = 'clean' as downloadable, filename as download_name
             from submission_document
             where submission_id = @id
             order by uploaded_at, id
-            """, new { id = submissionId }, ct)).ToList();
+            """, new { id = submissionId }, ct))
+            // The name a browser saves a file under is cleaned here, once, so no client ever uses the raw one.
+            .Select(d => d with { DownloadName = StaffDocumentsEndpoints.SafeName(d.Filename) })
+            .ToList();
 
         // The history is the creation and each decision. submission.read rows are left out on purpose: each
         // view would add itself to the list it is showing. staff_user is read under RLS, so a name is only
@@ -235,7 +243,8 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
             row.Id, row.Reference, row.Status, row.FormKey, row.FormVersion,
             row.BusinessId, row.BusinessName, row.SubmitterEmail, row.AssignedTo,
             row.SubmittedAt, row.ReviewedAt, row.ReviewedBy, row.Version,
-            data.RootElement.Clone(), documents, AllowedDecisionsFor(session, row.Status), history));
+            data.RootElement.Clone(), StaffAnswers.Build(row.FormSchema, row.Data), documents,
+            AllowedDecisionsFor(session, row.Status), history));
     }
 
     /// <summary>

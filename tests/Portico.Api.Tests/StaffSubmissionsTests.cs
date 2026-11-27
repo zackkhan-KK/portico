@@ -24,12 +24,6 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     private const string Path = "/api/staff/submissions";
     private static readonly Guid Missing = Guid.Parse("00000000-0000-4000-8000-000000000000");
 
-    /// <summary>
-    /// The form another tenant's rows use. It is deliberately NOT 'commercial_registration': other suites
-    /// (the public registration tests) rely on that key not existing in 'othercity', and the fixture database
-    /// is shared, so a row seeded here would leak into them.
-    /// </summary>
-    private const string ForeignForm = "w4_foreign_form";
 
     // ---- authentication and tenant isolation ---------------------------------------------------
 
@@ -48,7 +42,7 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     [Fact]
     public async Task A_cross_tenant_id_gets_404_identical_to_an_id_that_does_not_exist()
     {
-        var other = await NewSubmission(fx.OtherCityId, ForeignForm);
+        var other = await NewSubmission(await PrivateTenant.EnsureAsync(fx), "commercial_registration");
         var client = fx.ClientFor("lakeforest");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
 
@@ -65,7 +59,7 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     [Fact]
     public async Task A_cross_tenant_PATCH_gets_404_and_changes_nothing()
     {
-        var other = await NewSubmission(fx.OtherCityId, ForeignForm);
+        var other = await NewSubmission(await PrivateTenant.EnsureAsync(fx), "commercial_registration");
         var client = fx.ClientFor("lakeforest");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
 
@@ -80,7 +74,7 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     public async Task The_list_shows_only_this_tenants_submissions()
     {
         var mine = await NewSubmission(fx.LakeForestId, "commercial_registration");
-        var theirs = await NewSubmission(fx.OtherCityId, ForeignForm);
+        var theirs = await NewSubmission(await PrivateTenant.EnsureAsync(fx), "commercial_registration");
         var client = fx.ClientFor("lakeforest");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeViewer);
 
@@ -838,13 +832,6 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     private async Task<Guid> NewSubmission(Guid tenantId, string formKey, string status = "submitted", string data = "{}")
     {
         await using var db = await fx.OpenPrivilegedAsync();
-        // The shared fixture gives only lakeforest a form. Give any other tenant the form this test names, once,
-        // so a cross-tenant id is a real row and not an empty insert.
-        await db.ExecuteAsync("""
-            insert into form_definition (tenant_id, key, version, title, schema, is_active)
-            values (@tenantId, @formKey, 1, @formKey, '{"fields":[]}', true)
-            on conflict do nothing
-            """, new { tenantId, formKey });
         var id = await db.ExecuteScalarAsync<Guid>("""
             insert into submission (tenant_id, form_definition_id, form_version, data, status, submitter_email)
             select f.tenant_id, f.id, f.version, @data::jsonb, @status, 'submitter@example.test'

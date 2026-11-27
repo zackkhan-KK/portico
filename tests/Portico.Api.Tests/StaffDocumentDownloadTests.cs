@@ -22,8 +22,7 @@ namespace Portico.Api.Tests;
 [Collection(PorticoCollection.Name)]
 public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
 {
-    /// <summary>Not 'commercial_registration': the public registration tests need that key absent from 'othercity'.</summary>
-    private const string ForeignForm = "w4_foreign_form";
+
 
     private static readonly byte[] Content = "%PDF-1.4 this is the file the reviewer asked for\n"u8.ToArray();
 
@@ -32,10 +31,14 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         public int Opens;
         public Dictionary<string, byte[]> Files { get; } = [];
 
-        public Task<Stream?> OpenReadAsync(Guid tenantId, string storageKey, CancellationToken ct)
+        /// <summary>Runs while the file is being opened: the scanner changing its mind mid-request.</summary>
+        public Func<Task>? WhileOpening { get; set; }
+
+        public async Task<Stream?> OpenReadAsync(Guid tenantId, string storageKey, CancellationToken ct)
         {
             Interlocked.Increment(ref Opens);
-            return Task.FromResult<Stream?>(Files.TryGetValue(storageKey, out var bytes) ? new MemoryStream(bytes) : null);
+            if (WhileOpening is not null) await WhileOpening();
+            return Files.TryGetValue(storageKey, out var bytes) ? new MemoryStream(bytes) : null;
         }
     }
 
@@ -81,6 +84,7 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         Assert.Contains(words, System.Text.Encoding.UTF8.GetString(bytes), StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, source.Opens);   // the storage was never asked for it
         Assert.Equal(0, await DownloadAuditCount(document));
+        Assert.Equal([scan], await RefusedReasons(document));   // R4: the refusal itself is on the record, with why
     }
 
     [Fact]
@@ -112,6 +116,33 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         Assert.Equal("staff", (string)row.actor_type);
         Assert.Equal(fx.LakeViewer.Id, (Guid)row.actor_id);
         Assert.Equal("submission_document", (string)row.entity_type);
+    }
+
+    [Fact]
+    public async Task A_file_the_scanner_condemns_while_it_is_being_opened_is_not_sent()
+    {
+        var (submission, document, key) = await NewDocument(fx.LakeForestId, "clean");
+        var source = new FakeSource
+        {
+            Files = { [key] = Content },
+            WhileOpening = async () =>
+            {
+                await using var db = await fx.OpenPrivilegedAsync();
+                await db.ExecuteAsync("update submission_document set scan_status = 'infected' where id = @document", new { document });
+            },
+        };
+        using var client = ClientWith(source, out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await StaffLogin.GetAsync(client, Url(submission, document), cookie);
+        var body = await response.Content.ReadAsByteArrayAsync();
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("document_not_clean", await StaffBusinessesTests.ErrorCode(response));
+        Assert.DoesNotContain("%PDF", System.Text.Encoding.UTF8.GetString(body));
+        Assert.Equal(0, await DownloadAuditCount(document));
+        Assert.Equal(["changed_during_request"], await RefusedReasons(document));
     }
 
     [Fact]
@@ -159,7 +190,7 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
     [Fact]
     public async Task Another_tenants_document_and_a_document_of_another_submission_are_404_and_never_opened()
     {
-        var (_, foreignDoc, foreignKey) = await NewDocument(fx.OtherCityId, "clean", formKey: ForeignForm);
+        var (_, foreignDoc, foreignKey) = await NewDocument(await PrivateTenant.EnsureAsync(fx), "clean");
         var (mine, myDoc, myKey) = await NewDocument(fx.LakeForestId, "clean");
         var (otherOfMine, _, _) = await NewDocument(fx.LakeForestId, "clean");
         var source = new FakeSource { Files = { [foreignKey] = Content, [myKey] = Content } };
@@ -175,6 +206,24 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.NotFound, wrongParent.StatusCode);
         Assert.Equal(await absent.Content.ReadAsStringAsync(), await foreign.Content.ReadAsStringAsync());   // no existence oracle
         Assert.Equal(0, source.Opens);
+    }
+
+    [Fact]
+    public async Task A_foreign_document_under_its_own_foreign_submission_is_404_and_never_opened()
+    {
+        var (foreignSubmission, foreignDoc, foreignKey) = await NewDocument(await PrivateTenant.EnsureAsync(fx), "clean");
+        var source = new FakeSource { Files = { [foreignKey] = Content } };
+        using var client = ClientWith(source, out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await StaffLogin.GetAsync(client, Url(foreignSubmission, foreignDoc), cookie);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal("not_found", await StaffBusinessesTests.ErrorCode(response));
+        Assert.Equal(0, source.Opens);
+        Assert.Equal(0, await DownloadAuditCount(foreignDoc));
+        Assert.Empty(await RefusedReasons(foreignDoc));
     }
 
     [Fact]
@@ -207,6 +256,28 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         Assert.Equal(0, await DownloadAuditCount(document));
     }
 
+    [Theory]
+    [InlineData("../../etc/passwd")]
+    [InlineData("a/../../b")]
+    [InlineData("/etc/passwd")]
+    [InlineData("\\server\\share")]
+    [InlineData("a\\b")]
+    public async Task A_storage_key_that_is_not_a_plain_relative_key_is_never_passed_to_storage(string key)
+    {
+        var (submission, document, _) = await NewDocument(fx.LakeForestId, "clean", storageKey: key);
+        var source = new FakeSource { Files = { [key] = Content } };
+        using var client = ClientWith(source, out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await StaffLogin.GetAsync(client, Url(submission, document), cookie);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal("document_missing", await StaffBusinessesTests.ErrorCode(response));
+        Assert.Equal(0, source.Opens);   // the opaque, database-issued key contract: a key like this is refused before storage sees it
+        Assert.Equal(0, await DownloadAuditCount(document));
+    }
+
     [Fact]
     public async Task With_no_document_storage_configured_a_clean_file_is_refused_with_503_not_a_stream()
     {
@@ -221,6 +292,47 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         Assert.Equal("downloads_unavailable", await StaffBusinessesTests.ErrorCode(response));
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
         Assert.Equal(0, await DownloadAuditCount(document));
+        Assert.Equal(["no_source"], await RefusedReasons(document));
+    }
+
+    [Theory]
+    [InlineData("../../etc/passwd", "etcpasswd")]
+    [InlineData(".hidden", "hidden")]
+    [InlineData("...", "document")]
+    [InlineData("", "document")]
+    [InlineData("\"", "document")]
+    [InlineData("invoice\u202Efdp.exe", "invoicefdp.exe")]        // right-to-left override would show as invoiceexe.pdf
+    [InlineData("a\u2028b\u2029c.pdf", "abc.pdf")]                // line and paragraph separators
+    [InlineData("zero\u200Bwidth.pdf", "zerowidth.pdf")]           // format characters (Cf)
+    [InlineData("tab\there\r\nx.pdf", "tabherex.pdf")]
+    [InlineData("a:b;c<d>e|f?g*h.pdf", "abcdefgh.pdf")]
+    public void SafeName_drops_what_could_mislead_or_break_a_header(string original, string expected) =>
+        Assert.Equal(expected, StaffDocumentsEndpoints.SafeName(original));
+
+    [Fact]
+    public void SafeName_caps_the_length_at_150()
+    {
+        var name = StaffDocumentsEndpoints.SafeName(new string('x', 300));
+
+        Assert.Equal(150, name.Length);
+        Assert.Equal(new string('x', 150), name);
+    }
+
+    [Fact]
+    public async Task The_detail_gives_the_server_sanitised_download_name_and_a_clean_file_downloads_under_it()
+    {
+        var (submission, document, key) = await NewDocument(fx.LakeForestId, "clean", filename: "invoice\u202Efdp.exe");
+        var source = new FakeSource { Files = { [key] = Content } };
+        using var client = ClientWith(source, out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var detail = JsonDocument.Parse(await (await StaffLogin.GetAsync(client, $"/api/staff/submissions/{submission}", cookie)).Content.ReadAsStringAsync()).RootElement;
+        var doc = detail.GetProperty("documents").EnumerateArray().Single();
+
+        Assert.Equal("invoicefdp.exe", doc.GetProperty("download_name").GetString());
+        var response = await StaffLogin.GetAsync(client, Url(submission, document), cookie);
+        Assert.Equal("invoicefdp.exe", response.Content.Headers.ContentDisposition?.FileNameStar ?? response.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
     }
 
     // ---- what the detail tells the screen ---------------------------------------------------------
@@ -244,21 +356,16 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
 
     // ---- helpers ----------------------------------------------------------------------------------
 
-    private async Task<(Guid Submission, Guid Document, string Key)> NewDocument(Guid tenantId, string scanStatus, string filename = "evidence.pdf", string formKey = "commercial_registration")
+    private async Task<(Guid Submission, Guid Document, string Key)> NewDocument(Guid tenantId, string scanStatus, string filename = "evidence.pdf", string? storageKey = null)
     {
         await using var db = await fx.OpenPrivilegedAsync();
-        await db.ExecuteAsync("""
-            insert into form_definition (tenant_id, key, version, title, schema, is_active)
-            values (@tenantId, @formKey, 1, 'Business Registration', '{"fields":[]}', true)
-            on conflict do nothing
-            """, new { tenantId, formKey });
         var submission = await db.ExecuteScalarAsync<Guid>("""
             insert into submission (tenant_id, form_definition_id, form_version, data, status)
             select f.tenant_id, f.id, f.version, '{}'::jsonb, 'submitted'
-            from form_definition f where f.tenant_id = @tenantId and f.key = @formKey and f.is_active
+            from form_definition f where f.tenant_id = @tenantId and f.key = 'commercial_registration' and f.is_active
             returning id
-            """, new { tenantId, formKey });
-        var (document, key) = await InsertDocument(db, tenantId, submission, scanStatus, filename);
+            """, new { tenantId });
+        var (document, key) = await InsertDocument(db, tenantId, submission, scanStatus, filename, storageKey);
         return (submission, document, key);
     }
 
@@ -268,15 +375,23 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         await InsertDocument(db, tenantId, submission, scanStatus, $"{scanStatus}.pdf");
     }
 
-    private static async Task<(Guid Id, string Key)> InsertDocument(Npgsql.NpgsqlConnection db, Guid tenantId, Guid submission, string scanStatus, string filename)
+    private static async Task<(Guid Id, string Key)> InsertDocument(Npgsql.NpgsqlConnection db, Guid tenantId, Guid submission, string scanStatus, string filename, string? storageKey = null)
     {
-        var key = $"tests/{Guid.NewGuid():N}";
+        var key = storageKey ?? $"tests/{Guid.NewGuid():N}";
         var id = await db.ExecuteScalarAsync<Guid>("""
             insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum, scan_status)
             values (@tenantId, @submission, @filename, 'application/pdf', @size, @key, 'sha256:test', @scanStatus)
             returning id
             """, new { tenantId, submission, filename, size = Content.Length, key, scanStatus });
         return (id, key);
+    }
+
+    private async Task<List<string>> RefusedReasons(Guid document)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return (await db.QueryAsync<string>(
+            "select after->>'reason' from audit_event where action = 'submission_document.download_refused' and entity_id = @document order by id",
+            new { document })).ToList();
     }
 
     private async Task<int> DownloadAuditCount(Guid document)

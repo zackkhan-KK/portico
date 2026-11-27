@@ -77,6 +77,7 @@ services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();
 services.AddSingleton<IEndpointModule, StaffSubmissionsEndpoints>();
 services.AddSingleton<IEndpointModule, StaffDocumentsEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessDetailEndpoints>();
+services.AddSingleton<IEndpointModule, StaffLogoutEndpoints>();
 
 var app = builder.Build();
 

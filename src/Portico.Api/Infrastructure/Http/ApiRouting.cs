@@ -43,6 +43,12 @@ public static class ApiRouting
                 headers.Vary = "Cookie";
                 return await next(ctx);
             });
+
+            // Tenants are sibling subdomains of one site, so SameSite cookies do not keep one tenant's pages from
+            // making a browser send a staff cookie to another's. Every write under /api/staff must be JSON and must
+            // say it came from this origin (see SameOriginWrites).
+            group.AddEndpointFilter(async (ctx, next) =>
+                SameOriginWrites.Check(ctx.HttpContext.Request) ?? await next(ctx));
         }
         group.AddEndpointFilter(async (ctx, next) =>
         {
@@ -65,5 +71,40 @@ public static class ApiRouting
             return await next(ctx);
         });
         return builder;
+    }
+}
+
+/// <summary>
+/// The write guard for /api/staff (W4.2 round 1, item 7).
+///
+///   Content-Type must be application/json                  else 415 unsupported_media_type
+///   Sec-Fetch-Site, when sent, must be same-origin         else 403 cross_site_request ("same-site" is NOT enough:
+///                                                          a sibling tenant's subdomain is same-site)
+///   Origin, when sent, must equal this request's origin    else 403 cross_site_request
+///   neither header (a script, curl, a test client)         allowed: a cross-site BROWSER write always sends one
+///
+/// Reads (GET, HEAD, OPTIONS) are never checked. Returns null when the request may go on, or the refusal.
+/// </summary>
+public static class SameOriginWrites
+{
+    public static IResult? Check(HttpRequest request)
+    {
+        if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method))
+            return null;
+
+        var fetchSite = request.Headers["Sec-Fetch-Site"].ToString();
+        var origin = request.Headers.Origin.ToString();
+        var thisOrigin = $"{request.Scheme}://{request.Host}";
+
+        if ((fetchSite.Length > 0 && fetchSite != "same-origin") || (origin.Length > 0 && !string.Equals(origin, thisOrigin, StringComparison.OrdinalIgnoreCase)))
+            return Portico.Api.Infrastructure.Http.ApiErrors.Of(StatusCodes.Status403Forbidden, "cross_site_request",
+                "This request didn't come from this site, so it was refused. Nothing was changed.");
+
+        if (!(request.ContentType is { } type && type.StartsWith("application/json", StringComparison.OrdinalIgnoreCase)
+              && (type.Length == "application/json".Length || type["application/json".Length] is ';' or ' ')))
+            return Portico.Api.Infrastructure.Http.ApiErrors.Of(StatusCodes.Status415UnsupportedMediaType, "unsupported_media_type",
+                "Send JSON (Content-Type: application/json). Nothing was changed.");
+
+        return null;
     }
 }
