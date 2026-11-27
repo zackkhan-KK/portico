@@ -71,7 +71,8 @@ export const MATRIX: Record<string, MatrixRow> = {
   'PATCH /api/business/records/{id}': {
     params: { id: 'ownedBusinessId' },
     body: { website: 'https://authz-probe.example' },
-    expect: business(200, 404),
+    expect: business(428, 404),
+    why: 'the record is looked up before If-Match is checked, so a record that is not yours is 404 and the owner, who sends no If-Match here, hears 428. The change itself is proven with an If-Match in BusinessRecordsTests and the F5 flow',
   },
   'GET /api/business/submissions': { expect: business(200, 200) },
 

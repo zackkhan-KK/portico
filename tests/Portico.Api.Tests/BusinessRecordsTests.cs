@@ -150,6 +150,21 @@ public sealed class BusinessRecordsTests(PorticoFixture fx)
     }
 
     [Fact]
+    public async Task A_patch_to_a_record_that_is_not_yours_is_404_even_with_no_If_Match_so_only_the_owner_hears_428()
+    {
+        var client = Lake();
+        var (_, cookie) = await SignedInAsync(client, fx.LakeForestId, "Order Mine LLC");
+        var theirs = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("order"), legalName: "Order Theirs LLC");
+
+        var foreign = await PatchAsync(client, cookie, theirs.BusinessId!.Value, """{"city":"X"}""", null);
+        var foreignGarbage = await PatchAsync(client, cookie, theirs.BusinessId!.Value, """{"city":"X"}""", "banana");
+
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, foreignGarbage.StatusCode);
+        Assert.Null(await ColumnAsync(theirs.BusinessId!.Value, "city"));
+    }
+
+    [Fact]
     public async Task A_record_in_another_tenant_is_404_to_get_and_to_patch_and_is_not_changed()
     {
         var other = await PortalTenantAsync();

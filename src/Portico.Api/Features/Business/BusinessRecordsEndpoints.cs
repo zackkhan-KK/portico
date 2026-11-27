@@ -127,15 +127,17 @@ public sealed class BusinessRecordsEndpoints : IEndpointModule
 
         if (!Guid.TryParse(id, out var businessId)) return NotFound();
 
+        // FOR UPDATE: the comparison below and the write after it cannot be interleaved with another change. The
+        // lookup comes BEFORE the If-Match checks so that a record that is not yours is 404 whatever else the
+        // request lacks; only the owner ever hears 428 or 412.
+        var current = await db.QuerySingleOrDefaultAsync<BusinessRow>($"select {Columns} from business where id = @businessId for update", new { businessId }, ct);
+        if (current is null) return NotFound();
+
         if (!http.Request.Headers.TryGetValue("If-Match", out var ifMatch) || ifMatch.Count == 0)
             return ApiErrors.Of(StatusCodes.Status428PreconditionRequired, "precondition_required",
                 "Send the version you read in If-Match. Reload your record and try again.");
         if (!TryParseVersion(ifMatch.ToString(), out var expectedVersion))
             return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_if_match", "If-Match is not a version this API issued.");
-
-        // FOR UPDATE: the comparison below and the write after it cannot be interleaved with another change.
-        var current = await db.QuerySingleOrDefaultAsync<BusinessRow>($"select {Columns} from business where id = @businessId for update", new { businessId }, ct);
-        if (current is null) return NotFound();
 
         if (current.Version != expectedVersion)
             return ApiErrors.Of(StatusCodes.Status412PreconditionFailed, "precondition_failed",
