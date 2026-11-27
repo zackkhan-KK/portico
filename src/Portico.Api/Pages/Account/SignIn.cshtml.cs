@@ -8,6 +8,8 @@ using Portico.Api.Web;
 
 namespace Portico.Api.Pages.Account;
 
+[RequestSizeLimit(BusinessPageModel.PostLimitBytes)]
+[RequestTooLargeGuard(BusinessPageModel.PostLimitBytes)]
 public sealed class SignInModel(BusinessPageAuth auth) : BusinessPageModel
 {
     public string Email { get; private set; } = "";
@@ -17,6 +19,7 @@ public sealed class SignInModel(BusinessPageAuth auth) : BusinessPageModel
     public IActionResult OnGet(string? next)
     {
         if (!TenantResolved) return NotFound();
+        NoReferrer();
         Next = SafeNext(next);
         return Page();
     }
@@ -24,6 +27,7 @@ public sealed class SignInModel(BusinessPageAuth auth) : BusinessPageModel
     public async Task<IActionResult> OnPostAsync()
     {
         if (!TenantResolved) return NotFound();
+        NoReferrer();
         var ct = HttpContext.RequestAborted;
         var form = Request.HasFormContentType ? await Request.ReadFormAsync(ct) : null;
         Email = (form?["email"].ToString() ?? "").Trim();
@@ -38,7 +42,9 @@ public sealed class SignInModel(BusinessPageAuth auth) : BusinessPageModel
         {
             "invalid_credentials" => "Email or password is incorrect.",
             "email_not_verified" => outcome.Message,
-            "rate_limited" => "Too many attempts. Wait a moment, then try again.",
+            "rate_limited" => outcome.RetryAfterSeconds is { } w
+                ? $"Too many attempts. Wait {WaitWords.For(w)}, then try again."
+                : "Too many attempts. Wait a moment, then try again.",
             _ => "We couldn't sign you in. Nothing was changed. Try again.",
         };
         if (outcome.RetryAfterSeconds is { } wait) Response.Headers.RetryAfter = wait.ToString(System.Globalization.CultureInfo.InvariantCulture);

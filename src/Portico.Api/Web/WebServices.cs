@@ -17,7 +17,14 @@ public static class WebServices
     public static IServiceCollection AddPorticoWeb(this IServiceCollection services)
     {
         // The antiforgery cookie is HTTPS-only whatever the request looked like to a proxy (item 16).
-        services.AddAntiforgery(o => o.Cookie.SecurePolicy = CookieSecurePolicy.Always);
+        // And a __Host- cookie (Secure, Path=/, no Domain): tenants are sibling subdomains, and a plain cookie named for the framework can be
+        // planted for the whole domain by a hostile sibling; a __Host- cookie can only be set by the host itself.
+        services.AddAntiforgery(o =>
+        {
+            o.Cookie.Name = "__Host-portico-antiforgery";
+            o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+            o.Cookie.Path = "/";
+        });
 
         // An explicit ceiling on form fields, far above any real form and far below the default 1024, so a
         // junk-field flood is refused before it is parsed. Raise it deliberately if a schema ever needs more.

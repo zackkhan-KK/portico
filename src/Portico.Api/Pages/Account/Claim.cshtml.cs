@@ -15,9 +15,13 @@ namespace Portico.Api.Pages.Account;
 
 public enum ClaimState { Gone, SignInFirst, NewAccount, AddToAccount, Busy }
 
+[RequestSizeLimit(BusinessPageModel.PostLimitBytes)]
+[RequestTooLargeGuard(BusinessPageModel.PostLimitBytes)]
 public sealed class ClaimModel(BusinessPageAuth auth) : BusinessPageModel
 {
     public ClaimState State { get; private set; } = ClaimState.Gone;
+    /// <summary>How long a throttled visitor is asked to wait, in words ("2 minutes"), when the server said.</summary>
+    public string? Wait { get; private set; }
     public string Token { get; private set; } = "";
     public string LegalName { get; private set; } = "";
     public string? Error { get; private set; }
@@ -84,8 +88,9 @@ public sealed class ClaimModel(BusinessPageAuth auth) : BusinessPageModel
             default:
                 State = signedIn ? ClaimState.AddToAccount : ClaimState.NewAccount;
                 if (outcome.Fields is { } fields && fields.TryGetValue("password", out var why)) PasswordError = why;
+                if (outcome.RetryAfterSeconds is { } waitSeconds) Wait = WaitWords.For(waitSeconds);
                 Error = outcome.Status == StatusCodes.Status429TooManyRequests
-                    ? "Too many attempts. Wait a moment, then try again."
+                    ? (Wait is null ? "Too many attempts. Wait a moment, then try again." : $"Too many attempts. Wait {Wait}, then try again.")
                     : "Your account was not created. Nothing was changed. Try again.";
                 if (outcome.RetryAfterSeconds is { } wait) Response.Headers.RetryAfter = wait.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 return PageWithStatus(outcome.Status);
@@ -98,6 +103,7 @@ public sealed class ClaimModel(BusinessPageAuth auth) : BusinessPageModel
         if (retry is not null)
         {
             State = ClaimState.Busy;
+            Wait = WaitWords.For(retry.Value);
             Response.Headers.RetryAfter = retry.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
             return;
         }

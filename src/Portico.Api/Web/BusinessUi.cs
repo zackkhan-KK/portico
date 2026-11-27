@@ -14,6 +14,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Portico.Api.Features.Auth;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Db;
@@ -69,7 +70,37 @@ public sealed record SignedInBusiness(Guid AccountId, string Email);
 /// </summary>
 public abstract class BusinessPageModel : PublicPageModel
 {
+    /// <summary>The most a portal page accepts in one post: a handful of short fields, never a file (16 KB).</summary>
+    public const long PostLimitBytes = 16 * 1024;
+
     public SignedInBusiness? Me { get; private set; }
+
+    /// <summary>A page whose address can carry a secret (a claim link inside ?next=) is never sent along as a Referer, even to this site.</summary>
+    protected void NoReferrer() => Response.Headers["Referrer-Policy"] = "no-referrer";
+
+    /// <summary>
+    /// A form post must come from this site. Tenants are sibling subdomains of one site, so a hostile page on another tenant's host can
+    /// plant a domain-wide cookie and send a browser here with a token that matches it; the antiforgery check alone would pass. The browser
+    /// says where a post came from (Origin, Sec-Fetch-Site) and SameOriginWrites reads it, the one copy the API uses. A read is not
+    /// refused here: a claim link in an email is followed from anywhere. Answered before any database work.
+    /// </summary>
+    public override async Task OnPageHandlerExecutionAsync(PageHandlerExecutingContext context, PageHandlerExecutionDelegate next)
+    {
+        var request = context.HttpContext.Request;
+        var write = !(HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method));
+        if (write && SameOriginWrites.CheckOrigin(request) is not null)
+        {
+            context.HttpContext.Response.Headers.CacheControl = "no-store";
+            context.Result = new ContentResult
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+                ContentType = "text/plain; charset=utf-8",
+                Content = "This request didn't come from this site, so it was refused. Nothing was changed.",
+            };
+            return;
+        }
+        await base.OnPageHandlerExecutionAsync(context, next);
+    }
 
     protected RequestDb Db => HttpContext.RequestServices.GetRequiredService<RequestDb>();
     protected SessionContext Session => HttpContext.RequestServices.GetRequiredService<SessionContext>();

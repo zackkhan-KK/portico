@@ -11,11 +11,24 @@ using Portico.Api.Web;
 
 namespace Portico.Api.Pages.Account;
 
+[RequestSizeLimit(BusinessPageModel.PostLimitBytes)]
+[RequestTooLargeGuard(BusinessPageModel.PostLimitBytes)]
 public sealed class RecordModel : BusinessPageModel
 {
     public BusinessRecordsEndpoints.BusinessRecord? Record { get; private set; }
     public bool Saved { get; private set; }
     public string? Notice { get; private set; }
+
+    /// <summary>
+    /// The version the form was OPENED with, echoed when the page is drawn again after an error that is not "stale". Reading the current
+    /// version here instead would quietly turn a stale form into a fresh one: someone else's save in between would be overwritten by the resubmit.
+    /// Null on a stale answer, which shows the current version on purpose (what the reader types next is checked against what they now see).
+    /// </summary>
+    public string? PostedVersion { get; private set; }
+
+    public string VersionToShow => PostedVersion ?? Record?.Version ?? "";
+
+    public string LabelOf(string key) => Record?.Fields.FirstOrDefault(f => f.Key == key)?.Label ?? key;
     public IReadOnlyDictionary<string, string> Typed { get; private set; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> Errors { get; private set; } = new Dictionary<string, string>();
 
@@ -51,6 +64,7 @@ public sealed class RecordModel : BusinessPageModel
         var ct = HttpContext.RequestAborted;
         if (!Guid.TryParse(id, out var businessId)) return NotFoundPage();
         var form = Request.HasFormContentType ? await Request.ReadFormAsync(ct) : null;
+        PostedVersion = form is not null && form.TryGetValue("version", out var openedWith) ? openedWith.ToString() : null;
 
         // A field that is not one of the nine refuses the whole form: nothing beside it is saved, and the page says which.
         var allowed = new HashSet<string>(BusinessRecordsEndpoints.Editable.Keys, StringComparer.Ordinal) { "version", "__RequestVerificationToken" };
@@ -89,6 +103,11 @@ public sealed class RecordModel : BusinessPageModel
                 return NotFoundPage();
             case BusinessRecordsEndpoints.ChangeKind.Stale:
                 Record = result.Record;
+                // The same values as the row that was just saved: a double submit (a second click, a retry, a second tab), not a conflict.
+                // The reader is told it is saved, not that "nothing was saved".
+                if (Record is not null && changes.All(c => string.Equals(c.Value ?? "", Record.Fields.FirstOrDefault(f => f.Key == c.Key)?.Value ?? "", StringComparison.Ordinal)))
+                    return SeeOther($"/account/records/{businessId}?saved=1");
+                PostedVersion = null;
                 Notice = "Your record changed since you opened it, so nothing was saved. What you typed is still in the boxes. Check it against the current details, then save again.";
                 return PageWithStatus(StatusCodes.Status412PreconditionFailed);
             case BusinessRecordsEndpoints.ChangeKind.PreconditionRequired:

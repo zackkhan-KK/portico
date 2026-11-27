@@ -21,7 +21,7 @@ public sealed class BusinessPagesTests(PorticoFixture fx)
     private sealed record Page(HttpStatusCode Status, string Html, string? Location, IReadOnlyList<string> SetCookies, HttpResponseMessage Raw)
     {
         public string? AntiforgeryToken => Regex.Match(Html, @"name=""__RequestVerificationToken""[^>]*value=""([^""]+)""").Groups[1].Value is { Length: > 0 } v ? HttpUtility.HtmlDecode(v) : null;
-        public string? AntiforgeryCookie => SetCookies.Select(c => c.Split(';')[0]).FirstOrDefault(c => c.StartsWith(".AspNetCore.Antiforgery", StringComparison.Ordinal));
+        public string? AntiforgeryCookie => SetCookies.Select(c => c.Split(';')[0]).FirstOrDefault(c => c.StartsWith("__Host-portico-antiforgery", StringComparison.Ordinal));
         public string? SessionCookie => SetCookies.Select(c => c.Split(';')[0]).FirstOrDefault(c => c.StartsWith(BusinessLogin.SessionCookieName + "=", StringComparison.Ordinal) && !c.EndsWith("=", StringComparison.Ordinal));
         public bool SessionCleared => SetCookies.Any(c => c.StartsWith(BusinessLogin.SessionCookieName + "=;", StringComparison.Ordinal) || (c.StartsWith(BusinessLogin.SessionCookieName + "=", StringComparison.Ordinal) && c.Contains("1970")));
     }
@@ -273,7 +273,7 @@ public sealed class BusinessPagesTests(PorticoFixture fx)
         Assert.Equal(account.Id, (Guid)audit.actor_id);
 
         var after = await Get(Lake(), saved.Location!, cookie);
-        Assert.Matches(@"<[^>]*role=""status""[^>]*>[^<]*(saved|updated)", after.Html);
+        Assert.Matches(@"<[^>]*id=""form-notice""[^>]*>[^<]*(saved|updated)", after.Html);       // a focusable notice (round 1, item 10)
         Assert.Matches(@"name=""contact_phone""[^>]*value=""\(949\) 555-0142""|value=""\(949\) 555-0142""[^>]*name=""contact_phone""", after.Html);
     }
 

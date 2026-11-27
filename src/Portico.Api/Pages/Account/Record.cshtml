@@ -2,8 +2,10 @@
 @model Portico.Api.Pages.Account.RecordModel
 @using Portico.Api.Features.Business
 @inject BusinessAssets Assets
+@inject Portico.Api.Web.TenantView Tenant
 @{
-    ViewData["Title"] = Model.Record is null ? "Record not found" : "Your business details";
+    var refused = Model.Errors.Count > 0 || Model.Notice is not null;
+    ViewData["Title"] = Model.Record is null ? "Record not found" : (refused ? "Error: " : "") + "Your business details";
     ViewData["Shell"] = Model.Shell;
 }
 <link rel="stylesheet" href="@Assets.CssUrl">
@@ -17,11 +19,12 @@
 else
 {
     var record = Model.Record;
+    @* Saved: a focusable notice the shared script moves focus to, the way the registration form does it, so it is announced. *@
     @if (Model.Saved)
     {
-        <p class="notice" role="status">Your changes are saved.</p>
+        <p id="form-notice" class="notice" tabindex="-1">Your changes are saved.</p>
     }
-    @* An error summary comes first (GOV.UK pattern); the shared script moves focus to it. *@
+    @* An error summary comes first (GOV.UK pattern); the shared script moves focus to it. Each entry names its field. *@
     @if (Model.Errors.Count > 0 || Model.Notice is not null)
     {
         <div id="error-summary" class="error-summary" role="alert" tabindex="-1">
@@ -32,7 +35,7 @@ else
                 <ul>
                     @foreach (var (key, message) in Model.Errors)
                     {
-                        <li><a href="#field-@key">@message</a></li>
+                        <li><a href="#field-@key">@Model.LabelOf(key): @message</a></li>
                     }
                 </ul>
             }
@@ -46,11 +49,11 @@ else
             <dd>@(string.IsNullOrEmpty(field.Value) ? "Not given" : field.Value)</dd>
         }
     </dl>
-    <p class="hint">To change the name or the email address on record, contact the city: those are checked before they change.</p>
+    <p class="hint">To change the name or the email address on record, contact @Tenant.Name: those are checked before they change.</p>
 
-    <form method="post" class="record-form stack" novalidate>
+    <form method="post" class="record-form stack" data-once novalidate>
         @Html.AntiForgeryToken()
-        <input type="hidden" name="version" value="@record.Version">
+        <input type="hidden" name="version" value="@Model.VersionToShow">
         <fieldset>
             <legend>Contact and address</legend>
             <p class="hint">All of these are optional. Clear a box and save to remove what is there.</p>
@@ -68,7 +71,7 @@ else
             }
         </fieldset>
         <div class="actions">
-            <button class="button" type="submit">Save changes</button>
+            <button class="button" type="submit" data-busy="Saving…">Save changes</button>
             <a href="/account">Cancel</a>
         </div>
     </form>

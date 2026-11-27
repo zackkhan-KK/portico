@@ -1,8 +1,14 @@
 @page "/account/claim"
 @model Portico.Api.Pages.Account.ClaimModel
 @inject BusinessAssets Assets
+@inject Portico.Api.Web.TenantView Tenant
 @{
-    ViewData["Title"] = Model.State == ClaimState.Gone ? "This link is no longer valid" : "Claim your business";
+    ViewData["Title"] = Model.State switch
+    {
+        ClaimState.Gone => "This link is no longer valid",
+        ClaimState.Busy => "Try again in a moment",
+        _ => Model.Error is not null ? "Error: Claim your business" : "Claim your business",
+    };
     ViewData["Shell"] = Model.Shell;
 }
 <link rel="stylesheet" href="@Assets.CssUrl">
@@ -10,12 +16,19 @@
 {
     case ClaimState.Gone:
         <h1>This link has expired or has already been used</h1>
-        <p>An invitation link works once, and only for a limited time. Ask the city to send you a new invitation, or <a href="/account/sign-in">sign in</a> if you already have an account.</p>
+        <p>An invitation link works once, and only for a limited time. To get a new one, contact @Tenant.Name and ask them to send you a new invitation, or <a href="/account/sign-in">sign in</a> if you already have an account.</p>
+        @if (Tenant.SupportEmail is not null || Tenant.SupportPhoneHref is not null)
+        {
+            <p>
+                @if (Tenant.SupportEmail is not null) { <span>Email <a href="mailto:@Tenant.SupportEmail">@Tenant.SupportEmail</a>.</span> }
+                @if (Tenant.SupportPhoneHref is not null) { <span>Call <a href="@Tenant.SupportPhoneHref">@Tenant.SupportPhone</a>.</span> }
+            </p>
+        }
         break;
 
     case ClaimState.Busy:
         <h1>Try again in a moment</h1>
-        <p>There have been a lot of attempts from this connection. Wait a moment, then open your link again.</p>
+        <p>There have been a lot of attempts from this connection. Wait @(Model.Wait ?? "a moment"), then open your link again.</p>
         break;
 
     default:
@@ -26,8 +39,8 @@
                 @if (Model.PasswordError is not null || Model.ConfirmError is not null)
                 {
                     <ul>
-                        @if (Model.PasswordError is not null) { <li><a href="#password">@Model.PasswordError</a></li> }
-                        @if (Model.ConfirmError is not null) { <li><a href="#password-confirm">@Model.ConfirmError</a></li> }
+                        @if (Model.PasswordError is not null) { <li><a href="#password">New password: @Model.PasswordError</a></li> }
+                        @if (Model.ConfirmError is not null) { <li><a href="#password-confirm">Confirm password: @Model.ConfirmError</a></li> }
                     </ul>
                 }
             </div>
@@ -37,7 +50,7 @@
 
         @if (Model.State == ClaimState.NewAccount)
         {
-            <form method="post" action="/account/claim" class="card card--narrow stack" novalidate>
+            <form method="post" action="/account/claim" class="card card--narrow stack" data-once novalidate>
                 @Html.AntiForgeryToken()
                 <input type="hidden" name="token" value="@Model.Token">
                 <p>Choose a password for your new account. Your email address is the one this invitation was sent to.</p>
@@ -54,7 +67,7 @@
                            aria-describedby="@(Model.ConfirmError is not null ? "password-confirm-error" : null)" aria-invalid="@(Model.ConfirmError is not null ? "true" : null)">
                     @if (Model.ConfirmError is not null) { <p class="field-error" id="password-confirm-error">@Model.ConfirmError</p> }
                 </div>
-                <button class="button" type="submit">Create account and claim</button>
+                <button class="button" type="submit" data-busy="Creating your account…">Create account and claim</button>
             </form>
         }
         else if (Model.State == ClaimState.SignInFirst)
@@ -66,11 +79,11 @@
         }
         else
         {
-            <form method="post" action="/account/claim" class="card card--narrow stack">
+            <form method="post" action="/account/claim" class="card card--narrow stack" data-once>
                 @Html.AntiForgeryToken()
                 <input type="hidden" name="token" value="@Model.Token">
                 <p>You are signed in. This adds the business to your account.</p>
-                <button class="button" type="submit">Add this business to my account</button>
+                <button class="button" type="submit" data-busy="Adding the business…">Add this business to my account</button>
             </form>
         }
         break;

@@ -7,6 +7,8 @@ using Portico.Api.Web;
 
 namespace Portico.Api.Pages.Account;
 
+[RequestSizeLimit(BusinessPageModel.PostLimitBytes)]
+[RequestTooLargeGuard(BusinessPageModel.PostLimitBytes)]
 public sealed class SignOutModel : BusinessPageModel
 {
     public IActionResult OnGet() => StatusCode(StatusCodes.Status405MethodNotAllowed);

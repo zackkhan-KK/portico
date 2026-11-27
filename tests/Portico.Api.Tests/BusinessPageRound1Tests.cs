@@ -148,7 +148,7 @@ public sealed class BusinessPageRound1Tests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.BadRequest, invalid.Status);
         Assert.Equal(openedVersion, VersionOf(invalid));                                    // the version the form was opened with, not the current one
 
-        var fixedUp = await Post(Lake(), path, new() { ["contact_phone"] = "+1 555 0100", ["version"] = VersionOf(invalid) }, invalid, cookie);
+        var fixedUp = await Post(Lake(), path, new() { ["contact_phone"] = "+1 555 0100", ["version"] = VersionOf(invalid) }, opened, cookie);   // the antiforgery cookie is the one the form came with
 
         Assert.Equal(HttpStatusCode.PreconditionFailed, fixedUp.Status);
         Assert.NotEqual("+1 555 0100", await Col(account.BusinessId!.Value, "contact_phone"));
