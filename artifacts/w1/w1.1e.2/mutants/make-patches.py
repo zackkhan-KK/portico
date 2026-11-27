@@ -110,8 +110,8 @@ M = [
     ('advisory-silent-about-uploads', CAP, sub('ONE upload budget of {UploadsPerMinute} per minute', 'ONE budget of {UploadsPerMinute}'),
      'The_Production_warning_names_the_upload_budget_everyone_behind_the_proxy_would_share'),
     # ---- round 2: the rate key is the forwarded client (security 2) ----
-    ('rate-before-forwarded-headers', PROGRAM, lambda s: sub('app.UseMiddleware<UploadRateLimitMiddleware>();', '/* MUTANT: moved before the forwarded headers */')(
-        sub('app.UsePorticoForwardedHeaders(builder.Configuration);', 'app.UseMiddleware<UploadRateLimitMiddleware>();\napp.UsePorticoForwardedHeaders(builder.Configuration);')(s)),
+    ('rate-before-forwarded-headers', PROGRAM, lambda s: sub('app.UsePorticoForwardedHeaders(builder.Configuration);', 'app.UseMiddleware<UploadRateLimitMiddleware>();   // MUTANT: before the forwarded headers\napp.UsePorticoForwardedHeaders(builder.Configuration);')(
+        sub('app.UseMiddleware<UploadRateLimitMiddleware>();', '/* MUTANT: moved before the forwarded headers */')(s)),   # the original registration (after the cap) goes first, then the new one is inserted
      'Behind_a_trusted_proxy_two_forwarded_clients_have_separate_upload_budgets'),
     # ---- round 2: the framework switch (security 3) ----
     ('framework-check-call-deleted', PROGRAM, sub('FrameworkForwardedHeaders.Check(builder.Configuration, builder.Environment);', '/* MUTANT: the check is deleted */'),
