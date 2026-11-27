@@ -122,3 +122,24 @@ Confidence:     medium that W1.1a + W6 guard + W4.1 + W7 009 all merge within on
                 LOW for 8 Dec if Docker stays down another day
 Dispatched:     one rework list each to W1.1a, W7, W4.1, W2.1 (all reviewer findings consolidated)
 ```
+
+```
+Cycle:          26 Nov, cycle 6 (pre-built integration while Docker is down)
+Gate:           integration/c6 = main + W1.1a (fdb5069) + W6 guard (40a533b) + W4.1 (d963e87) + W7 009 (a42c564).
+                Wiring conflicts resolved (setup.sh, CI, status.sh); registration guard OK; dotnet build 0/0.
+                No DB evidence yet, so it is NOT a merge candidate until the runs pass.
+Merged:         nothing since 3de8fbf
+Open:           W1.1a, W6 guard, W4.1, W7 009: code complete, reviewed, awaiting runs.
+                W2.1 round 2 (a11y + qa + security rework). W1.1b (66343ea): sessions, claim, 010, limiter;
+                Docker-free checks 27/27; DB work unrun.
+                W6 gate proof debt (a1cf89e, unrun)
+At risk:        ESCALATION §1.6: Docker down (`open -a Docker`). ESCALATION §1.4: hosting needs a true superuser.
+                W1's 008 policy sweep was denied by the permission layer; accepted a fail-loud alternative instead.
+Build:          main as last measured (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed, 10 survived,
+                11 inert (not re-measured)
+Demo flows:     0 of 6 passing end to end
+Blocked:        all merges on Docker · W3 on W1.1b · W5 on W3 · W4.2 on W2.1
+Confidence:     medium that integration/c6 merges within one cycle of Docker returning; LOW for 8 Dec if Docker
+                stays down past 27 Nov
+Dispatched:     W1 ruling (fail-loud sweep accepted; hold for Docker); W7 rulings applied (a42c564)
+```
