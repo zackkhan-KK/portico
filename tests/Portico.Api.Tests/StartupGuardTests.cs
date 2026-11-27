@@ -145,6 +145,7 @@ public sealed class StartupGuardTests(PorticoFixture fx)
     [InlineData("grant select (storage_key) on export_job to portico_app", "revoke select (storage_key) on export_job from portico_app", "storage_key")]
     [InlineData("grant select (attempts) on export_job to portico_app", "revoke select (attempts) on export_job from portico_app", "attempts")]
     [InlineData("grant select (lease_until) on export_job to portico_app", "revoke select (lease_until) on export_job from portico_app", "lease_until")]
+    [InlineData("grant select (opens) on export_job to portico_app", "revoke select (opens) on export_job from portico_app", "opens")]
     [InlineData("grant update on export_job to public", "revoke update on export_job from public", "export_job")]
     [InlineData("grant insert on export_job to public", "revoke insert on export_job from public", "export_job")]
     [InlineData("grant update (status) on export_job to portico_app", "revoke update (status) on export_job from portico_app", "export_job")]

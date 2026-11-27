@@ -200,7 +200,7 @@ select pg_temp.s010_true(
       'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text)', 'list_active_forms(uuid)',
       'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)', 'record_app_auth_event(uuid,text,citext,inet,jsonb)',
       'resolve_tenant(text)', 'session_revoke(uuid,text)', 'session_revoke_all(uuid,text)', 'session_validate(uuid,text)',
-      'export_request(uuid,text,text)', 'export_download_open(uuid,uuid)']))
+      'export_request(uuid,text,text,integer)', 'export_download_open(uuid,uuid,integer)']))
    from role_execute_pin where role_name = 'portico_app')
   and (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
        from pg_proc p join pg_namespace n on n.oid = p.pronamespace

@@ -29,7 +29,7 @@ public sealed class DbRoleGuard(
 
     /// <summary>Tables the request-path role may only read (every write is a definer function, executed by portico_auth).</summary>
     /// <summary>export_job columns the request-path role may not read (migration 012).</summary>
-    internal static readonly string[] ExportColumnsHiddenFromApp = ["storage_key", "attempts", "lease_until"];
+    internal static readonly string[] ExportColumnsHiddenFromApp = ["storage_key", "attempts", "lease_until", "opens"];
 
     internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account", "staff_user", "export_job"];
 

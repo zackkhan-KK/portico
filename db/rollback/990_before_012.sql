@@ -1,6 +1,6 @@
 -- 990 AS IT WAS BEFORE 012: the same file without the two export pins. db/rollback/012_down.sql removes 012's functions and pin rows;
 -- applying THIS file afterwards re-pins the rest (the current 990 raises for a pinned function that no longer exists). Same pattern as W2's
--- 990_before_011.sql. Keep it in step with 990 when a migration BEFORE 012 changes a list.
+-- 990_before_011.sql. rollback_012_check.sh asserts it equals the current 990 minus those two lines (a mechanical diff).
 -- Portico 990: the ONLY place the per-role EXECUTE lists are pinned and applied. Runs last (lexical order), on every
 -- migrate, and is idempotent. See docs/reviews/role-grants-contract.md.
 --

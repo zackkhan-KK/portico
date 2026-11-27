@@ -18,7 +18,14 @@
 --      deleted. It runs once: it is skipped when failure_code already exists, so a re-apply never touches a job made since.
 --   7. ONE OPEN FULL EXPORT PER TENANT IS ENFORCED BY THE SCHEMA (partial unique index export_job_one_open_full_csv), not by a
 --      lock: the index is the arbiter, there is no advisory lock to hold or to starve. Two concurrent requests give one row and
---      the same job id (db/tests/export_two_session_check.sh).
+--      the same job id (db/tests/export_legacy_and_concurrency_check.sh, part B).
+--   7b. BOTH CAPS ARE THE DATABASE'S AND ATOMIC (W5.1 round 2). export_request counts the tenant's export_job rows of the last 24 hours,
+--      after the abandon rule and in the insert's own transaction, against p_max_per_24h (default 3), and raises 22023
+--      export_rate_limited with the seconds until the oldest counted job leaves the window in DETAIL. A repeat of a job that is OPEN is
+--      not a new export and is never refused. export_download_open locks the job row (for update), compares the job's `opens` count
+--      with p_max_opens (default 5), and raises 22023 export_open_limit; the count is a column on the job (written by this function,
+--      never readable on the request path) rather than a count of audit rows, so the definer needs no read of audit_event. Both
+--      arguments are clamped by the API to a documented range.
 --   8. A STUCK JOB NEVER BLOCKS A TENANT. A job queued for more than 15 minutes, or running with a lease that has expired, is
 --      abandoned: export_request marks it failed / 'abandoned' before it makes a new one. The 15 minutes is one constant, in
 --      export_request. A fresh job, or a running one with a live lease, still dedupes.
@@ -36,19 +43,21 @@
 -- the column list above). If the proposal differs, this file and its tests change together.
 --
 -- FUNCTIONS (security definer, owner portico_definer, search_path pinned, EXECUTE revoked from PUBLIC here and granted by 990)
---   export_request(p_tenant uuid, p_scope text, p_format text)
+--   export_request(p_tenant uuid, p_scope text, p_format text, p_max_per_24h integer default 3)
 --       returns (job_id uuid, status text, created_at timestamptz, already_open boolean)      portico_app
 --     42501 not_authenticated   not a staff session, or the staff user is not an ACTIVE member of p_tenant
 --     42501 insufficient_role   an active staff member below staff_admin
 --     42501 tenant_mismatch     p_tenant is not the session's tenant (assert_session_tenant)
 --     22023 export_unsupported  anything but scope 'full' and format 'csv'
+--     22023 export_rate_limited p_max_per_24h new exports already made in the last 24 hours (DETAIL: seconds until one leaves the window)
 --     Idempotent: while the tenant has an open (queued, or running with a live lease) full/csv export, asking again returns THAT job
 --     (already_open = true), makes no second row, and audits export.request_reused (who asked, and whose job it is).
---   export_download_open(p_tenant uuid, p_job uuid) returns (storage_key text, row_count bigint)       portico_app
+--   export_download_open(p_tenant uuid, p_job uuid, p_max_opens integer default 5) returns (storage_key text, row_count bigint)   portico_app
 --     the same three 42501 gates, then
 --     22023 export_not_available   unknown job, another tenant's job, a job that is not complete, a key that is not under
 --                                  exports/<this tenant>/, or a completed_at in the future: ONE answer for all of them
 --     22023 export_expired         complete, but completed more than one hour ago (the download window)
+--     22023 export_open_limit      the job has already been opened p_max_opens times (the API answers 429, with no Retry-After: request a new export)
 --     Audits export.downloaded (who, scope, row count). The API streams the file from the returned key and never returns it.
 --   The definer holds COLUMN-level rights only (insert tenant_id, requested_by, scope, format; update status, failure_code; select the
 --   columns the two functions read): no table-level grant.
@@ -69,24 +78,31 @@
 -- (DbRoleGuard refuses a request role that can write export_job or read storage_key), the same pattern as staff_user.
 --
 -- ROLLBACK: db/rollback/012_down.sql (restores the 002 table privileges byte for byte; drops the functions, the index, the checks, the
--- columns and its two pin rows). db/rollback/990_before_012.sql is 990 as it was before this migration, to re-apply after the down.
+-- columns, the marker table and its two pin rows). DELETE THE EXPORT FILES FIRST (the objects under the store's exports/ prefix): the
+-- rollback removes the rows that name them, and nothing else would.
+--
+-- NOT VALID, said plainly: a NOT VALID check is enforced for every INSERT and for every UPDATE of a row, including a row that was already
+-- in the table. An old row that violates scope/format therefore cannot be UPDATEd at all until it is fixed or deleted (a legacy row is
+-- already failed and nothing updates it). db/rollback/990_before_012.sql is 990 as it was before this migration, to re-apply after the down.
 -- 990 is edited in the same commit: two portico_app pins.
 
 begin;
 
 -- ---------------------------------------------------------------------------
--- 0. Is this the FIRST application? (decided before the columns exist, used for the one-time cleanup in 2)
+-- 0. A durable marker for the one-time cleanup (section 2). The cleanup used to be keyed on "failure_code does not exist yet", which a
+--    half-applied or hand-patched database can defeat; this table says in so many words that it has run. It is the owner's: nothing
+--    else is granted on it, and 012_down drops it.
 -- ---------------------------------------------------------------------------
-create temporary table if not exists _export_012_first_run (first boolean) on commit drop;
-truncate _export_012_first_run;
-insert into _export_012_first_run
-select not exists (select 1 from information_schema.columns
-                   where table_schema = 'public' and table_name = 'export_job' and column_name = 'failure_code');
+create table if not exists export_migration_marker (
+  name       text primary key,
+  applied_at timestamptz not null default now()
+);
 
 -- ---------------------------------------------------------------------------
 -- 1. Columns the worker half will use; the request path may read only failure_code.
 -- ---------------------------------------------------------------------------
 alter table export_job add column if not exists attempts     int not null default 0;
+alter table export_job add column if not exists opens        int not null default 0;
 alter table export_job add column if not exists lease_until  timestamptz;
 alter table export_job add column if not exists failure_code text;
 alter table export_job drop constraint if exists export_job_failure_code_check;
@@ -97,10 +113,8 @@ alter table export_job add constraint export_job_failure_code_check
 -- 2. Legacy rows, ONCE: nothing written before this migration is trusted to be what it says.
 -- ---------------------------------------------------------------------------
 do $r$
-declare v_first boolean;
 begin
-  select first into v_first from _export_012_first_run;
-  if not coalesce(v_first, false) then return; end if;
+  if exists (select 1 from export_migration_marker where name = 'legacy_cleanup') then return; end if;
 
   with fixed as (
     update export_job
@@ -110,6 +124,8 @@ begin
   insert into audit_event (tenant_id, actor_type, action, entity_type, after)
   select tenant_id, 'system', 'export.legacy_cleanup', 'export_job', jsonb_build_object('rows', count(*))
   from fixed group by tenant_id;
+
+  insert into export_migration_marker (name) values ('legacy_cleanup');
 end $r$;
 
 -- ---------------------------------------------------------------------------
@@ -141,24 +157,28 @@ grant select (id, tenant_id, requested_by, scope, format, filter, status, row_co
 
 revoke all on export_job from portico_definer;
 grant insert (tenant_id, requested_by, scope, format) on export_job to portico_definer;
-grant select (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, created_at, completed_at, lease_until)
+grant select (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, created_at, completed_at, lease_until, opens)
   on export_job to portico_definer;
-grant update (status, failure_code) on export_job to portico_definer;      -- the abandoned-job rule
+grant update (status, failure_code, opens) on export_job to portico_definer;      -- the abandoned-job rule, and the count of opens
 
 -- ---------------------------------------------------------------------------
 -- 5. export_request
 -- ---------------------------------------------------------------------------
-create or replace function export_request(p_tenant uuid, p_scope text, p_format text)
+create or replace function export_request(p_tenant uuid, p_scope text, p_format text, p_max_per_24h integer default 3)
 returns table (job_id uuid, status text, created_at timestamptz, already_open boolean)
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
 #variable_conflict use_column
 declare
   c_abandon_after constant interval := interval '15 minutes';   -- the ONE place the grace is named
-  v_role    text;
-  v_id      uuid;
-  v_status  text;
-  v_created timestamptz;
-  v_owner   uuid;
+  v_role     text;
+  v_id       uuid;
+  v_status   text;
+  v_created  timestamptz;
+  v_owner    uuid;
+  v_made     bigint;
+  v_oldest   timestamptz;
+  v_inserted boolean := false;
+  v_try      int;
 begin
   perform assert_session_tenant(p_tenant);
 
@@ -185,19 +205,43 @@ begin
     and ((j.status = 'queued'  and j.created_at < now() - c_abandon_after)
       or (j.status = 'running' and coalesce(j.lease_until, j.created_at + c_abandon_after) < now()));
 
-  -- One open export per tenant: the partial unique index is the arbiter. Two admins clicking at once get the same job.
-  v_id := null;
-  insert into export_job (tenant_id, requested_by, scope, format)
-  values (p_tenant, app_staff(), 'full', 'csv')
-  on conflict do nothing
-  returning id, status, created_at into v_id, v_status, v_created;
+  -- A job that is OPEN (after the rule above) is returned, not counted: repeating a request is not a new export.
+  select j.id, j.status, j.created_at, j.requested_by into v_id, v_status, v_created, v_owner
+  from export_job j
+  where j.tenant_id = p_tenant and j.scope = 'full' and j.format = 'csv' and j.status in ('queued', 'running')
+  order by j.created_at limit 1;
 
   if v_id is null then
-    select j.id, j.status, j.created_at, j.requested_by into v_id, v_status, v_created, v_owner
-    from export_job j
-    where j.tenant_id = p_tenant and j.scope = 'full' and j.format = 'csv' and j.status in ('queued', 'running')
-    order by j.created_at
-    limit 1;
+    -- The cap on NEW exports, counted here, after the abandon rule and in the transaction that inserts: no second request can slip between
+    -- the count and the insert (the unique index below also serialises two requests for one tenant).
+    select count(*), min(j.created_at) into v_made, v_oldest from export_job j
+    where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours';
+    if v_made >= greatest(coalesce(p_max_per_24h, 3), 1) then
+      raise exception 'export_rate_limited' using errcode = '22023',
+        detail = greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
+    end if;
+
+    -- One open export per tenant: the partial unique index is the arbiter. If another request won it, take THAT job; the retry covers the
+    -- narrow case where that job finished between our insert and our read.
+    for v_try in 1 .. 3 loop
+      insert into export_job (tenant_id, requested_by, scope, format)
+      values (p_tenant, app_staff(), 'full', 'csv')
+      on conflict do nothing
+      returning id, status, created_at into v_id, v_status, v_created;
+      if v_id is not null then v_inserted := true; exit; end if;
+
+      select j.id, j.status, j.created_at, j.requested_by into v_id, v_status, v_created, v_owner
+      from export_job j
+      where j.tenant_id = p_tenant and j.scope = 'full' and j.format = 'csv' and j.status in ('queued', 'running')
+      order by j.created_at limit 1;
+      exit when v_id is not null;
+    end loop;
+    if v_id is null then
+      raise exception 'export_busy' using errcode = '40001';   -- three tries and still no job and no open one: ask the caller to retry
+    end if;
+  end if;
+
+  if not v_inserted then
     insert into audit_event (tenant_id, actor_type, actor_id, action, entity_type, entity_id, after)
     values (p_tenant, 'staff', app_staff(), 'export.request_reused', 'export_job', v_id,
             jsonb_build_object('scope', 'full', 'format', 'csv', 'job_requested_by', v_owner));
@@ -215,7 +259,7 @@ end $fn$;
 -- ---------------------------------------------------------------------------
 -- 6. export_download_open
 -- ---------------------------------------------------------------------------
-create or replace function export_download_open(p_tenant uuid, p_job uuid)
+create or replace function export_download_open(p_tenant uuid, p_job uuid, p_max_opens integer default 5)
 returns table (storage_key text, row_count bigint)
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
 #variable_conflict use_column
@@ -239,17 +283,24 @@ begin
 
   -- Unknown, another tenant's, not-yet-complete, a key outside this tenant's prefix and a completion time in the future are ONE
   -- answer: the caller learns nothing about jobs it cannot download, and a planted row cannot be downloaded for ever.
-  select j.id, j.scope, j.format, j.storage_key, j.row_count, j.completed_at into v_job
+  -- FOR UPDATE: the row is locked for the rest of the transaction, so two parallel opens take the count one after the other.
+  select j.id, j.scope, j.format, j.storage_key, j.row_count, j.completed_at, j.opens into v_job
   from export_job j
   where j.id = p_job and j.tenant_id = p_tenant and j.status = 'complete' and j.storage_key is not null
     and j.storage_key like 'exports/' || p_tenant::text || '/%'
-    and j.completed_at <= now();
+    and j.completed_at <= now()
+  for update;
   if not found then
     raise exception 'export_not_available' using errcode = '22023';
   end if;
   if v_job.completed_at < now() - interval '1 hour' then
     raise exception 'export_expired' using errcode = '22023';
   end if;
+  if v_job.opens >= greatest(coalesce(p_max_opens, 5), 1) then
+    raise exception 'export_open_limit' using errcode = '22023';
+  end if;
+
+  update export_job j set opens = j.opens + 1 where j.id = v_job.id;
 
   -- The storage key is deliberately NOT in this row.
   insert into audit_event (tenant_id, actor_type, actor_id, action, entity_type, entity_id, after)
@@ -263,8 +314,8 @@ do $r$
 declare f regprocedure;
 begin
   foreach f in array array[
-    'export_request(uuid, text, text)'::regprocedure,
-    'export_download_open(uuid, uuid)'::regprocedure
+    'export_request(uuid, text, text, integer)'::regprocedure,
+    'export_download_open(uuid, uuid, integer)'::regprocedure
   ] loop
     execute format('alter function %s owner to portico_definer', f);
     execute format('alter function %s set search_path = pg_catalog, public, pg_temp', f);

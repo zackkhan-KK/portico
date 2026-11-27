@@ -58,6 +58,10 @@ suite_passes() {
   grep -c 'NOTICE:  pass  ' <<< "$out"
 }
 
+# 0. db/rollback/990_before_012.sql IS the current 990 minus its two export pin lines (a mechanical diff, so the two cannot drift apart)
+diff <(grep -v "^    \['portico_app',  'export_" db/migrations/990_role_grants.sql) <(sed '1,3d' db/rollback/990_before_012.sql) > "$SNAP/990diff.txt" \
+  || fail "db/rollback/990_before_012.sql is not the current 990 minus the two export pin lines: $(head -6 "$SNAP/990diff.txt" | tr '\n' ' ')"
+
 # 1. before 012
 for f in db/migrations/*.sql; do
   [[ "$(basename "$f" | cut -c1-3)" > "011" ]] && continue

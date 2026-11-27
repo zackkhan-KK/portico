@@ -46,7 +46,7 @@ insert into export_job (tenant_id, requested_by, scope, format, status)
 SQL
 
 # ---- apply 012 (the first time) and the current 990 ----
-quiet -f "$MIG/012_export.sql"
+quiet -f "$MIG/012_export.sql" || fail "012 does not apply over the planted legacy rows: the one-time cleanup must close every open legacy row BEFORE the one-open-export index is built"
 quiet -f "$MIG/990_role_grants.sql"
 
 [[ "$(q "select count(*) from export_job where storage_key is not null or status in ('queued', 'running', 'complete')")" == 0 ]] \
@@ -93,18 +93,51 @@ commit;
 SQL
   psql -X -q -At -d "$DBN" -f "$work/$1.sql" > "$work/$1.out" 2>&1
 }
-session A 2 &
+session A 3 &
 pidA=$!
-sleep 0.7
+# Start B once A has its row (A holds the transaction open for 3 s), then wait until a backend is ACTUALLY waiting on a lock before going on:
+# the check is about B waiting on the unique index, so it observes the wait instead of guessing a delay.
+# (A's row is uncommitted and so invisible to this connection; A is observable as the backend that has reached its pg_sleep.)
+for _ in $(seq 1 200); do
+  [[ "$(q "select count(*) from pg_stat_activity where datname = current_database() and state = 'active' and query like 'select pg_sleep%'")" -ge 1 ]] && break
+  sleep 0.05
+done
 session B 0 &
 pidB=$!
+waiting=0
+for _ in $(seq 1 100); do
+  [[ "$(q "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()")" -ge 1 ]] && { waiting=1; break; }
+  sleep 0.05
+done
+[[ $waiting -eq 1 ]] || fail "no backend was ever seen waiting on a lock: session B did not queue behind A's row"
 wait "$pidA" || fail "session A failed: $(cat "$work/A.out")"
 wait "$pidB" || fail "session B failed: $(cat "$work/B.out")"
 read -r _ _ jobA openA waitedA < <(grep '^RESULT' "$work/A.out")
 read -r _ _ jobB openB waitedB < <(grep '^RESULT' "$work/B.out")
 [[ -n "${jobA:-}" && "$jobA" == "$jobB" ]] || fail "the two sessions did not get the same job (A=$jobA B=$jobB)"
 [[ "$openA" == false && "$openB" == true ]] || fail "expected A new and B already_open (A=$openA B=$openB)"
-awk -v w="$waitedB" 'BEGIN { exit !(w >= 1.0) }' || fail "B did not wait on the unique index (it returned after ${waitedB}s while A held the row for 2s)"
+awk -v w="$waitedB" 'BEGIN { exit !(w >= 1.0) }' || fail "B did not wait on the unique index (it returned after ${waitedB}s while A held the row for 3s)"
 [[ "$(q "select count(*) from export_job where tenant_id = '$T' and status in ('queued', 'running')")" == 1 ]] || fail "more than one open job after two concurrent requests"
 
-echo "export_012: legacy rows cleaned once (5 rows, 2 audit rows, status check validated, scope/format check NOT VALID but enforced), and two concurrent sessions got ONE job (B waited ${waitedB}s on the index)"
+# ---- C. the open cap under parallel opens: 4 opens recorded, three sessions open at once, exactly ONE more succeeds ----
+quiet -c "update export_job set status = 'failed' where tenant_id = '$T' and status in ('queued', 'running')"
+J="$(q "insert into export_job (tenant_id, requested_by, scope, format, status, storage_key, row_count, completed_at, opens) values ('$T', '$S', 'full', 'csv', 'complete', 'exports/$T/' || gen_random_uuid() || '.csv', 3, now() - interval '5 minutes', 4) returning id" | head -1)"
+opener() {   # $1 = label
+  cat > "$work/$1.sql" <<SQL
+begin;
+set role portico_app;
+select set_config('app.tenant_id', '$T', true), set_config('app.actor_type', 'staff', true), set_config('app.staff_id', '$S', true) \\g /dev/null
+select 'OPENED' from export_download_open('$T'::uuid, '$J'::uuid, 5);
+commit;
+SQL
+  psql -X -q -At -d "$DBN" -f "$work/$1.sql" > "$work/$1.out" 2>&1 || true
+}
+opener O1 & opener O2 & opener O3 &
+wait
+ok="$(cat "$work"/O?.out | grep -c '^OPENED' || true)"
+refused="$(cat "$work"/O?.out | grep -c 'export_open_limit' || true)"
+[[ "$ok" == 1 && "$refused" == 2 ]] || fail "three parallel opens with 4 already recorded and a cap of 5 gave $ok success(es) and $refused refusal(s); expected exactly 1 and 2"
+[[ "$(q "select opens from export_job where id = '$J'")" == 5 ]] || fail "the job's open count is not 5 after the parallel opens"
+[[ "$(q "select count(*) from audit_event where action = 'export.downloaded' and entity_id = '$J'")" == 1 ]] || fail "expected one export.downloaded row for the one open that succeeded"
+
+echo "export_012: legacy rows cleaned once (5 rows, 2 audit rows, status check validated, scope/format check NOT VALID but enforced), two concurrent sessions got ONE job (B waited ${waitedB}s on the index), and three parallel opens at 4 of 5 gave exactly one more"

@@ -6,9 +6,12 @@
 -- 012 added: the two functions, their two role_execute_pin rows, the definer's column rights, the unique index, the two checks, the
 -- failure_code check, and the columns attempts, lease_until and failure_code. THE COLUMNS GO WITH THEIR DATA: a failure_code, attempt
 -- count or lease recorded since 012 is lost, and rows 012 marked 'legacy' stay failed with no key (they were not trustworthy before).
--- Export files already written are not touched (they are not in the database).
+-- Export files already written are not touched (they are not in the database): DELETE THEM FIRST (the objects under the export store's
+-- exports/ prefix), because this file removes the rows that name them and nothing else would.
 begin;
 
+drop function if exists export_request(uuid, text, text, integer);
+drop function if exists export_download_open(uuid, uuid, integer);
 drop function if exists export_request(uuid, text, text);
 drop function if exists export_download_open(uuid, uuid);
 
@@ -16,7 +19,7 @@ drop function if exists export_download_open(uuid, uuid);
 do $r$
 begin
   if to_regclass('public.role_execute_pin') is not null then
-    delete from role_execute_pin where signature in ('export_request(uuid,text,text)', 'export_download_open(uuid,uuid)');
+    delete from role_execute_pin where signature in ('export_request(uuid,text,text,integer)', 'export_download_open(uuid,uuid,integer)', 'export_request(uuid,text,text)', 'export_download_open(uuid,uuid)');
   end if;
 end $r$;
 
@@ -34,7 +37,10 @@ begin
     alter table export_job drop column if exists failure_code;
     alter table export_job drop column if exists lease_until;
     alter table export_job drop column if exists attempts;
+    alter table export_job drop column if exists opens;
   end if;
 end $r$;
+
+drop table if exists export_migration_marker;
 
 commit;
