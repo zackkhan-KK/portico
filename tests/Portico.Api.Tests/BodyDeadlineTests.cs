@@ -91,10 +91,10 @@ public sealed class BodyDeadlineTests
         context.Request.ContentLength = null;
         Assert.False(context.Request.Headers.ContainsKey("Transfer-Encoding"));
 
-        var started = DateTime.UtcNow;
-        await PublicIntakePipeline.AnswerTooLargeAsync(context, ReadAndSwallow(context), bodyDeadline: TimeSpan.FromMilliseconds(150));
+        var run = PublicIntakePipeline.AnswerTooLargeAsync(context, ReadAndSwallow(context), bodyDeadline: TimeSpan.FromMilliseconds(150));
+        var ended = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5))) == run;       // a red run FAILS here; it does not hang the suite
 
-        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(5), "the stalled read was ended by the deadline, not left to run");
+        Assert.True(ended, "the stalled read was not ended by the deadline: the body was never wrapped");
         Assert.Equal(StatusCodes.Status408RequestTimeout, context.Response.StatusCode);
     }
 
