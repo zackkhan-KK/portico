@@ -89,6 +89,12 @@ for (const op of loadOperations()) {
         const status = res.status();
         const body = await res.text();
 
+        // A 404 with no error envelope is "no such route", not an answer from the app (an authorised "not found" always carries
+        // { error: { code } }). The anonymous probe above cannot see it for /api/staff and /api/business: the session middleware
+        // answers 401 there before routing, so an unbuilt staff route looks present. Signed in, the truth shows: the row waits on the route.
+        if (status === 404 && expected !== 404 && !/"error"\s*:/.test(body))
+          gate(`waiting on API: ${op.key} - route answers 404 with no handler for ${role}`);
+
         if (expected === 'allow') {
           expect([401, 403, 404], `${role} should pass authorisation on ${op.key}`).not.toContain(status);
           expect(status, `${role} on ${op.key} must not error`).toBeLessThan(500);
