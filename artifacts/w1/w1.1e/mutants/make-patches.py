@@ -23,6 +23,14 @@ def sub(old, new, count=1):
     return f
 
 
+def nth(old, new, n):
+    def f(s):
+        parts = s.split(old)
+        assert len(parts) > n, 'missing occurrence: ' + old[:90]
+        return old.join(parts[:n]) + new + old.join(parts[n:])
+    return f
+
+
 RELEASE = """            lock (_gate)
             {
                 var left = _inFlight[key] - 1;
@@ -84,16 +92,31 @@ M = [
     ('shed-as-429', CAP, sub('if (shed) await ApiErrors.TemporarilyUnavailable', 'if (false) await ApiErrors.TemporarilyUnavailable'), 'When_the_global_upload_ceiling_is_full_the_next_upload_is_shed_with_503'),
     ('global-ceiling-not-released', CAP, sub('                if (global is { } taken) _globalInFlight[taken.Prefix] = Math.Max(0, _globalInFlight.GetValueOrDefault(taken.Prefix) - 1);\n', '                // MUTANT: the global slot is never given back\n'),
      'The_global_ceiling_is_given_back_when_an_upload_throws'),
-    ('above-pool-allowed', CAP, sub('if (n > pool && !allowAbovePool)', 'if (false)   // MUTANT'), 'A_limit_above_the_app_pool_refuses_to_start'),
+    ('above-pool-allowed', CAP, sub('if (n >= pool && !allowAbovePool)', 'if (false)   // MUTANT'), 'A_limit_AT_or_above_the_app_pool_refuses_to_start'),
     ('pool-ignores-the-connection-string', CAP, sub('var connectionString = config["ConnectionStrings:App"];', 'string? connectionString = null;   // MUTANT'), 'The_pool_is_the_one_the_connection_string_says'),
     ('prefixes-replace-the-defaults', CAP, sub('DefaultPrefixes.Concat(configured)', '(configured.Length > 0 ? configured : DefaultPrefixes)   /* MUTANT */'), 'Configured_prefixes_only_ADD_to_the_defaults'),
     ('limit-outside-any-prefix-allowed', CAP, sub('if (!prefixes.Any(p => Under(key, p)))', 'if (false)   // MUTANT'), 'A_limit_may_name_any_path_under_a_capped_prefix'),
     ('double-slashes-not-collapsed', CAP, sub("path.Split('/', StringSplitOptions.RemoveEmptyEntries)", "path.Split('/')   /* MUTANT */"), 'A_path_with_doubled_slashes_is_the_same_path_for_the_cap'),
     ('transition-ranges-allowed', CAP, sub('foreach (var (network, tlength, name) in Transition)', 'foreach (var (network, tlength, name) in Transition.Take(0))   /* MUTANT */'), 'The_transition_mechanism_ranges_are_refused_in_any_form'),
-    ('non-ip-endpoint-allowed', CAP, sub('if (listen.EndPoint is not IPEndPoint)', 'if (false)   // MUTANT'), 'A_Unix_socket_asked_for_in_CODE_refuses_to_start_at_bind_time'),
+    ('non-ip-endpoint-allowed', CAP, sub('public bool CanBind(EndPoint endpoint) => endpoint is not IPEndPoint;', 'public bool CanBind(EndPoint endpoint) => false;   // MUTANT: nothing is refused'), 'A_Unix_socket_asked_for_in_CODE_refuses_to_start_at_bind_time'),
     ('production-warning-removed', CAP, sub('if (env.IsProduction() && !config', 'if (false && !config'), 'Production_with_no_trusted_proxies_warns'),
     ('ipv6-opt-out-accepts-any-value', PRE, sub('if (optOut == "1")', 'if (optOut is not null)   // MUTANT'), 'Only_the_value_1_opts_out'),
     ('ipv6-skip-not-ledgered', PRE, sub('            File.AppendAllText(path, ', '            _ = (path, '), 'The_opt_out_skips_the_test_and_writes_a_ledger_line'),
+    # ---- round 2 closure ----
+    ('program-listener-registration-deleted', PROGRAM, sub('services.AddTcpOnlyListeners();', '/* MUTANT: the registration is deleted */'), 'The_real_Program_registers_the_tcp_only_listener_factory'),
+    ('program-advisory-registration-deleted', PROGRAM, sub('services.AddHostedService<TrustedProxiesAdvisory>();', '/* MUTANT: the registration is deleted */'), 'The_real_Program_registers_the_Production_proxy_advisory'),
+    ('second-endpoint-defaults-call', PROGRAM, sub('    o.Limits.RequestHeadersTimeout', '    o.ConfigureEndpointDefaults(_ => { });   // MUTANT: replaces every earlier default\n    o.Limits.RequestHeadersTimeout'), 'No_source_file_calls_ConfigureEndpointDefaults'),
+    ('listen-handle-allowed', CAP, sub('public bool CanBind(EndPoint endpoint) => endpoint is not IPEndPoint;', 'public bool CanBind(EndPoint endpoint) => endpoint is not IPEndPoint && endpoint is not FileHandleEndPoint;   // MUTANT'), 'ListenHandle_and_systemd_activated_sockets_are_refused'),
+    ('named-pipe-allowed', CAP, sub('public bool CanBind(EndPoint endpoint) => endpoint is not IPEndPoint;', 'public bool CanBind(EndPoint endpoint) => endpoint is not IPEndPoint && endpoint is not NamedPipeEndPoint;   // MUTANT'), 'A_named_pipe_is_refused'),
+    ('pool-check-excludes-the-pool', CAP, sub('if (n >= pool && !allowAbovePool)', 'if (n > pool && !allowAbovePool)   // MUTANT: a limit EQUAL to the pool is allowed'), 'A_limit_AT_or_above_the_app_pool_refuses_to_start'),
+    ('global-limit-not-pool-checked', CAP, sub('global[key] = Checked(child.Value,', 'global[key] = PositiveInt(child.Value,   /* MUTANT */'), 'A_limit_AT_or_above_the_app_pool_refuses_to_start'),
+    ('global-limit-prefix-unchecked', CAP, nth('if (!prefixes.Any(p => Under(key, p)))', 'if (false)   // MUTANT', 1), 'A_global_limit_must_name_a_path_under_a_capped_prefix'),
+    ('shed-request-takes-a-client-slot', CAP, sub('            clientFull = count >= limit;\n            if (!clientFull)\n            {\n', '            clientFull = count >= limit;\n            if (!clientFull)\n            {\n                _inFlight[key] = count + 1;   // MUTANT: taken before the shed check and never given back for a shed request\n'), 'A_shed_request_takes_no_client_slot'),
+    ('global-checked-before-the-client', CAP, sub('            clientFull = count >= limit;\n', '            clientFull = count >= limit && !(global is { } gg && _globalInFlight.GetValueOrDefault(gg.Prefix) >= gg.Limit);   // MUTANT: the global ceiling answers first\n'), 'The_per_client_check_runs_first'),
+    ('reserved-first-octet-allowed', CAP, sub('if (Overlaps(bytes, length, Bytes("::"), 8) &&', 'if (false &&   /* MUTANT */'), 'Everything_in_the_reserved_first_octet_except_loopback_is_refused'),
+    ('loopback-not-exempt-from-the-reserved-octet', CAP, sub('&& !(length == 128 && address.Equals(IPAddress.IPv6Loopback)))', '&& true)   // MUTANT: ::1 is refused too'), 'Private_loopback_and_narrow_public_ranges_are_accepted'),
+    ('siit-not-named', CAP, sub(', ("::ffff:0:0:0", 96, "SIIT")', ''), 'SIIT_is_named_in_the_refusal'),
+    ('zone-id-allowed', CAP, sub("value.Contains('%')", 'false   /* MUTANT */'), 'An_entry_with_a_zone_id_is_refused'),
 ]
 
 rows = []
