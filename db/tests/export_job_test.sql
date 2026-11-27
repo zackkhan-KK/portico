@@ -156,6 +156,9 @@ select ej_assert_text(:'r', 'rows=1', '[P1] TODAY: a staff session whose user is
 select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sb')) as r \gset
 select ej_assert_text(:'r', 'rows=1', '[P2] TODAY: a tenant A export may name a tenant B staff user as requested_by (plain FK); the W5 migration flips this');
 
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, gen_random_uuid(), 'full', 'zip')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=23503: %', '[P3] TODAY: requested_by is a plain foreign key: a random uuid is refused with 23503 (this is what [P2] being green rests on)');
+
 -- UPDATE: unconditioned, so only the policy stands in the way. The marker is set on the filter column.
 select ej_ctx(:'tb', 'staff', '');
 select ej_run($q$update export_job set filter = '{"m":"marked"}'$q$) as r \gset
