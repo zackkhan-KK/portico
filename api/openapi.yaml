@@ -48,18 +48,30 @@ paths:
         "200": { description: Form definition, with version }
         "404": { description: No active form with that key }
 
-  /api/public/uploads:
+  /register/{key}:
     post:
       tags: [public]
-      summary: Request a presigned upload target
+      summary: Submit the registration form, with its attachments
       description: >
-        Rate limited to 20/hour/IP. Content type allowlist and magic-byte check
-        are enforced on completion, not on this call. Orphaned uploads older
-        than 24h are deleted by a scheduled job.
+        The public form is a server-rendered page at this address (GET renders it); this is its POST. Attachments
+        are parts of this multipart/form-data request, field name `f.<field key>`, repeated once per file. There is no
+        separate upload call: files are judged by their sniffed type, size and count, and the whole set is accepted
+        or refused together. The request must carry the antiforgery token the page issued, so a bare POST is refused
+        with 400 for every caller and creates nothing. Rate limited per IP.
+        Contract decision (W6, supervisor ruling): unverified against the proposal, see owner ruling 7.
+      parameters: [{ name: key, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { type: object, description: "Antiforgery token, form_version, idempotency_key, f.<field key> values and file parts" }
       responses:
-        "200": { description: Upload URL and storage key }
-        "415": { description: Content type not allowed }
+        "200": { description: Submission received (HTML page with the reference number) }
+        "400": { description: Validation or antiforgery failure; nothing created (HTML page with an error summary) }
+        "404": { description: No open form with that key }
+        "409": { description: The form changed while it was open; resubmit }
         "429": { description: Rate limited }
+        "503": { description: Form temporarily unavailable }
 
   /api/public/submissions:
     post:

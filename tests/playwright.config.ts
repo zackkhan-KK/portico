@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { ignoreTls } from './lib/paths.ts';
 
 /**
  * Projects
@@ -13,6 +14,7 @@ import { defineConfig, devices } from '@playwright/test';
  * Environment
  *   PORTICO_BASE_URL          app origin for the lakeforest tenant (default http://localhost:8080)
  *   PORTICO_WEB_SERVER_CMD    if set, Playwright starts the app with this command
+ *   PORTICO_IGNORE_HTTPS_ERRORS=1 accept the self-signed certificate of a locally served app
  *   PORTICO_STRICT_SURFACES=1 a missing surface FAILS instead of skipping (release gate)
  *   PORTICO_TEST_ACCOUNTS     path to the test-accounts JSON (see fixtures/accounts.ts)
  */
@@ -27,7 +29,9 @@ export default defineConfig({
   reporter: process.env.CI
     ? [['list'], ['html', { open: 'never' }], ['github'], ['json', { outputFile: 'test-results/results.json' }]]
     : [['list'], ['html', { open: 'never' }]],
-  use: { baseURL, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
+  // PORTICO_IGNORE_HTTPS_ERRORS=1: the app under test is served with a self-signed certificate (the __Host- cookies and the
+  // antiforgery cookie need HTTPS, so plain HTTP is not an option). Never set against a real deployment.
+  use: { baseURL, ignoreHTTPSErrors: ignoreTls(), trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [
     { name: 'harness', testDir: './harness', use: { ...devices['Desktop Chrome'] } },
     { name: 'db', testDir: './db', timeout: 120_000 },

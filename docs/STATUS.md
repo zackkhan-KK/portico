@@ -277,3 +277,98 @@ Blocked:        W1.1b merge on the owner · 011 → W2.2 on W1.1b · W3 on W1.1b
 Confidence:     LOW for flow 2 by 8 Dec unless the merge unblocks today; medium for flows 1, 3, 4, 6 by 2 Dec
 Dispatched:     W1.1c (hasher burst 500s, outbox doc) · W1.1d retention as migration 012 (after 011) · reviews: none running
 ```
+
+```
+Cycle:          27 Nov, cycle 13
+Gate:           w6/ci-gate (with flows-contract) — PASS. Reproduced at d4b703e: 9 suites exact, migrate-twice 9/9,
+                dotnet 450/450, harness 116 passed / 213 skipped / 0 failed; ledger-mode gate exit 0 (survivors equal the ledger).
+                W2.2 + 011: all four reviews APPROVE (011 pending the 990 rebase); round-3 pre-merge list out.
+                W1.1c: security + QA APPROVE; evidence and medium fixes in progress; merges after W1.1b.
+                W4.2 round 2: security + frontend APPROVE, accessibility REJECT (narrow, 2 items), QA pending.
+Merged:         851fdee w6/ci-gate + w6/flows-contract (CI gate job, served app, skip/pass ledger, survivor ledger,
+                mutation job, flows renumbered to the charter, F1 tenant/idempotency/antiforgery, F6 screen-reader spec)
+Open:           Implementation (4/4): W1 (W1.1c fixes → W5 export) · W2 (W2.2/011 round 3, 990 rebase prepared) ·
+                W4 (W3.1 business portal + export UI) · W6 (F-list follow-up, CI env, gate-grants)
+At risk:        **ESCALATION §1.4 (money): GitHub Actions refuses every job — "recent account payments have failed or your
+                spending limit needs to be increased". CI has not run since the repo went private. Owner: Settings → Billing.**
+                **Owner action: approve or run the W1.1b merge** (`git -C /private/tmp/w1.1b-run3 merge main`). It blocks
+                W1.1b → 011 → W2.2 → flow 1, plus W1.1c, the W4 rebase, W3 → flow 2, and W5 → flow 5.
+                Owner: enable code-owner review in branch protection (ruling 4). Gap 17 and gap 14 unchanged.
+                Scope (unverified against the proposal): the home-occupancy registration letter is not built; F4 asserts
+                through the reviewer decision only (tests/OPEN-ISSUES.md item 11).
+Build:          main 5b43588 green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     0 of 6 passing end to end. Flows 1/4/6 public form on main; 1 needs W2.2; 3 needs W4.2; 2 needs W1.1b+W3;
+                5 needs W5
+Confidence:     LOW for 8 Dec on flows 2 and 5 while the W1.1b merge is blocked; medium for 1, 3, 4, 6
+```
+
+```
+Cycle:          27 Nov, cycle 14
+Gate:           w6/f4-staff-half — PASS. Reproduced at 2ec99cd: setup twice, 9 suites exact, migrate-twice 9/9, dotnet 450/450,
+                harness 116/213/0; served app (HTTPS, ledger mode) 40 passed / 173 skipped / 0 failed, skips:check exit 0.
+                W4.2 round 2: QA REJECT narrow (F4 locator, which 2ec99cd fixes on main; strict-run README with every red row
+                owned; mutant logs at the final SHA with failure text). Accessibility REJECT narrow (2 items). One round-3 list out.
+Merged:         ae68111 w6/f4-staff-half (F4 staff half scoped to the details region; registration-letter step dropped)
+Open:           Implementation (4/4): W1 (W1.1c fixes) · W2 (W2.2/011 round 3) · W4 (W4.2 round 3: merge main, ledger
+                re-pin, README, contrast, timer, mutants) · W6 (follow-up items 1-6 on w6/followup-1; gate-grants waits on W1.1b)
+                Ruling: W4.2 no longer waits on W1.1b; W1 drops StaffLogoutEndpoints at its own merge.
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** — still blocks W1.1b → 011 → W2.2 → flow 1,
+                W1.1c, W3 → flow 2, W5 → flow 5, and the gate-grants re-baseline.
+                Owner: code-owner review (ruling 4); gap 17 written acceptance; proposal into the repo; letter scope (item 11).
+Build:          main ae68111 green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     0 of 6 passing end to end. F4 staff half proven green against W4.2 (3 passed); flow 3 and flow 4 land with W4.2
+Confidence:     LOW for 8 Dec on flows 2 and 5 while the W1.1b merge is blocked; medium for 1, 3, 4, 6
+```
+
+```
+Cycle:          27 Nov, cycle 15
+Gate:           w6/followup-1 (5b8db6a) — REJECT narrow. Reproduced: 9 suites exact, migrate-twice 9/9, gate 73/79, dotnet 450/450,
+                harness 154/214/0, ledger-red 8/8; served app 1 FAILED (new F8 test needs 011, not on main). QA: count-probe CI step
+                in the wrong directory (would fail every app job). ledger-red exits 0 with no argument. One list out.
+                W1.1c round 2: security REJECT narrow (Transfer-Encoding bypass of the body guard); QA APPROVE with merge conditions.
+                W5.1 (export request, 012): database APPROVE-PENDING-REBASE, security APPROVE conditional; round-1 list out
+                (legacy planted rows, stuck jobs, one-open unique index, pin rollback, body mutants).
+                PILOT-READINESS: gap 9 deployment constraints, gap 17 export case, new gap 18 (per-IP concurrency cap).
+Merged:         none this cycle
+Open:           Implementation (4/4): W1 (rebase w1.1c + w5.1 onto W1.1b 2be8f1d, then both lists, then export API) ·
+                W2 (W2.2/011 round 3) · W4 (W4.2 round 3) · W6 (followup-1 round 1, then deployment slice w6/deploy-1)
+                Held: w6/gate-grants c3bd4f2 (106 mutants, 17 survived: 6 ledgered + 11 EXECUTE-to-PUBLIC that W1.1b's 990 kills)
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** — blocks W1.1b, 011/W2.2 (flow 1), W1.1c,
+                W5 (flow 5), W3 (flow 2), gate-grants.
+                Owner: code-owner review; gap 17 written acceptance (now incl. exports); proposal into the repo; letter scope.
+Build:          main green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     0 of 6 passing end to end; flows 3 and 4 land with W4.2
+Confidence:     LOW for 8 Dec on flows 2 and 5 while the W1.1b merge is blocked; medium for 1, 3, 4, 6
+```
+
+```
+Cycle:          27 Nov, cycle 16
+Gate:           W2.2 + 011 round 3 closure — QA REJECT narrow (mutant logs not stamped at head), security REJECT narrow
+                (zip64 bypass of the ZIP entry walk, PoC 7 MB -> 150k entries; tenant lock convoy with no lock_timeout; the
+                quota counts only unconsumed intents, so real traffic is never counted), database APPROVE (011 on 990 ready
+                right after W1.1b). Round-4 list out.
+                Merge-order ruling: flow 1 lands as ONE integrated merge after W1.1b: 011 on 990 -> scan worker -> W2.2 app
+                (the app calls scanner-only functions, so it cannot precede the worker).
+                W4.2 round 3: accessibility APPROVE; trial main+b024bac green (dotnet 567/567, gate 73/79, served 51/242/0)
+                except the ledger: 72 staff/F3/F4 tests skip in CI for want of provisioned accounts. Ruling: W4 replaces the
+                CI provision stub (unconditional); those tests become pinned passes, never ledgered skips.
+                Latent bug in W1.1b's 990 (line 87, roles || 'portico_scanner') found by W2; W1 fixing on w1.1b pre-merge.
+Merged:         none this cycle
+Open:           Implementation (4/4): W1 (990 fix -> rebases -> W1.1c r2 -> W5.1 r1 -> export API) · W2 (scan worker +
+                round 4 on one integration line) · W4 (W4.2 final evidence + CI provisioning) · W6 (followup-1 r1 -> deploy-1)
+                Process: W2 pkill'd Portico.Api by name machine-wide; all workstreams told to re-check in-flight runs.
+                Rule now: stop only your own PIDs.
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** — flow 1 (W2.2 + 011 + worker), flow 2
+                (W3), flow 5 (W5) and W1.1c all queue behind it.
+                Owner: code-owner review; gap 17 written acceptance (incl. exports); proposal into the repo; letter scope.
+Build:          main green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     0 of 6 passing end to end; flows 3 and 4 next (W4.2); flow 1 after W1.1b + one integrated merge
+Confidence:     LOW for 8 Dec on flows 1, 2 and 5 while the W1.1b merge is blocked; medium for 3, 4, 6
+```

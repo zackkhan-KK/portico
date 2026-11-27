@@ -1,0 +1,37 @@
+w6/ci-gate with main (75e2ceb) merged. Conflicts and how each was resolved, then what was re-run.
+
+Conflicts (4)
+- tests/e2e/flows/f1-public-registration.spec.ts: kept the ci-gate side (it already carries W2.1's item 5 and 6 assertions: the title says Error, focus is on #error-summary,
+  and the real attachment test that replaces main's test.fixme); main's separate upload-endpoint test is gone with the api:public-uploads surface (flows contract change).
+- tests/e2e/flows/f2-home-occupancy.spec.ts: deleted (the flows are renumbered; this is tests/e2e/flows/f4-second-form-type.spec.ts). W2.1 round 3 item 6 (surfaces.require moved to
+  a beforeEach so the staff half skips instead of erroring about the accounts fixture) was already in f4: the review half sits in its own describe with that beforeEach.
+- tests/e2e/public-form-errors.spec.ts (add/add): W2's assertions kept; the browser context at the failed-state snapshot goes through ignoreTls() instead of ignoreHTTPSErrors: true.
+- tests/e2e/routes.ts: same publicForm route on both sides; kept the comment from the ci-gate side.
+
+Two changes the merge needed
+- New surface ui:attachments (tests/fixtures/surfaces.ts): the public form page carries a file input. W2.1's page has none (W2.2 adds it), so the 11 specs that choose files or sit on the file-bearing form
+  (F1 x4 incl. the two refusals, F6 x7: commercial_registration labels, Tab order, landmarks, failed submit, and the file-control block; 9 of the 11 failed on main when first run) failed on main instead of skipping. They now require it:
+  ledger mode skips them (waiting on Web: ui:attachments), strict mode fails them. Probe is a plain GET of the page and a match on <input type="file">.
+- bin/serve-app.sh: chmod 700 on the attachment root. W2.2's app refuses to start on a 755 directory ("Attachments:RootPath ... must have mode 0700");
+  the CI app job would have failed on the first run after W2.2 merges.
+
+Re-run, ledger mode (CI=1, authz + e2e) against main + ci-gate served over HTTPS (Kestrel, self-signed, Postgres 16 in a throwaway container)
+  result: 40 passed, 173 skipped, 0 failed
+  tests/expected-skips.json regenerated with `npm run skips:write` (diff reviewed against the old file):
+    204 -> 173 skips, 9 -> 40 pinned passes
+    31 formerly skipped specs now pass (W2.1 delivered the public API and page): 0 newly skipped, 0 lost passes
+    11 skips changed reason: 7 + 7 + 7 authz matrix cells (GET /api/public/forms/{key}, POST /api/public/submissions, POST /register/{key}) now wait on
+    Platform/DevOps: env:accounts instead of an API route; 11 F1/F6 specs now wait on Web: ui:attachments; 1 F4 spec waits on env:accounts + ui:staff-console only
+  `npm run skips:check`: "the skipped set equals the ledger exactly, and every pass is pinned and every pinned pass still passes"
+  harness project: 109 passed. `npx tsc --noEmit`: clean.
+
+Re-run, strict mode, F1 + F4 + F6 + public-form-errors against the w2.2-attachments app (9ad9afa, git archive), same HTTPS setup
+  result: 32 passed, 1 failed, 0 skipped. The failure is F4's staff review half, for its right reason:
+  "[strict] waiting on Web: ui:staff-console - page /staff/sign-in answers 404; Platform/DevOps: env:accounts - PORTICO_TEST_ACCOUNTS not set"
+  (so ui:attachments is found by the probe when the file input exists)
+
+Commands (from tests/; PG* env for the serve script; base URL https://lakeforest.localhost:<port>)
+  bin/serve-app.sh <checkout> <port> <work-dir>
+  CI=1 PORTICO_BASE_URL=... PORTICO_IGNORE_HTTPS_ERRORS=1 PORTICO_OUTBOX_PATH=<work-dir>/outbox DATABASE_URL=... npx playwright test --project=authz --project=e2e
+  PORTICO_STRICT_SURFACES=1 ... npx playwright test e2e/flows/f1-public-registration.spec.ts e2e/flows/f4-second-form-type.spec.ts e2e/flows/f6-screen-reader.spec.ts e2e/public-form-errors.spec.ts --project=e2e
+  npm run skips:check -- test-results/results.json
