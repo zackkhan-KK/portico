@@ -99,24 +99,28 @@ with expected(sig) as (values
   ('known_storage_keys(uuid,text[])'),
  ('list_pending_documents(uuid,timestamp with time zone,uuid)'),
  ('delete_own_unconsumed_upload_keys(uuid,text[])'),
-  ('set_document_scan_status(uuid,text,text)'))
+  ('set_document_scan_status(uuid,text,text)'),
+  ('record_upload_refusal(uuid,text,text)'),
+  ('list_tenants_with_pending()'))
 select s011_true(
   (select count(*) from expected e join pg_proc p on p.oid = to_regprocedure(e.sig)
     where p.prosecdef
       and pg_get_userbyid(p.proowner) = 'portico_definer'
       and p.proconfig @> array['search_path=pg_catalog, public, pg_temp']
-      and not has_function_privilege('public', p.oid, 'execute')) = 9,
-  '[A5] all nine functions are security definer, owned by portico_definer, search_path pinned, not executable by PUBLIC');
+      and not has_function_privilege('public', p.oid, 'execute')) = 11,
+  '[A5] all eleven functions are security definer, owned by portico_definer, search_path pinned, not executable by PUBLIC');
 select s011_true(
   (select count(*) from pg_proc p where p.oid in (to_regprocedure('issue_upload_intent(uuid,text,bigint,text,text,text)'),
-         to_regprocedure('public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)'), to_regprocedure('delete_own_unconsumed_upload_keys(uuid,text[])'))
-     and has_function_privilege('portico_app', p.oid, 'execute') and not has_function_privilege('portico_scanner', p.oid, 'execute')) = 3,
-  '[A6] the request path (portico_app) executes the three functions a request calls, and the scanner does not');
+         to_regprocedure('public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)'), to_regprocedure('delete_own_unconsumed_upload_keys(uuid,text[])'),
+         to_regprocedure('record_upload_refusal(uuid,text,text)'))
+     and has_function_privilege('portico_app', p.oid, 'execute') and not has_function_privilege('portico_scanner', p.oid, 'execute')) = 4,
+  '[A6] the request path (portico_app) executes the four functions a request calls, and the scanner does not');
 select s011_true(
   (select count(*) from pg_proc p where p.oid in (to_regprocedure('list_tenant_ids()'), to_regprocedure('list_unconsumed_upload_keys(uuid,interval)'),
          to_regprocedure('delete_unconsumed_upload_keys(uuid,text[],interval)'), to_regprocedure('known_storage_keys(uuid,text[])'),
-         to_regprocedure('list_pending_documents(uuid,timestamp with time zone,uuid)'), to_regprocedure('set_document_scan_status(uuid,text,text)'))
-     and has_function_privilege('portico_scanner', p.oid, 'execute') and not has_function_privilege('portico_app', p.oid, 'execute')) = 6,
+         to_regprocedure('list_pending_documents(uuid,timestamp with time zone,uuid)'), to_regprocedure('set_document_scan_status(uuid,text,text)'),
+         to_regprocedure('list_tenants_with_pending()'))
+     and has_function_privilege('portico_scanner', p.oid, 'execute') and not has_function_privilege('portico_app', p.oid, 'execute')) = 7,
   '[A6] the scan and sweep functions are executable by portico_scanner ONLY: the request path cannot record a verdict or run the sweep');
 select s011_true(
   (select not rolsuper and not rolbypassrls and not rolcreaterole and not rolcreatedb and not rolreplication from pg_roles where rolname = 'portico_scanner')
@@ -747,6 +751,63 @@ select s011_true((select indpred is not null from pg_index where indexrelid = to
   '[R4] submission_document_pending_idx exists and is PARTIAL (only the pending documents)');
 select s011_text((select string_agg(a.attname, ',' order by k.n) from pg_index i cross join lateral unnest(i.indkey) with ordinality k(attnum, n) join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
                   where i.indexrelid = to_regclass('submission_document_pending_idx')), 'tenant_id,uploaded_at,id', '[R4] on (tenant_id, uploaded_at, id), the order the queue reads');
+
+-- ===========================================================================
+-- [S] Round 5 (security 1, 2, 4; database 7): quota refusals say WHICH cap, are audited once per window, the aggregate is one query on a covering index,
+-- and the scanner finds the tenants that have work without walking all of them.
+-- ===========================================================================
+create function s011_hint(q text) returns text language plpgsql as $f$
+declare v_hint text; v_state text;
+begin
+  execute q;
+  return 'ok';
+exception when others then
+  get stacked diagnostics v_hint = pg_exception_hint, v_state = returned_sqlstate;
+  return v_state || ':' || coalesce(v_hint, '');
+end $f$;
+:to_priv
+insert into tenant (slug, name) values (:'slug' || '-s1', 'Hint 1'), (:'slug' || '-s2', 'Hint 2'), (:'slug' || '-s3', 'Hint 3'), (:'slug' || '-s4', 'Hint 4');
+select (select id::text from tenant where slug = :'slug' || '-s1') as ts1, (select id::text from tenant where slug = :'slug' || '-s2') as ts2,
+       (select id::text from tenant where slug = :'slug' || '-s3') as ts3, (select id::text from tenant where slug = :'slug' || '-s4') as ts4 \gset
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, expires_at) select :'ts1'::uuid, 'ms1-' || g || '-' || :'slug', 'application/pdf', 10, 'h-src', now() + interval '24 hours' from generate_series(1, 50) g;
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, created_at, expires_at) select :'ts2'::uuid, 'ms2-' || g || '-' || :'slug', 'application/pdf', 10485760, 'h-bytes', now() - interval '3 hours', now() + interval '21 hours' from generate_series(1, 20) g;
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, expires_at) select :'ts3'::uuid, 'ms3-' || g || '-' || :'slug', 'application/pdf', 10, 'src-' || g, now() + interval '24 hours' from generate_series(1, 2000) g;
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, created_at, expires_at) select :'ts4'::uuid, 'ms4-' || g || '-' || :'slug', 'application/pdf', 10485760, 'src-' || g, now() - interval '3 hours', now() + interval '21 hours' from generate_series(1, 512) g;
+:to_app
+select set_config('app.tenant_id', :'ts1', false), set_config('app.actor_type', '', false);
+select s011_text(s011_hint(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'ts1', 'h-src')), '54000:source_count_1h', '[S1] the per-source COUNT cap says so (hint source_count_1h)');
+select set_config('app.tenant_id', :'ts2', false);
+select s011_text(s011_hint(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'ts2', 'h-bytes')), '54000:source_bytes_24h', '[S1] the per-source BYTES cap says so (hint source_bytes_24h)');
+select set_config('app.tenant_id', :'ts3', false);
+select s011_text(s011_hint(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'ts3', 'fresh-src')), '54000:tenant_count_1h', '[S1] the tenant COUNT cap says so (hint tenant_count_1h)');
+select set_config('app.tenant_id', :'ts4', false);
+select s011_text(s011_hint(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'ts4', 'fresh-src')), '54000:tenant_bytes_24h', '[S1] the tenant BYTES cap says so (hint tenant_bytes_24h)');
+
+-- the refusal is audited (the application asks at most once per source and reason per ten minutes)
+select set_config('app.tenant_id', :'ts1', false);
+select s011_text(s011_run(format('select record_upload_refusal(%L::uuid, ''source_count_1h'', %L)', :'ts1', 'h-src')), 'ok', '[S2] the request path records a refusal (portico_app)');
+select s011_text(s011_run(format('select record_upload_refusal(%L::uuid, ''source_count_1h'', %L)', :'ts1', 'h-src')), 'ok', '[S2] and again (the database writes what it is asked for; de-duplication is the application''s)');
+select s011_text(s011_run(format('select record_upload_refusal(%L::uuid, ''no_such_reason'', %L)', :'ts1', 'h-src')), 'err=22023: reason_invalid', '[S2] a reason outside the closed list is refused');
+select s011_like(s011_run(format('select record_upload_refusal(%L::uuid, ''source_count_1h'', %L)', :'tb', 'h-src')), 'err=%', '[S2] and only for the session''s own tenant');
+:to_priv
+select s011_eq((select count(*) from audit_event where tenant_id = :'ts1'::uuid and action = 'upload.refused' and after->>'reason' = 'source_count_1h' and after->>'ip_hash' = 'h-src'), 2,
+  '[S2] an audit row per call, with the reason and the source');
+select s011_text((select distinct actor_type from audit_event where tenant_id = :'ts1'::uuid and action = 'upload.refused'), 'system', '[S2] written as the system');
+
+-- the scanner finds the tenants that have pending documents, in one call, and leaves the session's tenant setting as it found it
+:to_scanner
+select set_config('app.tenant_id', :'ta', false);
+select s011_true((select count(*) from list_tenants_with_pending() where tenant_id = :'ta'::uuid) = 1, '[S3] a tenant with a pending document is listed');
+select s011_true((select count(*) from list_tenants_with_pending() where tenant_id = :'ts1'::uuid) = 0, '[S3] a tenant with none is not');
+select s011_text(current_setting('app.tenant_id'), :'ta', '[S3] and the caller''s tenant setting is exactly what it was');
+select set_config('app.tenant_id', '', false);
+select s011_true((select count(*) from list_tenants_with_pending() where tenant_id = :'ta'::uuid) = 1, '[S3] with NO tenant in the session it still lists them');
+select s011_text(coalesce(nullif(current_setting('app.tenant_id'), ''), 'none'), 'none', '[S3] and leaves the session tenantless');
+:to_app
+select s011_like(s011_run('select * from list_tenants_with_pending()'), 'err=42501%', '[S3] the request path cannot ask which tenants have pending files');
+:to_priv
+select s011_true((select i.indnkeyatts = 2 and i.indnatts = 4 from pg_index i where i.indexrelid = to_regclass('upload_intent_quota_idx')),
+  '[S4] the quota index is (tenant_id, created_at) INCLUDING (ip_hash, max_bytes): the counts are answered from the index alone');
 
 -- ===========================================================================
 -- [O] Round 3 amendment (docs/reviews/W2.2-round3.md item 1): the scanner-only functions refuse what only a bug or a hostile caller would send.

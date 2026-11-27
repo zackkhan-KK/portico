@@ -62,7 +62,7 @@ for sig in 'issue_upload_intent(uuid,text,bigint,text)' 'public_submit(uuid,text
     || fail "$sig is not back as a pinned definer function owned by portico_definer, executable by portico_app only"
 done
 for sig in 'issue_upload_intent(uuid,text,bigint,text,text,text)' 'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)' 'list_tenant_ids()' \
-           'list_unconsumed_upload_keys(uuid,interval)' 'delete_unconsumed_upload_keys(uuid,text[],interval)' 'known_storage_keys(uuid,text[])' 'set_document_scan_status(uuid,text,text)' 'list_pending_documents(uuid,timestamp with time zone,uuid)' 'delete_own_unconsumed_upload_keys(uuid,text[])'; do
+           'record_upload_refusal(uuid,text,text)' 'list_tenants_with_pending()' 'list_unconsumed_upload_keys(uuid,interval)' 'delete_unconsumed_upload_keys(uuid,text[],interval)' 'known_storage_keys(uuid,text[])' 'set_document_scan_status(uuid,text,text)' 'list_pending_documents(uuid,timestamp with time zone,uuid)' 'delete_own_unconsumed_upload_keys(uuid,text[])'; do
   [[ "$(q "select to_regprocedure('$sig') is null")" == t ]] || fail "$sig still exists after the rollback"
 done
 [[ "$(q "select count(*) from information_schema.columns where (table_name = 'submission' and column_name = 'payload_hash') or (table_name = 'upload_intent' and column_name in ('filename','checksum'))")" == 0 ]] \
@@ -73,6 +73,8 @@ done
 [[ "$(q "select to_regprocedure('submission_document_scan_guard()') is null")" == t ]] || fail "the scan_status trigger function remains"
 [[ "$(q "select count(*) from pg_constraint where conname = 'submission_document_checksum_check'")" == 0 ]] || fail "the document checksum check remains"
 [[ "$(q "select to_regclass('upload_intent_sweep_idx') is null")" == t ]] || fail "the sweep index remains"
+[[ "$(q "select to_regclass('upload_intent_quota_idx') is null")" == t ]] || fail "the quota index remains"
+[[ "$(q "select to_regclass('submission_document_pending_idx') is null")" == t ]] || fail "the pending-documents index remains"
 [[ "$(q "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and has_table_privilege('portico_definer', c.oid, 'delete')")" == 0 ]] \
   || fail "portico_definer still has DELETE somewhere"
 [[ "$(q "select has_table_privilege('portico_definer', 'submission_document', 'select') or has_column_privilege('portico_definer', 'submission_document', 'scan_status', 'update')")" == f ]] \

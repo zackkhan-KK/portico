@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 990_role_grants.sql must apply (and apply TWICE more) on a cluster where portico_scanner already EXISTS, and must leave portico_scanner holding EXACTLY the
-# functions the pin gives it.
+# functions the pin gives it (seven).
 #
 #   db/tests/grants_990_scanner_check.sh <database>
 #
@@ -11,9 +11,9 @@
 # whole chain plus two more applications of 990 to succeed.
 #
 # REWRITTEN for the chain WITH 011 (it asserted zero scanner grants and zero pins, which is true only before 011): after the chain and the repeats,
-#   * portico_scanner holds EXECUTE on exactly the definer functions role_execute_pin names for it (six), in both directions (nothing extra, nothing missing);
+#   * portico_scanner holds EXECUTE on exactly the definer functions role_execute_pin names for it (seven), in both directions (nothing extra, nothing missing);
 #   * it holds EXECUTE on no definer function that is pinned to another role;
-#   * and the pin has exactly those six rows for it.
+#   * and the pin has exactly those seven rows for it.
 # portico_scanner is a CLUSTER-wide role, so this is a sequential shell check and not a suite (the mutation gate runs suites in parallel against clones of one
 # cluster and must never see a role appear mid-run). The role is removed at the end ONLY if this check created it, with `drop owned by` first (it holds
 # privileges in this database) and with every failure reported: nothing here swallows an error.
@@ -45,7 +45,7 @@ quiet -f db/migrations/990_role_grants.sql || fail "990 does not apply a third t
 [[ "$(q "select count(*) from pg_roles where rolname = 'portico_scanner'")" == 1 ]] || fail "portico_scanner is gone"
 
 pinned="$(q "select count(*) from role_execute_pin where role_name = 'portico_scanner'")"
-[[ "$pinned" == 6 ]] || fail "the pin gives portico_scanner $pinned functions, not its six"
+[[ "$pinned" == 7 ]] || fail "the pin gives portico_scanner $pinned functions, not its seven"
 
 # both directions, against the pin itself
 extra="$(q "select string_agg(p.oid::regprocedure::text, ', ' order by 1) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -59,4 +59,4 @@ shared="$(q "select string_agg(signature, ', ' order by signature) from role_exe
              and has_function_privilege('portico_scanner', to_regprocedure(signature), 'execute')")"
 [[ -z "$shared" ]] || fail "portico_scanner can execute functions pinned to another role: $shared"
 
-echo "grants_990_scanner: the whole chain and 990 three times apply with portico_scanner present; it holds exactly its pinned six and nothing else"
+echo "grants_990_scanner: the whole chain and 990 three times apply with portico_scanner present; it holds exactly its pinned seven and nothing else"

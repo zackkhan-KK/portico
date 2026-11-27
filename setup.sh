@@ -67,7 +67,7 @@ SUITES=(
   "sessions_010|sessions_010_test.sql|189|"
   "control_coverage|control_coverage_test.sql|187|"
   "write_split_009|write_split_009_test.sql|77|"
-  "submit_v2_011|submit_v2_011_test.sql|167|"
+  "submit_v2_011|submit_v2_011_test.sql|184|"
 )
 
 # Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new
@@ -232,7 +232,7 @@ else
 fi
 
 # 990 with portico_scanner PRESENT (db/tests/grants_990_scanner_check.sh): the whole chain and 990 three times, on a cluster where a later
-# migration has already created the role, and the role left holding exactly its pinned six. Own database; the role is cluster-wide, so this is a
+# migration has already created the role, and the role left holding exactly its pinned seven. Own database; the role is cluster-wide, so this is a
 # shell check run sequentially, not a suite.
 gdb="${DB}_t_grants_990"
 recreate "$gdb"
@@ -241,7 +241,7 @@ g990_out="$(db/tests/grants_990_scanner_check.sh "$gdb" 2>&1)"
 g990_status=$?
 set -e
 if [[ $g990_status -eq 0 ]]; then
-  summary+=("$(printf '  %-16s %s' grants_990 'applies three times with portico_scanner present; exactly its pinned six')")
+  summary+=("$(printf '  %-16s %s' grants_990 'applies three times with portico_scanner present; exactly its pinned seven')")
 else
   failed=1
   summary+=("$(printf '  %-16s %s' grants_990 'FAILED')")
