@@ -16,8 +16,9 @@
 #   4 cc-main009      control_coverage against 001-007 + 009
 #   5 cc-008009       control_coverage against 001-008 + 009
 #   6 cc-red-main     control_coverage against 001-007 (no 009): must FAIL at the 009 assertions
-#   7 neuters         split-policy neuters, one scratch database each, suite named per neuter
+#   7 neuters         split-policy and grant neuters, one scratch database each, suite named per neuter
 #   8 apply-twice     009 applied twice on 001-007 and on 001-008 (idempotence)
+#   9 rollback        db/tests/rollback_009_check.sh on 001-007 and on 001-008, and against a no-op rollback
 set -uo pipefail
 
 OUT="${1:?usage: run-evidence.sh <out-dir> [<w1-ref>]}"
@@ -68,8 +69,8 @@ for pair in "main009:$SCRATCH/main009" "w1009:$SCRATCH/w1009"; do
   echo "apply-twice $n: exit=$?" | tee -a "$OUT/8-apply-twice-$n.log"
 done
 
-# 7. Split-policy neuters, applied on top of 001-007 + 009. Each runs ONE suite, stopping at the first
-#    named FAIL (the gate's own view). Format: label|suite|sql
+# 7. Split-policy and grant neuters, applied on top of 001-007 + 009. Each runs ONE suite, stopping at the
+#    first named FAIL (the gate's own view). Format: neuter <label> <suite> <sql>
 echo "== 7 neuters"
 neuter() { # <label> <suite> <sql>
   local db=ev_n log="$OUT/7-neuter-$1.log"
@@ -80,22 +81,23 @@ neuter() { # <label> <suite> <sql>
   { grep -m1 'FAIL' <<< "$out" | sed 's/^psql:[^ ]* //'; echo "psql_exit=$rc passes_before_stop=$(grep -c 'NOTICE:  pass  ' <<< "$out")"; } >> "$log"
   echo "$1: $(tail -2 "$log" | tr '\n' ' ')"
 }
-# write_split_009: every policy and the two grants 009 creates
-neuter submission_update_widen_check      write_split_009_test.sql "alter policy submission_update on submission with check (true)"
-neuter submission_update_using_true       write_split_009_test.sql "alter policy submission_update on submission using (true)"
-neuter submission_insert_widen            write_split_009_test.sql "alter policy submission_insert on submission with check (true)"
-neuter submission_delete_using_true       write_split_009_test.sql "alter policy submission_delete on submission using (true)"
+# write_split_009: every policy 009 creates, and each grant change it makes
+neuter submission_update_using_true       write_split_009_test.sql "alter policy submission_update on submission using (true) with check (true)"
+neuter submission_insert_check_true       write_split_009_test.sql "alter policy submission_insert on submission with check (true)"
 neuter submission_update_staff_only_off   write_split_009_test.sql "alter policy submission_update_staff_only on submission using (true) with check (true)"
 neuter submission_insert_staff_only_off   write_split_009_test.sql "alter policy submission_insert_staff_only on submission with check (true)"
-neuter submission_delete_staff_only_off   write_split_009_test.sql "alter policy submission_delete_staff_only on submission using (true)"
 neuter submission_select_widen            write_split_009_test.sql "alter policy submission_select on submission using (tenant_id = app_tenant())"
-neuter submdoc_insert_widen               write_split_009_test.sql "alter policy submission_document_insert on submission_document with check (true)"
-neuter submdoc_update_using_true          write_split_009_test.sql "alter policy submission_document_update on submission_document using (true) with check (true)"
+neuter submdoc_insert_check_true          write_split_009_test.sql "alter policy submission_document_insert on submission_document with check (true)"
 neuter submdoc_insert_staff_only_off      write_split_009_test.sql "alter policy submission_document_insert_staff_only on submission_document with check (true)"
-neuter submdoc_update_staff_only_off      write_split_009_test.sql "alter policy submission_document_update_staff_only on submission_document using (true) with check (true)"
+neuter submdoc_delete_using_true          write_split_009_test.sql "alter policy submission_document_delete on submission_document using (true)"
+neuter submdoc_delete_staff_only_off      write_split_009_test.sql "alter policy submission_document_delete_staff_only on submission_document using (true)"
 neuter submdoc_select_widen               write_split_009_test.sql "alter policy submission_document_select on submission_document using (tenant_id = app_tenant())"
-neuter submdoc_grant_update_all           write_split_009_test.sql "grant update on submission_document to portico_app"
-neuter submdoc_grant_delete               write_split_009_test.sql "grant delete on submission_document to portico_app"
+neuter grant_submission_delete            write_split_009_test.sql "grant delete on submission to portico_app"
+neuter grant_submission_update_all        write_split_009_test.sql "grant update on submission to portico_app"
+neuter grant_submdoc_update_scan_status   write_split_009_test.sql "grant update (scan_status) on submission_document to portico_app"
+neuter grant_submdoc_update_all           write_split_009_test.sql "grant update on submission_document to portico_app"
+neuter grant_submdoc_delete               write_split_009_test.sql "grant delete on submission_document to portico_app"
+neuter grant_business_delete              write_split_009_test.sql "grant delete on business to portico_app"
 # control_coverage W7-W10 and W15, through the split-policy shape sme-qa asked for: an ADDITIONAL
 # permissive per-command policy, which the single FOR ALL staff_only policy never had to defend against.
 neuter cc_W7_update_check_true            control_coverage_test.sql "create policy cc_neuter on auth_token for update using (tenant_id = app_tenant()) with check (true)"
@@ -105,8 +107,29 @@ neuter cc_W10_update_anyone               control_coverage_test.sql "create poli
 neuter cc_W15_delete_anyone               control_coverage_test.sql "create policy cc_neuter on claim_token for delete using (true)"
 neuter cc_W14_grant_delete_docs           control_coverage_test.sql "grant delete on submission_document to portico_app"
 
+echo "== 9 rollback"
+# rollback_009_check.sh applies db/migrations/*.sql of the checkout it lives in. For the 008 variant it
+# needs W1's migrations, so it runs from a scratch tree holding W1's db/ plus this branch's 009 files.
+mkdir -p "$SCRATCH/rb" && cp -R "$SCRATCH/w1/db" "$SCRATCH/rb/" \
+  && cp "$ROOT/db/migrations/009_business_write_split.sql" "$SCRATCH/rb/db/migrations/" \
+  && mkdir -p "$SCRATCH/rb/db/rollback" "$SCRATCH/rb/db/tests" \
+  && cp "$ROOT/db/rollback/009_down.sql" "$SCRATCH/rb/db/rollback/" \
+  && cp "$ROOT/db/tests/rollback_009_check.sh" "$ROOT/db/tests/write_split_009_test.sql" "$SCRATCH/rb/db/tests/" \
+  && chmod +x "$SCRATCH/rb/db/tests/rollback_009_check.sh"
+for pair in "main009:$ROOT/db/tests/rollback_009_check.sh" "w1009:$SCRATCH/rb/db/tests/rollback_009_check.sh"; do
+  n="${pair%%:*}"; check="${pair#*:}"
+  psql -X -q -d postgres -c "drop database if exists ev_r with (force)" -c "create database ev_r" >/dev/null 2>&1
+  "$check" ev_r > "$OUT/9-rollback-$n.log" 2>&1; echo "rollback $n: exit=$?" | tee -a "$OUT/9-rollback-$n.log"
+done
+# The check must go red against a rollback that does nothing (proves it is not vacuous).
+echo "-- no-op rollback" > "$SCRATCH/noop_down.sql"
+psql -X -q -d postgres -c "drop database if exists ev_r with (force)" -c "create database ev_r" >/dev/null 2>&1
+ROLLBACK_FILE="$SCRATCH/noop_down.sql" "$ROOT/db/tests/rollback_009_check.sh" ev_r > "$OUT/9-rollback-noop-must-fail.log" 2>&1
+echo "rollback no-op (must be NON-zero): exit=$?" | tee -a "$OUT/9-rollback-noop-must-fail.log"
+
 psql -X -q -d postgres -c "drop database if exists ev_a with (force)" -c "drop database if exists ev_b with (force)" \
   -c "drop database if exists ev_c with (force)" -c "drop database if exists ev_d with (force)" \
   -c "drop database if exists ev_e with (force)" -c "drop database if exists ev_f with (force)" \
-  -c "drop database if exists ev_g with (force)" -c "drop database if exists ev_n with (force)" >/dev/null 2>&1
+  -c "drop database if exists ev_g with (force)" -c "drop database if exists ev_n with (force)" \
+  -c "drop database if exists ev_r with (force)" >/dev/null 2>&1
 echo "done; logs in $OUT"

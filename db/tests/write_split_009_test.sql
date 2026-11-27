@@ -1,10 +1,18 @@
 -- Proves 009: a business actor can READ its own submission and documents but cannot WRITE them,
--- and the application role can no longer rewrite or remove the evidence on a document.
+-- and the application role can no longer rewrite or remove the evidence on them: staff cannot
+-- delete a submission (the cascade would remove its documents and internal notes past every
+-- grant), cannot rewrite a submission outside the four decision columns, cannot touch
+-- submission_document.scan_status or delete a document, and nobody can delete a business (which
+-- would detach its submissions).
 --
 -- Before 009 the single FOR ALL policy on each table let a business actor, through its own
 -- session, self-approve (UPDATE submission SET status = 'accepted'), delete its submission (which
 -- cascades into staff-internal notes), mark a flagged file clean, and insert, rewrite or remove
--- documents. Each of those is asserted refused below, and each is red on the 002 policies.
+-- documents; and staff could do all of that and more. Each of those is asserted refused below, and
+-- each is red on the 002 policies.
+--
+-- The staff gate in the database is actor_type = 'staff'. It is not the staff ROLE: viewer,
+-- reviewer and admin all pass it, and which of them may decide is enforced by the endpoint.
 --
 -- Everything runs as portico_app with the session context set the way the application sets it.
 -- Nothing reads pg_policies. Every "refused" has a sibling "allowed" (staff of the same tenant), so
@@ -20,6 +28,17 @@
 -- handed to the dynamic SQL as settings (ws.*) because psql variables are not interpolated inside
 -- statement bodies.
 \set ON_ERROR_STOP on
+
+-- Pre-clean the helpers (an interrupted earlier run may have left ws_* functions behind) as well as the
+-- tenants (below).
+do $pre$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.proname like 'ws\_%' loop
+    execute 'drop function ' || f.sig;
+  end loop;
+end $pre$;
 
 create or replace function ws_assert_eq(actual bigint, expected bigint, label text)
 returns void language plpgsql as $fn$
@@ -159,7 +178,7 @@ select set_config('ws.ta', :'ta', false), set_config('ws.tb', :'tb', false),
        set_config('ws.b1', :'b1', false), set_config('ws.f1', :'f1', false),
        set_config('ws.d1', :'d1', false), set_config('ws.d2', :'d2', false), set_config('ws.d3', :'d3', false),
        set_config('ws.d4', :'d4', false), set_config('ws.d5', :'d5', false), set_config('ws.d6', :'d6', false),
-       set_config('ws.slug', :'slug', false);
+       set_config('ws.sa', :'sa', false), set_config('ws.slug', :'slug', false);
 
 -- ================================================================ [A] READS (portico_app)
 -- The business keeps reading its own submission and documents: the positive controls that make
@@ -193,7 +212,7 @@ select ws_ctx(:'ta', 'business', :'acct1');
 select ws_run($q$update submission set status = 'accepted' where id = current_setting('ws.s1')::uuid$q$) as r \gset
 select ws_assert_rows(:'r', 0, '[B1] a business cannot approve its own submission');
 select ws_run($q$update submission set data = '{"k":"rewritten"}' where id = current_setting('ws.s1')::uuid$q$) as r \gset
-select ws_assert_rows(:'r', 0, '[B2] a business cannot rewrite its own submission data');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[B2] a business cannot rewrite its own submission data (42501, column grant)');
 select ws_run($q$update submission set status = 'declined'$q$) as r \gset
 select ws_assert_rows(:'r', 0, '[B3] an unconditioned UPDATE by a business touches no submission');
 select ws_run($q$insert into submission (tenant_id, business_id, form_definition_id, form_version, data)
@@ -201,9 +220,9 @@ select ws_run($q$insert into submission (tenant_id, business_id, form_definition
 select ws_assert_text(:'r', 'err=42501: %row-level security%', '[B6] a business cannot insert a submission (42501, row-level security)');
 
 select ws_run($q$update submission_document set scan_status = 'clean' where id = current_setting('ws.d1')::uuid$q$) as r \gset
-select ws_assert_rows(:'r', 0, '[B7] a business cannot mark its own flagged document clean');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[B7] a business cannot mark its own flagged document clean (42501, no UPDATE grant)');
 select ws_run($q$update submission_document set scan_status = 'clean'$q$) as r \gset
-select ws_assert_rows(:'r', 0, '[B8] an unconditioned UPDATE by a business touches no document');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[B8] an unconditioned UPDATE by a business of any document is refused (42501)');
 select ws_run($q$insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum)
                  values (current_setting('ws.ta')::uuid, current_setting('ws.s1')::uuid, 'x.pdf', 'application/pdf', 1,
                          current_setting('ws.slug') || '-ins-biz', 'x')$q$) as r \gset
@@ -220,9 +239,9 @@ select ws_assert_text(:'r', 'err=42501: %row-level security%', '[B12] an anonymo
 select ws_run($q$update submission set status = 'accepted'$q$) as r \gset
 select ws_assert_rows(:'r', 0, '[B13] an anonymous actor updates no submission');
 select ws_run($q$delete from submission$q$) as r \gset
-select ws_assert_rows(:'r', 0, '[B14] an anonymous actor removes no submission');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[B14] an anonymous actor cannot delete a submission (42501, no DELETE grant)');
 select ws_run($q$update submission_document set scan_status = 'clean'$q$) as r \gset
-select ws_assert_rows(:'r', 0, '[B15] an anonymous actor updates no document');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[B15] an anonymous actor cannot update a document (42501)');
 select ws_run($q$insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum)
                  values (current_setting('ws.ta')::uuid, current_setting('ws.s1')::uuid, 'x.pdf', 'application/pdf', 1,
                          current_setting('ws.slug') || '-ins-none', 'x')$q$) as r \gset
@@ -235,12 +254,12 @@ select ws_ctx(:'ta', 'business', :'acct3');
 select ws_run($q$delete from submission_document where id = current_setting('ws.d5')::uuid$q$) as r \gset
 select ws_assert_blocked(:'r', '[B9] a business cannot remove its own document (0 rows, or 42501)');
 select ws_run($q$delete from submission where id = current_setting('ws.s3')::uuid$q$) as r \gset
-select ws_assert_rows(:'r', 0, '[B4] a business cannot delete its own submission');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[B4] a business cannot delete its own submission (42501, no DELETE grant)');
 -- acct4: the unconditioned delete, on a business of its own (on the old policy acct3's delete above
 -- would already have removed s3, and this one would have nothing left to show).
 select ws_ctx(:'ta', 'business', :'acct4');
 select ws_run($q$delete from submission$q$) as r \gset
-select ws_assert_rows(:'r', 0, '[B5] an unconditioned DELETE by a business removes no submission');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[B5] an unconditioned DELETE by a business is refused (42501)');
 
 -- Nothing the business and anonymous probes aimed at changed. Superuser's view.
 reset role;
@@ -262,8 +281,14 @@ select ws_ctx(:'ta', 'staff', '');
 
 select ws_run($q$update submission set status = 'in_review' where id = current_setting('ws.s1')::uuid$q$) as r \gset
 select ws_assert_rows(:'r', 1, '[C1] staff can update a submission''s status');
+-- Exactly the columns a decision writes (W4.1): status, assigned_to, reviewed_by, reviewed_at.
+select ws_run($q$update submission set status = 'in_review', assigned_to = current_setting('ws.sa')::uuid,
+                 reviewed_by = current_setting('ws.sa')::uuid, reviewed_at = now()
+                 where id = current_setting('ws.s1')::uuid$q$) as r \gset
+select ws_assert_rows(:'r', 1, '[C1b] staff can update status, assigned_to, reviewed_by and reviewed_at together');
+-- There is no scanner yet: any staff user could flip infected to clean, unaudited. Deny by default.
 select ws_run($q$update submission_document set scan_status = 'clean' where id = current_setting('ws.d1')::uuid$q$) as r \gset
-select ws_assert_rows(:'r', 1, '[C2] staff can update a document''s scan_status');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[C2] staff cannot update a document''s scan_status (42501, no UPDATE grant)');
 select ws_run($q$insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum)
                  values (current_setting('ws.ta')::uuid, current_setting('ws.s1')::uuid, 'ok.pdf', 'application/pdf', 1,
                          current_setting('ws.slug') || '-ins-staff', 'x')$q$) as r \gset
@@ -280,7 +305,7 @@ select ws_run($q$insert into submission (tenant_id, business_id, form_definition
                  values (current_setting('ws.tb')::uuid, current_setting('ws.b1')::uuid, current_setting('ws.f1')::uuid, 1, '{}')$q$) as r \gset
 select ws_assert_text(:'r', 'err=42501: %row-level security%', '[C6] staff of tenant A cannot insert a submission for tenant B (42501, row-level security)');
 select ws_run($q$update submission set tenant_id = current_setting('ws.tb')::uuid where id = current_setting('ws.s2')::uuid$q$) as r \gset
-select ws_assert_text(:'r', 'err=42501: %row-level security%', '[C7] staff cannot re-home a submission to tenant B (42501, row-level security)');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[C7] staff cannot re-home a submission to tenant B (42501, column grant)');
 
 -- The columns the application role may not rewrite on a document, whoever the actor is. Staff of
 -- the document's own tenant is the strongest actor there is, so what stops it is the column grant.
@@ -295,27 +320,87 @@ begin
 end $t$;
 select ws_run($q$delete from submission_document where id = current_setting('ws.d6')::uuid$q$) as r \gset
 select ws_assert_text(:'r', 'err=42501: permission denied%', '[C9] staff cannot remove a document (the DELETE grant is revoked, 42501)');
-select ws_run($q$delete from submission where id = current_setting('ws.snew')::uuid$q$) as r \gset
-select ws_assert_rows(:'r', 1, '[C10] staff can delete a submission it created');
+-- A submission delete cascades through referential actions, which skip grants and row-level
+-- security: it would remove the submission's documents and staff-internal notes, unaudited.
+select ws_run($q$delete from submission where id = current_setting('ws.s3')::uuid$q$) as r \gset
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[C10] staff cannot delete a submission (42501, no DELETE grant)');
 
 -- The tenant boundary on writes, with no WHERE clause, so only the write policies are in the way.
 select ws_ctx(:'tb', 'staff', '');
 select ws_run($q$update submission set status = 'in_review'$q$) as r \gset
 select ws_assert_rows(:'r', 1, '[C11] an unconditioned UPDATE by tenant B staff touches only tenant B''s submission');
 select ws_run($q$update submission_document set scan_status = 'skipped'$q$) as r \gset
-select ws_assert_rows(:'r', 1, '[C12] an unconditioned UPDATE by tenant B staff touches only tenant B''s document');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[C12] an unconditioned UPDATE of documents by staff is refused (42501)');
 select ws_run($q$delete from submission$q$) as r \gset
-select ws_assert_rows(:'r', 1, '[C13] an unconditioned DELETE by tenant B staff removes only tenant B''s submission');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[C13] an unconditioned DELETE of submissions by staff is refused (42501)');
+
+-- Staff cannot rewrite a submission outside the four decision columns, after review or ever.
+select ws_ctx(:'ta', 'staff', '');
+do $t$
+declare c text; r text;
+begin
+  foreach c in array array['data', 'business_id', 'submitter_email', 'form_definition_id', 'form_version', 'idempotency_key', 'submitted_at', 'reference', 'tenant_id'] loop
+    r := ws_run(format('update submission set %I = %I where id = current_setting(''ws.s2'')::uuid', c, c));
+    perform ws_assert_text(r, 'err=42501: permission denied%',
+                           format('[C14 %s] staff cannot update submission.%s (column grant, 42501)', c, c));
+  end loop;
+end $t$;
+
+-- Nobody deletes a business: ON DELETE SET NULL on submission.business_id would detach its
+-- submissions from it, unaudited. (business UPDATE is deliberately untouched here: W3 narrows it.)
+select ws_run($q$delete from business where id = current_setting('ws.b1')::uuid$q$) as r \gset
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[D1] staff cannot delete a business (42501, no DELETE grant)');
+select ws_ctx(:'ta', 'business', :'acct1');
+select ws_run($q$delete from business where id = current_setting('ws.b1')::uuid$q$) as r \gset
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[D2] a business cannot delete its own record (42501, no DELETE grant)');
+select ws_ctx(:'ta', 'none', '');
+select ws_run($q$delete from business$q$) as r \gset
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[D3] an anonymous actor cannot delete a business (42501)');
 
 reset role;
 select ws_assert_true((select status = 'in_review' from submission where id = :'s1'::uuid)
                       and (select count(*) = 3 from submission where id in (:'s2'::uuid, :'s3'::uuid, :'s4'::uuid) and status = 'submitted'),
                       '[V7] only the intended tenant A submission changed status');
-select ws_assert_true((select scan_status = 'clean' from submission_document where id = :'d1'::uuid)
-                      and (select scan_status = 'pending' from submission_document where id = :'d4'::uuid),
-                      '[V8] tenant B''s unconditioned UPDATE left tenant A documents alone');
-select ws_assert_eq((select count(*) from submission where tenant_id = :'ta'::uuid), 4, '[V9] tenant B''s unconditioned DELETE left tenant A''s submissions in place');
+select ws_assert_true((select scan_status = 'infected' from submission_document where id = :'d1'::uuid)
+                      and (select count(*) = 3 from submission_document where id in (:'d2'::uuid, :'d4'::uuid, :'d6'::uuid) and scan_status = 'pending'),
+                      '[V8] no document''s scan_status changed: d1 is still infected, the others still pending');
+select ws_assert_eq((select count(*) from submission where tenant_id = :'ta'::uuid), 5, '[V9] the refused deletes left all five tenant A submissions in place (four fixtures and one staff insert)');
 select ws_assert_eq((select count(*) from submission_document where id = :'d6'::uuid), 1, '[V10] the refused document delete left d6 in place');
+select ws_assert_true((select count(*) = 1 from submission where id = :'s3'::uuid)
+                      and (select count(*) = 1 from submission_note where submission_id = :'s3'::uuid and body = 'WS INTERNAL ONLY 3')
+                      and (select count(*) = 1 from submission_document where id = :'d5'::uuid),
+                      '[V11] after the refused staff delete, s3 still has its internal note and its document');
+select ws_assert_true((select count(*) = 1 from business where id = :'b1'::uuid)
+                      and (select business_id = :'b1'::uuid from submission where id = :'s1'::uuid),
+                      '[V12] after the refused business deletes, the business exists and its submission is still attached');
+select ws_assert_true((select data = '{"k":"original"}'::jsonb and business_id = :'b1'::uuid from submission where id = :'s1'::uuid)
+                      and (select status = 'in_review' and reviewed_by = :'sa'::uuid and reviewed_at is not null and assigned_to = :'sa'::uuid
+                           from submission where id = :'s1'::uuid),
+                      '[V13] the decision columns changed and the data columns did not');
+
+-- ================================================================ [E] DELETE on submission_document: the POLICIES, with the grant restored
+-- The DELETE grant is revoked, so everything above is refused at the grant. A re-run of 002 would
+-- grant DELETE again; this section grants it back INSIDE A TRANSACTION (rolled back at the end, and
+-- on any failure) and checks that the policies alone still hold the line.
+begin;
+grant delete on submission_document to portico_app;
+set role portico_app;
+
+select ws_ctx(:'ta', 'business', :'acct1');
+select ws_run($q$delete from submission_document$q$) as r \gset
+select ws_assert_rows(:'r', 0, '[E1] with DELETE granted, a business still removes no document (the restrictive staff-only policy)');
+select ws_ctx(:'ta', 'none', '');
+select ws_run($q$delete from submission_document$q$) as r \gset
+select ws_assert_rows(:'r', 0, '[E2] with DELETE granted, an anonymous actor still removes no document');
+select ws_ctx(:'tb', 'staff', '');
+select ws_run($q$delete from submission_document$q$) as r \gset
+select ws_assert_rows(:'r', 1, '[E3] with DELETE granted, an unconditioned DELETE by tenant B staff removes only tenant B''s one document');
+select ws_ctx(:'ta', 'staff', '');
+select ws_run($q$delete from submission_document where id = current_setting('ws.d6')::uuid$q$) as r \gset
+select ws_assert_rows(:'r', 1, '[E4] with DELETE granted, staff of tenant A removes a tenant A document (the policies are not simply closed)');
+
+reset role;
+rollback;
 
 -- ---------------------------------------------------------------- cleanup (superuser)
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');

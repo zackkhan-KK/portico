@@ -1,6 +1,7 @@
--- Rollback for 009_business_write_split.sql: restores the 002 FOR ALL policies and grants.
--- WARNING: this re-opens the hole 009 closes (a business actor can update or delete its own
--- submission and documents). Use only to back out a deployment problem, then re-apply 009.
+-- Rollback for 009_business_write_split.sql: restores the 002 policies and the 002 grants.
+-- WARNING: this re-opens every hole 009 closes (a business actor can update or delete its own
+-- submission and documents; staff can delete submissions, rewrite their data and flip scan_status;
+-- a business can delete its own record). Use only to back out a deployment problem, then re-apply 009.
 begin;
 
 drop policy if exists submission_select on submission;
@@ -28,6 +29,8 @@ drop policy if exists submission_document_insert on submission_document;
 drop policy if exists submission_document_update on submission_document;
 drop policy if exists submission_document_insert_staff_only on submission_document;
 drop policy if exists submission_document_update_staff_only on submission_document;
+drop policy if exists submission_document_delete on submission_document;
+drop policy if exists submission_document_delete_staff_only on submission_document;
 drop policy if exists submission_document_access on submission_document;
 create policy submission_document_access on submission_document
   using (
@@ -45,7 +48,11 @@ create policy submission_document_access on submission_document
     )
   );
 
+-- Grants as 002 gave them: select, insert, update, delete on each.
+revoke update (status, assigned_to, reviewed_by, reviewed_at) on submission from portico_app;
+grant select, insert, update, delete on submission to portico_app;
 revoke update (scan_status) on submission_document from portico_app;
 grant select, insert, update, delete on submission_document to portico_app;
+grant delete on business to portico_app;
 
 commit;

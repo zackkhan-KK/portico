@@ -27,6 +27,19 @@
 \set ON_ERROR_STOP on
 
 -- ---------------------------------------------------------------- helpers (superuser)
+-- Pre-clean the helpers as well as the tenants: an interrupted earlier run, or an earlier version of
+-- this file with a different signature, may have left cc_* functions behind (some of them able to see
+-- past row-level security). Every function named cc_* in public goes, whatever its signature.
+do $pre$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.proname like 'cc\_%' loop
+    execute 'drop function ' || f.sig;
+  end loop;
+end $pre$;
+drop function if exists cc_expect_refused(text, text);
+
 create or replace function cc_assert_eq(actual bigint, expected bigint, label text)
 returns void language plpgsql as $fn$
 begin
@@ -73,8 +86,9 @@ begin
   return n;
 end $fn$;
 
--- Rows affected by a DELETE, or -1 when the role has no DELETE grant on the table
--- (SQLSTATE 42501, "permission denied"). Either way nothing was deleted.
+-- Rows affected by a write statement, or -1 when the role lacks the privilege for it (SQLSTATE
+-- 42501, "permission denied"). Used for DELETEs, and for the marker UPDATE on submission_document,
+-- where 009 revoked every UPDATE: the marker can never land there, which is the point.
 create or replace function cc_delete_outcome(p_sql text)
 returns bigint language plpgsql as $fn$
 declare n bigint;
@@ -167,7 +181,7 @@ $fn$;
 -- The privileged observer for the two helpers below. SECURITY DEFINER, owned by whoever loads
 -- this file (the superuser), so row-level security does not hide rows from it. Read-only.
 create or replace function cc_marked(p_tbl text, p_which text)
-returns bigint language plpgsql security definer set search_path = public, pg_temp as $fn$
+returns bigint language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $fn$
 declare n bigint;
 begin
   execute format('select count(*) from %I where id::text = any (string_to_array(current_setting(%L), '',''))',
@@ -185,13 +199,21 @@ begin
 end $fn$;
 
 create or replace function cc_alive(p_tbl text, p_which text)
-returns bigint language plpgsql security definer set search_path = public, pg_temp as $fn$
+returns bigint language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $fn$
 declare n bigint;
 begin
   execute format('select count(*) from %I where id::text = any (string_to_array(current_setting(%L), '',''))',
                  p_tbl, 'cc.' || p_tbl || '.' || p_which) into n;
   return n;
 end $fn$;
+
+-- These two see past row-level security, so they are not left executable by PUBLIC. The suite itself
+-- calls them as portico_app (inside its DO blocks), so portico_app alone is granted EXECUTE, for the
+-- length of this run: both functions are dropped at the end of the file.
+revoke all on function cc_marked(text, text) from public;
+revoke all on function cc_alive(text, text) from public;
+grant execute on function cc_marked(text, text) to portico_app;
+grant execute on function cc_alive(text, text) to portico_app;
 
 -- ---------------------------------------------------------------- fixture (superuser)
 -- Pre-clean: anything an interrupted earlier run of this suite left behind.
@@ -377,7 +399,14 @@ begin
 
     -- UPDATE
     perform cc_ctx(current_setting('cc.ta'), 'staff', '');
-    perform cc_assert_eq(cc_rows(cc_upd(tbl, 'a')), 2, format('[W6 %s] staff of tenant A can update both tenant A rows', tbl));
+    if tbl = 'submission_document' then
+      -- 009 revoked every UPDATE on submission_document (no scanner yet; deny by default), so there is
+      -- no positive update control here, and the refusal is the control instead.
+      perform cc_expect_refused(cc_upd(tbl, 'a'), '[W6 submission_document] staff of tenant A cannot update a document (no UPDATE grant)',
+                                'permission denied%');
+    else
+      perform cc_assert_eq(cc_rows(cc_upd(tbl, 'a')), 2, format('[W6 %s] staff of tenant A can update both tenant A rows', tbl));
+    end if;
     -- submission_document: 009 revoked UPDATE on tenant_id (column grant), so the refusal is
     -- "permission denied" there, before row-level security is reached; elsewhere it is the policy.
     perform cc_expect_refused(cc_move(tbl, 'a'), format('[W7 %s] staff of tenant A cannot re-home a row to tenant B', tbl),
@@ -388,15 +417,20 @@ begin
     -- table's SELECT policy, so a neutered UPDATE policy alone would hide behind it; with no WHERE
     -- clause only the write policies stand in the way, and the marker shows what really changed.
     perform cc_ctx(current_setting('cc.tb'), 'staff', '');
-    perform cc_rows(cc_mark(tbl));
+    perform cc_delete_outcome(cc_mark(tbl));
     perform cc_assert_eq(cc_marked(tbl, 'a'), 0, format('[W8 %s] staff of tenant B updates none of tenant A''s rows', tbl));
+    -- Positive control: the same statement DID land on tenant B's own row, so a zero above is the
+    -- policies at work and not a marker that can never stick. (submission_document: no UPDATE grant
+    -- at all since 009, so the marker cannot land there and its control is 0.)
+    perform cc_assert_eq(cc_marked(tbl, 'b'), case when tbl = 'submission_document' then 0 else 1 end,
+      format('[W8b %s] the marker update does land on tenant B staff''s own row', tbl));
 
     perform cc_ctx(current_setting('cc.ta'), 'business', current_setting('cc.acct1'));
-    perform cc_rows(cc_mark(tbl));
+    perform cc_delete_outcome(cc_mark(tbl));
     perform cc_assert_eq(cc_marked(tbl, 'a'), 0, format('[W9 %s] a business actor updates none of tenant A''s rows, its own included', tbl));
 
     perform cc_ctx(current_setting('cc.ta'), 'none', '');
-    perform cc_rows(cc_mark(tbl));
+    perform cc_delete_outcome(cc_mark(tbl));
     perform cc_assert_eq(cc_marked(tbl, 'a'), 0, format('[W10 %s] an anonymous actor updates nothing', tbl));
 
     -- DELETE, with an EXACT expectation per table. -1 = portico_app holds no DELETE grant on the
