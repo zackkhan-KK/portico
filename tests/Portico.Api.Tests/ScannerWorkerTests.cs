@@ -380,6 +380,85 @@ public sealed class ScannerWorkerTests(PorticoFixture fx)
     }
 
     [Fact]
+    public void The_pause_between_attempts_on_one_document_doubles_from_a_minute_to_an_hour()
+    {
+        var ledger = new ScanFailureLedger();
+        var clock = DateTime.UtcNow;
+        ledger.Clock = () => clock;
+        var doc = Guid.NewGuid();
+
+        Assert.True(ledger.MayAttempt(doc));
+        ledger.RecordFailure(doc, deterministic: false);
+        clock += TimeSpan.FromSeconds(59);
+        Assert.False(ledger.MayAttempt(doc));
+        clock += TimeSpan.FromSeconds(2);
+        Assert.True(ledger.MayAttempt(doc));                                       // a minute after the first failure
+
+        ledger.RecordFailure(doc, deterministic: false);
+        clock += TimeSpan.FromSeconds(119);
+        Assert.False(ledger.MayAttempt(doc));                                      // two minutes after the second
+        clock += TimeSpan.FromSeconds(2);
+        Assert.True(ledger.MayAttempt(doc));
+
+        for (var i = 0; i < 12; i++) ledger.RecordFailure(doc, deterministic: false);
+        clock += TimeSpan.FromMinutes(59);
+        Assert.False(ledger.MayAttempt(doc));
+        clock += TimeSpan.FromMinutes(2);
+        Assert.True(ledger.MayAttempt(doc));                                       // never more than an hour
+    }
+
+    [Fact]
+    public void Only_deterministic_failures_count_toward_giving_up()
+    {
+        var ledger = new ScanFailureLedger();
+        var doc = Guid.NewGuid();
+
+        for (var i = 0; i < 20; i++) Assert.Equal(0, ledger.RecordFailure(doc, deterministic: false));     // an outage is never the document's fault
+        Assert.Equal(1, ledger.RecordFailure(doc, deterministic: true));
+        Assert.Equal(2, ledger.RecordFailure(doc, deterministic: true));
+        Assert.True(ScanRunner.IsDeterministic("checksum_mismatch: the file on disk is not the file that was stored at upload"));
+        Assert.True(ScanRunner.IsDeterministic("size_exceeded: clamd refused the stream"));
+        Assert.False(ScanRunner.IsDeterministic("unreachable: connection refused"));
+        Assert.False(ScanRunner.IsDeterministic("timeout: no answer in 30 s"));
+        Assert.False(ScanRunner.IsDeterministic("file_missing: the stored file is not on disk"));
+    }
+
+    [Fact]
+    public async Task Two_hundred_stuck_documents_cannot_hide_a_newer_one_behind_them()
+    {
+        // 205 pending documents whose files are missing (they fail on every attempt), and ONE good document uploaded after all of them. The queue's first
+        // page is the 200 oldest; the worker pages past the ones it has just failed, so the good one is reached.
+        Guid tenant;
+        await using (var admin = await fx.OpenPrivilegedAsync())
+        {
+            tenant = await admin.ExecuteScalarAsync<Guid>("insert into tenant (slug, name) values (@s, 'Stuck Town') returning id", new { s = $"stuck-{Guid.NewGuid():N}"[..14] });
+            var form = await admin.ExecuteScalarAsync<Guid>("select id from form_definition where tenant_id = @lake limit 1", new { lake = fx.LakeForestId });
+            var submission = await admin.ExecuteScalarAsync<Guid>(
+                "insert into submission (tenant_id, form_definition_id, form_version, data) values (@tenant, @form, 1, '{}') returning id", new { tenant, form });
+            await admin.ExecuteAsync(
+                """
+                insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum, scan_status, uploaded_at)
+                select @tenant, @submission, 'stuck.pdf', 'application/pdf', 1, 'stuck-' || g || '-' || @s, @sum, 'pending', now() - interval '1 day' + g * interval '1 second' from generate_series(1, 205) g
+                """, new { tenant, submission, s = tenant.ToString("N"), sum = Sha(PdfBytes) });
+        }
+        using var clamd = new FakeClamd { ReplyText = "stream: OK" };
+        UseClamd(clamd.Endpoint);
+        var good = await NewDocumentAsync(tenant);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Scanner:Worker:BatchPerTenant"] = "100", ["Scanner:Worker:MaxPerPass"] = "1000" }).Build();
+        var runner = new ScanRunner(fx.Factory.Services.GetRequiredService<ScannerDbFactory>(), Store, fx.Factory.Services.GetRequiredService<ClamdClient>(),
+            new ScanFailureLedger(), config, NullLogger<ScanRunner>.Instance);
+
+        var first = await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));         // 100 stuck ones fail
+        var second = await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));        // 100 more
+        var third = await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));         // the last 5 stuck ones AND, past the first page, the good one
+
+        Assert.Equal(100, first.Failed);
+        Assert.Equal(100, second.Failed);
+        Assert.Equal(1, third.Clean);
+        Assert.Equal("clean", await StatusAsync(good));
+    }
+
+    [Fact]
     public void A_failed_pass_backs_off_from_5_seconds_doubling_to_5_minutes_and_no_further()
     {
         var waits = new List<TimeSpan>();

@@ -423,10 +423,13 @@ public sealed class DocumentScanTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task After_five_failed_attempts_spread_over_time_the_document_is_given_up_on_as_skipped_and_audited_as_such()
+    public async Task After_five_DETERMINISTIC_failures_the_document_is_given_up_on_as_skipped_and_audited_as_such()
     {
-        UseClamd(FakeClamd.ClosedEndpoint());
-        var id = await NewDocumentAsync();
+        // A file that is not the file that was stored will never become scannable: five attempts are enough to be sure, and then it is 'skipped' (not
+        // checked, never released). The ledger's clock moves two hours a step, past the growing pause between attempts.
+        using var clamd = new FakeClamd { ReplyText = "stream: OK" };
+        UseClamd(clamd.Endpoint);
+        var id = await NewDocumentAsync(content: [.. PdfBytes, .. "swapped"u8.ToArray()]);
         var (client, cookie) = await StaffAsync(fx.LakeViewer);
         var clock = DateTime.UtcNow;
         var before = Ledger.Clock;
@@ -436,7 +439,7 @@ public sealed class DocumentScanTests(PorticoFixture fx)
             for (var attempt = 1; attempt <= 5; attempt++)
             {
                 await ScanAsync(id);
-                clock = clock.AddMinutes(2);                                      // past the pause between attempts
+                clock = clock.AddHours(2);
             }
 
             Assert.Equal("skipped", await StatusAsync(id));
@@ -448,5 +451,48 @@ public sealed class DocumentScanTests(PorticoFixture fx)
             Assert.Contains("was not checked", await after.Content.ReadAsStringAsync());
         }
         finally { Ledger.Clock = before; }
+    }
+
+    [Fact]
+    public async Task A_clamd_outage_never_gives_a_document_up_however_many_attempts_it_stays_pending()
+    {
+        // The outage is not the document's fault: eight attempts spread over a day, and it is still pending (and will be scanned when clamd is back).
+        UseClamd(FakeClamd.ClosedEndpoint());
+        var id = await NewDocumentAsync();
+        var clock = DateTime.UtcNow;
+        var before = Ledger.Clock;
+        Ledger.Clock = () => clock;
+        try
+        {
+            for (var attempt = 1; attempt <= 8; attempt++)
+            {
+                var pass = await ScanAsync(id);
+                Assert.Equal(1, pass.Examined);
+                clock = clock.AddHours(3);                                        // past even the longest pause
+            }
+
+            Assert.Equal("pending", await StatusAsync(id));
+            Assert.DoesNotContain(await AuditAsync(id), a => a.Action == "document.scan_status_set");
+            using var clamd = new FakeClamd { ReplyText = "stream: OK" };          // clamd comes back
+            UseClamd(clamd.Endpoint);
+            await ScanAsync(id);
+            Assert.Equal("clean", await StatusAsync(id));
+        }
+        finally { Ledger.Clock = before; }
+    }
+
+    [Fact]
+    public async Task Asking_for_a_scan_of_a_skipped_document_says_it_was_not_checked_not_that_it_was()
+    {
+        var id = await NewDocumentAsync(status: "skipped");
+        var (client, cookie) = await StaffAsync(fx.LakeReviewer);
+
+        var response = await SendAsync(client, cookie, HttpMethod.Post, $"/api/staff/documents/{id}/scan");
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("scan_already_decided", body);
+        Assert.Contains("was not checked", body);
+        Assert.DoesNotContain("has already been checked", body);
     }
 }

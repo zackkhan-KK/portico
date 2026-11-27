@@ -18,8 +18,8 @@ public sealed class ScanFailureLedger
 
     public bool MayAttempt(Guid document) => !_failures.TryGetValue(document, out var f) || Clock() - f.LastFailure >= Pause;
 
-    /// <summary>Records a failed attempt and returns how many have now failed.</summary>
-    public int RecordFailure(Guid document) =>
+    /// <summary>Records a failed attempt and returns how many have now failed. (STUB of round 4: the flag is not read yet.)</summary>
+    public int RecordFailure(Guid document, bool deterministic) =>
         _failures.AddOrUpdate(document, _ => (Clock(), 1), (_, old) => (Clock(), old.Failures + 1)).Failures;
 
     public void Forget(Guid document) => _failures.TryRemove(document, out _);

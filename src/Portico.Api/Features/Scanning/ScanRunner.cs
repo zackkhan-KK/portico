@@ -84,6 +84,9 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         return new ScanPass(examined, clean, infected, failed, skipped, lost, more);
     }
 
+    /// <summary>STUB of round 4.</summary>
+    public static bool IsDeterministic(string detail) => false;
+
     private enum Outcome { Clean, Infected, Failed, Skipped, LostRace }
 
     private async Task<Outcome> ScanOneAsync(Guid tenant, PendingDocument doc, CancellationToken ct)
@@ -100,7 +103,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 log.LogWarning("Scan of document {Document} failed closed: {Detail}", doc.Id, result.Detail);
                 var asked = await SetAsync(tenant, doc.Id, "scan_failed", result.Detail, ct);
                 if (asked != "scan_failed") return Settle(doc, asked);                   // somebody else decided it meanwhile
-                if (ledger.RecordFailure(doc.Id) >= ScanFailureLedger.GiveUpAfter)
+                if (ledger.RecordFailure(doc.Id, deterministic: false) >= ScanFailureLedger.GiveUpAfter)
                 {
                     // Several attempts spread over time and none could scan it: stop asking. 'skipped' means not checked, so still never released.
                     var gaveUp = await SetAsync(tenant, doc.Id, "skipped",
