@@ -1,5 +1,5 @@
--- 990 AS IT WAS BEFORE 012: the same file without the export pins. db/rollback/012_down.sql removes 012's functions and pin rows;
--- applying THIS file afterwards re-pins the rest (the current 990 raises for a pinned function that no longer exists). Same pattern as W2's
+-- 990 AS IT WAS BEFORE 012: the same file without ANY export pin (012's two request-side pins and 013's seven worker pins). db/rollback/012_down.sql removes 012's functions and
+-- pin rows; applying THIS file afterwards re-pins the rest (the current 990 raises for a pinned function that no longer exists). Same pattern as W2's
 -- 990_before_011.sql. rollback_012_check.sh asserts it equals the current 990 minus the export pin lines (a mechanical diff).
 -- Portico 990: the ONLY place the per-role EXECUTE lists are pinned and applied. Runs last (lexical order), on every
 -- migrate, and is idempotent. See docs/reviews/role-grants-contract.md.
@@ -23,18 +23,19 @@
 -- WHO MAY EXECUTE WHAT
 --   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout, and the one
 --                 cleanup it may run, delete_own_unconsumed_upload_keys (only intents the calling transaction inserted, at most 20), and record_upload_refusal (the audit row of a refused upload).
---   portico_scanner  the scan and sweep WORKER (ConnectionStrings:Scanner), which never serves a request, and exactly SEVEN functions:
---                 set_document_scan_status (which also checks session_user), list_pending_documents, list_tenant_ids, list_tenants_with_pending,
---                 list_unconsumed_upload_keys, delete_unconsumed_upload_keys (the sweep's delete) and known_storage_keys. The
---                 request path cannot record a verdict, list the queue or run the sweep.
+--   portico_scanner  the scan, sweep and EXPORT WORKER (ConnectionStrings:Scanner), which never serves a request, and exactly FOURTEEN functions:
+--                 the seven of 011: set_document_scan_status (which also checks session_user), list_pending_documents, list_tenant_ids, list_tenants_with_pending,
+--                 list_unconsumed_upload_keys, delete_unconsumed_upload_keys (the sweep's delete) and known_storage_keys; and the seven of 013, the export worker:
+--                 export_tenants_with_work, export_claim, export_renew_lease, export_businesses_page, export_submissions_page, export_complete, export_fail. The
+--                 request path cannot record a verdict, list the queue, run the sweep, or claim, read or complete an export job.
 --   portico_auth  sign-in and claim: the ONLY role that can execute session_create and token_issue, and the lockout,
 --                 account-creating and enumeration-capable functions (see 010's header for why).
 --   nobody        resolve_session (005, retired) and the email-change trigger function.
 --
 -- ADDING OR REPLACING A SECURITY-DEFINER FUNCTION: edit the lists below in the same commit as the migration that does it.
 -- ROLLBACK: db/rollback/990_down.sql drops role_execute_pin and nothing else; roll the migration that changed the lists
--- back, restore the previous version of this file, and re-run it. The chain, newest first: 012_down, 990_down, 011_down, 010_down, 008_down
--- (db/tests/rollback_011_check.sh does the 011 step and compares the pin before and after; rollback_012_check.sh the 012 step).
+-- back, restore the previous version of this file, and re-run it. The chain, newest first: 013_down, 012_down, 990_down, 011_down, 010_down, 008_down
+-- (db/tests/rollback_011_check.sh does the 011 step and compares the pin before and after; rollback_012_check.sh the 012 step, rollback_013_check.sh the 013 step).
 
 begin;
 

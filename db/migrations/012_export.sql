@@ -29,9 +29,11 @@
 --        - A REQUEST REFUSED BY THE CAP ROLLS BACK ITS ABANDON UPDATE: the exception aborts the transaction, so a stale queued job that the
 --          request would have marked abandoned stays queued (a refused request changes nothing; [X18b]).
 --        - TWO SESSIONS AT A CAP OF 1 MAKE ONE ROW: the partial unique index serialises them (the loser waits, then sees the winner's open
---          job and returns it). RESIDUAL WINDOW: that holds only while the winner's job is still OPEN when the loser wakes. If a worker finished
---          it between the winner's commit and the loser waking, the loser's insert would succeed and the cap would be exceeded by one. No worker
---          exists yet; the worker half must re-check (db/tests/export_legacy_and_concurrency_check.sh, part D, proves the case that exists).
+--          job and returns it). THE WINDOW THAT WAS HERE (closed by 013's worker half): that holds only while the winner's job is still OPEN when the loser wakes.
+--          If a worker finished it between the winner's commit and the loser waking, the loser's insert succeeded and the cap was exceeded by one. export_request now
+--          COUNTS AGAIN AFTER THE INSERT and raises export_rate_limited if its own row took the tenant past the cap (the raise rolls the insert back), so the cap holds
+--          whatever the worker does in between. db/tests/export_legacy_and_concurrency_check.sh part D proves two sessions with no worker;
+--          db/tests/export_worker_013_check.sh part W proves it with the first job completed between the two requests.
 --      export_download_open locks the job row (for update), compares the job's `opens` count with p_max_opens (default 5), and raises 22023
 --      export_open_limit. THE OPEN CAP IS THE `opens` COLUMN of the job row, written in the SAME transaction as the export.downloaded audit row
 --      (so a rolled-back open, such as a missing file, leaves neither), never readable on the request path; it is not a count of audit rows,
@@ -95,12 +97,10 @@
 -- export_migration_marker IS A DELIBERATE EXCEPTION to the rule that every table is tenant-scoped with row-level security: it has no tenant, it
 -- records that a migration ran, no application role is granted anything on it, and only the owner (the migration) reads or writes it.
 --
--- MERGE ONTO 011 (numbers for the integration; recorded here so they are not re-derived). When 012 is rebased onto 011 (which creates
--- portico_scanner): 990 pins portico_app 12 functions, portico_auth 14, portico_scanner 6, and the static roles array stays; definer_008:
--- S1a 33, S4c 34, S5c 18 (the draft's 15 plus the 3 export_job columns attempts, lease_until, opens; the earlier "17" was wrong for the merged
--- tree), plus the column-level pin for portico_definer on export_job; sessions_010 E2: 12 functions, sorted. The rollback order is
--- 012_down, 990_down, 011_down, 010_down; rollback_011_check step 2 is 012_down, 990_down, 011_down, 990_before_011, and its step 5 is
--- 011, 012, 990. db/rollback/990_before_012.sql is regenerated from the MERGED 990 minus the two export lines.
+-- MERGED ONTO 011 (W5.2; the real numbers and every resolution are in artifacts/w5/w5.2/MERGE-RESOLUTIONS.md). The earlier note here gave counts for W1's 011
+-- (portico_app 12, scanner 6, S1a 33, E2 12); the merged tree with W2's 011 and this file has portico_app 13 pins, portico_auth 14, definer_008 S1a 35 and S5c 18, and 013
+-- adds seven scanner pins. The rollback order is 013_down, 012_down, 990_down, 011_down, 010_down; rollback_011_check step 2 is 012_down (after 013_down), 990_down, 011_down,
+-- 990_before_011, and its step 5 is 011, 012, 013, 990. db/rollback/990_before_012.sql is the MERGED 990 minus every export pin line.
 --
 -- NOT VALID, said plainly: a NOT VALID check is enforced for every INSERT and for every UPDATE of a row, including a row that was already
 -- in the table. An old row that violates scope/format therefore cannot be UPDATEd at all until it is fixed or deleted (a legacy row is
@@ -275,6 +275,24 @@ begin
     end loop;
     if v_id is null then
       raise exception 'export_busy' using errcode = '40001';   -- three tries and still no job and no open one: ask the caller to retry
+    end if;
+
+    -- THE CAP IS CHECKED AGAIN AFTER THE INSERT (013, the worker half: the residual window the header of 7b describes is closed here). The count above ran
+    -- BEFORE the insert, and the unique index only serialises two requests while the winner's job is still OPEN: if the worker finished that job between
+    -- the winner's commit and this request waking, this insert succeeds past the cap. Counting again (it sees every committed row, the winner's included)
+    -- and raising rolls this insert back, so the cap is never exceeded, whatever the worker does in between
+    -- (db/tests/export_worker_013_check.sh, part W: two requests at a cap of 1 with the first job completed between them).
+    if v_inserted then
+      select count(*) into v_made from export_job j
+      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours';
+      if v_made > least(greatest(coalesce(p_max_per_24h, 3), 1), 20) then
+        select j.created_at into v_oldest from export_job j
+        where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours'
+        order by j.created_at
+        offset greatest(v_made - 1 - least(greatest(coalesce(p_max_per_24h, 3), 1), 20), 0) limit 1;
+        v_wait := greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
+        raise exception 'export_rate_limited' using errcode = '22023', detail = v_wait, hint = v_wait;
+      end if;
     end if;
   end if;
 

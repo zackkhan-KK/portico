@@ -1,0 +1,313 @@
+-- Portico 013: full export (flow 5), WORKER SIDE. The request side is 012 (docs/reviews/W5-prerequisites.md, W5.1-round3.md); this file is what turns a
+-- queued job into a finished one. Nothing here is reachable from the request path: every function below is executable by portico_scanner ONLY
+-- (the process that already holds no table privilege and no session: --role scanner, ConnectionStrings:Scanner; 012's header says "the worker half
+-- follows once 011 has created portico_scanner"). 990 pins them; portico_app, portico_auth and PUBLIC hold none of them.
+--
+-- THE JOB'S LIFE (every step is one of the functions below, every step is audited with actor_type 'system', and the audit row never carries a key)
+--   queued   --export_claim-->     running (attempts + 1, lease_until = now + lease)       export.started
+--   running  --export_renew_lease--> running (lease_until moves forward; no audit row: it is a heartbeat)
+--   running  --export_complete-->  complete (storage_key, row_count, completed_at)          export.completed
+--   running  --export_fail-->      failed (failure_code storage_error | source_error | internal)      export.failed
+--   running with an EXPIRED lease --export_claim--> running again (attempts + 1)  [a crashed or stalled worker]; after 3 attempts the next claim
+--            marks it failed / attempts_exhausted instead (export.failed). 012's request rule still abandons a job whose lease has run out when
+--            a new request arrives; whichever comes first wins and the other finds the job already closed.
+--
+-- THE FENCE. attempts IS THE FENCING TOKEN: export_claim returns it, and renew, both page reads, complete and fail must present it. A worker whose lease
+-- ran out and whose job was claimed again presents an old attempt number and is refused (22023 export_lease_lost), so a re-claimed job NEVER produces two
+-- completed files and a slow first worker can neither complete nor read on. A page read also needs the lease to be live: a worker that has stopped
+-- renewing is cut off by the database, not by its own good manners.
+--   export_complete is idempotent: the same call repeated after it succeeded (the worker lost the reply) answers 'already_complete' and changes nothing.
+--
+-- CLAIMING. export_claim takes the oldest claimable job of ONE tenant with FOR UPDATE SKIP LOCKED: two workers (or one worker twice) asking at the same moment
+-- never get the same job, and a job whose row another transaction holds is skipped, not waited for. Claimable = queued, or running with a lease that has run out. A job
+-- with a LIVE lease is never claimable (the "lease ignored" mutant in db/tests/export_013_mutants.sh). export_tenants_with_work() tells the worker which
+-- tenants have anything claimable, in one call (the same shape as 011's list_tenants_with_pending: it walks the tenants under the caller's own tenant setting, which
+-- the scanner connection leaves empty, and gives the setting back).
+--
+-- TENANT ISOLATION, THREE WALLS. (1) every function but export_tenants_with_work calls assert_session_tenant(p_tenant): the connection the worker opened for a
+-- tenant cannot ask about another; (2) every statement names the tenant (j.tenant_id = p_tenant, b.tenant_id = p_tenant, s.tenant_id = p_tenant); (3) the new policies
+-- below let portico_definer see export_job rows of the SESSION tenant only, and 008's definer policies do the same for business, submission and form_definition.
+--
+-- THE PAGES ARE THE COLUMN ALLOW-LIST. 012's header fixes the export's columns "so the worker slice cannot widen them silently"; here they are the RETURN
+-- COLUMNS of the two page functions, and db/tests/export_worker_013_test.sql [G*] compares them with that list:
+--   export_businesses_page   id, legal_name, dba, business_type, naics, contact_name, contact_email, contact_phone, address_line1, address_line2, city, state,
+--                            postal_code, website, status, source, claimed (account_id is not null: the account id itself is not exported), created_at, updated_at
+--   export_submissions_page  id, business_id, form_key, form_version, status, submitter_email, submitted_at, reviewed_at, answers (the submitted data as JSON text)
+--   LEFT OUT, as in 012: account_id, submission_note, assigned_to, reviewed_by, idempotency_key, payload_hash, tokens, password hashes, audit rows, uploaded
+--   documents and their storage keys, every IP address.
+-- Pages are keyset pages on id (id > p_after, order by id, at most 1000 rows, default 500): each row appears at most once, and a row added while the export
+-- runs may or may not be in it (an export is not a snapshot; the file says when it was made through the job's completed_at).
+--
+-- row_count is the number of DATA rows written to BOTH files (businesses + submissions), reported by the worker and range-checked here; the test
+-- reconciles it against count(*) of the two tables.
+--
+-- THE KEY. export_complete accepts exactly exports/<tenant>/<job>.zip: the key is derived from the tenant and the job, not chosen by the worker. The file is ONE ZIP
+-- (supervisor decision 8, 27 Nov) holding businesses.csv, submissions.csv and manifest.csv (the per-file counts), each UTF-8 with a byte-order mark; the download is one link
+-- (StaffExportsEndpoints). 012's download function checks the tenant prefix again.
+--
+-- PRIVILEGES (column level, as 012 did for the request side). The definer already held: INSERT (tenant_id, requested_by, scope, format); SELECT (id, tenant_id,
+-- requested_by, scope, format, status, storage_key, row_count, created_at, completed_at, lease_until, opens); UPDATE (status, failure_code, opens). This file adds:
+--     SELECT attempts, failure_code     UPDATE storage_key, row_count, completed_at, lease_until, attempts
+-- and two policies for portico_definer on export_job (the table's own staff_only policy needs a STAFF actor, and the worker has none): definer_select and
+-- definer_update, both tenant_id = app_tenant(). The request path's rights on export_job are not touched.
+--
+-- ROLLBACK: db/rollback/013_down.sql (newest first: 013_down, 012_down, 990_down, 011_down, 010_down), tested by db/tests/rollback_013_check.sh; the previous 990 is
+-- db/rollback/990_before_013.sql. Files already written by a worker are not in the database: delete the objects under the export store's exports/ prefix first.
+begin;
+
+-- ---------------------------------------------------------------------------
+-- 1. Privileges and policies for the definer
+-- ---------------------------------------------------------------------------
+grant select (attempts, failure_code) on export_job to portico_definer;
+grant update (storage_key, row_count, completed_at, lease_until, attempts) on export_job to portico_definer;
+
+do $r$
+begin
+  if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'export_job' and policyname = 'definer_select') then
+    alter policy definer_select on export_job to portico_definer using (tenant_id = app_tenant());
+  else
+    create policy definer_select on export_job for select to portico_definer using (tenant_id = app_tenant());
+  end if;
+  if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'export_job' and policyname = 'definer_update') then
+    alter policy definer_update on export_job to portico_definer using (tenant_id = app_tenant()) with check (tenant_id = app_tenant());
+  else
+    create policy definer_update on export_job for update to portico_definer using (tenant_id = app_tenant()) with check (tenant_id = app_tenant());
+  end if;
+end $r$;
+
+-- ---------------------------------------------------------------------------
+-- 2. export_tenants_with_work: which tenants have a job to claim
+-- ---------------------------------------------------------------------------
+create or replace function export_tenants_with_work()
+returns table (tenant_id uuid)
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+#variable_conflict use_column
+declare
+  v_prev text := coalesce(current_setting('app.tenant_id', true), '');
+  v_ids uuid[];
+  v_t uuid;
+begin
+  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+    raise exception 'scanner_only' using errcode = '42501';
+  end if;
+  select coalesce(array_agg(t.id order by t.id), '{}') into v_ids from tenant t;
+  foreach v_t in array v_ids loop
+    perform set_config('app.tenant_id', v_t::text, true);
+    if exists (select 1 from export_job j
+               where j.tenant_id = v_t and j.scope = 'full' and j.format = 'csv'
+                 and (j.status = 'queued' or (j.status = 'running' and coalesce(j.lease_until, j.created_at) < now()))) then
+      tenant_id := v_t;
+      return next;
+    end if;
+  end loop;
+  perform set_config('app.tenant_id', v_prev, true);
+end $fn$;
+
+-- ---------------------------------------------------------------------------
+-- 3. export_claim
+-- ---------------------------------------------------------------------------
+create or replace function export_claim(p_tenant uuid, p_lease_seconds integer default 120)
+returns table (job_id uuid, attempt integer, lease_expires_at timestamptz)
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+#variable_conflict use_column
+declare
+  c_max_attempts constant integer := 3;                                   -- the ONE place the attempt limit is named
+  v_lease  integer := least(greatest(coalesce(p_lease_seconds, 120), 10), 900);   -- the database's own bounds: 10 s to 15 min
+  v_job    record;
+  v_until  timestamptz;
+begin
+  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+    raise exception 'scanner_only' using errcode = '42501';
+  end if;
+  perform assert_session_tenant(p_tenant);
+
+  loop
+    select j.id, j.attempts into v_job
+    from export_job j
+    where j.tenant_id = p_tenant and j.scope = 'full' and j.format = 'csv'
+      and (j.status = 'queued' or (j.status = 'running' and coalesce(j.lease_until, j.created_at) < now()))
+    order by j.created_at, j.id
+    limit 1
+    for update skip locked;
+    if not found then return; end if;
+
+    if v_job.attempts >= c_max_attempts then
+      update export_job j set status = 'failed', failure_code = 'attempts_exhausted', lease_until = null where j.id = v_job.id;
+      insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
+      values (p_tenant, 'system', 'export.failed', 'export_job', v_job.id, jsonb_build_object('failure_code', 'attempts_exhausted', 'attempts', v_job.attempts));
+      continue;   -- the next claimable job, if any
+    end if;
+
+    v_until := now() + make_interval(secs => v_lease);
+    update export_job j set status = 'running', attempts = j.attempts + 1, lease_until = v_until where j.id = v_job.id;
+    insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
+    values (p_tenant, 'system', 'export.started', 'export_job', v_job.id, jsonb_build_object('attempt', v_job.attempts + 1));
+    return query select v_job.id, v_job.attempts + 1, v_until;
+    return;
+  end loop;
+end $fn$;
+
+-- ---------------------------------------------------------------------------
+-- 4. export_renew_lease
+-- ---------------------------------------------------------------------------
+create or replace function export_renew_lease(p_tenant uuid, p_job uuid, p_attempt integer, p_lease_seconds integer default 120)
+returns boolean
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+#variable_conflict use_column
+begin
+  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+    raise exception 'scanner_only' using errcode = '42501';
+  end if;
+  perform assert_session_tenant(p_tenant);
+  update export_job j
+     set lease_until = now() + make_interval(secs => least(greatest(coalesce(p_lease_seconds, 120), 10), 900))
+   where j.id = p_job and j.tenant_id = p_tenant and j.status = 'running' and j.attempts = p_attempt;
+  return found;     -- false: the job is not this worker's any more (closed, or claimed again)
+end $fn$;
+
+-- ---------------------------------------------------------------------------
+-- 5. the two page reads
+-- ---------------------------------------------------------------------------
+create or replace function export_businesses_page(p_tenant uuid, p_job uuid, p_attempt integer, p_after uuid default null, p_limit integer default 500)
+returns table (id uuid, legal_name text, dba text, business_type text, naics text, contact_name text, contact_email text, contact_phone text,
+               address_line1 text, address_line2 text, city text, state text, postal_code text, website text, status text, source text,
+               claimed boolean, created_at timestamptz, updated_at timestamptz)
+language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $fn$
+#variable_conflict use_column
+begin
+  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+    raise exception 'scanner_only' using errcode = '42501';
+  end if;
+  perform assert_session_tenant(p_tenant);
+  if not exists (select 1 from export_job j
+                 where j.id = p_job and j.tenant_id = p_tenant and j.status = 'running' and j.attempts = p_attempt and j.lease_until > now()) then
+    raise exception 'export_lease_lost' using errcode = '22023';
+  end if;
+  return query
+    select b.id, b.legal_name, b.dba, b.business_type, b.naics, b.contact_name, b.contact_email::text, b.contact_phone,
+           b.address_line1, b.address_line2, b.city, b.state, b.postal_code, b.website, b.status, b.source,
+           (b.account_id is not null), b.created_at, b.updated_at
+    from business b
+    where b.tenant_id = p_tenant and (p_after is null or b.id > p_after)
+    order by b.id
+    limit least(greatest(coalesce(p_limit, 500), 1), 1000);
+end $fn$;
+
+create or replace function export_submissions_page(p_tenant uuid, p_job uuid, p_attempt integer, p_after uuid default null, p_limit integer default 500)
+returns table (id uuid, business_id uuid, form_key text, form_version integer, status text, submitter_email text,
+               submitted_at timestamptz, reviewed_at timestamptz, answers text)
+language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $fn$
+#variable_conflict use_column
+begin
+  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+    raise exception 'scanner_only' using errcode = '42501';
+  end if;
+  perform assert_session_tenant(p_tenant);
+  if not exists (select 1 from export_job j
+                 where j.id = p_job and j.tenant_id = p_tenant and j.status = 'running' and j.attempts = p_attempt and j.lease_until > now()) then
+    raise exception 'export_lease_lost' using errcode = '22023';
+  end if;
+  return query
+    select s.id, s.business_id, f.key, s.form_version, s.status, s.submitter_email::text, s.submitted_at, s.reviewed_at, s.data::text
+    from submission s
+    join form_definition f on f.id = s.form_definition_id and f.tenant_id = p_tenant
+    where s.tenant_id = p_tenant and (p_after is null or s.id > p_after)
+    order by s.id
+    limit least(greatest(coalesce(p_limit, 500), 1), 1000);
+end $fn$;
+
+-- ---------------------------------------------------------------------------
+-- 6. export_complete and export_fail
+-- ---------------------------------------------------------------------------
+create or replace function export_complete(p_tenant uuid, p_job uuid, p_attempt integer, p_storage_key text, p_row_count bigint)
+returns text
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+#variable_conflict use_column
+declare
+  v_job record;
+begin
+  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+    raise exception 'scanner_only' using errcode = '42501';
+  end if;
+  perform assert_session_tenant(p_tenant);
+  if p_row_count is null or p_row_count < 0 then
+    raise exception 'export_bad_count' using errcode = '22023';
+  end if;
+  -- The key is derived, never chosen: the tenant and the job name the one file 012's download function will accept.
+  if p_storage_key is distinct from 'exports/' || p_tenant::text || '/' || p_job::text || '.zip' then
+    raise exception 'export_bad_key' using errcode = '22023';
+  end if;
+
+  select j.status, j.attempts, j.storage_key into v_job from export_job j where j.id = p_job and j.tenant_id = p_tenant for update;
+  if not found then
+    raise exception 'export_not_available' using errcode = '22023';
+  end if;
+  if v_job.status = 'complete' and v_job.storage_key = p_storage_key and v_job.attempts = p_attempt then
+    return 'already_complete';                                   -- the same completion, repeated: nothing changes, nothing is audited twice
+  end if;
+  if v_job.status <> 'running' or v_job.attempts <> p_attempt then
+    raise exception 'export_lease_lost' using errcode = '22023';
+  end if;
+
+  update export_job j
+     set status = 'complete', storage_key = p_storage_key, row_count = p_row_count, completed_at = now(), lease_until = null
+   where j.id = p_job;
+  insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
+  values (p_tenant, 'system', 'export.completed', 'export_job', p_job, jsonb_build_object('row_count', p_row_count, 'attempt', p_attempt));
+  return 'completed';
+end $fn$;
+
+create or replace function export_fail(p_tenant uuid, p_job uuid, p_attempt integer, p_code text)
+returns text
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+#variable_conflict use_column
+declare
+  v_job record;
+begin
+  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+    raise exception 'scanner_only' using errcode = '42501';
+  end if;
+  perform assert_session_tenant(p_tenant);
+  if p_code is null or p_code not in ('storage_error', 'source_error', 'internal') then
+    raise exception 'export_bad_code' using errcode = '22023';      -- attempts_exhausted, abandoned and legacy are the database's own words
+  end if;
+
+  select j.status, j.attempts, j.failure_code into v_job from export_job j where j.id = p_job and j.tenant_id = p_tenant for update;
+  if not found then
+    raise exception 'export_not_available' using errcode = '22023';
+  end if;
+  if v_job.status = 'failed' and v_job.failure_code = p_code and v_job.attempts = p_attempt then
+    return 'already_failed';
+  end if;
+  if v_job.status <> 'running' or v_job.attempts <> p_attempt then
+    raise exception 'export_lease_lost' using errcode = '22023';
+  end if;
+
+  update export_job j set status = 'failed', failure_code = p_code, lease_until = null where j.id = p_job;
+  insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
+  values (p_tenant, 'system', 'export.failed', 'export_job', p_job, jsonb_build_object('failure_code', p_code, 'attempt', p_attempt));
+  return 'failed';
+end $fn$;
+
+-- ---------------------------------------------------------------------------
+-- 7. Owners: portico_definer owns, PUBLIC executes nothing. WHO executes is decided in 990 (portico_scanner, all seven).
+-- ---------------------------------------------------------------------------
+do $r$
+declare f regprocedure;
+begin
+  foreach f in array array[
+    'export_tenants_with_work()'::regprocedure,
+    'export_claim(uuid, integer)'::regprocedure,
+    'export_renew_lease(uuid, uuid, integer, integer)'::regprocedure,
+    'export_businesses_page(uuid, uuid, integer, uuid, integer)'::regprocedure,
+    'export_submissions_page(uuid, uuid, integer, uuid, integer)'::regprocedure,
+    'export_complete(uuid, uuid, integer, text, bigint)'::regprocedure,
+    'export_fail(uuid, uuid, integer, text)'::regprocedure
+  ] loop
+    execute format('alter function %s owner to portico_definer', f);
+    execute format('alter function %s set search_path = pg_catalog, public, pg_temp', f);
+    execute format('revoke all on function %s from public', f);
+  end loop;
+end $r$;
+
+commit;

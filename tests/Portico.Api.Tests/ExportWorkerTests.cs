@@ -442,6 +442,79 @@ public sealed class ExportWorkerTests(PorticoFixture fx)
         Assert.Equal("source_error", ExportRunner.FailureCode(pg));
     }
 
+    // ------------------------------------------------------------------------------------------ across two real processes (the API-level flow 5)
+
+    /// <summary>The scanner process as a real OS process (--role scanner), the way it runs in production: its own login, its own loop, no HTTP.</summary>
+    private sealed class ScannerProcess : IDisposable
+    {
+        private readonly System.Diagnostics.Process _process;
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _lines = new();
+        public string Output => string.Join('\n', _lines);
+
+        public ScannerProcess(string connection, string exportRoot, string attachmentsRoot)
+        {
+            var start = new System.Diagnostics.ProcessStartInfo("dotnet", $"\"{Path.Combine(AppContext.BaseDirectory, "Portico.Api.dll")}\" --role scanner")
+            {
+                RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, WorkingDirectory = Path.GetTempPath(),
+            };
+            start.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
+            start.Environment["ConnectionStrings__Scanner"] = connection;
+            start.Environment["Scanner__Clamd__Endpoint"] = "tcp://127.0.0.1:1";     // never asked: the scan loops are off in this test
+            start.Environment["Scanner__Worker__Enabled"] = "false";
+            start.Environment["Attachments__RootPath"] = attachmentsRoot;
+            start.Environment["Export__StoragePath"] = exportRoot;
+            start.Environment["Exports__Worker__Enabled"] = "true";
+            start.Environment["Exports__Worker__IntervalSeconds"] = "1";
+            _process = System.Diagnostics.Process.Start(start)!;
+            _process.OutputDataReceived += (_, e) => { if (e.Data is not null) _lines.Enqueue(e.Data); };
+            _process.ErrorDataReceived += (_, e) => { if (e.Data is not null) _lines.Enqueue(e.Data); };
+            _process.BeginOutputReadLine();
+            _process.BeginErrorReadLine();
+        }
+
+        public void Dispose()
+        {
+            try { if (!_process.HasExited) { _process.Kill(entireProcessTree: true); _process.WaitForExit(10_000); } } catch (InvalidOperationException) { }
+            _process.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Flow_5_across_two_processes_a_staff_admin_requests_an_export_the_scanner_process_builds_it_and_the_download_matches_the_database()
+    {
+        var root = NewRoot();
+        var attachments = NewRoot();
+        Directory.CreateDirectory(attachments);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(attachments, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root);
+        var client = Client(web);
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+        using var scanner = new ScannerProcess(fx.ScannerConnectionString, root, attachments);
+        var id = await RequestAsync(client, cookie);
+
+        JsonElement status = default;
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(90);
+        while (DateTime.UtcNow < until)
+        {
+            status = await StatusAsync(client, cookie, id);
+            if (status.GetProperty("status").GetString() is "complete" or "failed") break;
+            await Task.Delay(500);
+        }
+
+        Assert.True(status.GetProperty("status").GetString() == "complete", $"the job did not complete; status {status}; scanner output:\n{scanner.Output}");
+        var files = await DownloadZipAsync(client, cookie, id);
+        var (dbBusinesses, dbSubmissions) = await DbIdsAsync(fx.LakeForestId);
+        Assert.Equal(dbBusinesses, Csv(Text(files["businesses.csv"])).Skip(1).Select(r => Guid.Parse(r[0])).ToHashSet());
+        Assert.Equal(dbSubmissions, Csv(Text(files["submissions.csv"])).Skip(1).Select(r => Guid.Parse(r[0])).ToHashSet());
+        var counts = await DbCountsAsync(fx.LakeForestId);
+        Assert.Equal(counts.Businesses + counts.Submissions, status.GetProperty("row_count").GetInt64());
+        Assert.Equal(1, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action = 'export.requested'", new { id }));
+        Assert.Equal(1, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action = 'export.started' and actor_type = 'system'", new { id }));
+        Assert.Equal(1, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action = 'export.completed' and actor_type = 'system'", new { id }));
+        Assert.Equal(1, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action = 'export.downloaded'", new { id }));
+    }
+
     [Fact]
     public void The_web_process_holds_no_export_worker()
     {

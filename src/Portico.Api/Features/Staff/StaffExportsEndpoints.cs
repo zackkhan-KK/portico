@@ -226,6 +226,6 @@ public sealed class StaffExportsEndpoints : IEndpointModule
             await stream.DisposeAsync();
             throw;
         }
-        return Results.File(stream, "text/csv; charset=utf-8", $"portico-export-{jobId}.csv");
+        return Results.File(stream, "application/zip", $"portico-export-{jobId}.zip");   // ONE ZIP: businesses.csv, submissions.csv, manifest.csv (supervisor decision 8)
     }
 }

@@ -51,7 +51,7 @@ public sealed class StaffExportsTests(PorticoFixture fx)
     private async Task<(Guid Id, string Key)> PlantCompleteJobAsync(Guid tenant, Guid requestedBy, string storageRoot, string content, TimeSpan age)
     {
         var id = Guid.NewGuid();
-        var key = $"exports/{tenant}/{id}.csv";
+        var key = $"exports/{tenant}/{id}.zip";   // the export is ONE ZIP (W5.2, supervisor decision 8); the store only moves bytes, so the planted content stays text
         var path = Path.Combine(storageRoot, key.Replace('/', Path.DirectorySeparatorChar));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(path, content);
@@ -224,7 +224,7 @@ public sealed class StaffExportsTests(PorticoFixture fx)
         var response = await StaffLogin.GetAsync(client, $"/api/staff/exports/{id}/download", cookie);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("text/csv", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("application/zip", response.Content.Headers.ContentType?.MediaType);
         Assert.Equal("attachment", response.Content.Headers.ContentDisposition?.DispositionType);
         Assert.Equal("id,name\n1,Bakery\n", await response.Content.ReadAsStringAsync());
         Assert.Contains("no-store", response.Headers.CacheControl?.ToString());
@@ -445,7 +445,7 @@ public sealed class StaffExportsTests(PorticoFixture fx)
         var download = await StaffLogin.GetAsync(client, $"/api/staff/exports/{id}/download", cookie);
         var status = await StaffLogin.GetAsync(client, $"/api/staff/exports/{id}", cookie);
 
-        Assert.Equal("text/csv; charset=utf-8", download.Content.Headers.ContentType?.ToString());
+        Assert.Equal("application/zip", download.Content.Headers.ContentType?.ToString());
         Assert.Equal("nosniff", string.Join(",", download.Headers.GetValues("X-Content-Type-Options")));
         Assert.Equal("nosniff", string.Join(",", status.Headers.GetValues("X-Content-Type-Options")));
     }
@@ -808,7 +808,7 @@ public sealed class ExportStoreTests
 
     private static string Plant(string root, Guid tenant, Guid job)
     {
-        var key = $"exports/{tenant}/{job}.csv";
+        var key = $"exports/{tenant}/{job}.zip";
         var path = Path.Combine(root, key.Replace('/', Path.DirectorySeparatorChar));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "id\n1\n");
@@ -851,7 +851,8 @@ public sealed class ExportStoreTests
         Assert.Null(store.OpenRead(t, key + "\n"));                          // $ matches before a final newline; \z does not
         Assert.Null(store.OpenRead(t, key.Replace("/" + j, "/../" + j)));
         Assert.Null(store.OpenRead(t, "/" + key));
-        Assert.Null(store.OpenRead(t, key.Replace(".csv", ".csv ")));
+        Assert.Null(store.OpenRead(t, key.Replace(".zip", ".zip ")));
+        Assert.Null(store.OpenRead(t, key.Replace(".zip", ".csv")));         // the export is one .zip: no other extension is a key
     }
 
     [Fact]
@@ -867,14 +868,14 @@ public sealed class ExportStoreTests
         // the file itself is a link to something outside the store
         var dir = Path.Combine(root, "exports", t.ToString());
         Directory.CreateDirectory(dir);
-        File.CreateSymbolicLink(Path.Combine(dir, j + ".csv"), Path.Combine(outside, "secret.csv"));
-        Assert.Null(store.OpenRead(t, $"exports/{t}/{j}.csv"));
+        File.CreateSymbolicLink(Path.Combine(dir, j + ".zip"), Path.Combine(outside, "secret.csv"));
+        Assert.Null(store.OpenRead(t, $"exports/{t}/{j}.zip"));
 
         // the tenant's directory is a link to a directory outside the store
         var t2 = Guid.NewGuid(); var j2 = Guid.NewGuid();
         Directory.CreateDirectory(Path.Combine(root, "exports"));
         Directory.CreateSymbolicLink(Path.Combine(root, "exports", t2.ToString()), outside);
-        File.WriteAllText(Path.Combine(outside, j2 + ".csv"), "secret\n");
-        Assert.Null(store.OpenRead(t2, $"exports/{t2}/{j2}.csv"));
+        File.WriteAllText(Path.Combine(outside, j2 + ".zip"), "secret\n");
+        Assert.Null(store.OpenRead(t2, $"exports/{t2}/{j2}.zip"));
     }
 }

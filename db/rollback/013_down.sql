@@ -1,0 +1,40 @@
+-- Rollback of db/migrations/013_export_worker.sql (the export WORKER side). Idempotent. Newest first: 013_down, 012_down, 990_down, 011_down, 010_down. Run it BEFORE
+-- 012_down.sql, then re-apply 990 from db/rollback/990_before_013.sql (990 as it was before 013: the current 990 pins the seven worker functions and would refuse
+-- to run without them).
+--
+-- Removes everything 013 added: the seven functions, their seven role_execute_pin rows, the definer's two policies on export_job and the column rights it granted
+-- (SELECT attempts, failure_code; UPDATE storage_key, row_count, completed_at, lease_until, attempts), putting the definer back to exactly what 012 granted. Jobs the
+-- worker already ran keep their rows (status, storage_key, row_count): they are data, not schema. Files the worker wrote are not in the database: DELETE THE
+-- OBJECTS under the export store's exports/ prefix first if the rows are to be removed with 012_down.
+begin;
+
+drop function if exists export_tenants_with_work();
+drop function if exists export_claim(uuid, integer);
+drop function if exists export_renew_lease(uuid, uuid, integer, integer);
+drop function if exists export_businesses_page(uuid, uuid, integer, uuid, integer);
+drop function if exists export_submissions_page(uuid, uuid, integer, uuid, integer);
+drop function if exists export_complete(uuid, uuid, integer, text, bigint);
+drop function if exists export_fail(uuid, uuid, integer, text);
+
+-- The pin: 990 recorded these signatures; leaving them would make the next guard check ask for functions that no longer exist.
+do $r$
+begin
+  if to_regclass('public.role_execute_pin') is not null then
+    delete from role_execute_pin where signature in (
+      'export_tenants_with_work()', 'export_claim(uuid,integer)', 'export_renew_lease(uuid,uuid,integer,integer)',
+      'export_businesses_page(uuid,uuid,integer,uuid,integer)', 'export_submissions_page(uuid,uuid,integer,uuid,integer)',
+      'export_complete(uuid,uuid,integer,text,bigint)', 'export_fail(uuid,uuid,integer,text)');
+  end if;
+end $r$;
+
+do $r$
+begin
+  if to_regclass('public.export_job') is not null then
+    drop policy if exists definer_select on export_job;
+    drop policy if exists definer_update on export_job;
+    revoke select (attempts, failure_code) on export_job from portico_definer;
+    revoke update (storage_key, row_count, completed_at, lease_until, attempts) on export_job from portico_definer;
+  end if;
+end $r$;
+
+commit;

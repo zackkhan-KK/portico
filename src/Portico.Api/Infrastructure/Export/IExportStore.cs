@@ -1,9 +1,18 @@
-// Where finished export files are read from. The READ side only: nothing writes a file until the export worker half exists (after 011).
+// Where finished export files are written and read. ONE ZIP per job, at exports/<tenant>/<job>.zip (supervisor decision 8): businesses.csv, submissions.csv
+// and manifest.csv inside it, each UTF-8 with a byte-order mark (ExportRunner builds it; this class only stores bytes).
 //
-// The key arrives from export_download_open, which has already checked that it lies under exports/<this tenant>/. This class does not trust that
+// WRITING (W5.2). The export worker, in the scanner process, writes through BeginWrite and the web process only reads, from the same directory (a volume both mount).
+//   - The bytes go to a temp file NEXT TO the final name, <job>.zip.part: a FIXED name, so a job claimed again after a crash overwrites its own temp file
+//     and never leaves a second one behind (FileMode.Create truncates it); FileShare.None keeps two writers of one job from mixing bytes.
+//   - CommitAsync flushes, fsyncs, closes, then RENAMES the temp file over the final name: the rename is atomic, so a reader (the download) sees the old complete
+//     file or the new complete file, never half of one, and a job finished twice (a re-claim after the file was already renamed) replaces it in place: one file, never two.
+//   - Disposing a writer that was not committed deletes its temp file. A process that is killed does not dispose: its temp file stays until the job is claimed again.
+//   - Directories are created 0700 and files 0600 (the export is personal data), and a link anywhere between the root and the file is refused, as on the read side.
+//
+// READING. The key arrives from export_download_open, which has already checked that it lies under exports/<this tenant>/. This class does not trust that
 // alone (W5.1 round 2, security 2 and 3):
 //   - OpenRead takes the SESSION tenant and the key's tenant segment must equal it;
-//   - the key must be exactly exports/<guid>/<guid>.csv, anchored with \A and \z (a plain $ also matches before a final newline);
+//   - the key must be exactly exports/<guid>/<guid>.zip, anchored with \A and \z (a plain $ also matches before a final newline);
 //   - the path is resolved under the store's root, and neither the file nor any directory between the root and it may be a symbolic link:
 //     a link in the store could point anywhere on the host, and the store's own root is the only thing it is allowed to read from.
 using System.Text.RegularExpressions;
@@ -15,7 +24,7 @@ public interface IExportStore
     /// <summary>The file for <paramref name="key"/> opened for reading, or null if the key is malformed, belongs to another tenant, passes through a link, or the file is not there.</summary>
     Stream? OpenRead(Guid tenant, string key);
 
-    /// <summary>Begins writing a job's ZIP. STUB (W5.2 red): not written yet.</summary>
+    /// <summary>Begins writing a job's ZIP: a temp file next to the final name. Throws IOException or UnauthorizedAccessException when the store cannot be written.</summary>
     IExportFileWriter BeginWrite(Guid tenant, Guid job);
 }
 
@@ -39,6 +48,9 @@ public static class ExportFiles
 
 public sealed partial class LocalExportStore(IConfiguration config, IHostEnvironment env) : IExportStore
 {
+    private const UnixFileMode PrivateDirectory = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+    private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
     // The root WITHOUT a trailing separator: "/data/exports/" and "/data/exports" are the same place, and the prefix check below adds exactly one.
     private readonly string _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(config["Export:StoragePath"] is { Length: > 0 } p ? p : Path.Combine(env.ContentRootPath, "export-store")));
 
@@ -52,7 +64,7 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
         foreach (var segment in key.Split('/'))
         {
             current = Path.Combine(current, segment);
-            FileSystemInfo info = segment.EndsWith(".csv", StringComparison.Ordinal) ? new FileInfo(current) : new DirectoryInfo(current);
+            FileSystemInfo info = segment.EndsWith(".zip", StringComparison.Ordinal) ? new FileInfo(current) : new DirectoryInfo(current);
             if (!info.Exists || info.LinkTarget is not null) return null;
         }
         var full = Path.GetFullPath(current);
@@ -60,8 +72,57 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
         return new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
     }
 
-    public IExportFileWriter BeginWrite(Guid tenant, Guid job) => throw new NotImplementedException("W5.2 red: the export store does not write yet");
+    public IExportFileWriter BeginWrite(Guid tenant, Guid job)
+    {
+        var directory = Path.Combine(_root, "exports", tenant.ToString("D"));
+        EnsurePrivateDirectory(_root);
+        EnsurePrivateDirectory(Path.Combine(_root, "exports"));
+        EnsurePrivateDirectory(directory);
+        var final = Path.Combine(directory, job.ToString("D") + ".zip");
+        var part = final + ".part";
+        if (new FileInfo(part).LinkTarget is not null || new FileInfo(final).LinkTarget is not null)
+            throw new IOException("An export file path is a link: refused.");
+        var stream = new FileStream(part, new FileStreamOptions
+        {
+            Mode = FileMode.Create,   // an earlier attempt's temp file is truncated, not appended to
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            BufferSize = 64 * 1024,
+            Options = FileOptions.Asynchronous,
+            UnixCreateMode = OperatingSystem.IsWindows() ? null : PrivateFile,
+        });
+        return new Writer(stream, part, final, ExportFiles.KeyFor(tenant, job));
+    }
 
-    [GeneratedRegex(@"\Aexports/(?<tenant>[0-9a-fA-F-]{36})/[0-9a-fA-F-]{36}\.csv\z")]
+    private void EnsurePrivateDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(path); else Directory.CreateDirectory(path, PrivateDirectory);   // throws IOException when a file is in the way
+        if (path != _root && new DirectoryInfo(path).LinkTarget is not null) throw new IOException("An export directory is a link: refused.");   // the root itself may be one (/tmp on macOS)
+    }
+
+    private sealed class Writer(FileStream stream, string part, string final, string key) : IExportFileWriter
+    {
+        private bool _committed;
+        public Stream Stream => stream;
+        public string Key => key;
+
+        public async Task CommitAsync(CancellationToken ct)
+        {
+            await stream.FlushAsync(ct);
+            stream.Flush(flushToDisk: true);            // the bytes are on disk before the name appears
+            await stream.DisposeAsync();
+            File.Move(part, final, overwrite: true);    // atomic on one volume: a reader sees the old complete file or the new one
+            _committed = true;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await stream.DisposeAsync();
+            if (_committed) return;
+            try { File.Delete(part); } catch (IOException) { /* a killed process leaves it too: the next attempt overwrites it */ } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [GeneratedRegex(@"\Aexports/(?<tenant>[0-9a-fA-F-]{36})/[0-9a-fA-F-]{36}\.zip\z")]
     private static partial Regex KeyPattern();
 }
