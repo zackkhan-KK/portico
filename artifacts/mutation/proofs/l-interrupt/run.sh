@@ -26,8 +26,8 @@ echo "gate exit code: $rc (expected $WANT)"
 echo "run prefix: $PREFIX"
 if [[ -z "$PREFIX" ]]; then echo "no run prefix found in the gate output; refusing to query"; tail -5 "$OUT/stdout.txt"; echo "INTERRUPT PROOF: FAIL"; exit 1; fi
 sleep 2
-left="$(psql -X -At -d "${GATE_ADMIN_DB:-postgres}" -c "select count(*) from pg_database where datname like '${PREFIX}%'")"
-sess="$(psql -X -At -d "${GATE_ADMIN_DB:-postgres}" -c "select count(*) from pg_stat_activity where datname like '${PREFIX}%'")"
+left="$(psql -X -At -d "${GATE_ADMIN_DB:-postgres}" -c "select count(*) from pg_database where starts_with(datname, '${PREFIX}')")"
+sess="$(psql -X -At -d "${GATE_ADMIN_DB:-postgres}" -c "select count(*) from pg_stat_activity where starts_with(datname, '${PREFIX}')")"
 echo "databases left with that prefix: $left (expected 0)"
 echo "sessions left in them: $sess (expected 0)"
 echo "---- last lines of the interrupted run ----"
