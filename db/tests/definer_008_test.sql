@@ -46,7 +46,7 @@ delete from tenant where slug like 's008-%';
 -- Structure (privileged role)
 -- ===========================================================================
 
--- [S1] The security-definer functions in the public schema are EXACTLY these thirteen:
+-- [S1] The security-definer functions in the public schema are EXACTLY these seventeen (thirteen from 008, and four from 011):
 -- a set equality, so a new definer function fails here until it is listed (and then
 -- exercised below), and a listed one that disappears fails too.
 with expected(fn) as (
@@ -54,8 +54,8 @@ with expected(fn) as (
     'resolve_tenant(text)',
     'get_active_form(uuid,text)',
     'list_active_forms(uuid)',
-    'issue_upload_intent(uuid,text,bigint,text)',
-    'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)',
+    'issue_upload_intent(uuid,text,bigint,text,text,text)',
+    'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)',
     'claim_business(uuid,text)',
     'resolve_staff_login(uuid,citext)',
     'resolve_business_login(uuid,citext)',
@@ -63,7 +63,12 @@ with expected(fn) as (
     'record_login_attempt(uuid,text,citext,boolean,inet)',
     'record_auth_event(uuid,text,citext,inet,jsonb)',
     'begin_staff_login(uuid,citext)',
-    'record_staff_login_failure(uuid,uuid)'])
+    'record_staff_login_failure(uuid,uuid)',
+    -- 011
+    'list_tenant_ids()',
+    'list_unconsumed_upload_keys(uuid,interval)',
+    'delete_unconsumed_upload_keys(uuid,text[],interval)',
+    'set_document_scan_status(uuid,text,text)'])
 ), actual(fn) as (
   select p.oid::regprocedure::text
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -76,7 +81,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the thirteen expected; differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the seventeen expected; differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.
@@ -147,7 +152,7 @@ from (
      'business_account.definer_select SELECT PERMISSIVE', 'business.definer_select SELECT PERMISSIVE', 'business.definer_insert INSERT PERMISSIVE',
      'business.definer_update UPDATE PERMISSIVE', 'claim_token.definer_select SELECT PERMISSIVE', 'claim_token.definer_update UPDATE PERMISSIVE',
      'form_definition.definer_select SELECT PERMISSIVE', 'submission.definer_select SELECT PERMISSIVE', 'submission.definer_insert INSERT PERMISSIVE',
-     'submission_document.definer_insert INSERT PERMISSIVE', 'upload_intent.definer_select SELECT PERMISSIVE', 'upload_intent.definer_insert INSERT PERMISSIVE',
+     'submission_document.definer_insert INSERT PERMISSIVE', 'submission_document.definer_select SELECT PERMISSIVE', 'submission_document.definer_update UPDATE PERMISSIVE', 'upload_intent.definer_select SELECT PERMISSIVE', 'upload_intent.definer_insert INSERT PERMISSIVE', 'upload_intent.definer_delete DELETE PERMISSIVE',
      'upload_intent.definer_update UPDATE PERMISSIVE', 'app_session.definer_select SELECT PERMISSIVE', 'login_attempt.definer_select SELECT PERMISSIVE',
      'login_attempt.definer_insert INSERT PERMISSIVE', 'audit_event.definer_insert INSERT PERMISSIVE',
      'audit_event.definer_insert_actor_type INSERT RESTRICTIVE', 'business.definer_insert_account_in_tenant INSERT RESTRICTIVE',
@@ -158,7 +163,7 @@ from (
      'business_account.definer_select SELECT PERMISSIVE', 'business.definer_select SELECT PERMISSIVE', 'business.definer_insert INSERT PERMISSIVE',
      'business.definer_update UPDATE PERMISSIVE', 'claim_token.definer_select SELECT PERMISSIVE', 'claim_token.definer_update UPDATE PERMISSIVE',
      'form_definition.definer_select SELECT PERMISSIVE', 'submission.definer_select SELECT PERMISSIVE', 'submission.definer_insert INSERT PERMISSIVE',
-     'submission_document.definer_insert INSERT PERMISSIVE', 'upload_intent.definer_select SELECT PERMISSIVE', 'upload_intent.definer_insert INSERT PERMISSIVE',
+     'submission_document.definer_insert INSERT PERMISSIVE', 'submission_document.definer_select SELECT PERMISSIVE', 'submission_document.definer_update UPDATE PERMISSIVE', 'upload_intent.definer_select SELECT PERMISSIVE', 'upload_intent.definer_insert INSERT PERMISSIVE', 'upload_intent.definer_delete DELETE PERMISSIVE',
      'upload_intent.definer_update UPDATE PERMISSIVE', 'app_session.definer_select SELECT PERMISSIVE', 'login_attempt.definer_select SELECT PERMISSIVE',
      'login_attempt.definer_insert INSERT PERMISSIVE', 'audit_event.definer_insert INSERT PERMISSIVE',
      'audit_event.definer_insert_actor_type INSERT RESTRICTIVE', 'business.definer_insert_account_in_tenant INSERT RESTRICTIVE',
@@ -171,7 +176,7 @@ from (
      where n.nspname = 'public' and pol.polroles = array[(select oid from pg_roles where rolname = 'portico_definer')]::oid[]))
 ) x \gset
 select pg_temp.s008_assert_true(:'s4c_diff' = 'none',
-  '[S4c] the definer policies are exactly the 23 expected (table, name, command, kind); differences: ' || :'s4c_diff');
+  '[S4c] the definer policies are exactly the 26 expected (table, name, command, kind); differences: ' || :'s4c_diff');
 
 -- [S5] The definer role's privileges are EXACTLY the intended matrix. Table level
 -- first (select, insert), over every table in public so a new table with an
@@ -189,7 +194,7 @@ left join (values
     ('claim_token',         true,  false),
     ('form_definition',     true,  false),
     ('submission',          true,  true),
-    ('submission_document', false, true),
+    ('submission_document', true,  true),
     ('upload_intent',       true,  true),
     ('app_session',         true,  false),
     ('login_attempt',       true,  true),
@@ -205,7 +210,7 @@ select coalesce(string_agg(c.relname, ', ' order by c.relname), 'none') as s5_ba
 from pg_class c join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public' and c.relkind = 'r'
   and (has_table_privilege('portico_definer', c.oid, 'update')
-    or has_table_privilege('portico_definer', c.oid, 'delete')
+    or (has_table_privilege('portico_definer', c.oid, 'delete') and c.relname <> 'upload_intent')   -- 011: the sweep
     or has_table_privilege('portico_definer', c.oid, 'truncate')
     or has_table_privilege('portico_definer', c.oid, 'references')
     or has_table_privilege('portico_definer', c.oid, 'trigger')) \gset s5b_
@@ -218,8 +223,8 @@ from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on
 where n.nspname = 'public' and c.relkind = 'r' and a.attnum > 0 and not a.attisdropped
   and has_column_privilege('portico_definer', c.oid, a.attnum, 'update') \gset s5c_
 select pg_temp.s008_assert_true(
-  :'s5c_s5_upd' = 'business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at',
-  '[S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at; got: ' || :'s5c_s5_upd');
+  :'s5c_s5_upd' = 'business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, submission_document.scan_status, upload_intent.consumed_at',
+  '[S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, submission_document.scan_status, upload_intent.consumed_at; got: ' || :'s5c_s5_upd');
 
 -- SELECT on tenant is column level: id, slug, name, branding and nothing else.
 select coalesce(string_agg(a.attname, ', ' order by a.attname), 'none') as s5_ten

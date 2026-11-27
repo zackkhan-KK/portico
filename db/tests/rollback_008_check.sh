@@ -28,6 +28,9 @@ for f in db/migrations/*.sql; do PGOPTIONS='-c client_min_messages=warning' "${P
 out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "the suite is not green BEFORE the rollback: $(grep -m1 -E 'FAIL|ERROR' <<< "$out")"
 before="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
 
+# 2. 011 first (008 must be rolled back LAST: 011's functions are owned by the definer, and 008_down refuses while it owns them)
+PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/rollback/011_down.sql
+
 # 2. down, twice
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "${ROLLBACK_FILE:-db/rollback/008_down.sql}"
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f "${ROLLBACK_FILE:-db/rollback/008_down.sql}" || fail "008_down.sql is not idempotent"
@@ -38,7 +41,10 @@ out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)"; status=$?
 set -e
 [[ $status -ne 0 ]] || fail "definer_008_test.sql still PASSES after the rollback"
 first="$(grep -m1 'ERROR:' <<< "$out" || true)"
-[[ "$first" == *"[S1b]"* ]] || fail "the suite failed, but not on function ownership [S1b]; first error: $first"
+# 011 was rolled back first, so the suite (which now expects 011's four functions) trips on the function LIST [S1a]
+# before it reaches ownership [S1b]. Either is the suite going red because of the rollback; step 4 below asserts the
+# ownership state directly, so nothing is lost by accepting both.
+[[ "$first" == *"[S1a]"* || "$first" == *"[S1b]"* ]] || fail "the suite failed, but not on the function list [S1a] or ownership [S1b]; first error: $first"
 
 # 4. the role and its objects are gone; search_path is still pinned
 q() { psql -X -At -d "$DBN" -c "$1"; }
@@ -54,6 +60,7 @@ q() { psql -X -At -d "$DBN" -c "$1"; }
 
 # 5. reversible: 008 again, suite green again
 PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/migrations/008_definer_hardening.sql
+PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" -f db/migrations/011_submit_v2.sql   # re-apply in order: the suite expects 011's functions
 out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)" || fail "the suite is not green after re-applying 008: $(grep -m1 -E 'FAIL|ERROR' <<< "$out")"
 after="$(grep -c 'NOTICE:  pass  ' <<< "$out")"
 [[ "$before" == "$after" ]] || fail "pass count differs after re-applying 008 ($before before, $after after)"

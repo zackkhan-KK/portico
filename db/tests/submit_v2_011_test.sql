@@ -230,8 +230,10 @@ set role portico_app;
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 
 select s011_like(s011_run($q$delete from upload_intent$q$), 'err=42501%', '[E9] portico_app still cannot delete upload_intent directly');
-select s011_eq((select count(*) from list_tenant_ids() where tenant_id in (:'ta'::uuid, :'tb'::uuid)), 2, '[E10] list_tenant_ids lists the tenants, for the hourly sweep to walk');
-select s011_like(s011_run($q$select * from list_tenant_ids()$q$), 'ok', '[E10] and works with a tenant in the session');
+select set_config('app.tenant_id', '', false);
+select s011_eq((select count(*) from list_tenant_ids() where tenant_id in (:'ta'::uuid, :'tb'::uuid)), 2, '[E10] with no tenant in the session list_tenant_ids lists the tenants, for the hourly sweep to walk');
+select set_config('app.tenant_id', :'ta', false);
+select s011_eq((select count(*) from list_tenant_ids()), 1, '[E10] with a tenant in the session it lists only that tenant');
 
 -- ===========================================================================
 -- [F] The audited scan verdict
