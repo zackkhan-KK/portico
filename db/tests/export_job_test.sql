@@ -77,18 +77,32 @@ exception when others then
   return 'err=' || sqlstate || ': ' || sqlerrm;
 end $fn$;
 
+-- The DETAIL an exception carries (export_rate_limited puts the seconds until the oldest counted job leaves the window there).
+create function ej_detail(p_sql text)
+returns text language plpgsql as $fn$
+declare d text;
+begin
+  execute p_sql;
+  return 'no error';
+exception when others then
+  get stacked diagnostics d = pg_exception_detail;
+  return coalesce(d, '');
+end $fn$;
+
 -- ---------------------------------------------------------------- fixture (superuser)
 delete from tenant where slug like 'ej-ctl-%';
 
 select 'ej-ctl-' || substr(md5(random()::text), 1, 10) as slug \gset
-insert into tenant (slug, name) values (:'slug' || '-a', 'EJ A'), (:'slug' || '-b', 'EJ B'), (:'slug' || '-c', 'EJ C');
+insert into tenant (slug, name) values (:'slug' || '-a', 'EJ A'), (:'slug' || '-b', 'EJ B'), (:'slug' || '-c', 'EJ C'), (:'slug' || '-d', 'EJ D');
 select (select id::text from tenant where slug = :'slug' || '-a') as ta,
        (select id::text from tenant where slug = :'slug' || '-b') as tb,
-       (select id::text from tenant where slug = :'slug' || '-c') as tc \gset
+       (select id::text from tenant where slug = :'slug' || '-c') as tc,
+       (select id::text from tenant where slug = :'slug' || '-d') as td \gset
 insert into staff_user (tenant_id, email, password_hash, display_name, role) values
   (:'ta'::uuid, 'sa@ej.test', 'HASH', 'SA', 'staff_admin'),
   (:'tb'::uuid, 'sb@ej.test', 'HASH', 'SB', 'staff_admin'),
   (:'tc'::uuid, 'sc@ej.test', 'HASH', 'SC', 'staff_admin'),
+  (:'td'::uuid, 'sd@ej.test', 'HASH', 'SD', 'staff_admin'),
   (:'ta'::uuid, 'viewer@ej.test', 'HASH', 'SV', 'staff_viewer'),
   (:'ta'::uuid, 'reviewer@ej.test', 'HASH', 'SR', 'staff_reviewer');
 insert into staff_user (tenant_id, email, password_hash, display_name, role, status) values
@@ -98,6 +112,7 @@ select (select id::text from staff_user where email = 'sa@ej.test') as sa,
        (select id::text from staff_user where email = 'sb@ej.test') as sb,
        (select id::text from staff_user where email = 'viewer@ej.test') as sv,
        (select id::text from staff_user where email = 'sc@ej.test') as sc,
+       (select id::text from staff_user where email = 'sd@ej.test') as sd,
        (select id::text from staff_user where email = 'reviewer@ej.test') as srev,
        (select id::text from staff_user where email = 'suspended@ej.test') as ssusp,
        (select id::text from business_account where email = 'acct@ej.test') as acct \gset
@@ -236,6 +251,8 @@ select ej_run($q$select attempts from export_job$q$) as r \gset
 select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[C3] the worker''s attempt counter is not readable on the request path');
 select ej_run($q$select lease_until from export_job$q$) as r \gset
 select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[C4] nor is the lease');
+select ej_run($q$select opens from export_job$q$) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[C6] nor is the count of times it was opened');
 select ej_run($q$select id, tenant_id, requested_by, scope, format, filter, status, row_count, created_at, completed_at, failure_code from export_job$q$) as r \gset
 select ej_assert_text(:'r', 'rows=2', '[C5] the status columns staff need are readable, and tenant A staff see their two jobs (positive control)');
 
@@ -416,8 +433,64 @@ select ej_assert_text(:'ab4_already_open', 'false', '[X14] a RUNNING job whose l
 reset role;
 select ej_assert_eq((select count(*) from export_job where id = :'ab1_job_id'::uuid and status = 'failed' and failure_code = 'abandoned'), 1, '[X14b] and the expired one is marked failed / abandoned');
 
+-- ================================================================ THE REQUEST CAP IS THE DATABASE'S, atomic with the insert (tenant D)
+-- p_max_per_24h counts export_job rows created in the last 24 hours, after the abandon rule and in the insert's own transaction.
+set role portico_app;
+select ej_ctx(:'td', 'staff', '', :'sd');
+select job_id::text as job_id from export_request(:'td'::uuid, 'full', 'csv', 2) \gset cp1_
+reset role;
+update export_job set status = 'failed' where id = :'cp1_job_id'::uuid;
+set role portico_app;
+select ej_ctx(:'td', 'staff', '', :'sd');
+select job_id::text as job_id, already_open::text as already_open from export_request(:'td'::uuid, 'full', 'csv', 2) \gset cp2_
+select ej_assert_text(:'cp2_already_open', 'false', '[X15] the second new export inside a cap of 2 is made');
+reset role;
+update export_job set status = 'failed' where id = :'cp2_job_id'::uuid;
+set role portico_app;
+select ej_ctx(:'td', 'staff', '', :'sd');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv', 2)$q$, :'td')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_rate_limited', '[X16] the third new export inside the cap of 2 is refused by the database (22023 export_rate_limited)');
+select ej_detail(format($q$select * from export_request(%L::uuid, 'full', 'csv', 2)$q$, :'td')) as d \gset
+select ej_assert_eq((:'d' ~ '^[0-9]+$' and :'d'::bigint between 1 and 86400)::int, 1, '[X16b] and says in DETAIL how many seconds until the oldest counted job leaves the window (a positive number of at most 24 h)');
+select ej_assert_eq(case when :'d'::bigint > 86000 then 1 else 0 end, 1, '[X16c] about 24 h: the oldest job was made a moment ago');
+reset role;
+-- a refusal changes nothing: still two rows, no third
+select ej_assert_eq((select count(*) from export_job where tenant_id = :'td'::uuid), 2, '[X16d] the refusal created nothing');
+-- a repeat of an OPEN job is not a new export, so the cap does not refuse it
+update export_job set status = 'queued' where id = :'cp2_job_id'::uuid;
+set role portico_app;
+select ej_ctx(:'td', 'staff', '', :'sd');
+select job_id::text as job_id, already_open::text as already_open from export_request(:'td'::uuid, 'full', 'csv', 2) \gset cp3_
+select ej_assert_text(:'cp3_job_id', :'cp2_job_id', '[X17] the cap is reached but a fresh open job still dedupes: the same job comes back');
+reset role;
+-- a STALE queued job is abandoned, and replacing it would be a THIRD new export: the cap refuses it
+update export_job set created_at = now() - interval '20 minutes' where id = :'cp2_job_id'::uuid;
+set role portico_app;
+select ej_ctx(:'td', 'staff', '', :'sd');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv', 2)$q$, :'td')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_rate_limited', '[X18] a stale queued job when the cap is already reached gives export_rate_limited, not a new job');
+reset role;
+select ej_assert_eq((select count(*) from export_job where id = :'cp2_job_id'::uuid and status = 'queued'), 1, '[X18b] the refusal rolled the abandon update back with it');
+
+-- ================================================================ THE OPEN CAP IS THE DATABASE'S, atomic with the open (the job row is locked)
+select gen_random_uuid()::text as op_job \gset
+insert into export_job (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, completed_at) values
+  (:'op_job'::uuid, :'tb'::uuid, :'sb'::uuid, 'full', 'csv', 'complete', 'exports/' || :'tb' || '/' || :'op_job' || '.csv', 3, now() - interval '5 minutes');
+set role portico_app;
+select ej_ctx(:'tb', 'staff', '', :'sb');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid, 2)$q$, :'tb', :'op_job')) as r \gset
+select ej_assert_text(:'r', 'rows=1', '[D13] the first open inside a cap of 2 succeeds');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid, 2)$q$, :'tb', :'op_job')) as r \gset
+select ej_assert_text(:'r', 'rows=1', '[D13b] and the second');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid, 2)$q$, :'tb', :'op_job')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_open_limit', '[D13c] the third is refused by the database (22023 export_open_limit)');
+reset role;
+select ej_assert_eq((select opens::bigint from export_job where id = :'op_job'::uuid), 2, '[D14] the job records exactly the two opens that happened (a refusal opens nothing)');
+select ej_assert_eq((select count(*) from audit_event where action = 'export.downloaded' and entity_id = :'op_job'::uuid), 2, '[D14b] and exactly two audit rows');
+
 -- ---------------------------------------------------------------- cleanup (superuser)
-delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b', :'slug' || '-c');
+delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b', :'slug' || '-c', :'slug' || '-d');
+drop function ej_detail(text);
 drop function ej_run(text);
 drop function ej_ctx(text, text, text, text);
 drop function ej_assert_text(text, text, text);
