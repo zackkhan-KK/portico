@@ -133,6 +133,14 @@ public sealed class Round4SecurityTests
     public void The_content_sniffer_refuses_the_zip64_docx_before_opening_it()
     {
         // As a visitor's upload would arrive: the bytes of a zip, offered as a Word document. The sniffer must not build a ZipArchive on it.
-        Assert.Null(FileSniffer.Sniff(new MemoryStream(Zip64Attack())));
+        var stream = new MemoryStream(Zip64Attack());
+        var before = GC.GetAllocatedBytesForCurrentThread();
+
+        var type = FileSniffer.Sniff(stream);
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Null(type);
+        // Building the ZipArchive on this file allocates about 76 MB (150 000 entries); a refusal from the tail alone allocates a few KB.
+        Assert.True(allocated < 10_000_000, $"the sniffer allocated {allocated:N0} bytes: it built the archive");
     }
 }
