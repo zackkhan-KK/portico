@@ -72,6 +72,7 @@ services.ConfigureHttpJsonOptions(o =>
 // request pipeline below is unchanged.
 services.AddRazorPages();
 services.AddPorticoWeb();
+services.AddPorticoBusinessUi();
 
 services.AddSingleton<IEndpointModule, StaffAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();

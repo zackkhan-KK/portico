@@ -91,7 +91,7 @@ public sealed class BusinessRecordsEndpoints : IEndpointModule
 
     public sealed record SubmissionPage(IReadOnlyList<SubmissionItem> Items, string? NextCursor);
 
-    private sealed record BusinessRow(
+    internal sealed record BusinessRow(
         Guid Id, string LegalName, string Status, DateTime UpdatedAt, string Version,
         string? Dba, string? ContactName, string? ContactEmail, string? ContactPhone, string? Website,
         string? AddressLine1, string? AddressLine2, string? City, string? State, string? PostalCode);
@@ -127,21 +127,59 @@ public sealed class BusinessRecordsEndpoints : IEndpointModule
 
         if (!Guid.TryParse(id, out var businessId)) return NotFound();
 
-        // FOR UPDATE: the comparison below and the write after it cannot be interleaved with another change. The
-        // lookup comes BEFORE the If-Match checks so that a record that is not yours is 404 whatever else the
-        // request lacks; only the owner ever hears 428 or 412.
+        var accountId = session.AccountId ?? throw new InvalidOperationException("A business change has no business account.");
+        string? expected = null;
+        var malformed = false;
+        if (http.Request.Headers.TryGetValue("If-Match", out var ifMatch) && ifMatch.Count > 0)
+            malformed = !TryParseVersion(ifMatch.ToString(), out expected);
+
+        var result = await ChangeAsync(db, audit, accountId, businessId, expected, malformed, changes, ct);
+        switch (result.Kind)
+        {
+            case ChangeKind.NotFound: return NotFound();
+            case ChangeKind.PreconditionRequired:
+                return ApiErrors.Of(StatusCodes.Status428PreconditionRequired, "precondition_required",
+                    "Send the version you read in If-Match. Reload your record and try again.");
+            case ChangeKind.MalformedVersion:
+                return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_if_match", "If-Match is not a version this API issued.");
+            case ChangeKind.Stale:
+                return ApiErrors.Of(StatusCodes.Status412PreconditionFailed, "precondition_failed",
+                    "Your record changed since you opened it. Reload it and make your change again.");
+            default:
+                http.Response.Headers.ETag = ETag(result.Record!.Version);
+                return Results.Ok(result.Record);
+        }
+    }
+
+    // ---- the change itself: one implementation, for the JSON endpoint above and the record PAGE ---------------------------------
+
+    internal enum ChangeKind { NotFound, PreconditionRequired, MalformedVersion, Stale, Unchanged, Changed }
+
+    /// <summary>The outcome of a change. <c>Record</c> is the record as it NOW stands (for Stale, as it stands now, not as the caller saw it).</summary>
+    internal sealed record ChangeResult(ChangeKind Kind, BusinessRecord? Record);
+
+    /// <summary>The owned record as it stands, or null when it is not this account's, not in this tenant, or not there (one answer).</summary>
+    internal static async Task<BusinessRecord?> LoadAsync(RequestDb db, Guid businessId, CancellationToken ct)
+    {
+        var row = await db.QuerySingleOrDefaultAsync<BusinessRow>($"select {Columns} from business where id = @businessId", new { businessId }, ct);
+        return row is null ? null : await ToRecordAsync(row, db, ct);
+    }
+
+    /// <summary>
+    /// Applies <paramref name="changes"/> (already parsed and validated: only allow-listed keys, null for cleared) to one record.
+    /// The row is looked up FIRST, so a record that is not the account's is NotFound whatever else is wrong with the request; then the
+    /// version is checked, and the row is locked FOR UPDATE so two changes on one version cannot both win. It writes one
+    /// business.updated audit row, as the business actor, in the caller's transaction: if that fails, nothing is saved.
+    /// </summary>
+    internal static async Task<ChangeResult> ChangeAsync(
+        RequestDb db, AuditWriter audit, Guid accountId, Guid businessId, string? expectedVersion, bool malformedVersion,
+        IReadOnlyDictionary<string, string?> changes, CancellationToken ct)
+    {
         var current = await db.QuerySingleOrDefaultAsync<BusinessRow>($"select {Columns} from business where id = @businessId for update", new { businessId }, ct);
-        if (current is null) return NotFound();
-
-        if (!http.Request.Headers.TryGetValue("If-Match", out var ifMatch) || ifMatch.Count == 0)
-            return ApiErrors.Of(StatusCodes.Status428PreconditionRequired, "precondition_required",
-                "Send the version you read in If-Match. Reload your record and try again.");
-        if (!TryParseVersion(ifMatch.ToString(), out var expectedVersion))
-            return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_if_match", "If-Match is not a version this API issued.");
-
-        if (current.Version != expectedVersion)
-            return ApiErrors.Of(StatusCodes.Status412PreconditionFailed, "precondition_failed",
-                "Your record changed since you opened it. Reload it and make your change again.");
+        if (current is null) return new ChangeResult(ChangeKind.NotFound, null);
+        if (malformedVersion) return new ChangeResult(ChangeKind.MalformedVersion, null);
+        if (expectedVersion is null) return new ChangeResult(ChangeKind.PreconditionRequired, null);
+        if (current.Version != expectedVersion) return new ChangeResult(ChangeKind.Stale, await ToRecordAsync(current, db, ct));
 
         var before = new Dictionary<string, object?>();
         var after = new Dictionary<string, object?>();
@@ -152,21 +190,17 @@ public sealed class BusinessRecordsEndpoints : IEndpointModule
             before[key] = old;
             after[key] = value;
         }
+        // Nothing to change: not a write, so no new version and no audit row.
+        if (after.Count == 0) return new ChangeResult(ChangeKind.Unchanged, await ToRecordAsync(current, db, ct));
 
-        if (after.Count == 0)
-        {
-            // Nothing to change: not a write, so no new version and no audit row.
-            http.Response.Headers.ETag = ETag(current.Version);
-            return Results.Ok(await ToRecordAsync(current, db, ct));
-        }
-
-        // The column names come from the Editable dictionary above, never from the request.
+        // The column names come from the Editable dictionary, never from a request.
         var parameters = new DynamicParameters();
         parameters.Add("businessId", businessId);
         var sets = new List<string>();
         var n = 0;
         foreach (var (key, value) in after)
         {
+            if (!Editable.ContainsKey(key)) throw new InvalidOperationException($"{key} is not an editable business column.");
             sets.Add($"{key} = @p{n}");
             parameters.Add($"p{n}", value);
             n++;
@@ -175,10 +209,8 @@ public sealed class BusinessRecordsEndpoints : IEndpointModule
             $"update business set {string.Join(", ", sets)} where id = @businessId returning {Columns}", parameters, ct)
             ?? throw new InvalidOperationException("The locked business vanished before its change was written.");
 
-        await audit.WriteAsync("business.updated", "business", businessId, before: before, after: after, ct: ct);
-
-        http.Response.Headers.ETag = ETag(updated.Version);
-        return Results.Ok(await ToRecordAsync(updated, db, ct));
+        await audit.WriteAsync("business.updated", "business", businessId, before: before, after: after, actor: AuditWriter.Actor.Business(accountId), ct: ct);
+        return new ChangeResult(ChangeKind.Changed, await ToRecordAsync(updated, db, ct));
     }
 
     private readonly record struct Parsed(Dictionary<string, string?>? Values, IResult? Error);
@@ -250,7 +282,7 @@ public sealed class BusinessRecordsEndpoints : IEndpointModule
     }
 
     /// <summary>The words for what is wrong with a value, or null when it is fine. Empty is always fine: it clears.</summary>
-    private static string? Validate(string key, string text)
+    internal static string? Validate(string key, string text)
     {
         if (text.Length == 0) return null;
         if (text.Length > Editable[key]) return $"Use at most {Editable[key]} characters.";
@@ -324,6 +356,37 @@ public sealed class BusinessRecordsEndpoints : IEndpointModule
         return Results.Ok(new SubmissionPage(rows, next));
     }
 
+    // ---- the applications, for the pages: in the form's own words --------------------------------------------------------------
+
+    /// <summary>One application as the pages show it: the status in THIS organisation's words for that form (FormStatuses), the form's title.</summary>
+    public sealed record AppItem(Guid Id, string? Reference, string Status, string StatusLabel, string FormKey, string FormTitle, DateTime SubmittedAt, DateTime? DecidedAt);
+
+    private sealed record AppRow(Guid Id, string? Reference, string Status, string FormKey, string? FormTitle, string? StatusesJson, DateTime SubmittedAt, DateTime? DecidedAt);
+
+    /// <summary>
+    /// The account's own applications, newest first, keyset paged. Row-level security confines it to the signed-in account's businesses; the
+    /// query selects only what a business may see (no notes, no staff, no submitter). Returns the items and the cursor of the next page.
+    /// </summary>
+    internal static async Task<(IReadOnlyList<AppItem> Items, string? NextCursor)> ListWithWordsAsync(
+        RequestDb db, int limit, DateTime? afterAt, Guid? afterId, CancellationToken ct)
+    {
+        var rows = (await db.QueryAsync<AppRow>("""
+            select s.id, s.reference, s.status, f.key as form_key, f.title as form_title, (f.schema->'statuses')::text as statuses_json,
+                   s.submitted_at, s.reviewed_at as decided_at
+            from submission s
+            join form_definition f on f.id = s.form_definition_id
+            where (@afterId::uuid is null or (s.submitted_at, s.id) < (@afterAt::timestamptz, @afterId::uuid))
+            order by s.submitted_at desc, s.id desc
+            limit @take
+            """, new { afterAt, afterId, take = limit + 1 }, ct)).ToList();
+        var hasMore = rows.Count > limit;
+        if (hasMore) rows.RemoveAt(rows.Count - 1);
+        var items = rows.Select(r => new AppItem(
+            r.Id, r.Reference, r.Status, FormStatuses.LabelFromStatuses(r.StatusesJson, r.Status), r.FormKey, r.FormTitle ?? r.FormKey,
+            r.SubmittedAt, r.DecidedAt)).ToList();
+        return (items, hasMore ? new StaffBusinessesEndpoints.Cursor(rows[^1].SubmittedAt, rows[^1].Id).Encode() : null);
+    }
+
     // ---- shared --------------------------------------------------------------------------------------------
 
     private static async Task<BusinessRecord> ToRecordAsync(BusinessRow row, RequestDb db, CancellationToken ct)
@@ -334,7 +397,7 @@ public sealed class BusinessRecordsEndpoints : IEndpointModule
         return new BusinessRecord(row.Id, row.LegalName, row.Status, row.UpdatedAt, row.Version, fields);
     }
 
-    private static string? ValueOf(BusinessRow row, string key) => key switch
+    internal static string? ValueOf(BusinessRow row, string key) => key switch
     {
         "legal_name" => row.LegalName,
         "dba" => row.Dba,
@@ -395,7 +458,7 @@ public sealed class BusinessRecordsEndpoints : IEndpointModule
     private static string ETag(string version) => $"\"{version}\"";
 
     /// <summary>A strong or weak entity tag whose value is the unsigned integer this API issued.</summary>
-    private static bool TryParseVersion(string header, out string version)
+    internal static bool TryParseVersion(string header, out string version)
     {
         version = "";
         var value = header.Trim();
