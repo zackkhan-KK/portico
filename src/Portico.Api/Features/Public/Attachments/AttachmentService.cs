@@ -127,6 +127,9 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
     }
 
     /// <summary>The 011 quota: SQLSTATE 54000 AND its message, so another program-limit error is never mistaken for it.</summary>
+    /// <summary>A wait for the tenant's quota lock that ran out (55P03, from issue_upload_intent's lock_timeout): the visitor's "try again later" too. STUB until round 4 blocker 2.</summary>
+    public static bool IsLockTimeout(Exception e) => false;
+
     public static bool IsUploadQuota(Exception e) => e is PostgresException { SqlState: "54000", MessageText: "upload_quota_exceeded" };
 
     /// <summary>True when the failure is an ANSWER from the database (it said no, so nothing was committed), however it is wrapped.</summary>
