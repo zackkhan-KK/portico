@@ -39,8 +39,14 @@ public sealed record FormField(
     decimal? Min,
     decimal? Max,
     int? MaxLength,
-    string? MapsTo)
+    string? MapsTo,
+    IReadOnlyList<string> Accept,
+    int? MaxFiles,
+    long? MaxBytes)
 {
+    /// <summary>An attachment field: its files arrive as multipart file parts, never as form values.</summary>
+    public bool IsFile => Type == FieldTypes.FileMulti;
+
     /// <summary>Whether a visitor can supply this field through the pages and JSON endpoint of this slice.</summary>
     public bool IsCollected => Type != FieldTypes.FileMulti;
 
@@ -171,7 +177,19 @@ public sealed class FormSchema
             Min: Num(f, "min"),
             Max: Num(f, "max"),
             MaxLength: Num(f, "max_length") is { } ml && ml is >= 1 and <= 100_000 ? (int)ml : null,
-            MapsTo: Str(f, "maps_to"));
+            MapsTo: Str(f, "maps_to"),
+            Accept: StringList(f, "accept"),
+            MaxFiles: Num(f, "max_files") is { } mf && mf is >= 1 and <= 50 ? (int)mf : null,
+            MaxBytes: Num(f, "max_bytes") is { } mb && mb >= 1 ? (long)mb : null);
+    }
+
+    private static List<string> StringList(JsonElement e, string name)
+    {
+        var list = new List<string>();
+        if (e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array)
+            foreach (var item in v.EnumerateArray())
+                if (item.ValueKind == JsonValueKind.String) list.Add(item.GetString()!);
+        return list;
     }
 
     private static string? Str(JsonElement e, string name) =>
