@@ -24,6 +24,7 @@ public sealed class SharedShellComponentsTests(PorticoFixture fx)
 {
     private const string AccountHeader = "X-Test-Account";
     private const string LeadInHeader = "X-Test-LeadIn";
+    private const string PublicChromeHeader = "X-Test-PublicChrome";
     private const string PartialHeader = "X-Test-Partial";
     private const string PartialModelHeader = "X-Test-PartialModel";
 
@@ -36,6 +37,10 @@ public sealed class SharedShellComponentsTests(PorticoFixture fx)
         {
             var executed = await next();
             var headers = context.HttpContext.Request.Headers;
+
+            if (headers.ContainsKey(PublicChromeHeader) && context.HandlerInstance is StaffPageModel plain)
+                // The staff sign-in body in the PUBLIC chrome (no ShellModel), so the footer renders on a page that is not the form.
+                plain.GetType().GetProperty("Shell")!.GetSetMethod(nonPublic: true)!.Invoke(plain, [null]);
 
             if (headers.TryGetValue(AccountHeader, out var account) && context.HandlerInstance is StaffPageModel staff)
             {
@@ -120,7 +125,7 @@ public sealed class SharedShellComponentsTests(PorticoFixture fx)
     public async Task A_page_that_is_not_the_form_gets_the_neutral_lead_in()
     {
         await PublicForms.EnsureSeededAsync(fx);
-        var html = await GetAsync(fx.ClientFor(PublicForms.Slug), "/staff/sign-in");
+        var html = await GetAsync(Client(PublicForms.Slug), "/staff/sign-in", (PublicChromeHeader, "1"));
 
         Assert.StartsWith("Questions? Email", Text(Footer(html)));
         Assert.DoesNotContain("about this form", html);
@@ -130,7 +135,7 @@ public sealed class SharedShellComponentsTests(PorticoFixture fx)
     public async Task A_page_can_set_its_own_lead_in_through_ViewData()
     {
         await PublicForms.EnsureSeededAsync(fx);
-        var html = await GetAsync(Client(PublicForms.Slug), "/staff/sign-in", (LeadInHeader, "Need help signing in?"));
+        var html = await GetAsync(Client(PublicForms.Slug), "/staff/sign-in", (PublicChromeHeader, "1"), (LeadInHeader, "Need help signing in?"));
 
         Assert.StartsWith("Need help signing in? Email", Text(Footer(html)));
     }
@@ -212,7 +217,7 @@ public sealed class SharedShellComponentsTests(PorticoFixture fx)
         Assert.Contains("economicdevelopment@lakeforestca.gov", seeded);
 
         var slug = await TenantWithBrandingAsync("contactnofooter", null, null);
-        var bare = Text(Footer(await GetAsync(fx.ClientFor(slug), "/staff/sign-in")));
+        var bare = Text(Footer(await GetAsync(Client(slug), "/staff/sign-in", (PublicChromeHeader, "1"))));
         Assert.Equal("Town of Contact", bare);   // today's behaviour: no question line for a tenant with no contact details
     }
 }
