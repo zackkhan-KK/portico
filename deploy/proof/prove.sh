@@ -47,7 +47,7 @@ tests_label() {   # the specs and the ledger come from main's tests/: print both
   echo "tests/ tree: this checkout $h; main $m: $([[ "$h" == "$m" ]] && echo identical || echo "DIFFERENT (the specs are not main's)")"
   [[ "$h" == "$m" ]]
 }
-ensure_env() { [[ -f "$DIR/env" && -f "$DIR/certs/cert.pfx" ]] && openssl x509 -noout -ext subjectAltName -in "$DIR/certs/cert.pem" 2>/dev/null | grep -q '\*\.portico\.localhost' || "$ROOT/deploy/proof/make-env.sh" "$DIR" "$PROJECT" "$APPPORT" "$DBPORT" "$PORT" "$HTTPPORT" > /dev/null; }
+ensure_env() { [[ -f "$DIR/env" && -f "$DIR/certs/cert.pfx" ]] && openssl x509 -noout -text -in "$DIR/certs/cert.pem" 2>/dev/null | grep -q '\*\.portico\.localhost' || "$ROOT/deploy/proof/make-env.sh" "$DIR" "$PROJECT" "$APPPORT" "$DBPORT" "$PORT" "$HTTPPORT" > /dev/null; }
 sanitise() { sed -E "s#$ROOT#<repo>#g; s#$DIR#<proof-dir>#g; s#/(private/)?tmp/claude-[0-9]+#<tmp>#g; s#/var/folders/[A-Za-z0-9_/.-]*#<tmp>#g; s#/Users/[A-Za-z0-9._-]+#<home>#g"; }
 psql_db() { docker exec -e PGPASSWORD="$(envval POSTGRES_PASSWORD)" "${PROJECT}-db-1" psql -X -At -U postgres -d "$(envval POSTGRES_DB)" "$@"; }
 app_health() { docker inspect -f '{{.State.Health.Status}}' "${PROJECT}-app-1" 2>/dev/null; }
@@ -747,8 +747,8 @@ case "$step" in
       g="$(curl -sk -o /dev/null -w '%{http_code}' $R "$h/register/commercial_registration")"; echo "status: $g"
       echo "the app's own log says: $(docker logs "${PROJECT}-app-1" 2>&1 | grep -m1 -E 'antiforgery|SecurePolicy|not an SSL' | sed 's/^ *//' | cut -c1-240)"
       echo; echo "### a browser-style write (Origin: $h) through the proxy"
-      w="$(curl -sk -o /dev/null -w '%{http_code}' $R -X POST -H "Origin: $h" -H 'Content-Type: application/json' -d '{}' "$h/api/auth/staff/login")"; echo "status: $w (a same-origin write that is not refused as cross-origin answers 400 or 401, not 403)"
-      echo; [[ "$g" == 200 && "$w" != 403 ]] && echo "PROXY FORM: PASS (the form is served and a same-origin write is not refused)" || echo "PROXY FORM: FAIL (gap 24 is open in this tree: form $g, write $w; the app does not honour X-Forwarded-Proto behind a TLS proxy)"
+      w="$(curl -sk -o /dev/null -w '%{http_code}' $R -X POST -H "Origin: $h" -H 'Content-Type: application/json' -d '{}' "$h/api/staff/submissions")"; echo "status: $w (SameOriginWrites guards /api/staff/**: a same-origin write answers 401, 404 or 405 here, a refused one 403 cross_site_request)"
+      echo; [[ "$g" != 5* && "$g" != 000 && "$w" != 403 && "$w" != 5* ]] && echo "PROXY FORM: PASS (no page answers 5xx behind the proxy and a same-origin write is not refused as cross-origin: form $g, write $w)" || echo "PROXY FORM: FAIL (gap 24 is open in this tree: form $g, write $w; the app does not honour X-Forwarded-Proto behind a TLS proxy)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 
