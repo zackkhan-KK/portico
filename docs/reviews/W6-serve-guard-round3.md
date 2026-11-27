@@ -20,3 +20,22 @@ Process: committed with plain separate git commands. The proof runs needed the s
 3. Re-check for unexpected databases inside setup.sh's `recreate()`, immediately before each drop.
 4. status.sh prints the guard's actual reason in its SKIPPED line.
 5. Optional: the freshness check also counts user types, event triggers and template1 contents.
+
+## serve-guard.3 round 1 (27 Nov, w6/serve-guard.3 897a9f91): security **REJECT narrow**
+- **Proven:**
+  - Only two executable drop paths remain (`throwaway-guard.sh:106`, `mutation_gate.sh:106`), and both are gated.
+  - Names are validated before any guarded SQL.
+  - The gate's "own prefix" rule cannot drop what the run did not create.
+  - The red is stamped d78aa954 and the green 9df8c619.
+- **Blocking:**
+  1. **CI breaks (high, functional).** `.github/workflows/portico-tests.yml:145-150` creates `portico_t_rollback_008` and `_009` with a raw `create database`, so they carry no comment, and the rollback checks now exit 2. Create them through `throwaway_create_database` (or comment them), then prove it with a CI-shaped run.
+  2. **The existence probe fails open** (`throwaway-guard.sh:101-106`, medium). If the existence query's connection fails, the comment check is skipped and the drop runs. Use ONE query that returns existence and comment together, and refuse on any failure or unexpected output.
+
+## serve-guard.3.1 (W6, after deploy-1.3): items 1-2 above, plus
+3. Narrow the check-to-drop window with one conditional drop in a single psql session (`\gexec`), or state the window in the header.
+4. `drop_db` in the gate prints to stderr when it refuses; optionally re-check for unexpected databases in `sweep`.
+5. Treat a name-matching database without a rig or e2e comment as unexpected, or reword the README and header; CI's raw `create database portico` then needs a comment too.
+6. State the comment layer's model in the header and README: it guards against mistakes, not people, because the database owner can set the comment.
+7. Name validation in the gate's `drop_db` and `clone_db`.
+8. A "do not run" header on the archived `artifacts/mutation/proofs/*/fixture/setup-*.sh`.
+9. Count user types in `template1` too.
