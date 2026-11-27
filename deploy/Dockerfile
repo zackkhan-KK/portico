@@ -10,10 +10,11 @@
 # Compose mounts a named volume on each (a new named volume is initialised from the image, so ownership and mode 700 carry over) and runs
 # the container with read_only: true and a tmpfs /tmp.
 
+# Every base image is pinned by DIGEST (the tag is kept for the reader; the digest is what is pulled). deploy/README.md, "Updating a pin", says how to move one.
 ARG DOTNET=10.0
 
 # ---------------------------------------------------------------------------------------------------------------- build
-FROM mcr.microsoft.com/dotnet/sdk:${DOTNET} AS build
+FROM mcr.microsoft.com/dotnet/sdk:${DOTNET}@sha256:8c6edfb26c85153f236d26efebd9ad349aec403583f343f201ee67838b23658d AS build
 WORKDIR /src
 COPY global.json ./
 COPY design ./design
@@ -21,7 +22,7 @@ COPY src ./src
 RUN dotnet publish src/Portico.Api/Portico.Api.csproj -c Release -o /out --nologo -p:UseAppHost=false
 
 # ------------------------------------------------------------------------------------------------------------------ app
-FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET} AS app
+FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET}@sha256:aac50ceef10391e78a899e3d2ccd00bbafa2dcb56ccf4586cbccf00edb84fc21 AS app
 # curl for the HEALTHCHECK. Nothing else is added.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
@@ -53,9 +54,8 @@ ENTRYPOINT ["dotnet", "Portico.Api.dll"]
 # --------------------------------------------------------------------------------------------------------------- migrate
 # One-shot: the ordered migration chain as the postgres superuser (every security-definer function since 002 needs a real one), then the role
 # passwords. Same chain as setup.sh (db/migrations/*.sql in name order, so 990_role_grants.sql runs last once it exists).
-FROM postgres:16 AS migrate
+FROM postgres:16@sha256:e17e86066e5ef83e0952a9347f5c792b7ece00972e2aa787a6986f471b3dd3d5 AS migrate
 COPY db/migrations /migrations
-COPY db/seed /seed
 COPY deploy/migrate.sh /usr/local/bin/migrate.sh
 RUN chmod 755 /usr/local/bin/migrate.sh
 ENTRYPOINT ["/usr/local/bin/migrate.sh"]
