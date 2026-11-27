@@ -22,6 +22,9 @@ namespace Portico.Api.Tests;
 [Collection(PorticoCollection.Name)]
 public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
 {
+    /// <summary>Not 'commercial_registration': the public registration tests need that key absent from 'othercity'.</summary>
+    private const string ForeignForm = "w4_foreign_form";
+
     private static readonly byte[] Content = "%PDF-1.4 this is the file the reviewer asked for\n"u8.ToArray();
 
     private sealed class FakeSource : IStaffDocumentSource
@@ -156,7 +159,7 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
     [Fact]
     public async Task Another_tenants_document_and_a_document_of_another_submission_are_404_and_never_opened()
     {
-        var (_, foreignDoc, foreignKey) = await NewDocument(fx.OtherCityId, "clean");
+        var (_, foreignDoc, foreignKey) = await NewDocument(fx.OtherCityId, "clean", formKey: ForeignForm);
         var (mine, myDoc, myKey) = await NewDocument(fx.LakeForestId, "clean");
         var (otherOfMine, _, _) = await NewDocument(fx.LakeForestId, "clean");
         var source = new FakeSource { Files = { [foreignKey] = Content, [myKey] = Content } };
@@ -241,20 +244,20 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
 
     // ---- helpers ----------------------------------------------------------------------------------
 
-    private async Task<(Guid Submission, Guid Document, string Key)> NewDocument(Guid tenantId, string scanStatus, string filename = "evidence.pdf")
+    private async Task<(Guid Submission, Guid Document, string Key)> NewDocument(Guid tenantId, string scanStatus, string filename = "evidence.pdf", string formKey = "commercial_registration")
     {
         await using var db = await fx.OpenPrivilegedAsync();
         await db.ExecuteAsync("""
             insert into form_definition (tenant_id, key, version, title, schema, is_active)
-            values (@tenantId, 'commercial_registration', 1, 'Business Registration', '{"fields":[]}', true)
+            values (@tenantId, @formKey, 1, 'Business Registration', '{"fields":[]}', true)
             on conflict do nothing
-            """, new { tenantId });
+            """, new { tenantId, formKey });
         var submission = await db.ExecuteScalarAsync<Guid>("""
             insert into submission (tenant_id, form_definition_id, form_version, data, status)
             select f.tenant_id, f.id, f.version, '{}'::jsonb, 'submitted'
-            from form_definition f where f.tenant_id = @tenantId and f.key = 'commercial_registration' and f.is_active
+            from form_definition f where f.tenant_id = @tenantId and f.key = @formKey and f.is_active
             returning id
-            """, new { tenantId });
+            """, new { tenantId, formKey });
         var (document, key) = await InsertDocument(db, tenantId, submission, scanStatus, filename);
         return (submission, document, key);
     }
