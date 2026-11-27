@@ -8,7 +8,7 @@ import { counts, rawRequest, slowBody, writeInPieces } from '../lib/raw-http.ts'
  * limits, and the first real-Kestrel run found a defect no in-process test could: a chunked 57 MB body reached the antiforgery filter,
  * which turned the server's 413 into a bare 400, so a visitor with files saw a blank page. These tests are the regression for that, and for
  * the rest of the limits, and they COUNT what the app stored (files, _staging, database rows) rather than trust a status line.
- * Needs: PORTICO_ATTACH_ROOT and DATABASE_URL (or PORTICO_COUNT_CMD); see tests/lib/raw-http.ts.
+ * Needs: PORTICO_ATTACH_ROOT, DATABASE_URL and (optional, default 300) PORTICO_BODY_DEADLINE_SECONDS, the same names CI sets; see tests/lib/raw-http.ts and bin/count-probe.sh.
  */
 const MB = 1024 * 1024;
 const FORM = 'commercial_registration';
