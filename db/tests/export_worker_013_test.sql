@@ -171,8 +171,13 @@ select ew_true(not has_table_privilege('portico_definer', 'export_job', 'select,
 select ew_text((select string_agg(polname::text || ' ' || polcmd::text || ' ' || case when polpermissive then 'P' else 'R' end, ', ' order by polname) from pg_policy
                 where polrelid = 'export_job'::regclass and polroles = array[(select oid from pg_roles where rolname = 'portico_definer')]::oid[]),
   'definer_select r P, definer_update w P', '[G5] the definer has exactly two policies on export_job: definer_select (SELECT) and definer_update (UPDATE)');
-select ew_true((select pg_get_expr(polqual, polrelid) = '(tenant_id = app_tenant())' and pg_get_expr(polwithcheck, polrelid) = '(tenant_id = app_tenant())'
-                from pg_policy where polrelid = 'export_job'::regclass and polname = 'definer_update'), '[G6] definer_update is bounded to the session tenant, using and with check');
+select ew_true((select pg_get_expr(polqual, polrelid) like '%tenant_id = app_tenant()%' and pg_get_expr(polqual, polrelid) like '%app_actor_type() = ''none''%'
+                       and pg_get_expr(polwithcheck, polrelid) like '%tenant_id = app_tenant()%' and pg_get_expr(polwithcheck, polrelid) like '%app_actor_type() = ''none''%'
+                from pg_policy where polrelid = 'export_job'::regclass and polname = 'definer_update'),
+  '[G6] definer_update is bounded to the session tenant AND to the worker (no actor), using and with check');
+select ew_true(exists (select 1 from pg_indexes where schemaname = 'public' and tablename = 'business' and indexdef like '%(tenant_id, id)%')
+           and exists (select 1 from pg_indexes where schemaname = 'public' and tablename = 'submission' and indexdef like '%(tenant_id, id)%'),
+  '[N1] business and submission each have a (tenant_id, id) index: a page is an index range scan, not a sort of the tenant''s whole book');
 select ew_text((select string_agg(a.attname, ', ' order by a.attname) from pg_attribute a
                 where a.attrelid = 'export_job'::regclass and a.attnum > 0 and not a.attisdropped and has_column_privilege('portico_app', a.attrelid, a.attnum, 'select')),
   'completed_at, created_at, failure_code, filter, format, id, requested_by, row_count, scope, status, tenant_id',
@@ -208,12 +213,25 @@ select ew_run('update export_job set status = status') as r \gset
 select ew_text(:'r', 'ok', '[P3] an unconditioned UPDATE by the definer runs');
 select ew_ctx('', '');
 select ew_eq((select count(*) from export_job), 0, '[P4] with no tenant in the session the definer sees no export_job row');
+select ew_ctx(:'ta', 'business');
+select ew_eq((select count(*) from export_job), 0, '[P7] the definer''s two policies are the WORKER''s alone: with a business actor in the session it sees no export_job row (app_actor_type() = none)');
+select ew_ctx(:'ta', '');
 :to_priv
 select ew_true(not exists (select 1 from export_job where status <> 'failed'), '[P5] fixture check: both planted jobs are still failed (the UPDATE changed nothing)');
 select ew_eq((select count(*) from export_job j where j.tenant_id = :'ta'::uuid), 1, '[P6] fixture check: the planted tenant A job is the only one');
 delete from export_job where tenant_id in (:'ta'::uuid, :'tb'::uuid);
 
 -- ================================================================ [W], [C], [R]: a request (as the staff admin) and the worker
+-- [I1] export_request refuses a transaction that is not READ COMMITTED: its cap recount (and the unique index's wake-up) rely on seeing every committed row, which a
+-- repeatable-read snapshot would not (W5.2 round 1, database 9).
+begin transaction isolation level repeatable read;
+select ew_ctx(:'ta', 'staff', :'sa');
+set local role portico_app;
+select ew_run(format('select * from export_request(%L::uuid, ''full'', ''csv'', 1000)', :'ta')) as r \gset
+reset role;
+rollback;
+select ew_text(:'r', 'err=0A000: export_requires_read_committed', '[I1] export_request refuses a repeatable-read transaction (the cap recount needs read committed)');
+
 -- [L1] a requested export is QUEUED and stays queued until a worker acts: nothing on the request path completes it.
 select ew_ctx(:'ta', 'staff', :'sa');
 :to_app
@@ -366,6 +384,8 @@ select ew_text(:'d_second', 'already_complete', '[D9] the same completion repeat
 select ew_eq((select count(*) from audit_event where entity_id = :'ja'::uuid and action = 'export.completed'), 1, '[D10] and audited ONCE, however many times it was asked');
 select ew_true((select (a.after->>'row_count') = '8' and a.actor_type = 'system' from audit_event a where a.entity_id = :'ja'::uuid and a.action = 'export.completed'), '[D11] the audit row carries the row count and the system actor');
 select ew_eq((select count(*) from audit_event a where a.tenant_id in (:'ta'::uuid, :'tb'::uuid) and a.after::text like '%exports/%'), 0, '[D12] no audit row of the worker carries a storage key');
+select ew_text(ew_val(format('update export_job set storage_key = %L where id = %L', 'exports/' || :'tb' || '/' || :'ja' || '.zip', :'ja')), 'err=23514%',
+  '[D17] a row a worker ran (attempts > 0) cannot carry a key that is not exports/<its tenant>/<its id>.zip: the table says what export_complete says');
 -- [D13] the request path can now download it (the whole loop through the database).
 select ew_ctx(:'ta', 'staff', :'sa');
 :to_app
@@ -427,6 +447,43 @@ select ew_true((select j.status = 'failed' and j.failure_code = 'attempts_exhaus
   '[C13] and the job is failed / attempts_exhausted after three attempts');
 select ew_eq((select count(*) from audit_event where entity_id = :'jy'::uuid and action = 'export.failed' and (after->>'failure_code') = 'attempts_exhausted'), 1, '[C14] audited once');
 select ew_eq((select count(*) from audit_event where entity_id = :'jy'::uuid and action = 'export.started'), 3, '[C15] with three export.started rows before it');
+
+-- [L2] SYSTEM FAILURES DO NOT USE UP THE CAP (W5.2 round 1, database 3). Tenant C, a cap of 3 new exports per 24 hours: three exports that fail with storage_error (the
+-- store is down, not the admin's doing) leave the tenant able to ask a fourth time. A failed job the system caused is not "an export made".
+select ew_ctx(:'tc', 'staff', :'sc');
+:to_app
+select job_id::text as lc1 from export_request(:'tc'::uuid, 'full', 'csv', 3) \gset
+:to_priv
+select ew_ctx(:'tc', '');
+:to_scanner
+select attempt as lca1 from export_claim(:'tc'::uuid, 60) \gset
+select export_fail(:'tc'::uuid, :'lc1'::uuid, :'lca1'::integer, 'storage_error') as lcf1 \gset
+:to_priv
+select ew_ctx(:'tc', 'staff', :'sc');
+:to_app
+select job_id::text as lc2 from export_request(:'tc'::uuid, 'full', 'csv', 3) \gset
+:to_priv
+select ew_ctx(:'tc', '');
+:to_scanner
+select attempt as lca2 from export_claim(:'tc'::uuid, 60) \gset
+select export_fail(:'tc'::uuid, :'lc2'::uuid, :'lca2'::integer, 'source_error') as lcf2 \gset
+:to_priv
+select ew_ctx(:'tc', 'staff', :'sc');
+:to_app
+select job_id::text as lc3 from export_request(:'tc'::uuid, 'full', 'csv', 3) \gset
+:to_priv
+select ew_ctx(:'tc', '');
+:to_scanner
+select attempt as lca3 from export_claim(:'tc'::uuid, 60) \gset
+select export_fail(:'tc'::uuid, :'lc3'::uuid, :'lca3'::integer, 'storage_error') as lcf3 \gset
+:to_priv
+select ew_eq((select count(*) from export_job where tenant_id = :'tc'::uuid and status = 'failed' and failure_code in ('storage_error', 'source_error')), 3,
+  '[L2a] three exports failed for system reasons inside the 24 hours');
+select ew_ctx(:'tc', 'staff', :'sc');
+:to_app
+select ew_run(format('select * from export_request(%L::uuid, ''full'', ''csv'', 3)', :'tc')) as r \gset
+:to_priv
+select ew_text(:'r', 'ok', '[L2b] and the tenant can still ask: system failures do not count against the cap of 3 (a completed export would)');
 
 -- ================================================================ cleanup
 delete from audit_event where tenant_id in (:'ta'::uuid, :'tb'::uuid, :'tc'::uuid, :'td'::uuid);

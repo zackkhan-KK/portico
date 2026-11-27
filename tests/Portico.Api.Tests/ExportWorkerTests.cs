@@ -31,9 +31,9 @@ public sealed class ExportWorkerTests(PorticoFixture fx)
 {
     private static string NewRoot() => Path.Combine(Path.GetTempPath(), "portico-w52-" + Guid.NewGuid().ToString("N"));
 
-    private PorticoApiFactory Web(string root) => new(fx.AppConnectionString, new Dictionary<string, string>
+    private PorticoApiFactory Web(string root, string perDay = "1000000") => new(fx.AppConnectionString, new Dictionary<string, string>
     {
-        ["Exports:MaxRequestsPer24h"] = "1000000", ["Exports:MaxDownloadOpensPerJob"] = "1000000", ["Export:StoragePath"] = root,
+        ["Exports:MaxRequestsPer24h"] = perDay, ["Exports:MaxDownloadOpensPerJob"] = "1000000", ["Export:StoragePath"] = root,
     });
 
     private IHost Worker(string root, int pageSize = 500, int leaseSeconds = 120) => ScannerHost.Build([], new Dictionary<string, string?>
@@ -151,7 +151,9 @@ public sealed class ExportWorkerTests(PorticoFixture fx)
             "insert into business (tenant_id, legal_name, contact_phone, source) values (@tenant, @legalName, @phone, 'staff') returning id", new { tenant, legalName, phone });
     }
 
-    private static int ZipCount(string root, Guid tenant) => Directory.Exists(Path.Combine(root, "exports", tenant.ToString())) ? Directory.GetFiles(Path.Combine(root, "exports", tenant.ToString())).Length : 0;
+    private static int ZipCount(string root, Guid tenant) => Directory.Exists(Path.Combine(root, "exports", tenant.ToString())) ? Directory.GetFiles(Path.Combine(root, "exports", tenant.ToString()), "*.zip").Length : 0;
+
+    private static string[] Parts(string root, Guid tenant) => Directory.Exists(Path.Combine(root, "exports", tenant.ToString())) ? Directory.GetFiles(Path.Combine(root, "exports", tenant.ToString()), "*.part") : [];
 
     // ------------------------------------------------------------------------------------------ the red test and the loop
 
@@ -256,8 +258,8 @@ public sealed class ExportWorkerTests(PorticoFixture fx)
         var runnerB = second.Services.GetRequiredService<ExportRunner>();
         Assert.Equal(0, (await runnerB.RunOnceAsync(default, fx.LakeForestId)).Claimed);                                    // the lease is live: not claimable
         await using (var db = await fx.OpenPrivilegedAsync()) await db.ExecuteAsync("update export_job set lease_until = now() - interval '1 second' where id = @id", new { id });
-        // A kill -9 does not unwind, so it leaves its temp file behind: plant one the size of nothing like the real file.
-        var partPath = Path.Combine(root, "exports", fx.LakeForestId.ToString(), id + ".zip.part");
+        // A kill -9 does not unwind, so it leaves its temp file behind: plant attempt 1's, named <job>.<attempt>.zip.part.
+        var partPath = Path.Combine(root, "exports", fx.LakeForestId.ToString(), id + ".1.zip.part");
         Directory.CreateDirectory(Path.GetDirectoryName(partPath)!);
         await File.WriteAllTextAsync(partPath, new string('x', 5000));
 
@@ -266,7 +268,9 @@ public sealed class ExportWorkerTests(PorticoFixture fx)
         Assert.Equal(1, pass.Completed);
         Assert.Equal(2, await ScalarAsync<int>("select attempts from export_job where id = @id", new { id }));
         Assert.Equal("complete", (await StatusAsync(client, cookie, id)).GetProperty("status").GetString());
-        Assert.False(File.Exists(partPath), "the re-claimed job overwrote and renamed its temp file");
+        Assert.False(File.Exists(Path.Combine(root, "exports", fx.LakeForestId.ToString(), id + ".2.zip.part")), "attempt 2 renamed its own temp file");
+        Assert.True(File.Exists(partPath), "attempt 2 deleted only its OWN temp file: attempt 1's is not its to touch (a retention sweep's)");
+        Assert.Equal(new FileInfo(partPath).Length, 5000);
         Assert.Equal(1, ZipCount(root, fx.LakeForestId));                                                                    // one file, never two
         var businesses = Csv(Text((await DownloadZipAsync(client, cookie, id))["businesses.csv"]));
         Assert.Equal((await DbCountsAsync(fx.LakeForestId)).Businesses, businesses.Count - 1);
@@ -346,7 +350,8 @@ public sealed class ExportWorkerTests(PorticoFixture fx)
         Assert.Equal(1, pass.LeaseLost);
         Assert.Equal(0, pass.Completed + pass.Failed);
         Assert.Equal("running", await ScalarAsync<string>("select status from export_job where id = @id", new { id }));
-        Assert.Equal(0, ZipCount(root, fx.LakeForestId));                                                                    // its temp file is gone, nothing was published
+        Assert.Equal(0, ZipCount(root, fx.LakeForestId));                                                                    // nothing was published
+        Assert.Empty(Parts(root, fx.LakeForestId));                                                                          // and its own temp file is gone
         Assert.Equal(0, await ScalarAsync<long>("select count(*) from audit_event where entity_id = @id and action in ('export.completed', 'export.failed')", new { id }));
     }
 
@@ -423,6 +428,88 @@ public sealed class ExportWorkerTests(PorticoFixture fx)
         Assert.Equal("storage_error", status.GetProperty("failure_code").GetString());
         Assert.Equal(1, await ScalarAsync<long>("select count(*) from audit_event where action = 'export.failed' and entity_id = @id and (after->>'failure_code') = 'storage_error'", new { id }));
         Assert.Equal(HttpStatusCode.Accepted, (await PostAsync(client, "/api/staff/exports", cookie)).StatusCode);          // the tenant is free to ask again
+    }
+
+    [Fact]
+    public async Task Three_storage_errors_in_a_row_do_not_lock_the_tenant_out_of_requesting_again()
+    {
+        var root = NewRoot();
+        Directory.CreateDirectory(root);
+        await File.WriteAllTextAsync(Path.Combine(root, "exports"), "a file where the exports directory should be");   // every attempt fails with storage_error
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(NewRoot(), perDay: "3");
+        var client = Client(web);
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+        using var worker = Worker(root);
+        var runner = worker.Services.GetRequiredService<ExportRunner>();
+
+        for (var i = 1; i <= 4; i++)    // a cap of 3: a fourth request is only possible if the first three did not count
+        {
+            var response = await PostAsync(client, "/api/staff/exports", cookie);
+            Assert.True(response.StatusCode == HttpStatusCode.Accepted, $"request {i} was {(int)response.StatusCode}: the failed exports used up the cap");
+            Assert.Equal(1, (await runner.RunOnceAsync(default, fx.LakeForestId)).Failed);
+        }
+        Assert.Equal(4, await ScalarAsync<long>("select count(*) from export_job where tenant_id = @t and failure_code = 'storage_error'", new { t = fx.LakeForestId }));
+    }
+
+    [Fact]
+    public async Task The_export_store_is_private_directories_0700_and_the_ZIP_0600()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root);
+        var client = Client(web);
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+        var id = await RequestAsync(client, cookie);
+
+        using var worker = Worker(root);
+        await worker.Services.GetRequiredService<ExportRunner>().RunOnceAsync(default, fx.LakeForestId);
+
+        var tenantDir = Path.Combine(root, "exports", fx.LakeForestId.ToString());
+        const UnixFileMode dir = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Assert.Equal(dir, File.GetUnixFileMode(root));
+        Assert.Equal(dir, File.GetUnixFileMode(Path.Combine(root, "exports")));
+        Assert.Equal(dir, File.GetUnixFileMode(tenantDir));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(tenantDir, id + ".zip")));
+    }
+
+    [Fact]
+    public async Task Every_file_in_the_ZIP_starts_with_a_UTF8_byte_order_mark_the_manifest_included()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root);
+        var client = Client(web);
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+        var id = await RequestAsync(client, cookie);
+        using var worker = Worker(root);
+        await worker.Services.GetRequiredService<ExportRunner>().RunOnceAsync(default, fx.LakeForestId);
+
+        var files = await DownloadZipAsync(client, cookie, id);
+
+        Assert.Equal(["businesses.csv", "manifest.csv", "submissions.csv"], files.Keys.Order().ToArray());
+        foreach (var (name, bytes) in files)
+            Assert.True(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF, $"{name} does not start with the UTF-8 byte-order mark");
+    }
+
+    [Fact]
+    public async Task The_manifest_says_the_two_files_are_read_separately_and_may_differ_on_a_busy_tenant()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root);
+        var client = Client(web);
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+        var id = await RequestAsync(client, cookie);
+        using var worker = Worker(root);
+        await worker.Services.GetRequiredService<ExportRunner>().RunOnceAsync(default, fx.LakeForestId);
+
+        var manifest = Csv(Text((await DownloadZipAsync(client, cookie, id))["manifest.csv"]));
+
+        Assert.Equal(ExportCsv.ManifestColumns, manifest[0]);
+        foreach (var row in manifest.Skip(1))
+            Assert.Contains("separately", row[3]);
     }
 
     [Theory]

@@ -369,13 +369,19 @@ sweep() {   # drop every database of THIS run, anchored on the exact prefix
     drop_db "$d"
   done
 }
+sweep_roles() {   # submit_v2_011's probe roles are CLUSTER-wide, named per database (s011_probe_<md5 of the database name>); their databases are gone, so they own nothing now
+  local r
+  for r in $(q -d "$ADMIN_DB" -c "select rolname from pg_roles where rolname like 's011\\_probe\\_%'" 2>/dev/null); do
+    q -d "$ADMIN_DB" -c "drop role if exists \"$r\"" >/dev/null 2>&1
+  done
+}
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM HUP
   if [[ -n "$XPID" ]]; then
     kill -TERM -- "-$XPID" 2>/dev/null; sleep 1; kill -KILL -- "-$XPID" 2>/dev/null
   fi
-  sweep; sleep 1; sweep
+  sweep; sleep 1; sweep; sweep_roles
   exit $rc
 }
 trap cleanup EXIT

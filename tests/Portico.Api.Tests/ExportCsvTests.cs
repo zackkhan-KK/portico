@@ -70,7 +70,7 @@ public sealed class ExportCsvTests
             ["id", "legal_name", "dba", "business_type", "naics", "contact_name", "contact_email", "contact_phone", "address_line1", "address_line2", "city", "state", "postal_code", "website", "status", "source", "claimed", "created_at_utc", "updated_at_utc"],
             ExportCsv.BusinessColumns);
         Assert.Equal(["id", "business_id", "form_key", "form_version", "status", "submitter_email", "submitted_at_utc", "reviewed_at_utc", "answers"], ExportCsv.SubmissionColumns);
-        Assert.Equal(["file", "rows", "made_at_utc"], ExportCsv.ManifestColumns);
+        Assert.Equal(["file", "rows", "made_at_utc", "note"], ExportCsv.ManifestColumns);
         var left = new[] { "account_id", "assigned_to", "reviewed_by", "idempotency_key", "payload_hash", "password_hash", "storage_key", "ip_hash", "token_hash" };
         Assert.Empty(ExportCsv.BusinessColumns.Concat(ExportCsv.SubmissionColumns).Intersect(left));
     }
