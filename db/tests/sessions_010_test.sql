@@ -268,6 +268,50 @@ select pg_temp.s010_true(not exists (select 1 from app_session where token_hash 
   and not exists (select 1 from claim_token where token_hash = :'h_tok1'),
   '[X3] and nothing was minted');
 
+-- [INJ] THE OTHER WAY IN. The mint above is closed, but a login can also be MADE by rewriting a staff member's
+-- password hash and MFA secret and then signing in normally. An SQL injection in the request path runs as portico_app
+-- with whatever identity it sets for itself. It must not be able to write staff_user at all.
+select pg_temp.s010_true(
+  has_table_privilege('portico_app', 'staff_user', 'select')
+  and not has_table_privilege('portico_app', 'staff_user', 'insert')
+  and not has_table_privilege('portico_app', 'staff_user', 'update')
+  and not has_table_privilege('portico_app', 'staff_user', 'delete')
+  and not has_table_privilege('portico_app', 'staff_user', 'truncate')
+  and not has_any_column_privilege('portico_app', 'staff_user', 'insert, update'),
+  '[P6] portico_app may select staff_user and may not insert, update, delete or truncate it');
+select password_hash as inj_hash_before, coalesce(mfa_secret, '') as inj_mfa_before, role as inj_role_before
+from staff_user where id = :'stv'::uuid \gset
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
+set role portico_app;
+do $t$
+declare c record; msg text; st text; stv text := current_setting('t010.stv'); ta text := current_setting('t010.ta');
+begin
+  for c in select * from (values
+    ('reset a staff member''s password hash', format('update staff_user set password_hash = ''ATTACKER'' where id = %L', stv)),
+    ('replace a staff member''s MFA secret',   format('update staff_user set mfa_secret = ''ATTACKER'', mfa_enrolled_at = now() where id = %L', stv)),
+    ('raise a staff member''s own role',       format('update staff_user set role = ''staff_admin'' where id = %L', stv)),
+    ('unlock and reactivate an account',       format('update staff_user set status = ''active'', locked_until = null, failed_logins = 0 where id = %L', stv)),
+    ('create a staff member',                  format('insert into staff_user (tenant_id, email, password_hash, display_name, role) values (%L, ''inj@s010.test'', ''H'', ''Inj'', ''staff_admin'')', ta)),
+    ('remove a staff member',                  format('delete from staff_user where id = %L', stv)),
+    ('truncate the table',                     'truncate staff_user')
+  ) as v(label, stmt)
+  loop
+    msg := null; st := null;
+    begin execute c.stmt; exception when others then msg := sqlerrm; st := sqlstate; end;
+    if st is distinct from '42501' or msg not like 'permission denied for table staff_user%' then
+      raise exception 'FAIL [INJ] portico_app with a staff identity of its own choosing could % : % %', c.label, coalesce(st, '-'), coalesce(msg, '(accepted)');
+    end if;
+    raise notice 'pass  [INJ] portico_app cannot %', c.label;
+  end loop;
+end $t$;
+reset role;
+select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
+select pg_temp.s010_true(
+  (select password_hash = :'inj_hash_before' and coalesce(mfa_secret, '') = :'inj_mfa_before' and role = :'inj_role_before'
+   from staff_user where id = :'stv'::uuid)
+  and not exists (select 1 from staff_user where email = 'inj@s010.test'),
+  '[INJ] and no staff row changed');
+
 -- [C] Integrity: a malformed hash, an expiry not after creation, a second open token, and the indexes.
 do $t$
 declare c record; msg text;
