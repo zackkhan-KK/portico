@@ -62,9 +62,13 @@ public static class ApiErrors
         return false;
     }
 
-    public static IResult TemporarilyUnavailable(HttpContext ctx)
+    public static IResult TemporarilyUnavailable(HttpContext ctx) =>
+        TemporarilyUnavailable(ctx, "Busy right now. Nothing was saved. Try again in a moment.", 2);
+
+    /// <summary>503 temporarily_unavailable with its own message and the seconds to wait (Retry-After).</summary>
+    public static IResult TemporarilyUnavailable(HttpContext ctx, string message, int retryAfterSeconds)
     {
-        ctx.Response.Headers.RetryAfter = "2";
-        return Of(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", "Busy right now. Nothing was saved. Try again in a moment.");
+        ctx.Response.Headers.RetryAfter = retryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Of(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", message);
     }
 }

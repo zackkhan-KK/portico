@@ -342,8 +342,9 @@ public sealed class ConcurrencyCapKestrelTests
         var held = Hold(v4, "/api/slow");
         await WaitForAsync(() => Volatile.Read(ref host.Reached) == 1);
 
-        using var doubled = await v4.GetAsync("//api/fast");
-        using var tripled = await v4.GetAsync("///register/slow");
+        // Absolute URIs: a relative "//api/fast" is a network-path reference to a HOST called api, not a path with a doubled slash.
+        using var doubled = await v4.GetAsync(new Uri($"http://127.0.0.1:{host.Port}//api/fast"));
+        using var tripled = await v4.GetAsync(new Uri($"http://127.0.0.1:{host.Port}///api//fast"));   // (/register has its own fixed 4, so /api is the path to prove it with)
 
         Assert.Equal(HttpStatusCode.TooManyRequests, doubled.StatusCode);   // not slipped past the cap by a leading slash
         Assert.Equal(HttpStatusCode.TooManyRequests, tripled.StatusCode);

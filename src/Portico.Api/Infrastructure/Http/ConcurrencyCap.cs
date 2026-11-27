@@ -8,36 +8,50 @@
 //
 // WHERE. Right after the exception handler (and after forwarded headers, so the client is the real one), before RequestBodyGuardMiddleware.
 //
-// HOW BIG. The session middleware opens a database connection for every admitted request, so the budget is a FRACTION of the app pool
-// (PoolDefaults.AppMaxPoolSize, 40): /api defaults to a quarter of it (10), /register (the public pages) to twice that (20, half of the pool).
-// One client can therefore never take the whole pool with a default configuration. Raising the pool in the connection string does NOT raise
-// these numbers: raise Http:Concurrency:PerClient on purpose. A whole office behind one NAT address shares ONE budget; that is the trade
-// (a deployment with such users sets a higher PerClient, and the pool, together).
-//   Http:Concurrency:PerClient       the budget of every capped prefix without its own limit (default: a quarter of the app pool)
-//   Http:Concurrency:Limits:<prefix> a limit for one prefix (default for /register when the prefixes are not configured: twice PerClient)
-//   Http:Concurrency:Prefixes        the capped prefixes, matched on whole path segments, case-insensitively (default /api and /register)
-// The client's in-flight count is shared across all prefixes; each prefix admits a request only while the count is BELOW its own limit.
-// A malformed value refuses to start. The longest matching prefix decides.
+// HOW BIG (round 2). The session middleware opens a database connection for every admitted request, so every budget is a FRACTION of the app pool
+// (PoolDefaults.AppMaxPoolSize, 40), and one client can never take it all:
+//     /api                       a quarter of the pool (10)            Http:Concurrency:PerClient
+//     /register                  a FIXED 4                             (not a share of PerClient: it is a public page set)
+//     /api/public/submissions    a FIXED 2 (the upload POST)           (under /api; it takes the lower limit)
+//   Http:Concurrency:Limits:<path>  sets the limit of any path under a capped prefix (the longest matching path decides).
+//   Http:Concurrency:Prefixes       ADDS capped prefixes to /api and /register; it can never remove them (a configured list that replaced the
+//                                   defaults would un-cap the whole API by omission). Whole path segments, case-insensitive; "/" is refused.
+//   Http:Concurrency:AllowAbovePool a limit ABOVE the app pool (the connection string's "Maximum Pool Size", else 40) refuses to start unless this
+//                                   is true: one client could otherwise hold every connection. Raising the pool does NOT raise the numbers above.
+//   A whole office behind one NAT address shares ONE budget (raise PerClient and the pool together). A client's in-flight count is shared across
+//   all prefixes; a path admits a request only while the count is BELOW its own limit.
+//
+// GLOBAL UPLOAD CEILING (round 2). Http:Concurrency:GlobalLimits:<path> (default 16 for /api/public/submissions) caps the requests IN FLIGHT to that
+// path across ALL clients. Over it is 503 temporarily_unavailable with Retry-After, not 429: the client did nothing wrong, the service is full (many
+// clients, each inside its own budget, can still add up to more uploads than the host can scan and store). The per-client check comes first: a
+// client over its own budget is told so (429); a shed request takes no per-client slot.
+//
+// PATHS (round 2). The path is canonicalised first: doubled slashes collapse ("//api/x" is "/api/x"), so a leading slash cannot slip a request past a
+// prefix the router would still serve.
 //
 // WHO IS "ONE CLIENT". Connection.RemoteIpAddress: the TCP peer. IPv4 is keyed by address, IPv6 by its /64 (one subscriber holds a whole
 // /64, so per-address keys would hand one host 2^64 free budgets), IPv4-mapped IPv6 is the IPv4 client. This is exactly the key the sign-in
 // limiter uses (AuthRateLimiter.NormalizeIp), and the same rule as W2's IpHasher.Network: one rule, three users. A listener that is not TCP
-// (a Unix socket) has no peer address, so every client would share ONE key: the host refuses to start on one (TcpListenerGuard).
+// (a Unix socket) has no peer address, so every client would share ONE key: Kestrel refuses to bind one (KestrelTcpOnly, at bind time, so a
+// socket asked for in CODE is caught too) and TcpListenerGuard refuses the ones named in configuration.
 //
 // BEHIND A PROXY. By default X-Forwarded-For is IGNORED (any client can send it). It is believed only from proxies named in
-// Http:TrustedProxies (addresses and CIDR ranges); a malformed entry, "*", an empty one, or a range broader than /8 (IPv4) or /32 (IPv6)
-// refuses to start (a range that trusts a large part of the internet is a wildcard). Http:ForwardedHeaders:ForwardLimit (default 1, at most 10)
-// is the number of trusted hops: with ONE proxy in front, the right-most address is the client; with a chain of N trusted proxies set N, or the
-// client is taken to be an inner proxy and a whole organisation shares one budget. Nothing is trusted by default, so a deployment behind a
-// load balancer MUST set the list, or every client shares the balancer's budget.
+// Http:TrustedProxies (addresses and CIDR ranges). Refused at start: a malformed entry, "*", an empty one; any range that overlaps the IPv6
+// TRANSITION mechanisms (2001::/32 Teredo, 2002::/16 6to4, 64:ff9b::/96 and 64:ff9b:1::/48 NAT64: they embed IPv4 addresses, so trusting one trusts
+// whoever can choose those bits); and a PUBLIC range broader than /16 (IPv4) or /48 (IPv6). Private (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10),
+// loopback, link-local and unique-local (fc00::/7) space may be as broad as that space itself. Http:ForwardedHeaders:ForwardLimit (default 1, at most
+// 10) is the number of trusted hops. Nothing is trusted by default, so a deployment behind a load balancer MUST set the list, or every client shares
+// the balancer's budget: Production logs a WARNING at start when the list is empty (TrustedProxiesAdvisory).
 //
 // SINGLE INSTANCE. The counts are in memory: each instance counts for itself, so with N instances the real cap is N times this. Recorded as a
 // deployment requirement in PILOT-READINESS gap 9a, the same as the invitation throttle.
 using System.Net;
+using System.Net.Sockets;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Npgsql;
 using Portico.Api.Infrastructure.Db;
 
 namespace Portico.Api.Infrastructure.Http;
@@ -52,53 +66,102 @@ public sealed class ConcurrencyCapMiddleware
 {
     /// <summary>A quarter of the app pool: the default budget for /api.</summary>
     public const int DefaultApiPerClient = PoolDefaults.AppMaxPoolSize / 4;
+    public const int DefaultRegisterPerClient = 4;
+    public const int DefaultUploadPerClient = 2;
+    public const int DefaultUploadGlobal = 16;
+    /// <summary>The upload POST (W2's public submissions, with their attachments).</summary>
+    public const string UploadPath = "/api/public/submissions";
     private static readonly string[] DefaultPrefixes = ["/api", "/register"];
     private const string RetryAfterSeconds = "1";
 
     private readonly RequestDelegate _next;
     private readonly (string Prefix, int Limit)[] _budgets;   // longest prefix first
+    private readonly (string Prefix, int Limit)[] _global;    // longest prefix first
     private readonly object _gate = new();
     private readonly Dictionary<string, int> _inFlight = new();
+    private readonly Dictionary<string, int> _globalInFlight = new(StringComparer.OrdinalIgnoreCase);
 
     public ConcurrencyCapMiddleware(RequestDelegate next, IConfiguration config)
     {
         _next = next;
+        var allowAbovePool = string.Equals(config["Http:Concurrency:AllowAbovePool"], "true", StringComparison.OrdinalIgnoreCase);
+        var pool = AppPoolSize(config);
+        int Checked(string? value, string setting)
+        {
+            var n = PositiveInt(value, setting);
+            if (n > pool && !allowAbovePool)
+                throw new InvalidOperationException($"{setting} = {n} is above the app connection pool ({pool}): one client could hold every database connection. Lower it, raise the pool in the connection string (\"Maximum Pool Size\") together with it, or set Http:Concurrency:AllowAbovePool=true to say that this is deliberate.");
+            return n;
+        }
+
         var raw = config["Http:Concurrency:PerClient"];
-        var perClient = raw is null ? DefaultApiPerClient : PositiveInt(raw, "Http:Concurrency:PerClient");
+        var perClient = raw is null ? DefaultApiPerClient : Checked(raw, "Http:Concurrency:PerClient");
 
         var configured = config.GetSection("Http:Concurrency:Prefixes").GetChildren().Select(c => c.Value).Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!.Trim()).ToArray();
         foreach (var prefix in configured)
             if (!prefix.StartsWith('/') || prefix.TrimEnd('/').Length == 0)
                 throw new InvalidOperationException($"Http:Concurrency:Prefixes entry '{prefix}' must start with '/' and name a path (\"/\" would cap the whole site: list the prefixes you mean).");
-        var prefixes = (configured.Length > 0 ? configured : DefaultPrefixes).Select(p => p.TrimEnd('/')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        // The configured prefixes ADD to the defaults: a list that replaced them would un-cap /api and /register by omission.
+        var prefixes = DefaultPrefixes.Concat(configured).Select(p => Canonical(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
         var limits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var child in config.GetSection("Http:Concurrency:Limits").GetChildren())
         {
-            var key = child.Key.TrimEnd('/');
-            limits[key] = PositiveInt(child.Value, $"Http:Concurrency:Limits:{child.Key}");
-            if (!prefixes.Contains(key, StringComparer.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"Http:Concurrency:Limits:{child.Key} names a prefix that is not capped (Http:Concurrency:Prefixes is {string.Join(", ", prefixes)}).");
+            var key = Canonical(child.Key);
+            limits[key] = Checked(child.Value, $"Http:Concurrency:Limits:{child.Key}");
+            if (!prefixes.Any(p => Under(key, p)))
+                throw new InvalidOperationException($"Http:Concurrency:Limits:{child.Key} names a path that is not under a capped prefix (the capped prefixes are {string.Join(", ", prefixes)}).");
         }
 
-        _budgets = [.. prefixes
-            .Select(p => (Prefix: p, Limit: limits.TryGetValue(p, out var own) ? own : configured.Length == 0 && p.Equals("/register", StringComparison.OrdinalIgnoreCase) ? 2 * perClient : perClient))
-            .OrderByDescending(b => b.Prefix.Length)];
+        var budgets = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in prefixes) budgets[p] = p.Equals("/register", StringComparison.OrdinalIgnoreCase) ? DefaultRegisterPerClient : perClient;
+        budgets[UploadPath] = DefaultUploadPerClient;
+        foreach (var (key, limit) in limits) budgets[key] = limit;
+        _budgets = [.. budgets.Select(b => (b.Key, b.Value)).OrderByDescending(b => b.Key.Length)];
+
+        var global = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { [UploadPath] = DefaultUploadGlobal };
+        foreach (var child in config.GetSection("Http:Concurrency:GlobalLimits").GetChildren())
+            global[Canonical(child.Key)] = PositiveInt(child.Value, $"Http:Concurrency:GlobalLimits:{child.Key}");
+        _global = [.. global.Select(g => (g.Key, g.Value)).OrderByDescending(g => g.Key.Length)];
     }
 
     private static int PositiveInt(string? value, string setting) =>
         int.TryParse(value, out var n) && n >= 1 ? n : throw new InvalidOperationException($"{setting} = '{value}' is not allowed: a whole number of at least 1.");
 
-    /// <summary>The per-client limit that applies to this path, or null when the path is not capped. Whole path segments, case-insensitive, longest prefix wins.</summary>
+    /// <summary>The app connection pool: the connection string's "Maximum Pool Size" when it names one, else the default (PoolDefaults).</summary>
+    private static int AppPoolSize(IConfiguration config)
+    {
+        var connectionString = config["ConnectionStrings:App"];
+        if (string.IsNullOrWhiteSpace(connectionString)) return PoolDefaults.AppMaxPoolSize;
+        try { return new NpgsqlConnectionStringBuilder(PoolDefaults.Apply(connectionString, PoolDefaults.AppMaxPoolSize)).MaxPoolSize; }
+        catch (ArgumentException) { return PoolDefaults.AppMaxPoolSize; }
+    }
+
+    /// <summary>"/a//b/" is "/a/b": empty segments dropped, no trailing slash. "/" alone is "" (the root).</summary>
+    private static string Canonical(string path) => "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>True when <paramref name="path"/> is <paramref name="prefix"/> or lies beneath it, on whole segments, case-insensitively.</summary>
+    private static bool Under(string path, string prefix) =>
+        path.Equals(prefix, StringComparison.OrdinalIgnoreCase) || path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The per-client limit that applies to this path, or null when the path is not capped. Canonical path, whole segments, case-insensitive, longest prefix wins.</summary>
     public int? LimitFor(PathString path)
     {
+        var canonical = Canonical(path.Value ?? "");
         foreach (var (prefix, limit) in _budgets)
-            if (path.StartsWithSegments(prefix)) return limit;
+            if (Under(canonical, prefix)) return limit;
         return null;
     }
 
-    /// <summary>RED STUB (round 2): the global in-flight ceiling for a path, or null.</summary>
-    public int? GlobalLimitFor(PathString path) => null;
+    /// <summary>The global (all clients) in-flight ceiling for this path, or null when it has none.</summary>
+    public int? GlobalLimitFor(PathString path) => GlobalFor(Canonical(path.Value ?? ""))?.Limit;
+
+    private (string Prefix, int Limit)? GlobalFor(string canonical)
+    {
+        foreach (var g in _global)
+            if (Under(canonical, g.Prefix)) return g;
+        return null;
+    }
 
     public async Task InvokeAsync(HttpContext ctx)
     {
@@ -107,21 +170,31 @@ public sealed class ConcurrencyCapMiddleware
             await _next(ctx);
             return;
         }
+        var global = GlobalFor(Canonical(ctx.Request.Path.Value ?? ""));
 
         var key = ClientNetwork.Key(ctx.Connection.RemoteIpAddress);
-        bool admitted;
+        bool clientFull, shed = false;
         lock (_gate)
         {
             var count = _inFlight.GetValueOrDefault(key);
-            admitted = count < limit;
-            if (admitted) _inFlight[key] = count + 1;
+            clientFull = count >= limit;
+            if (!clientFull)
+            {
+                if (global is { } g && _globalInFlight.GetValueOrDefault(g.Prefix) >= g.Limit) shed = true;   // the service is full, not this client
+                else
+                {
+                    _inFlight[key] = count + 1;
+                    if (global is { } taken) _globalInFlight[taken.Prefix] = _globalInFlight.GetValueOrDefault(taken.Prefix) + 1;
+                }
+            }
         }
-        if (!admitted)
+        if (clientFull || shed)
         {
             ctx.Response.Headers.RetryAfter = RetryAfterSeconds;
             // HTTP/1.x only: do not drain a body this request was never going to use. Connection is a connection-specific header that HTTP/2 forbids.
             if (HttpProtocol.IsHttp10(ctx.Request.Protocol) || HttpProtocol.IsHttp11(ctx.Request.Protocol)) ctx.Response.Headers.Connection = "close";
-            await ApiErrors.TooManyRequests().ExecuteAsync(ctx);
+            if (shed) await ApiErrors.TemporarilyUnavailable(ctx, "The service is busy with uploads right now. Try again in a moment.", 2).ExecuteAsync(ctx);
+            else await ApiErrors.TooManyRequests().ExecuteAsync(ctx);
             return;
         }
 
@@ -135,21 +208,23 @@ public sealed class ConcurrencyCapMiddleware
             {
                 var left = _inFlight[key] - 1;
                 if (left <= 0) _inFlight.Remove(key); else _inFlight[key] = left;
+                if (global is { } taken) _globalInFlight[taken.Prefix] = Math.Max(0, _globalInFlight.GetValueOrDefault(taken.Prefix) - 1);
             }
         }
     }
 }
 
 /// <summary>
-/// Refuses to start when the server listens on a socket that is not TCP: such a connection has no peer address, so every client would share one
-/// per-client cap key (and one sign-in limiter key). Run behind a proxy on TCP and name the proxy in Http:TrustedProxies instead.
+/// Refuses to start when the server listens on a socket that is not TCP and the socket is NAMED in configuration (urls, Kestrel:Endpoints): such a
+/// connection has no peer address, so every client would share one per-client cap key (and one sign-in limiter key). A socket asked for in CODE is
+/// not listed anywhere; <see cref="KestrelTcpOnly"/> refuses that one at bind time.
 /// </summary>
 public sealed class TcpListenerGuard(IServer server, IConfiguration config) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
         // Kestrel lists in IServerAddressesFeature the URLs it was given as URLs; endpoints configured in code are not listed there, and endpoints in
-        // the Kestrel configuration section are named by their Url. Look at all three places a Unix socket or named pipe can be asked for.
+        // the Kestrel configuration section are named by their Url. Look at all the places a Unix socket or named pipe can be asked for.
         var asked = (server.Features.Get<IServerAddressesFeature>()?.Addresses ?? [])
             .Concat((config["urls"] ?? config["Urls"] ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             .Concat(config.GetSection("Kestrel:Endpoints").GetChildren().Select(e => e["Url"]).Where(u => !string.IsNullOrWhiteSpace(u))!);
@@ -163,13 +238,44 @@ public sealed class TcpListenerGuard(IServer server, IConfiguration config) : IH
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
+/// <summary>Kestrel refuses to BIND any endpoint that is not an IP endpoint (a Unix socket, a named pipe, a file handle), however it was asked for.</summary>
+public static class KestrelTcpOnly
+{
+    public static void Apply(KestrelServerOptions options) =>
+        options.ConfigureEndpointDefaults(listen =>
+        {
+            if (listen.EndPoint is not IPEndPoint)
+                throw new InvalidOperationException($"Kestrel was asked to listen on an endpoint that is not TCP ({listen.EndPoint}): a client has no peer address there, so every client would share ONE per-client cap key. Listen on TCP and name the proxy in Http:TrustedProxies.");
+        });
+}
+
+/// <summary>A WARNING at start in Production when Http:TrustedProxies is empty: behind a load balancer every client is the balancer, so they would all share one budget.</summary>
+public sealed class TrustedProxiesAdvisory(IConfiguration config, IHostEnvironment env, ILogger<TrustedProxiesAdvisory> log) : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (env.IsProduction() && !config.GetSection("Http:TrustedProxies").GetChildren().Any())
+            log.LogWarning("Http:TrustedProxies is empty. If this service runs behind a load balancer or reverse proxy, every client is seen as the proxy and they all share ONE concurrency budget (and one sign-in limiter key). Name the proxies (addresses or CIDR ranges) in Http:TrustedProxies.");
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}
+
 public static class TrustedProxies
 {
     /// <summary>One trusted hop: with a single proxy in front, the right-most X-Forwarded-For address is the client.</summary>
     public const int DefaultForwardLimit = 1;
     public const int MaxForwardLimit = 10;
-    private const int MinIPv4Prefix = 8;
-    private const int MinIPv6Prefix = 32;
+    private const int MinPublicIPv4Prefix = 16;
+    private const int MinPublicIPv6Prefix = 48;
+
+    // Ranges that may be as broad as themselves: private, CGNAT, loopback, link-local, unique-local.
+    private static readonly (string Network, int Length)[] BroadAllowed =
+        [("10.0.0.0", 8), ("172.16.0.0", 12), ("192.168.0.0", 16), ("100.64.0.0", 10), ("127.0.0.0", 8), ("169.254.0.0", 16), ("fc00::", 7), ("fe80::", 10), ("::1", 128)];
+    // IPv6 transition mechanisms: they embed IPv4 addresses, so a range here trusts whoever can choose those bits.
+    private static readonly (string Network, int Length, string Name)[] Transition =
+        [("2001::", 32, "Teredo"), ("2002::", 16, "6to4"), ("64:ff9b::", 96, "NAT64"), ("64:ff9b:1::", 48, "local-use NAT64")];
 
     /// <summary>
     /// Adds the framework's forwarded-headers middleware ONLY when Http:TrustedProxies names at least one proxy, and then only for those proxies
@@ -194,53 +300,71 @@ public static class TrustedProxies
             if (string.IsNullOrEmpty(value) || value == "*")
                 throw new InvalidOperationException($"Http:TrustedProxies:{entry.Key} = '{entry.Value}' is not allowed: an address or a CIDR range, never empty and never a wildcard (trusting everyone would let any client choose its own address).");
             var slash = value.IndexOf('/');
+            IPAddress address;
+            int length;
             if (slash < 0)
             {
-                if (!IPAddress.TryParse(value, out var address))
+                if (!IPAddress.TryParse(value, out address!))
                     throw new InvalidOperationException($"Http:TrustedProxies:{entry.Key} = '{value}' is not an IP address or a CIDR range.");
-                options.KnownProxies.Add(address);
+                length = address.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
             }
             else
             {
                 var bad = $"Http:TrustedProxies:{entry.Key} = '{value}' is not a valid CIDR range (address/prefix length).";
-                if (!IPAddress.TryParse(value[..slash], out var network) || !int.TryParse(value[(slash + 1)..], out var length)) throw new InvalidOperationException(bad);
-                var max = network.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
-                if (length < 0 || length > max) throw new InvalidOperationException(bad);
-                System.Net.IPNetwork range;
-                try { range = new System.Net.IPNetwork(network, length); }
+                if (!IPAddress.TryParse(value[..slash], out address!) || !int.TryParse(value[(slash + 1)..], out length)) throw new InvalidOperationException(bad);
+                if (length < 0 || length > (address.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32)) throw new InvalidOperationException(bad);
+                try { _ = new System.Net.IPNetwork(address, length); }
                 catch (ArgumentException) { throw new InvalidOperationException(bad + " The address has bits set beyond the prefix length."); }
-                if (EffectiveIPv4Prefix(network, length) < MinIPv4Prefix || (network.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && length < MinIPv6Prefix))
-                    throw new InvalidOperationException($"Http:TrustedProxies:{entry.Key} = '{value}' is too broad: a range trusts every address in it to say who the client is. IPv4 ranges must be /{MinIPv4Prefix} or narrower, IPv6 /{MinIPv6Prefix} or narrower (and an IPv6 range may not take in the IPv4 internet through the IPv4-mapped space).");
-                options.KnownIPNetworks.Add(range);
             }
+
+            var problem = Problem(address, length);
+            if (problem is not null) throw new InvalidOperationException($"Http:TrustedProxies:{entry.Key} = '{value}' is not allowed: {problem}");
+
+            if (slash < 0) options.KnownProxies.Add(address);
+            else options.KnownIPNetworks.Add(new System.Net.IPNetwork(address, length));
         }
         return app.UseForwardedHeaders(options);
     }
 
-    /// <summary>The IPv4 prefix length a range is equivalent to: itself for IPv4, the length minus 96 for the IPv4-mapped space, and 0 for an IPv6 range that takes in ALL of it. 32 when the range does not touch the IPv4-mapped space at all.</summary>
-    private static int EffectiveIPv4Prefix(IPAddress network, int length)
+    /// <summary>Why a trusted range is refused, or null when it is acceptable.</summary>
+    internal static string? Problem(IPAddress address, int length)
     {
-        if (network.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) return length;
-        var bytes = network.GetAddressBytes();
-        // The IPv4-mapped space is ::ffff:0:0/96: eighty zero bits, then sixteen one bits. Compare the range with it over the shorter of the two prefixes.
-        for (var bit = 0; bit < Math.Min(length, 96); bit++)
+        var bytes = address.GetAddressBytes();
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            var expected = bit >= 80 ? 1 : 0;
-            if (((bytes[bit / 8] >> (7 - bit % 8)) & 1) != expected) return 32;   // disjoint from the IPv4-mapped space
+            // The IPv4-mapped space (::ffff:0:0/96) is IPv4: judge a range inside it as the IPv4 range it spells, and refuse one that takes in all of it.
+            var mapped = Bytes("::ffff:0:0");
+            if (Covers(bytes, length, mapped, 96) && length < 96) return "it takes in the whole IPv4-mapped space, that is, the IPv4 internet.";
+            if (Covers(mapped, 96, bytes, length)) return Problem(new IPAddress(bytes[12..16]), length - 96);
+
+            foreach (var (network, tlength, name) in Transition)
+                if (Overlaps(bytes, length, Bytes(network), tlength))
+                    return $"it overlaps {network}/{tlength} ({name}), an IPv6 transition mechanism that embeds IPv4 addresses: trusting it trusts whoever chooses those bits.";
         }
-        return length >= 96 ? length - 96 : 0;
+
+        foreach (var (network, blength) in BroadAllowed)
+            if (Covers(Bytes(network, address.AddressFamily), blength, bytes, length)) return null;   // inside private, CGNAT, loopback, link-local or unique-local space
+
+        var floor = address.AddressFamily == AddressFamily.InterNetworkV6 ? MinPublicIPv6Prefix : MinPublicIPv4Prefix;
+        return length < floor
+            ? $"a public range must be /{floor} or narrower (this is /{length}), unless it lies inside private, CGNAT, loopback, link-local or unique-local space: trusting a broad public range trusts a large part of the internet to say who the client is."
+            : null;
     }
-}
 
-/// <summary>RED STUB (round 2): refuses a non-IP endpoint at bind time.</summary>
-public static class KestrelTcpOnly
-{
-    public static void Apply(KestrelServerOptions options) { }
-}
+    private static byte[] Bytes(string address, AddressFamily? family = null)
+    {
+        var parsed = IPAddress.Parse(address);
+        return family == AddressFamily.InterNetwork && parsed.AddressFamily == AddressFamily.InterNetworkV6 ? [] : parsed.GetAddressBytes();
+    }
 
-/// <summary>RED STUB (round 2): a Production warning when Http:TrustedProxies is empty.</summary>
-public sealed class TrustedProxiesAdvisory(IConfiguration config, IHostEnvironment env, ILogger<TrustedProxiesAdvisory> log) : IHostedService
-{
-    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    /// <summary>True when the range <paramref name="outer"/>/<paramref name="outerLength"/> contains the range <paramref name="inner"/>/<paramref name="innerLength"/>.</summary>
+    private static bool Covers(byte[] outer, int outerLength, byte[] inner, int innerLength)
+    {
+        if (outer.Length == 0 || outer.Length != inner.Length || innerLength < outerLength) return false;
+        for (var bit = 0; bit < outerLength; bit++)
+            if (((outer[bit / 8] >> (7 - bit % 8)) & 1) != ((inner[bit / 8] >> (7 - bit % 8)) & 1)) return false;
+        return true;
+    }
+
+    private static bool Overlaps(byte[] a, int aLength, byte[] b, int bLength) => Covers(a, aLength, b, bLength) || Covers(b, bLength, a, aLength);
 }

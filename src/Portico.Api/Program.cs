@@ -28,6 +28,7 @@ var services = builder.Services;
 // (RequestBodyGuardMiddleware bounds the body in the request pipeline; these bound it on the wire.)
 builder.WebHost.ConfigureKestrel(o =>
 {
+    Portico.Api.Infrastructure.Http.KestrelTcpOnly.Apply(o);   // an endpoint that is not TCP (a Unix socket, asked for in code too) has no client address: refused at bind time
     o.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10);
     o.Limits.MinRequestBodyDataRate = new Microsoft.AspNetCore.Server.Kestrel.Core.MinDataRate(bytesPerSecond: 240, gracePeriod: TimeSpan.FromSeconds(5));
 });
@@ -93,6 +94,7 @@ services.AddSingleton<InvitationThrottle>();
 // Claim invitations are delivered through ONE interface. The only implementation writes to a local file outbox
 // (Mail:OutboxPath); a real mail provider is an owner decision and replaces this one registration.
 services.AddSingleton<OutboxLocation>();
+services.AddHostedService<TrustedProxiesAdvisory>();   // Production: a warning when Http:TrustedProxies is empty
 services.AddHostedService<TcpListenerGuard>();   // a listener that is not TCP has no client address: every client would share one cap key
 services.AddHostedService<OutboxSweeper>();   // 24 h sweep; also makes a missing Mail:OutboxPath a startup failure outside Development/Testing
 services.AddSingleton<IClaimMailer, FileOutboxClaimMailer>();
