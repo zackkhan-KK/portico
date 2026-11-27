@@ -1,0 +1,49 @@
+registration ok: every db suite, Playwright spec and .NET test project is wired into what CI runs
+==> creating database w5setup2
+==> migrations
+    db/migrations/001_schema.sql
+    db/migrations/002_rls.sql
+    db/migrations/003_fixes.sql
+    db/migrations/004_public_functions.sql
+    db/migrations/005_hardening.sql
+    db/migrations/006_auth_audit.sql
+    db/migrations/007_staff_login_result.sql
+    db/migrations/008_definer_hardening.sql
+    db/migrations/009_business_write_split.sql
+    db/migrations/010_sessions_tokens.sql
+    db/migrations/012_export.sql
+    db/migrations/990_role_grants.sql
+==> seed
+    Lake Forest tenant and both form definitions loaded
+    portico_app may now log in (password from PORTICO_APP_PASSWORD)
+    portico_auth may now log in (password from PORTICO_AUTH_PASSWORD)
+==> test suites (one database per suite, from migrations)
+---- definer_008: output (database w5setup2_t_definer_008 kept for inspection) ----
+psql:db/tests/definer_008_test.sql:59: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+psql:db/tests/definer_008_test.sql:106: NOTICE:  pass  [S1a] the security definer functions are exactly the twenty-six expected (thirteen from 008, eleven from 010, two from 012); differences: none
+psql:db/tests/definer_008_test.sql:113: NOTICE:  pass  [S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains
+psql:db/tests/definer_008_test.sql:119: NOTICE:  pass  [S2] portico_definer exists as NOLOGIN, not superuser, not bypassrls
+psql:db/tests/definer_008_test.sql:130: NOTICE:  pass  [S3] every security definer function has search_path = pg_catalog, public, pg_temp; missing: none
+psql:db/tests/definer_008_test.sql:139: NOTICE:  pass  [S4] portico_app is not a member of portico_definer
+psql:db/tests/definer_008_test.sql:145: NOTICE:  pass  [S4b] portico_definer is a member of no role
+psql:db/tests/definer_008_test.sql:150: NOTICE:  pass  [S4b] nobody but the owner can create objects in schema public
+psql:db/tests/definer_008_test.sql:192: NOTICE:  pass  [S4c] the definer policies are exactly the 31 expected (table, name, command, kind); differences: none
+psql:db/tests/definer_008_test.sql:220: ERROR:  FAIL [S5] table-level SELECT and INSERT match the matrix exactly; mismatches: export_job (select true, insert true) : condition was f
+---- rollback_008: output (database w5setup2_t_rollback_008 kept for inspection) ----
+ROLLBACK CHECK FAILED: the suite is not green BEFORE the rollback: psql:db/tests/definer_008_test.sql:220: ERROR:  FAIL [S5] table-level SELECT and INSERT match the matrix exactly; mismatches: export_job (select true, insert true) : condition was f
+
+  isolation        10/10  ok
+  security_003     20/20  ok
+  hardening_005    12/12  ok
+  auth_audit_006   7/7  ok
+  staff_login_007  21/21  ok
+  definer_008      9/105  FAILED (psql exit 3)
+  sessions_010     181/181  ok
+  control_coverage 187/187  ok
+  write_split_009  77/77  ok
+  export_job       83/83  ok
+  rollback_008     FAILED
+  rollback_009     down file ok, suite fails on [B1]
+  rollback_010     restores the pre-010 state exactly; chain applies twice
+
+TESTS FAILED: at least one suite did not pass with its exact expected count.

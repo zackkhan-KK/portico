@@ -10,17 +10,18 @@
 -- Unconditioned UPDATE and DELETE statements are used for the negative write checks, so only the
 -- policy is in the way (a WHERE clause is also gated by the SELECT side of the same policy).
 --
--- Rule asserted: export_job is STAFF-ONLY within the tenant. A business or anonymous actor sees,
--- inserts, updates and deletes nothing, and nobody crosses a tenant. Refused inserts fail with
--- SQLSTATE 42501 and the row-level-security message.
+-- Rule asserted: export_job is STAFF-ONLY within the tenant, and (migration 012) written only through definer functions.
+-- A business or anonymous actor sees nothing and nobody crosses a tenant. READS are through a column list that leaves
+-- storage_key, attempts and lease_until out ([C1]-[C5]). Every direct INSERT, UPDATE and DELETE by portico_app is refused with
+-- SQLSTATE 42501 (permission denied for table), whoever the actor is ([W1]-[W12], [P2], [V1]-[V5]).
 --
--- WHAT THE DATABASE DOES NOT GATE. The staff gate is app_actor_type() = 'staff'. It is not the staff
--- ROLE: a staff_viewer passes it exactly like a staff_admin, because the session carries an actor type
--- and a tenant and nothing else. Which role may request an export is enforced by the API and belongs
--- to W5's API tests; [P1] documents today's database behaviour so a change to it is deliberate.
--- Likewise requested_by is a plain foreign key: [P2] documents that a cross-tenant requested_by is
--- accepted TODAY. Both are named for the W5 migration that flips them (docs/reviews/W5-prerequisites.md);
--- when it lands these two assertions are expected to change, and that is the intended signal.
+-- THE ROLE GATE IS THE DATABASE'S (W5-prerequisites items 1 and 5; before 012 it was the API's alone). export_request() and
+-- export_download_open() accept only an ACTIVE staff_admin of the session's own tenant, and take the requester from the verified
+-- session: [P1] a viewer is refused (insufficient_role), [P2] requested_by is never the caller's to name, [P3] an unknown or
+-- foreign staff id is refused (not_authenticated), where today's tests used to document the opposite. [X], [D], [A], [G] cover
+-- the functions: idempotency, the one-hour download window, one error for unknown / foreign / not-complete jobs, the audit rows
+-- (who, scope, format, row count, never a storage key), and portico_auth being unable to execute either function.
+-- The role matrix is UNVERIFIED against the proposal (escalation 3); see the header of migration 012.
 --
 -- Self-seeding under unique slugs ('ej-ctl-...'), pre-cleaned, removed at the end.
 --
