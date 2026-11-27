@@ -6,6 +6,12 @@
     // A page that sets ViewData["Shell"] gets the console chrome (rail, command bar); every other page gets the public chrome.
     var shell = ViewData["Shell"] as ShellModel;
     var console = shell is not null;
+    // The public chrome's footer lead-in (R-F3). A page sets ViewData["FooterLeadIn"]; the neutral default is "Questions?".
+    // TRANSITIONAL: the public form has not yet been changed to set its own words (Pages/Register/Form.cshtml belongs to W2/W3, not to
+    // the shell), so until it does, the form keeps its current lead-in by route. Remove this clause once Form.cshtml sets
+    // ViewData["FooterLeadIn"] = "Questions about this form?".
+    var footerLeadIn = ViewData["FooterLeadIn"] as string
+        ?? (string.Equals(ViewContext.RouteData.Values["page"] as string, "/Register/Form", StringComparison.Ordinal) ? "Questions about this form?" : "Questions?");
 }
 <!DOCTYPE html>
 <html lang="en">
@@ -48,7 +54,7 @@
                             <div class="account">
                                 @if (bar.Account is not null)
                                 {
-                                    <p class="account-name">@bar.Account</p>
+                                    <p class="account-name"><span class="visually-hidden">Signed in as </span>@bar.Account</p>
                                 }
                                 @foreach (var control in bar.Controls ?? [])
                                 {
@@ -112,24 +118,8 @@
             @if (Tenant.SupportEmail is not null || Tenant.SupportPhone is not null)
             {
                 <p>
-                    Questions about this form?
-                    @if (Tenant.SupportEmail is not null)
-                    {
-                        <text>Email <a href="mailto:@Tenant.SupportEmail">@Tenant.SupportEmail</a>.</text>
-                    }
-                    @if (Tenant.SupportPhone is not null)
-                    {
-                        <text>Call </text>
-                        if (Tenant.SupportPhoneHref is { } tel)
-                        {
-                            <a href="@tel">@Tenant.SupportPhone</a>
-                        }
-                        else
-                        {
-                            @Tenant.SupportPhone
-                        }
-                        <text>.</text>
-                    }
+                    @footerLeadIn
+                    @await Html.PartialAsync("_ContactLine", (string?)null)
                 </p>
             }
             <p>@Tenant.Name</p>

@@ -85,7 +85,7 @@ public sealed class SharedShellComponentsTests(PorticoFixture fx)
     }
 
     private static string Text(string html) =>
-        Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]+>", " ")), @"\s+", " ").Trim();
+        Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]+>", "")), @"\s+", " ").Trim();
 
     private static string Footer(string html) => Regex.Match(html, "<footer.*?</footer>", RegexOptions.Singleline).Value;
 

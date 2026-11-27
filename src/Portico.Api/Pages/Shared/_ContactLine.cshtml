@@ -1,0 +1,55 @@
+@*
+    _ContactLine (R-F1): how to reach the tenant, as one run of inline text. It is the ONE place the tenant's support email and
+    phone become words, so a change of wording or a renamed setting lands here once.
+
+    Takes   Model (string?, optional): a lead-in sentence put first, e.g. "Need a hand?". Null or blank: none.
+    Reads   TenantView.SupportEmail, SupportPhone, SupportPhoneHref (tenant.branding). Nothing else.
+    States  email + phone : Email <a mailto>email</a> or call <a tel>phone</a>.
+            email only    : Email <a mailto>email</a>.
+            phone only    : Call <a tel>phone</a>.
+            neither       : Contact {Tenant.Name} directly.      (no invented details)
+    The phone is a tel: link only when TenantView.SupportPhoneHref is not null; an unusable number is plain text.
+    No wrapper element: place it inside the caller's own <p>. No script, no state: it is the same with JavaScript off.
+
+    Use     @await Html.PartialAsync("_ContactLine", (string?)null)          no lead-in
+            @await Html.PartialAsync("_ContactLine", "Need a hand?")         with a lead-in
+    Always pass the model: a partial called with no model inherits the PAGE's model, which is not a string.
+*@
+@model string?
+@inject TenantView Tenant
+@{
+    var email = Tenant.SupportEmail;
+    var phone = Tenant.SupportPhone;
+    var tel = Tenant.SupportPhoneHref;
+}
+@if (!string.IsNullOrWhiteSpace(Model))
+{
+    <text>@Model </text>
+}
+@if (email is null && phone is null)
+{
+    <text>Contact @(Tenant.Name) directly.</text>
+}
+else if (phone is null)
+{
+    <text>Email <a href="mailto:@email">@email</a>.</text>
+}
+else
+{
+    if (email is not null)
+    {
+        <text>Email <a href="mailto:@email">@email</a> or call </text>
+    }
+    else
+    {
+        <text>Call </text>
+    }
+    if (tel is not null)
+    {
+        <text><a href="@tel">@phone</a>.</text>
+    }
+    else
+    {
+        <text>@(phone).</text>
+    }
+}
