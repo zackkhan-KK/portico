@@ -43,6 +43,7 @@ SUITES=(
   "definer_008|definer_008_test.sql|105|"
   "control_coverage|control_coverage_test.sql|181|"
   "write_split_009|write_split_009_test.sql|77|"
+  "export_job|export_job_test.sql|35|"
 )
 
 # Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new

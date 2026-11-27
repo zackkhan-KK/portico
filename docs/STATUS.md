@@ -184,3 +184,49 @@ Blocked:        W3 on W1.1b · W5 on W3 · W4.2 merge on W2.1 shell
 Confidence:     medium that W2.1 + W4.2 land flows 1, 3, 4 by 2 Dec; LOW for flow 2 by 8 Dec unless W1.1b round 2 lands in one pass
 Dispatched:     W1.1b round 2 · W2.1 DB run + round 2 + token check · W4.2 · W6 evidence fixes
 ```
+
+```
+Cycle:          27 Nov, cycle 9
+Gate:           w7/export-job — PASS. Trial merge f62e3ec: 9 suites exact incl. export_job 29/29, migrate-twice 9/9,
+                dotnet 148/148, harness 88/186 skipped/0, gate 73/79. sme-qa APPROVE (hardening follow-up dispatched).
+                W1.1b run 3 (0561a28, not merged): 9 suites exact incl. sessions_010 121, dotnet 218/218 after 2 real defects
+                fixed red-first (empty password 500; vacuous NewSubmission helper), gate 88/97, 0 inert; round 2 under way.
+Merged:         5584628 w7/export-job (export_job suite + gate coverage)
+Open:           W1.1b round 2 (portico_auth contract + rulings 1-5) · W2.1 first DB run + round 2 · W4.2 split-view queue ·
+                W6 gate evidence fixes · W7 export_job hardening follow-up · W5 prerequisites written (docs/reviews/W5-prerequisites.md)
+At risk:        ESCALATION §1.2 (scope at risk): PILOT-READINESS gap 16 — the manual keyboard and screen-reader passes
+                (~18 h, two sessions) still have no named person. Without them proposal §10's conformance report cannot
+                be issued and flow 6 cannot be claimed. Owner: name a person and book session 1 for after W2.1 + W4.2 merge.
+                Gap 17: RLS trusts app-set identity; owner risk acceptance before real client data.
+                Still open: hosting (true superuser), git remote/CI, attachment storage/scanner, proposal in repo.
+Build:          main 5584628 green — mutants 73/79 killed, 6 survived (contact_segment, outreach_message, outreach_recipient:
+                cut features, NOTES §6), 0 inert, 0 infra (gate 9bd9093a)
+Demo flows:     0 of 6 passing end to end
+Blocked:        W3 on W1.1b · W5 on W3 and its export_job migration contract · W4.2 merge on W2.1 shell
+Confidence:     medium that flows 1, 3, 4 land by 2 Dec; LOW for flow 2 by 8 Dec unless W1.1b round 2 lands in one pass
+Dispatched:     W1.1b round 2 rulings · W7 export_job follow-up
+```
+
+```
+Cycle:          27 Nov, cycle 10 (session restart; all leads re-dispatched; owner rulings 1-10 folded in)
+Gate:           w6/gate-proof-debt — PASS. Reproduced on 1d709b6 with w6/flows-contract: 9 suites exact, migrate-twice 9/9,
+                dotnet 148/148, harness 88 passed / 194 skipped / 0 failed, gate 73/79 under the new gate (8fae38da).
+                CI (owner ruling 10): DB 468/468 and API 148/148 reproduced on a clean GitHub runner; the app job runs nothing.
+Merged:         5584628, b2ad816, 389753a (W7 export_job: suite 35, neuters 23/23) · c94e0e8 W6 gate proof debt
+Open:           Implementation, at the AGENTS.md cap of 4:
+                  W1.1b round 2 (contract and D done at d722a43; S and Q remaining)
+                  W2 (W2.1 round 3 done at a8eb197, awaiting report; migration 011 started; then W2.2 round 1)
+                  W4.2 split-view queue (d3213e6)
+                  W6 CI gate (rulings 4, 5, 9)
+                Review, 5 of 6: W4.2 (accessibility, security, frontend, QA) · W6 flows-contract (QA)
+At risk:        Gap 17 (RLS trusts app-set identity): owner risk acceptance still needed before real client data.
+                Gap 14 (proposal not in repo): every contract change is unverified against it (ruling 7).
+                Closed this cycle: hosting (ruling 1), storage and scanning (ruling 2), gap 16 owner (ruling 3: Waseem Khan).
+Build:          main c94e0e8 green — mutants 73/79 killed, 6 survived (contact_segment, outreach_message, outreach_recipient:
+                cut features), 0 inert, 0 infra (gate 8fae38da)
+Pushed:         yes, origin/main = c94e0e8
+Demo flows:     0 of 6 passing end to end (W2.1 flows 1/4/6 and W4.2 flow 3 are next to merge)
+Blocked:        W3 on W1.1b · W5 on W3 plus the export_job migration · W2.2 on 011
+Confidence:     medium that flows 1, 3, 4, 6 merge by 2 Dec; flow 2 depends on W1.1b round 2 closing this session
+Dispatched:     4 implementation leads · 5 reviewers
+```

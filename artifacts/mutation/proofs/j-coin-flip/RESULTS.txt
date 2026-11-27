@@ -1,33 +1,36 @@
 Coin-flip proof of the "kill does not reproduce" path (measured, not read from the code)
-Target for every run: --only-policy contact_segment.staff_only (a baseline survivor: with no flaky
-suite it exits 1). The flaky suite is registered only in a doctored copy of setup.sh under fixture/.
+Target for every run: --only-policy contact_segment.staff_only (a baseline survivor: with no flaky suite it
+exits 1). The flaky suite is registered only in a doctored copy of setup.sh under fixture/.
 Exit codes: 0 = KILLED (all mutants killed), 1 = SURVIVED, 2 = CONTROL FAILED, 3 = INFRA.
+Reproduce: artifacts/mutation/proofs/j-coin-flip/measure.sh (needs the PG* variables; ~25 minutes).
+  mode A  20 runs:  --setup-file fixture/setup-a.sh   (assertion fails when random() < 0.5 on every run)
+  mode B  40 runs:  --confirm-runs N --setup-file fixture/setup-b.sh   (only when the policy is neutered)
+Per-run output: modeA/run-NN.out, modeB-N1/run-NN.out, modeB-N3/run-NN.out (+ exit-codes.txt); summary.txt.
 
-Commands (repo root, PG* set, gate = db/tests/mutation_gate.sh, J=artifacts/mutation/proofs/j-coin-flip):
-  mode A  for i in 1..20: $G --setup-file $J/fixture/setup-a.sh --only-policy contact_segment.staff_only
-  mode B  for i in 1..40: $G --confirm-runs N --setup-file $J/fixture/setup-b.sh --only-policy contact_segment.staff_only
-  (setup-a: assertion fails when random() < 0.5 on every run; setup-b: only when the policy is neutered)
-Per-run stdout: modeA/run-NN.out, modeB-N1/run-NN.out, modeB-N3/run-NN.out; exit codes in exit-codes.txt.
+CURRENT MEASUREMENT (gate sha256 8fae38da460d6c258319482545e6c41d0940efeec1c19d19f78cf760e8be1ab9, which includes
+norm_line; repo 4d59dbf with the proof scripts of this change)
+  MODE A (independent flake, control included), 20 runs
+    exit 2 (CONTROL FAILED): 20 of 20      theory 1 - 0.5^8 = 99.6% per run (8 control copies)
+  MODE B, 40 runs each
+    --confirm-runs 1   false kill (exit 0): 13 (32.5%)   theory 25.0%
+                       survived  (exit 1): 15 (37.5%)   theory 50.0%
+                       INFRA     (exit 3): 12 (30.0%)   theory 25.0%
+    --confirm-runs 3   false kill (exit 0):  5 (12.5%)   theory  6.25%
+                       survived  (exit 1): 20 (50.0%)   theory 50.0%
+                       INFRA     (exit 3): 15 (37.5%)   theory 43.75%
+  Binomial spread at n=40: the standard deviation of a count is about 3 for the survived and N=1 false-kill
+  cells and about 1.5 for the N=3 false-kill cell (expected 2.5), so 5 of 40 is about 1.6 standard deviations
+  high. Every cell is consistent with theory at n=40; the sample is too small to confirm an exact rate.
 
-MODE A (independent flake, control included), 20 runs
-  exit 2 (CONTROL FAILED): 20 of 20      theory: 1 - 0.5^8 = 99.6% per run (8 control copies)
-  The parallel control catches an independent flake.
+EARLIER MEASUREMENT (before norm_line; gate dde2f8f and the version before it), same fixtures, same counts:
+    N=1: false kill 6, survived 21, INFRA 13       N=3: false kill 2, survived 21, INFRA 17
+  Pooled over both measurements (80 runs per cell): N=1 false kill 19 of 80 (23.8%, theory 25%);
+  N=3 false kill 7 of 80 (8.8%, theory 6.25%).
+  norm_line only rewrites UUIDs, and the fixture's failure text contains none, so the two measurements are
+  the same experiment; they are kept side by side rather than merged into one claim.
 
-MODE B (flake fires only on the mutant, control green), 40 runs each
-  --confirm-runs 1  (one confirmation rerun, the behaviour before this change)
-    exit 0 FALSE KILL : 6  (15.0%)   theory 0.5 * 0.5   = 25.0%
-    exit 1 survived   : 21 (52.5%)   theory 0.5         = 50.0%
-    exit 3 INFRA      : 13 (32.5%)   theory 0.5 * 0.5   = 25.0%
-  --confirm-runs 3  (the new default; KILLED only if the SAME assertion line fails on all 3 reruns)
-    exit 0 FALSE KILL : 2  (5.0%)    theory 0.5 * 0.5^3 = 6.25%
-    exit 1 survived   : 21 (52.5%)   theory 0.5         = 50.0%
-    exit 3 INFRA      : 17 (42.5%)   theory 0.5 * (1 - 0.5^3) = 43.75%
-
-Reading: with one rerun a mutation-conditional flake produced false kills in 6 of 40 runs, a real
-weakness. Three reruns bring the false-kill rate down to the theoretical 0.5^(N+1) (2 of 40 observed;
-n=40 is small, so the observed rates scatter around theory). It is NOT zero: a flake that fires only
-on the mutant cannot be told apart from a real kill by sampling, only made improbable. The parallel
-control handles independent flakes (mode A), which is the realistic case. SUMMARY.md says so.
-
-Note: mid-way through the N=3 batch the gate file was replaced (function-mutation fix, commit dde2f8f).
-That change touches only function mutants; these runs mutate one policy.
+Reading: with one rerun a mutation-conditional flake produces false kills at roughly the theoretical
+rate (0.5^(N+1) for a 50% flake). With three reruns the false-kill rate is lower in the way theory predicts, but
+it is NOT zero: a flake that fires only on the mutant cannot be told apart from a real kill by sampling, only made
+improbable. The parallel control handles independent flakes (mode A), which is the realistic case. SUMMARY.md
+says so.
