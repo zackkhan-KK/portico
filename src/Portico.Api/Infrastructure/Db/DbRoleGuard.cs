@@ -28,6 +28,9 @@ public sealed class DbRoleGuard(
     // against). Any drift, in either direction, between a role's real EXECUTE and the pin stops the host.
 
     /// <summary>Tables the request-path role may only read (every write is a definer function, executed by portico_auth).</summary>
+    /// <summary>export_job columns the request-path role may not read (migration 012).</summary>
+    internal static readonly string[] ExportColumnsHiddenFromApp = ["storage_key", "attempts", "lease_until"];
+
     internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account", "staff_user", "export_job"];
 
     public async Task StartAsync(CancellationToken ct)
@@ -174,11 +177,13 @@ public sealed class DbRoleGuard(
                 $"Refusing to start: the ConnectionStrings:App role can write {string.Join(", ", writable)}. Those tables are written only by " +
                 "definer functions (migrations 010 and 012: sign-in tables by portico_auth, export_job by export_request and the export worker).");
 
-        // The export storage key is never readable on the request path: the API learns it only from export_download_open, which checks
-        // the caller and audits the download (migration 012).
-        if (await app.ExecuteScalarAsync<bool>("select has_column_privilege(current_user, 'public.export_job', 'storage_key', 'select')"))
-            throw new InvalidOperationException(
-                "Refusing to start: the ConnectionStrings:App role can read export_job.storage_key. It must reach a storage key only through export_download_open (migration 012).");
+        // The worker-only columns of export_job are never readable on the request path: the API learns a storage key only from
+        // export_download_open (which checks the caller and audits the download), and the attempt counter and the lease are the
+        // worker's (migration 012).
+        foreach (var column in ExportColumnsHiddenFromApp)
+            if (await app.ExecuteScalarAsync<bool>("select has_column_privilege(current_user, 'public.export_job', @column, 'select')", new { column }))
+                throw new InvalidOperationException(
+                    $"Refusing to start: the ConnectionStrings:App role can read export_job.{column}. It may reach a storage key only through export_download_open, and the attempt and lease columns belong to the export worker (migration 012).");
 
         // business.account_id IS the claim: only claim_business (definer) may write it. The rest of business is column-granted
         // (W3's allow-list), so the table is not in the list above; this one column is checked on its own.

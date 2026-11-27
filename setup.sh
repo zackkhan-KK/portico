@@ -58,7 +58,7 @@ SUITES=(
   "sessions_010|sessions_010_test.sql|184|"
   "control_coverage|control_coverage_test.sql|187|"
   "write_split_009|write_split_009_test.sql|77|"
-  "export_job|export_job_test.sql|83|"
+  "export_job|export_job_test.sql|101|"
 )
 
 # Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new
@@ -231,6 +231,22 @@ else
   summary+=("$(printf '  %-16s %s' rollback_012 'FAILED')")
   echo "---- rollback_012: output (database $rdb12 kept for inspection) ----" >&2
   echo "$rollback12_out" >&2
+fi
+
+# 012 on a database with LEGACY export rows, and two concurrent requests (db/tests/export_legacy_and_concurrency_check.sh). Own database.
+edb="${DB}_t_export_012"
+recreate "$edb"
+set +e
+export012_out="$(db/tests/export_legacy_and_concurrency_check.sh "$edb" 2>&1)"
+export012_status=$?
+set -e
+if [[ $export012_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' export_012 'legacy rows cleaned once; two sessions get one job')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' export_012 'FAILED')")
+  echo "---- export_012: output (database $edb kept for inspection) ----" >&2
+  echo "$export012_out" >&2
 fi
 
 echo

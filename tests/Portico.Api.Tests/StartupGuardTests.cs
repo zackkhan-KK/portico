@@ -143,6 +143,11 @@ public sealed class StartupGuardTests(PorticoFixture fx)
     [InlineData("grant update on export_job to portico_app", "revoke update on export_job from portico_app", "export_job")]
     [InlineData("grant delete on export_job to portico_app", "revoke delete on export_job from portico_app", "export_job")]
     [InlineData("grant select (storage_key) on export_job to portico_app", "revoke select (storage_key) on export_job from portico_app", "storage_key")]
+    [InlineData("grant select (attempts) on export_job to portico_app", "revoke select (attempts) on export_job from portico_app", "attempts")]
+    [InlineData("grant select (lease_until) on export_job to portico_app", "revoke select (lease_until) on export_job from portico_app", "lease_until")]
+    [InlineData("grant update on export_job to public", "revoke update on export_job from public", "export_job")]
+    [InlineData("grant insert on export_job to public", "revoke insert on export_job from public", "export_job")]
+    [InlineData("grant update (status) on export_job to portico_app", "revoke update (status) on export_job from portico_app", "export_job")]
     [InlineData("alter role portico_auth bypassrls", "alter role portico_auth nobypassrls", "BYPASSRLS")]
     [InlineData("grant portico_definer to portico_auth", "revoke portico_definer from portico_auth", "portico_definer")]
     public async Task App_refuses_to_start_when_the_two_login_split_of_migration_010_has_drifted(
