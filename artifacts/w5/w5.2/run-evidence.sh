@@ -14,7 +14,9 @@
 #   dotnet-exports    the export worker and export API tests only (fast loop; not a substitute for `dotnet`)
 #   suite             the 013 suite alone, then the 013 shell checks
 set -uo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
+# TREE: run the stages against another checkout (a proof worktree at an exact commit) with THIS script; the first line of every log is that tree's HEAD.
+cd "${TREE:-$(dirname "${BASH_SOURCE[0]}")/../../..}"
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${EVIDENCE_DIR:-artifacts/w5/w5.2/logs}"   # base proof: EVIDENCE_DIR=artifacts/w5/w5.2/logs-base
 mkdir -p "$OUT"
 : "${PGHOST:?PGHOST must name your own container}" "${PGPORT:?}" "${PGUSER:?}" "${PGPASSWORD:?}"
@@ -37,6 +39,9 @@ for stage in "$@"; do
     dotnet)  run dotnet dotnet test Portico.slnx -nologo || rc=1 ;;
     dotnet-exports) run dotnet-exports dotnet test tests/Portico.Api.Tests -nologo --filter "FullyQualifiedName~Export" || rc=1 ;;
     suite)   DB=w52_suite run suite ./setup.sh || rc=1 ;;
+    suite013)      TS="$(date +%s)"; (cd "${TREE:-.}" && run suite013 "$SELF/run-013-suite.sh" "w52_s013_$TS") || rc=1 ;;
+    dotnet-worker) run dotnet-worker dotnet test tests/Portico.Api.Tests -nologo --filter "FullyQualifiedName~ExportWorkerTests|FullyQualifiedName~ExportCsvTests" || rc=1 ;;
+    checks013)     TS="$(date +%s)"; run checks013 bash -c "db/tests/export_worker_013_check.sh w52_c013_$TS && db/tests/rollback_013_check.sh w52_r013_$TS" || rc=1 ;;
     *) echo "unknown stage: $stage" >&2; rc=2 ;;
   esac
 done
