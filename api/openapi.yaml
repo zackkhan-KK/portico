@@ -142,6 +142,14 @@ paths:
         Every record returned writes a submission.read audit row in the same
         transaction; if the audit write fails the request fails with 500 and returns
         no data. Response: { items: [SubmissionSummary], next_cursor: string | null }.
+        Any query parameter other than cursor, limit, status and form is refused, so a
+        typo such as ?statuss= cannot silently widen an audited read.
+        Every 400 code this operation returns: invalid_limit, invalid_cursor,
+        invalid_status, invalid_form, unknown_parameter.
+      x-error-codes:
+        "400": [invalid_limit, invalid_cursor, invalid_status, invalid_form, unknown_parameter]
+        "401": [unauthenticated]
+        "403": [forbidden]
       parameters:
         - { name: cursor, in: query, schema: { type: string } }
         - { name: limit,  in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
@@ -162,7 +170,12 @@ paths:
         data, and each document's metadata (never file bytes, never a storage key).
         Sets an ETag, which PATCH requires back as If-Match. Writes one
         submission.read audit row in the same transaction. An id in another tenant
-        is 404 not_found, byte-identical to an id that does not exist.
+        is 404 not_found, byte-identical to an id that does not exist, as is an id
+        that is not a UUID. This operation has no 400.
+      x-error-codes:
+        "401": [unauthenticated]
+        "403": [forbidden]
+        "404": [not_found]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: "OK. Body is SubmissionDetail; ETag header carries the version" }
@@ -182,11 +195,28 @@ paths:
         Optimistic concurrency: If-Match is required and must carry the ETag from the
         last read. Missing is 428 precondition_required; malformed is 400
         invalid_if_match; stale is 412 precondition_failed (a lost update, nothing
-        written). Sets reviewed_by and reviewed_at from the session, never from the
-        body. An optional note is stored as an internal submission_note. Writes one
-        submission.decided audit row with before and after in the same transaction; if
-        the audit write fails the decision is not persisted and the response is 500.
-        A cross-tenant id is 404 not_found.
+        written). "If-Match: *" is not supported: it is 400 invalid_if_match, because
+        a decision must name the version it was made against. Weak validators (W/"n")
+        are accepted. reviewed_by and reviewed_at mean decided: they are set from the
+        session, never from the body, and only when the status becomes accepted or
+        declined. in_review and needs_info leave them as they were (null). An
+        optional note (1 to 2000 characters, no NUL) is stored as an internal
+        submission_note. Writes one submission.decided audit row with before and
+        after in the same transaction; if the audit write fails the decision is not
+        persisted and the response is 500. A cross-tenant id is 404 not_found. The
+        body may not exceed 16 KB.
+        Every 400 code this operation returns: invalid_body (not a JSON object, not
+        valid JSON text such as a lone surrogate, a duplicate member, or over 16 KB),
+        unknown_field, validation_failed (status missing or not one of the five,
+        note empty, too long, not text, or containing NUL), invalid_if_match.
+      x-error-codes:
+        "400": [invalid_body, unknown_field, validation_failed, invalid_if_match]
+        "401": [unauthenticated]
+        "403": [forbidden]
+        "404": [not_found]
+        "409": [invalid_transition]
+        "412": [precondition_failed]
+        "428": [precondition_required]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: If-Match, in: header, required: true, schema: { type: string } }
@@ -331,10 +361,11 @@ components:
     SubmissionDecisionResult:
       type: object
       required: [id, status, reviewed_by, reviewed_at, version]
+      description: reviewed_by and reviewed_at are null unless status is accepted or declined.
       properties:
         id: { type: string, format: uuid }
         status: { $ref: "#/components/schemas/SubmissionStatus" }
-        reviewed_by: { type: string, format: uuid }
-        reviewed_at: { type: string, format: date-time }
+        reviewed_by: { type: [string, "null"], format: uuid }
+        reviewed_at: { type: [string, "null"], format: date-time }
         version: { type: string }
         note_id: { type: [string, "null"], format: uuid }

@@ -112,16 +112,16 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
         var etag = await ETagOf(client, cookie, id);
 
-        var response = await Patch(client, cookie, id, """{"status":"needs_info","note":"Please attach the lease."}""", etag);
+        var response = await Patch(client, cookie, id, """{"status":"accepted","note":"Lease on file."}""", etag);
 
         var body = await Json(response);
-        Assert.Equal("needs_info", body.GetProperty("status").GetString());
+        Assert.Equal("accepted", body.GetProperty("status").GetString());
         Assert.Equal(fx.LakeReviewer.Id, body.GetProperty("reviewed_by").GetGuid());
         Assert.NotEqual(etag, response.Headers.ETag!.Tag);   // the version moved
 
         await using var db = await fx.OpenPrivilegedAsync();
         var row = await db.QuerySingleAsync("select status, reviewed_by, reviewed_at from submission where id = @id", new { id });
-        Assert.Equal("needs_info", (string)row.status);
+        Assert.Equal("accepted", (string)row.status);
         Assert.Equal(fx.LakeReviewer.Id, (Guid)row.reviewed_by);
         Assert.NotNull(row.reviewed_at);
 
@@ -138,14 +138,58 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
         Assert.Equal("submission", (string)a.entity_type);
         Assert.Equal("submitted", (string)a.before_status);
         Assert.Null((string?)a.before_by);
-        Assert.Equal("needs_info", (string)a.after_status);
+        Assert.Equal("accepted", (string)a.after_status);
         Assert.Equal(fx.LakeReviewer.Id.ToString(), (string)a.after_by);
 
         var note = (await db.QueryAsync("select author_id, body, visibility, tenant_id from submission_note where submission_id = @id", new { id })).Single();
-        Assert.Equal("Please attach the lease.", (string)note.body);
+        Assert.Equal("Lease on file.", (string)note.body);
         Assert.Equal("internal", (string)note.visibility);
         Assert.Equal(fx.LakeReviewer.Id, (Guid)note.author_id);
         Assert.Equal(fx.LakeForestId, (Guid)note.tenant_id);
+    }
+
+    [Theory]
+    [InlineData("in_review")]
+    [InlineData("needs_info")]
+    public async Task A_working_status_does_not_set_reviewed_by_or_reviewed_at(string status)
+    {
+        var id = await NewSubmission(fx.LakeForestId, "commercial_registration");
+        var client = fx.ClientFor("lakeforest");
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await Patch(client, cookie, id, $$"""{"status":"{{status}}"}""", await ETagOf(client, cookie, id));
+
+        var body = await Json(response);
+        Assert.Equal(status, body.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("reviewed_by").ValueKind);
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("reviewed_at").ValueKind);
+
+        await using var db = await fx.OpenPrivilegedAsync();
+        var row = await db.QuerySingleAsync("select reviewed_by, reviewed_at from submission where id = @id", new { id });
+        Assert.Null((Guid?)row.reviewed_by);
+        Assert.Null((DateTime?)row.reviewed_at);
+        var audit = await db.QuerySingleAsync("select after->>'reviewed_by' as by, after->>'status' as status from audit_event where action = 'submission.decided' and entity_id = @id", new { id });
+        Assert.Null((string?)audit.by);
+        Assert.Equal(status, (string)audit.status);
+    }
+
+    [Theory]
+    [InlineData("accepted")]
+    [InlineData("declined")]
+    public async Task A_final_decision_sets_reviewed_by_and_reviewed_at(string status)
+    {
+        var id = await NewSubmission(fx.LakeForestId, "commercial_registration", status: "in_review");
+        var client = fx.ClientFor("lakeforest");
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var body = await Json(await Patch(client, cookie, id, $$"""{"status":"{{status}}"}""", await ETagOf(client, cookie, id)));
+
+        Assert.Equal(fx.LakeReviewer.Id, body.GetProperty("reviewed_by").GetGuid());
+        Assert.NotEqual(JsonValueKind.Null, body.GetProperty("reviewed_at").ValueKind);
+        await using var db = await fx.OpenPrivilegedAsync();
+        var row = await db.QuerySingleAsync("select reviewed_by, reviewed_at from submission where id = @id", new { id });
+        Assert.Equal(fx.LakeReviewer.Id, (Guid)row.reviewed_by);
+        Assert.NotNull(row.reviewed_at);
     }
 
     [Fact]
@@ -237,6 +281,7 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
         Assert.Equal("invalid_transition", await StaffBusinessesTests.ErrorCode(response));
         Assert.Equal(from, await StatusOf(id));
         Assert.Equal(0, await DecidedAuditCount(id));
+        Assert.Equal(0, await NoteCount(id));   // the note on a refused decision is not kept
     }
 
     [Theory]
@@ -277,6 +322,36 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
         Assert.Equal("precondition_failed", await StaffBusinessesTests.ErrorCode(lost));
         Assert.Equal("in_review", await StatusOf(id));
         Assert.Equal(1, await DecidedAuditCount(id));
+        Assert.Equal(0, await NoteCount(id));   // the lost update's note is not kept
+    }
+
+    [Fact]
+    public async Task A_decision_waits_on_the_row_lock_then_sees_the_new_version_and_gets_412()
+    {
+        var id = await NewSubmission(fx.LakeForestId, "commercial_registration");
+        var client = fx.ClientFor("lakeforest");
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+        var etag = await ETagOf(client, cookie, id);
+
+        // Someone else holds the row. Without SELECT ... FOR UPDATE in the decision, it would read the
+        // old version at once, pass the check, and only its UPDATE would wait; it would then overwrite.
+        await using var other = await fx.OpenPrivilegedAsync();
+        await using var tx = await other.BeginTransactionAsync();
+        await other.ExecuteAsync("select 1 from submission where id = @id for update", new { id }, tx);
+
+        var decision = Patch(client, cookie, id, """{"status":"declined","note":"loser"}""", etag);
+        var first = await Task.WhenAny(decision, Task.Delay(500));
+        Assert.False(ReferenceEquals(first, decision), "the decision must still be waiting on the row lock");
+
+        await other.ExecuteAsync("update submission set status = status where id = @id", new { id }, tx);   // new xmin
+        await tx.CommitAsync();
+
+        var response = await decision.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(HttpStatusCode.PreconditionFailed, response.StatusCode);
+        Assert.Equal("precondition_failed", await StaffBusinessesTests.ErrorCode(response));
+        Assert.Equal("submitted", await StatusOf(id));
+        Assert.Equal(0, await DecidedAuditCount(id));
+        Assert.Equal(0, await NoteCount(id));   // the loser wrote no note
     }
 
     [Fact]
@@ -288,11 +363,12 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
         var etag = await ETagOf(client, cookie, id);
 
         var results = await Task.WhenAll(
-            Patch(client, cookie, id, """{"status":"accepted"}""", etag),
-            Patch(client, cookie, id, """{"status":"declined"}""", etag));
+            Patch(client, cookie, id, """{"status":"accepted","note":"a"}""", etag),
+            Patch(client, cookie, id, """{"status":"declined","note":"b"}""", etag));
 
         Assert.Equal([HttpStatusCode.OK, HttpStatusCode.PreconditionFailed], results.Select(r => r.StatusCode).Order());
         Assert.Equal(1, await DecidedAuditCount(id));
+        Assert.Equal(1, await NoteCount(id));
     }
 
     [Fact]
@@ -350,6 +426,76 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(code, await StaffBusinessesTests.ErrorCode(response));
+        Assert.Equal("submitted", await StatusOf(id));
+    }
+
+    [Theory]
+    [InlineData("*")]                // If-Match: * is not supported; the version must be named
+    [InlineData("abc")]
+    [InlineData("\"abc\"")]
+    [InlineData("\"\"")]
+    [InlineData("\"-1\"")]
+    [InlineData("\"4294967296\"")]
+    public async Task An_If_Match_this_API_did_not_issue_gets_400_invalid_if_match(string ifMatch)
+    {
+        var id = await NewSubmission(fx.LakeForestId, "commercial_registration");
+        var client = fx.ClientFor("lakeforest");
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await Patch(client, cookie, id, """{"status":"in_review"}""", ifMatch);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("invalid_if_match", await StaffBusinessesTests.ErrorCode(response));
+        Assert.Equal("submitted", await StatusOf(id));
+    }
+
+    [Fact]
+    public async Task A_body_over_16_KB_gets_400_invalid_body()
+    {
+        var id = await NewSubmission(fx.LakeForestId, "commercial_registration");
+        var client = fx.ClientFor("lakeforest");
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+        var etag = await ETagOf(client, cookie, id);
+        var body = JsonSerializer.Serialize(new { status = "in_review", note = new string('x', 16 * 1024 + 1) });
+
+        var response = await Patch(client, cookie, id, body, etag);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("invalid_body", await StaffBusinessesTests.ErrorCode(response));
+        Assert.Equal("submitted", await StatusOf(id));
+        Assert.Equal(0, await NoteCount(id));
+    }
+
+    [Fact]
+    public async Task A_NUL_in_the_note_gets_400_validation_failed_not_a_500()
+    {
+        var id = await NewSubmission(fx.LakeForestId, "commercial_registration");
+        var client = fx.ClientFor("lakeforest");
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        // The backslash-u escape reaches the server as text; Postgres text cannot hold the character it decodes to.
+        var response = await Patch(client, cookie, id, """{"status":"in_review","note":"before\u0000after"}""", await ETagOf(client, cookie, id));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("validation_failed", await StaffBusinessesTests.ErrorCode(response));
+        Assert.Equal("submitted", await StatusOf(id));
+        Assert.Equal(0, await NoteCount(id));
+    }
+
+    [Theory]
+    [InlineData("""{"status":"in_review","note":"\ud800"}""")]         // lone high surrogate
+    [InlineData("""{"status":"in_review","note":"\udc00x"}""")]        // lone low surrogate
+    [InlineData("""{"status":"in_review","\ud800":"x"}""")]            // in a member name
+    public async Task A_lone_surrogate_gets_400_invalid_body_not_a_500(string body)
+    {
+        var id = await NewSubmission(fx.LakeForestId, "commercial_registration");
+        var client = fx.ClientFor("lakeforest");
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await Patch(client, cookie, id, body, await ETagOf(client, cookie, id));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("invalid_body", await StaffBusinessesTests.ErrorCode(response));
         Assert.Equal("submitted", await StatusOf(id));
     }
 
@@ -580,6 +726,30 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
         Assert.Equal(code, await StaffBusinessesTests.ErrorCode(response));
     }
 
+    [Theory]
+    [InlineData("?statuss=in_review", "statuss")]               // a typo must not silently widen an audited read
+    [InlineData("?status=in_review&tenant_id=x", "tenant_id")]
+    [InlineData("?limit=5&Limit=6", null)]                      // names are case-sensitive
+    [InlineData("?page=2", "page")]
+    public async Task An_unknown_query_parameter_gets_400_and_reads_and_audits_nothing(string query, string? name)
+    {
+        var q = await Queue();
+        var client = fx.ClientFor("queuecity");
+        var cookie = await StaffLogin.SignInAsync(client, q.Reviewer);
+        var before = await DbNow();
+
+        var response = await StaffLogin.GetAsync(client, Path + query, cookie);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error");
+        Assert.Equal("unknown_parameter", error.GetProperty("code").GetString());
+        if (name is not null) Assert.True(error.GetProperty("fields").TryGetProperty(name, out _));
+        await using var db = await fx.OpenPrivilegedAsync();
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>(
+            "select count(*) from audit_event where action = 'submission.read' and actor_id = @a and created_at >= @before",
+            new { a = q.Reviewer.Id, before }));
+    }
+
     [Fact]
     public async Task If_the_audit_insert_fails_the_list_fails_and_returns_no_data()
     {
@@ -683,6 +853,12 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     {
         await using var db = await fx.OpenPrivilegedAsync();
         return await db.ExecuteScalarAsync<string>("select status from submission where id = @id", new { id }) ?? "";
+    }
+
+    private async Task<int> NoteCount(Guid id)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<int>("select count(*) from submission_note where submission_id = @id", new { id });
     }
 
     private async Task<int> DecidedAuditCount(Guid id)

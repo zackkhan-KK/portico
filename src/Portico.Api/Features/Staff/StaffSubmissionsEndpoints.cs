@@ -13,6 +13,9 @@
 //   detail   one submission.read row
 //   decision one submission.decided row with before/after, plus the optional internal note
 //
+// reviewed_by and reviewed_at mean DECIDED: they are set only when the status becomes accepted or declined.
+// in_review and needs_info are working states and leave them as they were (null on the way to a decision).
+//
 // shortcut: xmin exposes cluster-wide xid and repeat wraparound; upgrade version column in later migration.
 //
 // Concurrency. submission has no version column and this slice has no migration, so the version is the
@@ -43,6 +46,8 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     private const int MaxFormKeyLength = 100;
 
     /// <summary>The closed set of submission.status values (001_schema.sql check constraint).</summary>
+    private static readonly HashSet<string> ListParameters = new(StringComparer.Ordinal) { "cursor", "limit", "status", "form" };
+
     public static readonly IReadOnlyList<string> Statuses = ["submitted", "in_review", "needs_info", "accepted", "declined"];
 
     /// <summary>
@@ -84,14 +89,14 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
         DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version,
         JsonElement Data, IReadOnlyList<DocumentMetadata> Documents);
 
-    public sealed record DecisionResult(Guid Id, string Status, Guid ReviewedBy, DateTime ReviewedAt, string Version, Guid? NoteId);
+    public sealed record DecisionResult(Guid Id, string Status, Guid? ReviewedBy, DateTime? ReviewedAt, string Version, Guid? NoteId);
 
     private sealed record DetailRow(
         Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail, Guid? AssignedTo,
         DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version, string Data);
 
-    private sealed record UpdatedRow(DateTime ReviewedAt, string Version);
+    private sealed record UpdatedRow(Guid? ReviewedBy, DateTime? ReviewedAt, string Version);
 
     private sealed record LockedRow(string Status, Guid? ReviewedBy, DateTime? ReviewedAt, string Version);
 
@@ -100,6 +105,12 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     private static async Task<IResult> ListAsync(
         HttpRequest request, RequestDb db, AuditWriter audit, CancellationToken ct)
     {
+        // A typo such as ?statuss= must not silently widen an audited read.
+        var unknownParameters = request.Query.Keys.Where(k => !ListParameters.Contains(k)).ToList();
+        if (unknownParameters.Count > 0)
+            return BadRequest("unknown_parameter", "The request has query parameters this list does not accept.",
+                unknownParameters.ToDictionary(k => k, _ => "Not a parameter of this endpoint."));
+
         if (!TryLimit(request.Query["limit"], out var limit))
             return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_limit", "limit must be a whole number of at least 1.");
 
@@ -232,9 +243,11 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
                 $"A submission that is {current.Status} cannot become {newStatus}.");
 
         var updated = await db.QuerySingleOrDefaultAsync<UpdatedRow>("""
-            update submission set status = @status, reviewed_by = @actor, reviewed_at = now()
+            update submission set status = @status,
+                   reviewed_by = case when @status in ('accepted', 'declined') then @actor else reviewed_by end,
+                   reviewed_at = case when @status in ('accepted', 'declined') then now() else reviewed_at end
             where id = @id
-            returning reviewed_at, xmin::text as version
+            returning reviewed_by, reviewed_at, xmin::text as version
             """, new { id = submissionId, status = newStatus, actor }, ct)
             ?? throw new InvalidOperationException("The locked submission vanished before its decision was written.");
 
@@ -256,13 +269,13 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
             after: new Dictionary<string, object?>
             {
                 ["status"] = newStatus,
-                ["reviewed_by"] = actor,
+                ["reviewed_by"] = updated.ReviewedBy,
                 ["reviewed_at"] = updated.ReviewedAt,
                 ["note_id"] = noteId,
             }, ct: ct);
 
         http.Response.Headers.ETag = ETag(updated.Version);
-        return Results.Ok(new DecisionResult(submissionId, newStatus, actor, updated.ReviewedAt, updated.Version, noteId));
+        return Results.Ok(new DecisionResult(submissionId, newStatus, updated.ReviewedBy, updated.ReviewedAt, updated.Version, noteId));
     }
 
     private readonly record struct Decision(string? Status, string? Note, IResult? Error);
@@ -293,44 +306,62 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
 
         using (doc)
         {
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return Bad("invalid_body", "The request body must be a JSON object.");
-
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var unknown = new Dictionary<string, string>();
-            JsonElement? status = null, note = null;
-            foreach (var property in doc.RootElement.EnumerateObject())
+            try
             {
-                if (!seen.Add(property.Name)) return Bad("invalid_body", $"\"{property.Name}\" appears more than once.");
-                switch (property.Name)
-                {
-                    case "status": status = property.Value; break;
-                    case "note": note = property.Value; break;
-                    default: unknown[property.Name] = "Not a field of a decision."; break;
-                }
+                return Interpret(doc);
             }
-            if (unknown.Count > 0) return Bad("unknown_field", "The request has fields a decision does not accept.", unknown);
+            catch (InvalidOperationException)
+            {
+                // JsonElement.GetString / property names throw on text that is not valid Unicode,
+                // e.g. a lone surrogate escape. That is a bad body, not a server fault.
+                return Bad("invalid_body", "The request body is not valid JSON text.");
+            }
+        }
+    }
 
-            if (status is not { ValueKind: JsonValueKind.String } s || !Statuses.Contains(s.GetString()!))
+    private static Decision Interpret(JsonDocument doc)
+    {
+        if (doc.RootElement.ValueKind != JsonValueKind.Object) return Bad("invalid_body", "The request body must be a JSON object.");
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var unknown = new Dictionary<string, string>();
+        JsonElement? status = null, note = null;
+        foreach (var property in doc.RootElement.EnumerateObject())
+        {
+            if (!seen.Add(property.Name)) return Bad("invalid_body", $"\"{property.Name}\" appears more than once.");
+            switch (property.Name)
+            {
+                case "status": status = property.Value; break;
+                case "note": note = property.Value; break;
+                default: unknown[property.Name] = "Not a field of a decision."; break;
+            }
+        }
+        if (unknown.Count > 0) return Bad("unknown_field", "The request has fields a decision does not accept.", unknown);
+
+        if (status is not { ValueKind: JsonValueKind.String } s || !Statuses.Contains(s.GetString()!))
+            return Bad("validation_failed", "The request is not valid.",
+                new Dictionary<string, string> { ["status"] = $"Required. One of: {string.Join(", ", Statuses)}." });
+
+        string? noteText = null;
+        if (note is { } n && n.ValueKind != JsonValueKind.Null)
+        {
+            noteText = n.ValueKind == JsonValueKind.String ? n.GetString()!.Trim() : null;
+            // NUL cannot be stored in a Postgres text column; refuse it here rather than fail the insert.
+            if (noteText is null || noteText.Length == 0 || noteText.Length > MaxNoteLength || noteText.Contains('\0'))
                 return Bad("validation_failed", "The request is not valid.",
-                    new Dictionary<string, string> { ["status"] = $"Required. One of: {string.Join(", ", Statuses)}." });
-
-            string? noteText = null;
-            if (note is { } n && n.ValueKind != JsonValueKind.Null)
-            {
-                noteText = n.ValueKind == JsonValueKind.String ? n.GetString()!.Trim() : null;
-                if (noteText is null || noteText.Length == 0 || noteText.Length > MaxNoteLength)
-                    return Bad("validation_failed", "The request is not valid.",
-                        new Dictionary<string, string> { ["note"] = $"Text of 1 to {MaxNoteLength} characters." });
-            }
-
-            return new Decision(s.GetString(), noteText, null);
+                    new Dictionary<string, string> { ["note"] = $"Text of 1 to {MaxNoteLength} characters, without NUL." });
         }
 
-        static Decision Bad(string code, string message, IDictionary<string, string>? fields = null) =>
-            new(null, null, Results.Json(
-                new ApiErrors.ErrorBody(new ApiErrors.ErrorDetail(code, message, fields)),
-                statusCode: StatusCodes.Status400BadRequest));
+        return new Decision(s.GetString(), noteText, null);
     }
+
+    private static Decision Bad(string code, string message, IDictionary<string, string>? fields = null) =>
+        new(null, null, BadRequest(code, message, fields));
+
+    private static IResult BadRequest(string code, string message, IDictionary<string, string>? fields = null) =>
+        Results.Json(
+            new ApiErrors.ErrorBody(new ApiErrors.ErrorDetail(code, message, fields)),
+            statusCode: StatusCodes.Status400BadRequest);
 
     // ---- shared --------------------------------------------------------------------------------
 
