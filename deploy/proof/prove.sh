@@ -44,7 +44,9 @@ served_env() {    # the environment the served Playwright specs run with (same a
   # only asks that the directory exists, so the skip set matches CI's. A spec that needs a claim mail still skips (its other surfaces are missing).
   mkdir -p "$DIR/outbox-empty"; export PORTICO_OUTBOX_PATH="$DIR/outbox-empty"
   unset PORTICO_STRICT_SURFACES PORTICO_TEST_ACCOUNTS
+  # With accounts (the `provision` step ran): the same conditions as the CI app job after W4's provisioning step.
   [[ -n "${PROOF_ACCOUNTS:-}" ]] && export PORTICO_TEST_ACCOUNTS="$PROOF_ACCOUNTS"
+  [[ -z "${PORTICO_TEST_ACCOUNTS:-}" && -f "$DIR/accounts.json" ]] && export PORTICO_TEST_ACCOUNTS="$DIR/accounts.json"
 }
 playwright_ledger() {   # authz + e2e in ledger mode, then the skip-ledger check
   served_env
@@ -141,11 +143,13 @@ case "$step" in
     # Test accounts for the proofs that sign a reviewer in: W4.2's own provisioner (tests/E2eProvision), run against the proof database with the app's key ring copied from
     # the container (the TOTP secrets are protected with it). PROOF_PROVISIONER_SRC is a checkout or archive of a tree that has tests/E2eProvision (branch w4.2).
     ensure_env
-    prov="${PROOF_PROVISIONER_SRC:?set PROOF_PROVISIONER_SRC to a tree that contains tests/E2eProvision}"
+    prov="${PROOF_PROVISIONER_SRC:-$ROOT}"
+    # The provisioner refuses any database that is not marked as a throwaway (bin/serve-app.sh does this for CI's database); the proof database is one.
+    psql_db -c "comment on database \"$(envval POSTGRES_DB)\" is 'portico:e2e-throwaway'" > /dev/null
     kdir="$DIR/keys-$(date +%s)"
     docker cp "${PROJECT}-app-1:/data/keys" "$kdir" > /dev/null
-    PORTICO_E2E_CONFIRM=1 PORTICO_E2E_DB="Host=127.0.0.1;Port=$DBPORT;Database=$(envval POSTGRES_DB);Username=postgres;Password=$(envval POSTGRES_PASSWORD)" \
-      dotnet run --project "$prov/tests/E2eProvision" -- --keys "$kdir" --port "$PORT" --domain localhost --out "$DIR/accounts.json" 2>&1 | tail -2 | sanitise
+    PORTICO_E2E_DB="Host=127.0.0.1;Port=$DBPORT;Database=$(envval POSTGRES_DB);Username=postgres;Password=$(envval POSTGRES_PASSWORD)" \
+      dotnet run --project "$prov/tests/E2eProvision" -- --keys "$kdir" --port "$PORT" --out "$DIR/accounts.json" 2>&1 | tail -1 | sanitise
     chmod 600 "$DIR/accounts.json" ;;
 
   clamd-down)
