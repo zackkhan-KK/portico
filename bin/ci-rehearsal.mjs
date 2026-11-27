@@ -28,6 +28,7 @@ fs.mkdirSync(LOGS, { recursive: true });
 const sh = (cmd, a, o = {}) => spawnSync(cmd, a, { encoding: 'utf8', maxBuffer: 1 << 28, ...o });
 const git = (...a) => sh('git', ['-C', ROOT, ...a]).stdout.trim();
 const REF = opt('--ref', 'HEAD');                                             // what is tested: HEAD by default, or any branch/sha of this repository (its own workflow file is used)
+const CPUS = opt('--cpus', ''), MEMORY = opt('--memory', '');
 const NO_IPV6 = args.includes('--no-ipv6');                                   // negative control: a job container without ::1
 const HEAD = git('rev-parse', REF);                                           // the stamp of every log is the sha of the tree that was tested
 const dirty = REF === 'HEAD' ? git('status', '--porcelain') : '';
@@ -95,7 +96,7 @@ function runJob(id, job, results) {
   state.needsResults = needs.map((n) => results[n] ?? 'skipped');
   const ctx = makeCtx(state);
   log(HEAD);
-  log(`ci-rehearsal: job ${id} (${job.name ?? id}); event ${EVENT}; workflow .github/workflows/portico-tests.yml at ${REF === 'HEAD' ? 'HEAD' : `${REF} (the line above is ${REF}'s sha; the runner script is this checkout's ${git('rev-parse', 'HEAD').slice(0, 7)})`}; image ${IMAGE}${NO_IPV6 ? '; NEGATIVE CONTROL: no ::1 in the job container' : ''}`);
+  log(`ci-rehearsal: job ${id} (${job.name ?? id}); event ${EVENT}; workflow .github/workflows/portico-tests.yml at ${REF === 'HEAD' ? 'HEAD' : `${REF} (the line above is ${REF}'s sha; the runner script is this checkout's ${git('rev-parse', 'HEAD').slice(0, 7)})`}; image ${IMAGE}${NO_IPV6 ? '; NEGATIVE CONTROL: no ::1 in the job container' : ''}${CPUS || MEMORY ? `; job container limited to ${CPUS || 'all'} cpus, ${MEMORY || 'all'} memory` : ''}`);
   const alwaysRun = job.if !== undefined && /always\(\)/.test(String(job.if));
   if (needs.some((n) => results[n] !== 'success') && !alwaysRun) {
     log(`SKIPPED: needs ${needs.map((n) => `${n}=${results[n] ?? 'skipped'}`).join(', ')}`);
@@ -117,6 +118,9 @@ function runJob(id, job, results) {
     const mounts = ['-v', 'portico-w6ci-npm:/home/runner/.npm', '-v', 'portico-w6ci-nuget:/home/runner/.nuget', '-v', 'portico-w6ci-pw:/home/runner/.cache'];
     // The runner (a VM) has the IPv6 loopback; a container's loopback has it only when asked. A job with a service shares the service's namespace (set above).
     const extra = svc ? [] : ['--sysctl', `net.ipv6.conf.all.disable_ipv6=${NO_IPV6 ? 1 : 0}`];
+    // A private repository's runner has 2 vCPU and 7 GB (public: 4 vCPU, 16 GB): `--cpus 2 --memory 7g` holds the JOB container to that. (Testcontainers' sibling containers and the
+    // service container are not limited: they are separate containers on this Docker VM.)
+    if (CPUS) extra.push('--cpus', CPUS); if (MEMORY) extra.push('--memory', MEMORY);
     if (id === 'dotnet') extra.push('-v', '/var/run/docker.sock:/var/run/docker.sock', '--group-add', '0', '-e', 'TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal');   // Testcontainers (rehearsal-only env)
     dockerRun(ctr, [...net, ...mounts, ...extra, '--entrypoint', 'sleep'], IMAGE, ['infinity']);
     inCtr(ctr, `mkdir -p ${WS} ${TMP}`);
@@ -126,7 +130,7 @@ function runJob(id, job, results) {
 
     const jobEnv = {}; const ghEnv = `${TMP}/_github_env`, ghSummary = `${TMP}/_github_step_summary`;
     const baseEnv = { HOME: '/home/runner', CI: 'true', GITHUB_ACTIONS: 'true', RUNNER_OS: 'Linux', RUNNER_TEMP: TMP, GITHUB_WORKSPACE: WS, GITHUB_ENV: ghEnv, GITHUB_STEP_SUMMARY: ghSummary,
-      GITHUB_EVENT_NAME: EVENT, GITHUB_SHA: HEAD, GITHUB_REF: 'refs/heads/rehearsal', GITHUB_REPOSITORY: 'local/portico', TZ: 'UTC' };
+      GITHUB_EVENT_NAME: EVENT, GITHUB_SHA: HEAD, GITHUB_REF: 'refs/heads/rehearsal', GITHUB_REPOSITORY: 'local/portico', TZ: 'UTC', LANG: 'C.UTF-8' };
     for (const [k, v] of Object.entries(job.env ?? {})) jobEnv[k] = interpolate(v, ctx);
     let n = 0;
     for (const step of job.steps) {

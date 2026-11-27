@@ -137,7 +137,7 @@ function main(argv: string[]): number {
   for (const e of v.regressed) lines.push(`SKIPPED BUT NOT IN THE LEDGER (a spec regressed into skipping, or a new one skips silently): ${e.id}\n    waits on: ${e.waitsOn.join('; ') || '(no reason given)'}`);
   for (const e of v.stale) lines.push(`IN THE LEDGER BUT DID NOT SKIP (it runs now, or no longer exists; remove it from the ledger): ${e.id}`);
   for (const c of v.reasonChanged) lines.push(`STILL SKIPPED, DIFFERENT REASON (update the ledger): ${c.id}\n    ledger: ${c.ledger.join('; ')}\n    run:    ${c.run.join('; ')}`);
-  for (const id of v.lostPasses) lines.push(`A PINNED PASS IS GONE (deleted, renamed, skipped or failing; a passing test cannot just disappear): ${id}`);
+  for (const id of v.lostPasses) lines.push(`A PINNED PASS IS GONE (deleted, renamed, skipped, failing, or FLAKY: it passed only on a retry, which is not a pass here; a passing test cannot just disappear): ${id}`);
   for (const id of v.unpinnedPasses) lines.push(`PASSES BUT IS NOT PINNED (re-measure with skips:write and review the diff; a new passing test must be recorded): ${id}`);
   for (const d of v.duplicates) lines.push(`DUPLICATE ID: ${d}`);
   console.log(

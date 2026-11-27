@@ -1,4 +1,4 @@
-import { test as base, expect, type APIRequestContext, type Browser } from '@playwright/test';
+import { test as base, expect, type APIRequestContext } from '@playwright/test';
 import { assertNoBlockingViolations } from './a11y.ts';
 import { loadAccounts, type TestAccounts } from './accounts.ts';
 import { probeSurface, SURFACES, type SurfaceId } from './surfaces.ts';
@@ -35,16 +35,18 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   a11y: async ({ page }, use) => {
     await use((label) => assertNoBlockingViolations(page, label));
   },
-  surfaces: async ({ request, playwright, baseURL }, use, testInfo) => {
-    let launched: Promise<Browser> | undefined;
-    const browser = () => (launched ??= playwright.chromium.launch());
+  // The page probes use the WORKER's browser (Playwright's own `browser` fixture: launched once per worker, closed by Playwright, and neither counted against a test's
+  // timeout). This fixture used to launch a SECOND Chromium for the probes and close it in its own teardown. That put a cold launch, the probe's first page load and a
+  // close inside the 30 s budget of the first test of every worker, and on a loaded machine (a 2 vCPU runner, a shared agent box) it timed out "tearing down the
+  // `surfaces` fixture" (a11y-sweep, flaky:1, then skips:check: "A PINNED PASS IS GONE"). Nothing here launches or closes a browser now; each probe closes its own context.
+  surfaces: async ({ request, browser, baseURL }, use, testInfo) => {
     await use({
       require: async (ids) => {
         const missing: string[] = [];
         for (const id of ids) {
           const s = SURFACES[id];
           testInfo.annotations.push({ type: 'waits-on', description: `${s.workstream}: ${id} (${s.what})` });
-          const r = await probeSurface(id, { request, browser, baseURL: baseURL! });
+          const r = await probeSurface(id, { request, browser: async () => browser, baseURL: baseURL! });
           if (!r.present) missing.push(`${s.workstream}: ${id} - ${r.detail}`);
         }
         if (missing.length) {
@@ -54,7 +56,6 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         }
       },
     });
-    if (launched) await (await launched).close();
   },
   accounts: async ({}, use) => {
     const a = loadAccounts();
