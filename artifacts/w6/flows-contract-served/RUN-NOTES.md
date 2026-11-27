@@ -56,8 +56,13 @@ session variable is changed too, which is why the mutant does it: a bare wrong a
 `git rev-parse HEAD` and name the app export (w2.2-attachments fc66670).
 
 m11 (round 2, QA F8): migration 011's `public_submit` stops comparing the stored payload hash, so a different body under a used Idempotency-Key is answered as a replay.
-Red: ONLY the new F1 test "the same Idempotency-Key with a DIFFERENT body is refused with 409 and writes no rows" (`Expected: 409`, `Received: 201`). The same commit pins the
-with-token page response to exactly 200 (it accepted any 2xx or 3xx). `results/pristine.txt` is re-measured with the new test in: 27 green, the standing F4 red.
+CORRECTION (followup-1 round 2): what goes red under m11 is the F8 test, but it is killed by its SURFACE PROBE, not by its assertions. The record reads
+`Error: [strict] waiting on API: api:idempotency-conflict - a different body under a used key is answered 201 (a replay): migration 011 is not in this build`: the probe saw the
+replay and declared the surface absent, and strict mode turns that skip into the failure. The assertions (409, no rows for the refused body, the first body unchanged) never ran,
+under m11 or any other mutant; the earlier "Expected: 409, Received: 201" was the test BEFORE it was gated (`artifacts/w6/followup-2/b2-f8-red.txt`, on main's app, not a mutant run).
+So m11 proves the probe, and nothing yet proves the assertions. The probe, its ledger entry and the harness spec that pins it go away in the integrated W2.2 merge (which carries 011);
+there m11 is re-measured and the ASSERTIONS must kill it (checklist: docs/reviews/W2.2-round4.md, merge conditions). Until then F8's assertions are unproven by a mutant.
+The same commit pins the with-token page response to exactly 200 (m13 proves that pin). `results/pristine.txt` has the new test in: 27 green, the standing F4 red.
 
 First round, three defects at once (`red-against-mutant-app.txt`): sniffer accepts everything, summary `role="alert"`, `aria-live` removed.
 
@@ -93,7 +98,7 @@ The standing F4 staff red (waits on W4: no console, no accounts) is in every rec
 | m8 the idempotency key regenerated per POST | same-key twice on the page |
 | m9 antiforgery disabled | the token test, and both anonymous authz cells |
 | m10 the registration written for the wrong tenant (shared service) | the othercity page test and the JSON test (`rows for othercity`) |
-| m11 different body under a used key answered as a replay | the F8 test only (Expected 409, Received 201) |
+| m11 different body under a used key answered as a replay | the F8 test only, killed by its SURFACE PROBE (`waiting on API: api:idempotency-conflict ... answered 201 (a replay)`), not by its assertions: see the correction under m11 above |
 | m12 only the JSON route writes for the wrong tenant | the othercity JSON test only |
 | m13 the received page answers 201 | the with-token test (Expected 200, Received 201) and the same-key-twice status pin |
 
