@@ -51,6 +51,26 @@ public static class PublicForms
         return EmptySlug;
     }
 
+    public const string BrandSlug = "brandtown";
+    public const string BrandPortalTitle = "Brandtown Portal";
+
+    /// <summary>
+    /// THE one place the shared 'brandtown' tenant is made: a tenant with branding, for tests about "another tenant's host".
+    /// Idempotent, and the branding is set every time, so it does not matter which test (or which earlier version of one) created
+    /// the slug first. Tests that need a form on it publish their own, under a key of their own.
+    /// </summary>
+    public static async Task<Guid> EnsureBrandTenantAsync(PorticoFixture fx)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<Guid>(
+            """
+            insert into tenant (slug, name, branding)
+            values (@BrandSlug, 'Town of Brand', jsonb_build_object('primary', '#0a4d8c', 'ink', '#101820', 'portal_title', @BrandPortalTitle, 'support_email', 'help@brandtown.example'))
+            on conflict (slug) do update set branding = excluded.branding
+            returning id
+            """, new { BrandSlug, BrandPortalTitle });
+    }
+
     public static string RepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

@@ -536,14 +536,9 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
     public async Task Files_are_stored_under_the_tenant_that_received_them()
     {
         var sample = await PublicForms.EnsureSeededAsync(fx);
-        Guid brand;
-        await using (var db = await fx.OpenPrivilegedAsync())
-        {
-            await db.ExecuteAsync("insert into tenant (slug, name) values ('brandtown', 'Town of Brand') on conflict (slug) do nothing");
-            brand = await db.ExecuteScalarAsync<Guid>("select id from tenant where slug = 'brandtown'");
-        }
+        var brand = await PublicForms.EnsureBrandTenantAsync(fx);
         var key = await PublishAsync(brand, FormWithRequiredProof());
-        var client = fx.ClientFor("brandtown");
+        var client = fx.ClientFor(PublicForms.BrandSlug);
         var page = await RenderedForm.GetAsync(client, $"/register/{key}");
         var (sampleBefore, brandBefore) = (FilesFor(sample).Count, FilesFor(brand).Count);
 

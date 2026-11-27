@@ -158,17 +158,9 @@ public sealed class PublicRegistrationRound1Tests(PorticoFixture fx)
     public async Task A_submission_on_another_tenants_host_is_stored_under_that_tenant_and_no_other()
     {
         var sample = await PublicForms.EnsureSeededAsync(fx);
-        Guid brand;
-        await using (var db = await fx.OpenPrivilegedAsync())
-        {
-            await db.ExecuteAsync("""
-                insert into tenant (slug, name, branding) values ('brandtown', 'Town of Brand', '{"primary":"#0a4d8c","ink":"#101820","portal_title":"Brandtown Portal"}')
-                on conflict (slug) do nothing
-                """);
-            brand = await db.ExecuteScalarAsync<Guid>("select id from tenant where slug = 'brandtown'");
-        }
+        var brand = await PublicForms.EnsureBrandTenantAsync(fx);
         var key = await PublishAsync(brand, MinimalSchema);
-        var client = fx.ClientFor("brandtown");
+        var client = fx.ClientFor(PublicForms.BrandSlug);
         var page = await RenderedForm.GetAsync(client, $"/register/{key}");
         var name = $"Brand Only {Guid.NewGuid():N}";
 

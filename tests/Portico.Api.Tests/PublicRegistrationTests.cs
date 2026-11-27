@@ -99,14 +99,9 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
     [Fact]
     public async Task A_tenant_with_a_different_brand_gets_its_own_name_and_colours_with_no_code_change()
     {
-        await using (var db = await fx.OpenPrivilegedAsync())
-            await db.ExecuteAsync("""
-                insert into tenant (slug, name, branding) values
-                ('brandtown', 'Town of Brand', '{"primary":"#0a4d8c","ink":"#101820","portal_title":"Brandtown Portal","support_email":"help@brandtown.example"}')
-                on conflict (slug) do nothing
-                """);
+        await PublicForms.EnsureBrandTenantAsync(fx);
 
-        var page = await RenderedForm.GetAsync(fx.ClientFor("brandtown"), "/register/no_such_form");
+        var page = await RenderedForm.GetAsync(fx.ClientFor(PublicForms.BrandSlug), "/register/no_such_form");
 
         Assert.Equal(HttpStatusCode.NotFound, page.Status);
         Assert.Contains("Town of Brand", page.Text);
