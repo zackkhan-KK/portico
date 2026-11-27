@@ -136,15 +136,17 @@ DOTNET=$(find . -name '*.Tests.csproj' 2>/dev/null | head -1)
 sec "DEMO FLOWS (the only thing that counts on Dec 8)"
 flow(){ printf "  %-34s %s\n" "$1" "$2"; }
 EP(){ grep -q "$1" api/openapi.yaml 2>/dev/null && echo yes || echo no; }
-F1=$(EP 'public/submissions'); F2=$(EP 'staff/submissions'); F3=$(EP 'staff/mfa')
-F4=$(EP 'claim');              F5=$(EP 'business/records');  F6=$(EP 'staff/exports')
+# Numbered as docs/SUPERVISOR-CHARTER.md section 2 and tests/e2e/flows.ts: F1 registration with an attachment,
+# F2 claim and update, F3 staff review with MFA and audit, F4 second form type, F5 full export, F6 screen reader.
+F1=$(EP 'public/submissions'); F2=$(EP 'claim');              F3=$(EP 'staff/mfa')
+F4=$(EP 'public/forms');       F5=$(EP 'staff/exports');      F6=$(EP 'public/forms')
 flow "" "endpoint present in contract"
-flow "F1 public registration"      "$F1"
-flow "F2 home occupancy to letter" "$F2"
-flow "F3 staff review + MFA"       "$F3"
-flow "F4 claim migrated record"    "$F4"
-flow "F5 business self-service"    "$F5"
-flow "F6 full export"              "$F6"
+flow "F1 registration + attachment"  "$F1"
+flow "F2 claim and update"          "$F2"
+flow "F3 staff review + MFA + audit" "$F3"
+flow "F4 second form type"          "$F4"
+flow "F5 full export"               "$F5"
+flow "F6 public form, screen reader" "$F6"
 echo
 INCONTRACT=$(printf '%s\n' "$F1" "$F2" "$F3" "$F4" "$F5" "$F6" | grep -c '^yes$')
 echo "  endpoint present in contract: $INCONTRACT of 6  (a spec entry, not an implementation)"

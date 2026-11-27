@@ -32,8 +32,8 @@ Provide a command that provisions the accounts in `PORTICO_TEST_ACCOUNTS`
 (shape: `tests/fixtures/accounts.ts`). Staff need one account per role, each with
 its own TOTP secret, plus a staff_admin on a second tenant. The harness can't create
 these, because password hashing and TOTP enrolment belong to the app. Also reset the
-fixtures before each run: F4 claims `unclaimedBusinessId`, F3 changes `submissionId`'s
-status, and F5 edits the owner's phone number.
+fixtures before each run: F2 claims `unclaimedBusinessId`, F3 changes `submissionId`'s
+status, and F2 edits the owner's phone number.
 
 ## P1
 
@@ -56,18 +56,18 @@ Node doesn't resolve `*.localhost` on macOS (Chromium does). The cross-tenant
 matrix needs two tenants reachable at two origins. How does a local or CI app map host to tenant?
 
 **8. Mail sink** (owner: Platform)
-F4 reads the claim invitation from Mailpit (`PORTICO_MAILPIT_URL`). Non-production must never send real mail.
+F2 reads the claim invitation from Mailpit (`PORTICO_MAILPIT_URL`). Non-production must never send real mail.
 
 **9. Nowhere to read audit rows** (owner: API)
-F3 (decision audit, `business.read`) and F6 (export count reconciliation) query the
+F3 (decision audit, `business.read`) and F5 (export count reconciliation) query the
 database through `DATABASE_URL`, because the contract has no audit read endpoint.
 Either provide a read-only DB role for tests, or add a staff audit endpoint.
 
 **10. Export has no status or download endpoint** (owner: API)
-The contract only has `POST /api/staff/exports` → 202, so F6 goes through the UI.
+The contract only has `POST /api/staff/exports` → 202, so F5 goes through the UI.
 
 **11. Registration letter has no endpoint** (owner: API, Web)
-`home_occupancy.on_accepted.generate_document` exists as data only. F2 expects a
+`home_occupancy.on_accepted.generate_document` exists as data only. F4 expects a
 "registration letter" PDF link on the accepted submission.
 
 ## P2

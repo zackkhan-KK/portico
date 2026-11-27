@@ -59,7 +59,6 @@ const PLATFORM = 'Platform/DevOps';
 
 export const SURFACES = {
   'api:public-forms': { workstream: API, what: 'GET /api/public/forms/{key}', probe: api('GET', '/api/public/forms/commercial_registration') },
-  'api:public-uploads': { workstream: API, what: 'POST /api/public/uploads', probe: api('POST', '/api/public/uploads') },
   'api:public-submissions': { workstream: API, what: 'POST /api/public/submissions', probe: api('POST', '/api/public/submissions') },
   'api:business-auth': { workstream: API, what: 'POST /api/auth/business/login', probe: api('POST', '/api/auth/business/login') },
   'api:business-claim': { workstream: API, what: 'POST /api/auth/business/claim/*', probe: api('POST', '/api/auth/business/claim/verify') },

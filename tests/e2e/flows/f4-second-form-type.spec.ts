@@ -5,8 +5,8 @@ import { fillForm, liveForm, signInStaffUI, statusLabel, syntheticValues } from 
 
 const FORM = 'home_occupancy';
 
-test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
-  test.beforeEach(async ({ surfaces }) => surfaces.require(FLOWS.F2.surfaces));
+test.describe(`${FLOWS.F4.id}: ${FLOWS.F4.title}`, () => {
+  test.beforeEach(async ({ surfaces }) => surfaces.require(FLOWS.F4.surfaces));
 
   test('every self-certification is required', async ({ page, request }) => {
     const form = await liveForm(request, FORM);
