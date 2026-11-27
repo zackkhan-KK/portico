@@ -49,7 +49,7 @@ select set_config('t007.ta', :'ta', false),
 
 -- The application role, in tenant A, with NO authenticated actor: sign-in time.
 select set_config('app.tenant_id', :'ta', false);
-set role portico_app;
+set role portico_auth;
 select set_config('app.actor_type', 'none', false);
 select set_config('app.account_id', '', false);
 
@@ -68,7 +68,7 @@ select s007_assert_eq((select failed_logins from staff_user where id = :'victim_
                       '[L2] the other tenant''s staff row is untouched');
 select s007_assert_true((select locked_until is null from staff_user where id = :'victim_id'::uuid),
                         '[L2] the other tenant''s staff row is not locked');
-set role portico_app;
+set role portico_auth;
 
 -- [L3] Nine failures do not lock; the tenth does. Each failure is recorded the
 -- way the application records it: login_attempt first, then the function.
@@ -84,7 +84,7 @@ select s007_assert_eq((select failed_logins from staff_user where id = :'nine_id
 select s007_assert_true((select locked_until is null from staff_user where id = :'nine_id'::uuid),
                         '[L3] nine failures do not lock');
 
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'nine@s007.test', false, null);
 select record_staff_login_failure(:'ta'::uuid, :'nine_id'::uuid) as nine_locked \gset
 reset role;
@@ -97,7 +97,7 @@ select s007_assert_true(:'nine_locked'::timestamptz = (select locked_until from 
 -- argument, and calling it many times with no attempts on record never locks.
 select s007_assert_eq((select pronargs from pg_proc where proname = 'record_staff_login_failure'), 2,
                       '[L4] the signature carries no caller-supplied count');
-set role portico_app;
+set role portico_auth;
 select record_staff_login_failure(:'ta'::uuid, :'none_id'::uuid) from generate_series(1, 25);
 reset role;
 select s007_assert_true((select locked_until is null and failed_logins = 25 from staff_user where id = :'none_id'::uuid),
@@ -110,7 +110,7 @@ select s007_assert_true((select locked_until is null and failed_logins = 25 from
 -- the four filters in the function's count were removed, the 20 rows each group
 -- adds would push the count past 10 and lock it.
 update staff_user set failed_logins = 9 where id = :'lock_id'::uuid;
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'lock@s007.test', true, null) from generate_series(1, 20);
 select record_login_attempt(:'ta'::uuid, 'staff', 'someone-else@s007.test', false, null) from generate_series(1, 20);
 select record_login_attempt(:'ta'::uuid, 'business', 'lock@s007.test', false, null) from generate_series(1, 20);
@@ -118,7 +118,7 @@ reset role;
 insert into login_attempt (tenant_id, actor_type, email, succeeded, attempted_at)
 select :'ta'::uuid, 'staff', 'lock@s007.test', false, now() - interval '16 minutes'
 from generate_series(1, 20);
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'lock@s007.test', false, null);
 select coalesce(record_staff_login_failure(:'ta'::uuid, :'lock_id'::uuid)::text, 'none') as lock_result \gset
 reset role;
@@ -127,19 +127,19 @@ select s007_assert_true(:'lock_result' = 'none'
                         '[L5] successes, other actors, other emails and stale rows do not lock');
 
 -- [L6] The privilege is the app role's alone.
-select s007_assert_true(has_function_privilege('portico_app', 'record_staff_login_failure(uuid,uuid)', 'execute'),
-                        '[L6] portico_app may execute record_staff_login_failure');
+select s007_assert_true(has_function_privilege('portico_auth', 'record_staff_login_failure(uuid,uuid)', 'execute'),
+                        '[L6] portico_auth may execute record_staff_login_failure');
 select s007_assert_true(not has_function_privilege('public', 'record_staff_login_failure(uuid,uuid)', 'execute'),
                         '[L6] public may not execute record_staff_login_failure');
-select s007_assert_true(has_function_privilege('portico_app', 'begin_staff_login(uuid,citext)', 'execute'),
-                        '[L6] portico_app may execute begin_staff_login');
+select s007_assert_true(has_function_privilege('portico_auth', 'begin_staff_login(uuid,citext)', 'execute'),
+                        '[L6] portico_auth may execute begin_staff_login');
 select s007_assert_true(not has_function_privilege('public', 'begin_staff_login(uuid,citext)', 'execute'),
                         '[L6] public may not execute begin_staff_login');
 
 -- [L7] Failures from before a successful sign-in do not lock the person who then
 -- signed in: 10 failures in the window, but failed_logins was reset to 0 by the sign-in.
 update staff_user set failed_logins = 0 where id = :'none_id'::uuid;
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'noattempts@s007.test', false, null) from generate_series(1, 10);
 select record_staff_login_failure(:'ta'::uuid, :'none_id'::uuid);
 reset role;
@@ -150,13 +150,13 @@ select s007_assert_true((select locked_until is null and failed_logins = 1 from 
 -- failed_logins = 8 and 10 failures in the window, the call that makes it 9 does
 -- not lock, and the next call, which makes it 10, does.
 update staff_user set failed_logins = 8 where id = :'eight_id'::uuid;
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'eight@s007.test', false, null) from generate_series(1, 10);
 select record_staff_login_failure(:'ta'::uuid, :'eight_id'::uuid);
 reset role;
 select s007_assert_true((select locked_until is null and failed_logins = 9 from staff_user where id = :'eight_id'::uuid),
                         '[L8] failed_logins 9 with 10 window failures does not lock');
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'eight@s007.test', false, null);
 select record_staff_login_failure(:'ta'::uuid, :'eight_id'::uuid);
 reset role;
@@ -166,7 +166,7 @@ select s007_assert_true((select locked_until > now() + interval '14 minutes' and
 
 -- [L9] begin_staff_login: refuses a foreign tenant, and takes the advisory lock
 -- that serialises attempts on one account until the transaction ends.
-set role portico_app;
+set role portico_auth;
 do $t$ begin
   perform begin_staff_login(gen_random_uuid(), 'lock@s007.test');
   raise exception 'FAIL [L9] a foreign tenant was accepted';

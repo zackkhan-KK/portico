@@ -141,11 +141,35 @@ alter table app_session drop constraint if exists app_session_hash_hex;
 alter table app_session drop constraint if exists app_session_expiry_after_issued;
 drop index if exists claim_token_one_open_per_business;
 drop index if exists auth_token_one_open_per_account_purpose;
-drop index if exists app_session_expires_idx;
-drop index if exists login_attempt_attempted_idx;
+-- app_session_expires_idx and login_attempt_attempted_idx are KEPT: the retention job (W1.1c) uses them.
 alter table claim_token drop column if exists recipient_email;
 
--- 9. portico_app's writes on the session and token tables, as 003 granted them.
+-- 9. portico_app's writes on the session, token and account tables, as 002-003 left them.
 grant insert, update on app_session, auth_token, login_attempt to portico_app;
+grant insert, update, delete on claim_token, business_account to portico_app;
+
+-- 10. EXECUTE as 005-009 left it: the sign-in functions go back to portico_app (010 moved them to portico_auth),
+-- and the definer loses the one non-definer function 010 let it call. The two retention indexes are KEPT on
+-- purpose (W1.1c adds the retention job that uses them), so they are not dropped in section 8's list above.
+do $r$
+declare f text;
+begin
+  foreach f in array array[
+    'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)', 'record_login_attempt(uuid,text,citext,boolean,inet)',
+    'record_staff_login_failure(uuid,uuid)', 'resolve_business_login(uuid,citext)', 'resolve_session(uuid,text)',
+    'resolve_staff_login(uuid,citext)'] loop
+    if to_regprocedure(f) is not null then execute format('grant execute on function %s to portico_app', f); end if;
+  end loop;
+end $r$;
+revoke execute on function app_staff() from portico_definer;
+
+-- 11. portico_auth: everything it was granted IN THIS DATABASE goes. The role itself stays: a role is
+-- cluster-wide, other databases may still use it, and with no privileges anywhere it can do nothing.
+do $r$
+begin
+  if exists (select 1 from pg_roles where rolname = 'portico_auth') then
+    execute 'drop owned by portico_auth';
+  end if;
+end $r$;
 
 commit;

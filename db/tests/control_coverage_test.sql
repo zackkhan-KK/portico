@@ -394,7 +394,7 @@ begin
     -- write to them goes through a definer function. For these three the write refusals below are
     -- "permission denied" (raised before any policy is consulted); the READ assertions above are unchanged
     -- and are what keep the staff_only policy and the RLS switch on these tables observable.
-    wd := tbl in ('app_session','auth_token','login_attempt');
+    wd := tbl in ('app_session','auth_token','login_attempt','claim_token');
     insert_msg := case when wd then 'permission denied%' else '%row-level security%' end;
 
     -- INSERT
@@ -459,7 +459,7 @@ begin
     -- table (42501 "permission denied", raised before any policy is consulted). 0 = it does, and
     -- row-level security leaves no row visible to delete. The only table here with a DELETE grant
     -- is claim_token; 009 revoked it on submission_document.
-    del_exp := case when tbl = 'claim_token' then 0 else -1 end;
+    del_exp := -1;   -- 010 also revoked DELETE on claim_token: no table here carries a DELETE grant any more
     perform cc_ctx(current_setting('cc.tb'), 'staff', '');
     perform cc_assert_eq(cc_delete_outcome(cc_del(tbl, 'a')), del_exp, format('[W11 %s] staff of tenant B deletes none of tenant A''s rows (%s)', tbl, del_exp));
 
@@ -485,14 +485,8 @@ begin
     -- inserted in W1. Where it does not, staff cannot either: the revoke binds the strongest actor
     -- (submission_document: documents are evidence and are never removed through an app session).
     perform cc_ctx(current_setting('cc.ta'), 'staff', '');
-    if tbl = 'claim_token' then
-      perform cc_assert_eq(
-        cc_rows('delete from claim_token where recipient_email = ''cc-ins@cc.test'' and tenant_id = current_setting(''cc.ta'')::uuid'),
-        1, '[W14 claim_token] staff of tenant A can delete the row it inserted');
-    else
-      perform cc_assert_eq(cc_delete_outcome(cc_del(tbl, 'a')), -1,
-        format('[W14 %s] staff of tenant A holds no DELETE grant either', tbl));
-    end if;
+    perform cc_assert_eq(cc_delete_outcome(cc_del(tbl, 'a')), -1,
+      format('[W14 %s] staff of tenant A holds no DELETE grant either', tbl));
   end loop;
 end $t$;
 
@@ -508,9 +502,7 @@ begin
     perform cc_assert_eq(n, 2, format('[I1 %s] both tenant A rows are still there, still in tenant A', tbl));
     execute format('select count(*) from %I where tenant_id = current_setting(''cc.tb'')::uuid and id::text = any (string_to_array(current_setting(%L), '',''))',
                    tbl, 'cc.' || tbl || '.b') into n;
-    perform cc_assert_eq(n, case when tbl = 'claim_token' then 0 else 1 end,
-      format('[I2 %s] the tenant B row is %s', tbl,
-             case when tbl = 'claim_token' then 'gone: tenant B staff removed its own (W15)' else 'still there, still in tenant B' end));
+    perform cc_assert_eq(n, 1, format('[I2 %s] the tenant B row is still there, still in tenant B', tbl));
   end loop;
 end $t$;
 

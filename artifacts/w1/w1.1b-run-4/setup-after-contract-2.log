@@ -1,0 +1,318 @@
+registration ok: every db suite, Playwright spec and .NET test project is wired into what CI runs
+==> creating database r2_s2
+==> migrations
+    db/migrations/001_schema.sql
+    db/migrations/002_rls.sql
+    db/migrations/003_fixes.sql
+    db/migrations/004_public_functions.sql
+    db/migrations/005_hardening.sql
+    db/migrations/006_auth_audit.sql
+    db/migrations/007_staff_login_result.sql
+    db/migrations/008_definer_hardening.sql
+    db/migrations/009_business_write_split.sql
+    db/migrations/010_sessions_tokens.sql
+==> seed
+    Lake Forest tenant and both form definitions loaded
+==> test suites (one database per suite, from migrations)
+---- hardening_005: output (database r2_s2_t_hardening_005 kept for inspection) ----
+psql:db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+psql:db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+psql:db/tests/hardening_005_test.sql:36: ERROR:  permission denied for table staff_user
+---- definer_008: output (database r2_s2_t_definer_008 kept for inspection) ----
+psql:db/tests/definer_008_test.sql:56: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+psql:db/tests/definer_008_test.sql:99: NOTICE:  pass  [S1a] the security definer functions are exactly the twenty-three expected (thirteen from 008, ten from 010); differences: none
+psql:db/tests/definer_008_test.sql:106: NOTICE:  pass  [S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains
+psql:db/tests/definer_008_test.sql:112: NOTICE:  pass  [S2] portico_definer exists as NOLOGIN, not superuser, not bypassrls
+psql:db/tests/definer_008_test.sql:123: NOTICE:  pass  [S3] every security definer function has search_path = pg_catalog, public, pg_temp; missing: none
+psql:db/tests/definer_008_test.sql:132: NOTICE:  pass  [S4] portico_app is not a member of portico_definer
+psql:db/tests/definer_008_test.sql:138: NOTICE:  pass  [S4b] portico_definer is a member of no role
+psql:db/tests/definer_008_test.sql:143: NOTICE:  pass  [S4b] nobody but the owner can create objects in schema public
+psql:db/tests/definer_008_test.sql:185: NOTICE:  pass  [S4c] the definer policies are exactly the 31 expected (table, name, command, kind); differences: none
+psql:db/tests/definer_008_test.sql:213: NOTICE:  pass  [S5] table-level SELECT and INSERT match the matrix exactly; mismatches: none
+psql:db/tests/definer_008_test.sql:225: NOTICE:  pass  [S5] no table-level UPDATE, and no DELETE, TRUNCATE, REFERENCES or TRIGGER anywhere; found on: none
+psql:db/tests/definer_008_test.sql:234: NOTICE:  pass  [S5] column-level UPDATE is exactly the fourteen columns listed in the check above (five from 008, nine from 010); got: app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.status, claim_token.consumed_at, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, upload_intent.consumed_at
+psql:db/tests/definer_008_test.sql:242: NOTICE:  pass  [S5] SELECT on tenant is exactly (id, slug, name, branding); got: branding, id, name, slug
+psql:db/tests/definer_008_test.sql:251: NOTICE:  pass  [S5] no UPDATE on staff_user credentials, and no SELECT or UPDATE on audit_event
+psql:db/tests/definer_008_test.sql:261: NOTICE:  pass  [S6] mfa_last_used_step and both password_changed_at columns exist
+psql:db/tests/definer_008_test.sql:268: NOTICE:  pass  [S7] begin_staff_login has lock_timeout=3s
+psql:db/tests/definer_008_test.sql:274: NOTICE:  pass  [S8] TEMP on the database is revoked from public
+psql:db/tests/definer_008_test.sql:287: NOTICE:  pass  [S10] portico_definer has an explicit EXECUTE grant on every helper function (six from 008, app_staff from 010)
+psql:db/tests/definer_008_test.sql:379: NOTICE:  pass  [S9] auth_token carries the num_nonnulls(staff_id, account_id) <= 1 check
+psql:db/tests/definer_008_test.sql:399: NOTICE:  pass  [S9] a token with both actors is refused
+psql:db/tests/definer_008_test.sql:399: NOTICE:  pass  [S9] a token with one actor, or none, is accepted
+psql:db/tests/definer_008_test.sql:417: NOTICE:  pass  [F1] resolve_tenant returns the tenant for its slug
+psql:db/tests/definer_008_test.sql:418: NOTICE:  pass  [F1] resolve_tenant returns nothing for an unknown slug
+psql:db/tests/definer_008_test.sql:432: NOTICE:  pass  [F1] portico_app with no actor cannot read tenant directly
+psql:db/tests/definer_008_test.sql:434: NOTICE:  pass  [F1] control: the same read as a staff actor does see the tenant row
+psql:db/tests/definer_008_test.sql:442: ERROR:  permission denied for table staff_user
+---- sessions_010: output (database r2_s2_t_sessions_010 kept for inspection) ----
+psql:db/tests/sessions_010_test.sql:144: NOTICE:  pass  [P1] portico_app may select app_session and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:151: NOTICE:  pass  [P2] portico_app may select auth_token and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:158: NOTICE:  pass  [P3] portico_app may select login_attempt and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:166: NOTICE:  pass  [P4] portico_app may select claim_token and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:173: NOTICE:  pass  [P5] portico_app may select business_account and may not insert, update or delete it (accounts exist only through register_business_account)
+psql:db/tests/sessions_010_test.sql:179: NOTICE:  pass  [E1] PUBLIC may execute no security definer function
+psql:db/tests/sessions_010_test.sql:191: NOTICE:  pass  [E2] portico_app may execute exactly the nine request-path definer functions
+psql:db/tests/sessions_010_test.sql:203: NOTICE:  pass  [E3] portico_auth may execute exactly the fourteen sign-in and claim definer functions
+psql:db/tests/sessions_010_test.sql:209: NOTICE:  pass  [E4] neither login role may execute the trigger function or the retired resolve_session
+psql:db/tests/sessions_010_test.sql:217: NOTICE:  pass  [X1] portico_auth exists, is NOSUPERUSER and NOBYPASSRLS, and is a member of no privileged role or the definer
+psql:db/tests/sessions_010_test.sql:226: NOTICE:  pass  [X2] portico_auth holds no privilege on any table, column or sequence
+psql:db/tests/sessions_010_test.sql:261: NOTICE:  pass  [X3] portico_app with a staff identity it set itself cannot call session_create (42501)
+psql:db/tests/sessions_010_test.sql:261: NOTICE:  pass  [X3] portico_app with a staff identity it set itself cannot call token_issue (42501)
+psql:db/tests/sessions_010_test.sql:261: NOTICE:  pass  [X3] portico_app with a business identity it set itself cannot call session_create (42501)
+psql:db/tests/sessions_010_test.sql:266: NOTICE:  pass  [X3] and nothing was minted
+psql:db/tests/sessions_010_test.sql:299: NOTICE:  pass  [C1] app_session refuses a token hash that is not 64 lowercase hex
+psql:db/tests/sessions_010_test.sql:299: NOTICE:  pass  [C1] auth_token refuses a token hash that is not 64 lowercase hex
+psql:db/tests/sessions_010_test.sql:299: NOTICE:  pass  [C1] claim_token refuses a token hash that is not 64 lowercase hex
+psql:db/tests/sessions_010_test.sql:299: NOTICE:  pass  [C2] app_session refuses an expiry that is not after creation
+psql:db/tests/sessions_010_test.sql:299: NOTICE:  pass  [C2] auth_token refuses an expiry that is not after creation
+psql:db/tests/sessions_010_test.sql:299: NOTICE:  pass  [C2] claim_token refuses an expiry that is not after creation
+psql:db/tests/sessions_010_test.sql:317: NOTICE:  pass  [C3] a business cannot hold two open claim tokens
+psql:db/tests/sessions_010_test.sql:317: NOTICE:  pass  [C3] an account cannot hold two open tokens for one purpose
+psql:db/tests/sessions_010_test.sql:321: NOTICE:  pass  [C4] app_session(expires_at) and login_attempt(attempted_at) are indexed
+psql:db/tests/sessions_010_test.sql:333: NOTICE:  pass  [SC1] session_create issued a staff session for the context actor
+psql:db/tests/sessions_010_test.sql:336: NOTICE:  pass  [SC1] session_create reset the staff sign-in counters
+psql:db/tests/sessions_010_test.sql:340: NOTICE:  pass  [SC1] session_create wrote its audit row in the same transaction
+psql:db/tests/sessions_010_test.sql:349: NOTICE:  pass  [SC2] session_create issued a business session for the context actor
+psql:db/tests/sessions_010_test.sql:352: NOTICE:  pass  [SC2] session_create reset the business sign-in counters
+psql:db/tests/sessions_010_test.sql:356: NOTICE:  pass  [SC2] session_create audited the business session as that business actor
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses no actor
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses staff actor without a staff id
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses suspended staff
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses another tenant's staff id
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses LOCKED staff
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses business actor without account
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses unverified business account
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses suspended business account
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses another tenant's account
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses LOCKED business account
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses a foreign tenant argument
+psql:db/tests/sessions_010_test.sql:393: NOTICE:  pass  [SC3] session_create refuses a token hash that is not hex
+psql:db/tests/sessions_010_test.sql:396: NOTICE:  pass  [SC3] none of the refusals created a session
+psql:db/tests/sessions_010_test.sql:409: NOTICE:  pass  [SC4] a fresh sign-in revokes the session that was presented and issues a new one
+psql:db/tests/sessions_010_test.sql:411: NOTICE:  pass  [SC4] presenting another tenant's session token revokes nothing
+psql:db/tests/sessions_010_test.sql:431: NOTICE:  pass  [SV1] session_validate returns the staff actor with the role and name read from the database
+psql:db/tests/sessions_010_test.sql:433: NOTICE:  pass  [SV2] session_validate returns the business actor
+psql:db/tests/sessions_010_test.sql:434: NOTICE:  pass  [SV3] an unknown token validates to nothing
+psql:db/tests/sessions_010_test.sql:435: NOTICE:  pass  [SV4] a session past its absolute lifetime validates to nothing
+psql:db/tests/sessions_010_test.sql:436: NOTICE:  pass  [SV5] a session idle for more than 30 minutes validates to nothing
+psql:db/tests/sessions_010_test.sql:437: NOTICE:  pass  [SV6] another tenant's session token validates to nothing here
+psql:db/tests/sessions_010_test.sql:448: NOTICE:  pass  [SV7] suspending the person ends their sessions at once
+psql:db/tests/sessions_010_test.sql:453: NOTICE:  pass  [SV8] a role change shows on the very next validation (the cookie carries no role)
+psql:db/tests/sessions_010_test.sql:465: NOTICE:  pass  [SV9] a session issued before the last password change validates to nothing
+psql:db/tests/sessions_010_test.sql:466: NOTICE:  pass  [SV9] a session issued after the password change validates
+psql:db/tests/sessions_010_test.sql:474: NOTICE:  pass  [SV10] a validation refreshes a stale last_seen_at
+psql:db/tests/sessions_010_test.sql:481: NOTICE:  pass  [SV11] a validation within a minute of the last one writes nothing
+psql:db/tests/sessions_010_test.sql:493: NOTICE:  pass  [SR1] session_revoke revokes once, is idempotent, and the revoked cookie validates to nothing
+psql:db/tests/sessions_010_test.sql:497: NOTICE:  pass  [SR1] the revocation was audited exactly once, in the same transaction
+psql:db/tests/sessions_010_test.sql:499: NOTICE:  pass  [SR2] session_revoke cannot revoke another tenant's session
+psql:db/tests/sessions_010_test.sql:514: NOTICE:  pass  [SR3] session_revoke_all revokes the context staff member's other sessions and nobody else's
+psql:db/tests/sessions_010_test.sql:516: NOTICE:  pass  [SR3] without an exception it revokes the rest, and reports how many
+psql:db/tests/sessions_010_test.sql:525: NOTICE:  pass  [SR4] session_revoke_all refuses a caller with no actor in the context
+psql:db/tests/sessions_010_test.sql:528: NOTICE:  pass  [SR5] session_revoke_all audited the sign-out-everywhere
+psql:db/tests/sessions_010_test.sql:534: NOTICE:  pass  [SR6] session_revoke_all for a business actor revokes that account's sessions
+psql:db/tests/sessions_010_test.sql:542: NOTICE:  pass  [BL1] begin_business_login waits at most 3 s for the per-account lock
+psql:db/tests/sessions_010_test.sql:551: NOTICE:  pass  [BL2] begin_business_login holds an advisory lock until the transaction ends
+psql:db/tests/sessions_010_test.sql:559: NOTICE:  pass  [BL3] failed_logins 10 with only 9 window failures does not lock
+psql:db/tests/sessions_010_test.sql:566: NOTICE:  pass  [BL4] the tenth window failure locks for 15 minutes and returns the persisted time
+psql:db/tests/sessions_010_test.sql:571: NOTICE:  pass  [BL5] another tenant's account is untouched
+psql:db/tests/sessions_010_test.sql:577: NOTICE:  pass  [BL6] failed_logins 9 with 10 window failures does not lock
+psql:db/tests/sessions_010_test.sql:583: NOTICE:  pass  [BL7] the next failure, making it 10 consecutive, locks
+psql:db/tests/sessions_010_test.sql:616: NOTICE:  pass  [TI1] token_issue(claim_invitation) refuses an anonymous caller
+psql:db/tests/sessions_010_test.sql:616: NOTICE:  pass  [TI1] token_issue(claim_invitation) refuses a business actor
+psql:db/tests/sessions_010_test.sql:616: NOTICE:  pass  [TI1] token_issue(claim_invitation) refuses staff without a staff id
+psql:db/tests/sessions_010_test.sql:616: NOTICE:  pass  [TI1] token_issue(claim_invitation) refuses a staff VIEWER
+psql:db/tests/sessions_010_test.sql:616: NOTICE:  pass  [TI1] token_issue(claim_invitation) refuses suspended staff
+psql:db/tests/sessions_010_test.sql:616: NOTICE:  pass  [TI1] token_issue(claim_invitation) refuses another tenant's staff id
+psql:db/tests/sessions_010_test.sql:616: NOTICE:  pass  [TI1] token_issue(claim_invitation) refuses a business that is claimed
+psql:db/tests/sessions_010_test.sql:616: NOTICE:  pass  [TI1] token_issue(claim_invitation) refuses another tenant's business
+psql:db/tests/sessions_010_test.sql:618: NOTICE:  pass  [TI1] none of the refusals stored a token
+psql:db/tests/sessions_010_test.sql:625: NOTICE:  pass  [TI2] staff issued a claim invitation and the function returned the recipient address
+psql:db/tests/sessions_010_test.sql:629: NOTICE:  pass  [TI2] the token is stored hashed, for 24 hours, bound to the recipient email it was issued for
+psql:db/tests/sessions_010_test.sql:633: NOTICE:  pass  [TI2] token_issue audited the invitation (by staff id, recipient hashed) in the same transaction
+psql:db/tests/sessions_010_test.sql:641: NOTICE:  pass  [TI3] a new invitation retires the previous one: exactly one open token per business
+psql:db/tests/sessions_010_test.sql:653: NOTICE:  pass  [TI4] token_issue refuses a malformed hash and an unknown purpose
+psql:db/tests/sessions_010_test.sql:663: NOTICE:  pass  [TI5] an email verification is issued only for a pending, unverified account, and returns nothing otherwise
+psql:db/tests/sessions_010_test.sql:668: NOTICE:  pass  [TI5] the resend retired the earlier verification token and was audited
+psql:db/tests/sessions_010_test.sql:679: NOTICE:  pass  [TI6] each invitation carries its own business's contact email
+psql:db/tests/sessions_010_test.sql:693: NOTICE:  pass  [TC1] token_consume(consume = false) confirms the business without burning the token
+psql:db/tests/sessions_010_test.sql:716: NOTICE:  pass  [TC2] token_consume refuses an unknown token with the same error as every other bad token
+psql:db/tests/sessions_010_test.sql:716: NOTICE:  pass  [TC2] token_consume refuses an expired token with the same error as every other bad token
+psql:db/tests/sessions_010_test.sql:716: NOTICE:  pass  [TC2] token_consume refuses another tenant's token with the same error as every other bad token
+psql:db/tests/sessions_010_test.sql:716: NOTICE:  pass  [TC2] token_consume refuses a token whose business is claimed with the same error as every other bad token
+psql:db/tests/sessions_010_test.sql:716: NOTICE:  pass  [TC2] token_consume refuses a retired token with the same error as every other bad token
+psql:db/tests/sessions_010_test.sql:716: NOTICE:  pass  [TC2] token_consume refuses a token whose recipient is no longer the business's email with the same error as every other bad token
+psql:db/tests/sessions_010_test.sql:716: NOTICE:  pass  [TC2] token_consume refuses a token with no recorded recipient with the same error as every other bad token
+psql:db/tests/sessions_010_test.sql:723: NOTICE:  pass  [TC3] changing the contact email burned the outstanding claim token
+psql:db/tests/sessions_010_test.sql:730: NOTICE:  pass  [TC3] the old link after an email change is refused
+psql:db/tests/sessions_010_test.sql:741: NOTICE:  pass  [RA1] register_business_account created a verified account for the invited email and left the token for claim_business
+psql:db/tests/sessions_010_test.sql:744: NOTICE:  pass  [RA1] register_business_account audited the account creation in the same transaction
+psql:db/tests/sessions_010_test.sql:766: NOTICE:  pass  [RA2] register_business_account refuses the same token again (account exists)
+psql:db/tests/sessions_010_test.sql:766: NOTICE:  pass  [RA2] register_business_account refuses a password hash that is not argon2id
+psql:db/tests/sessions_010_test.sql:766: NOTICE:  pass  [RA2] register_business_account refuses an expired token
+psql:db/tests/sessions_010_test.sql:766: NOTICE:  pass  [RA2] register_business_account refuses another tenant's token
+psql:db/tests/sessions_010_test.sql:766: NOTICE:  pass  [RA2] register_business_account refuses a token whose recipient changed
+psql:db/tests/sessions_010_test.sql:766: NOTICE:  pass  [RA2] register_business_account refuses a token with no recorded recipient
+psql:db/tests/sessions_010_test.sql:782: NOTICE:  pass  [LK1] a leaked link is refused for a signed-in account that is not the invited address
+psql:db/tests/sessions_010_test.sql:786: NOTICE:  pass  [LK1] the refusal burned nothing and bound nothing
+psql:db/tests/sessions_010_test.sql:796: NOTICE:  pass  [RA3] claim_business bound the invited account and burned the token
+psql:db/tests/sessions_010_test.sql:799: NOTICE:  pass  [RA3] claim_business audited the account as the actor
+psql:db/tests/sessions_010_test.sql:809: NOTICE:  pass  [TV1] consuming an email verification token verifies and activates the account
+psql:db/tests/sessions_010_test.sql:820: NOTICE:  pass  [TV2] a verification token cannot be reused, and an unknown purpose is refused
+psql:db/tests/sessions_010_test.sql:854: NOTICE:  pass  [TM] session_create refuses a foreign tenant with tenant_mismatch
+psql:db/tests/sessions_010_test.sql:854: NOTICE:  pass  [TM] session_validate refuses a foreign tenant with tenant_mismatch
+psql:db/tests/sessions_010_test.sql:854: NOTICE:  pass  [TM] session_revoke refuses a foreign tenant with tenant_mismatch
+psql:db/tests/sessions_010_test.sql:854: NOTICE:  pass  [TM] session_revoke_all refuses a foreign tenant with tenant_mismatch
+psql:db/tests/sessions_010_test.sql:854: NOTICE:  pass  [TM] begin_business_login refuses a foreign tenant with tenant_mismatch
+psql:db/tests/sessions_010_test.sql:854: NOTICE:  pass  [TM] record_business_login_failure refuses a foreign tenant with tenant_mismatch
+psql:db/tests/sessions_010_test.sql:854: NOTICE:  pass  [TM] token_issue refuses a foreign tenant with tenant_mismatch
+psql:db/tests/sessions_010_test.sql:854: NOTICE:  pass  [TM] token_consume refuses a foreign tenant with tenant_mismatch
+psql:db/tests/sessions_010_test.sql:854: NOTICE:  pass  [TM] register_business_account refuses a foreign tenant with tenant_mismatch
+psql:db/tests/sessions_010_test.sql:854: NOTICE:  pass  [TM] claim_business refuses a foreign tenant with tenant_mismatch
+psql:db/tests/sessions_010_test.sql:875: NOTICE:  pass  [W1] the definer reads tenant A and none of tenant B on app_session, business_account, claim_token and auth_token
+psql:db/tests/sessions_010_test.sql:911: NOTICE:  pass  [W2] the definer cannot insert a tenant B row into app_session, and can insert a tenant A row
+psql:db/tests/sessions_010_test.sql:911: NOTICE:  pass  [W2] the definer cannot insert a tenant B row into business_account, and can insert a tenant A row
+psql:db/tests/sessions_010_test.sql:911: NOTICE:  pass  [W2] the definer cannot insert a tenant B row into claim_token, and can insert a tenant A row
+psql:db/tests/sessions_010_test.sql:911: NOTICE:  pass  [W2] the definer cannot insert a tenant B row into auth_token, and can insert a tenant A row
+psql:db/tests/sessions_010_test.sql:925: NOTICE:  pass  [W3] an unfiltered UPDATE of app_session changed tenant A rows and left tenant B's alone
+psql:db/tests/sessions_010_test.sql:929: NOTICE:  pass  [W3] an unfiltered UPDATE of business_account changed tenant A rows and left tenant B's alone
+psql:db/tests/sessions_010_test.sql:933: NOTICE:  pass  [W3] an unfiltered UPDATE of auth_token changed tenant A rows and left tenant B's alone
+---- control_coverage: output (database r2_s2_t_control_coverage kept for inspection) ----
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R2 app_session] staff of tenant A sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R3 app_session] staff of tenant B sees none of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R4 app_session] staff of tenant B sees its own row
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R5 app_session] business (account 1) sees exactly 0 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R6 app_session] business (account 1) sees none of the rows that are not its own
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R7 app_session] business (account 1) sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R8 app_session] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R9 app_session] a business actor with no account sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R10 app_session] an anonymous (none) actor sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R11 app_session] staff with no tenant in the session sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R12 app_session] business (account 2) sees exactly 0 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R1 auth_token] staff of tenant A sees both tenant A rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R2 auth_token] staff of tenant A sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R3 auth_token] staff of tenant B sees none of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R4 auth_token] staff of tenant B sees its own row
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R5 auth_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R6 auth_token] business (account 1) sees none of the rows that are not its own
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R7 auth_token] business (account 1) sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R8 auth_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R9 auth_token] a business actor with no account sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R10 auth_token] an anonymous (none) actor sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R11 auth_token] staff with no tenant in the session sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R12 auth_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R1 login_attempt] staff of tenant A sees both tenant A rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R2 login_attempt] staff of tenant A sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R3 login_attempt] staff of tenant B sees none of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R4 login_attempt] staff of tenant B sees its own row
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R5 login_attempt] business (account 1) sees exactly 0 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R6 login_attempt] business (account 1) sees none of the rows that are not its own
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R7 login_attempt] business (account 1) sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R8 login_attempt] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R9 login_attempt] a business actor with no account sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R10 login_attempt] an anonymous (none) actor sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R11 login_attempt] staff with no tenant in the session sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R12 login_attempt] business (account 2) sees exactly 0 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R1 claim_token] staff of tenant A sees both tenant A rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R2 claim_token] staff of tenant A sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R3 claim_token] staff of tenant B sees none of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R4 claim_token] staff of tenant B sees its own row
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R5 claim_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R6 claim_token] business (account 1) sees none of the rows that are not its own
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R7 claim_token] business (account 1) sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R8 claim_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R9 claim_token] a business actor with no account sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R10 claim_token] an anonymous (none) actor sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R11 claim_token] staff with no tenant in the session sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R12 claim_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R1 submission_document] staff of tenant A sees both tenant A rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R2 submission_document] staff of tenant A sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R3 submission_document] staff of tenant B sees none of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R4 submission_document] staff of tenant B sees its own row
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R5 submission_document] business (account 1) sees exactly 1 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R6 submission_document] business (account 1) sees none of the rows that are not its own
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R7 submission_document] business (account 1) sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R8 submission_document] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R9 submission_document] a business actor with no account sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R10 submission_document] an anonymous (none) actor sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R11 submission_document] staff with no tenant in the session sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R12 submission_document] business (account 2) sees exactly 1 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R13 submission_document] business (account 2) sees its own document
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R1 upload_intent] staff of tenant A sees both tenant A rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R2 upload_intent] staff of tenant A sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R3 upload_intent] staff of tenant B sees none of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R4 upload_intent] staff of tenant B sees its own row
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R5 upload_intent] business (account 1) sees exactly 0 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R6 upload_intent] business (account 1) sees none of the rows that are not its own
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R7 upload_intent] business (account 1) sees none of tenant B's rows
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R8 upload_intent] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R9 upload_intent] a business actor with no account sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R10 upload_intent] an anonymous (none) actor sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R11 upload_intent] staff with no tenant in the session sees nothing
+psql:db/tests/control_coverage_test.sql:381: NOTICE:  pass  [R12 upload_intent] business (account 2) sees exactly 0 of tenant A's rows
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W1 app_session] staff of tenant A cannot insert a row at all (no INSERT grant: written only by definer functions)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W2 app_session] staff of tenant A cannot insert a row for tenant B
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W3 app_session] staff of tenant B cannot insert a row for tenant A
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W4 app_session] a business actor cannot insert a row it does not own
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W5 app_session] an anonymous actor cannot insert
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W6 app_session] staff of tenant A cannot update a row (no UPDATE grant)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W7 app_session] staff of tenant A cannot re-home a row to tenant B
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W8 app_session] staff of tenant B updates none of tenant A's rows
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W8b app_session] the marker cannot land on tenant B staff's own row either (no UPDATE grant)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W9 app_session] a business actor updates none of tenant A's rows, its own included
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W10 app_session] an anonymous actor updates nothing
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W11 app_session] staff of tenant B deletes none of tenant A's rows (-1)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W12 app_session] a business actor deletes none of the rows that are not its own (-1)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W13 app_session] an anonymous actor deletes nothing (-1)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W15 app_session] unconditioned deletes by tenant B staff, a business and an anonymous actor leave tenant A's rows alone
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W14 app_session] staff of tenant A holds no DELETE grant either
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W1 auth_token] staff of tenant A cannot insert a row at all (no INSERT grant: written only by definer functions)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W2 auth_token] staff of tenant A cannot insert a row for tenant B
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W3 auth_token] staff of tenant B cannot insert a row for tenant A
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W4 auth_token] a business actor cannot insert a row it does not own
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W5 auth_token] an anonymous actor cannot insert
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W6 auth_token] staff of tenant A cannot update a row (no UPDATE grant)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W7 auth_token] staff of tenant A cannot re-home a row to tenant B
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W8 auth_token] staff of tenant B updates none of tenant A's rows
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W8b auth_token] the marker cannot land on tenant B staff's own row either (no UPDATE grant)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W9 auth_token] a business actor updates none of tenant A's rows, its own included
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W10 auth_token] an anonymous actor updates nothing
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W11 auth_token] staff of tenant B deletes none of tenant A's rows (-1)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W12 auth_token] a business actor deletes none of the rows that are not its own (-1)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W13 auth_token] an anonymous actor deletes nothing (-1)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W15 auth_token] unconditioned deletes by tenant B staff, a business and an anonymous actor leave tenant A's rows alone
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W14 auth_token] staff of tenant A holds no DELETE grant either
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W1 login_attempt] staff of tenant A cannot insert a row at all (no INSERT grant: written only by definer functions)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W2 login_attempt] staff of tenant A cannot insert a row for tenant B
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W3 login_attempt] staff of tenant B cannot insert a row for tenant A
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W4 login_attempt] a business actor cannot insert a row it does not own
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W5 login_attempt] an anonymous actor cannot insert
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W6 login_attempt] staff of tenant A cannot update a row (no UPDATE grant)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W7 login_attempt] staff of tenant A cannot re-home a row to tenant B
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W8 login_attempt] staff of tenant B updates none of tenant A's rows
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W8b login_attempt] the marker cannot land on tenant B staff's own row either (no UPDATE grant)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W9 login_attempt] a business actor updates none of tenant A's rows, its own included
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W10 login_attempt] an anonymous actor updates nothing
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W11 login_attempt] staff of tenant B deletes none of tenant A's rows (-1)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W12 login_attempt] a business actor deletes none of the rows that are not its own (-1)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W13 login_attempt] an anonymous actor deletes nothing (-1)
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W15 login_attempt] unconditioned deletes by tenant B staff, a business and an anonymous actor leave tenant A's rows alone
+psql:db/tests/control_coverage_test.sql:497: NOTICE:  pass  [W14 login_attempt] staff of tenant A holds no DELETE grant either
+psql:db/tests/control_coverage_test.sql:497: ERROR:  permission denied for table claim_token
+---- rollback_008: output (database r2_s2_t_rollback_008 kept for inspection) ----
+ROLLBACK CHECK FAILED: the suite is not green BEFORE the rollback: psql:db/tests/definer_008_test.sql:442: ERROR:  permission denied for table staff_user
+
+  isolation        10/10  ok
+  security_003     20/20  ok
+  hardening_005    2/12  FAILED (psql exit 3)
+  auth_audit_006   7/7  ok
+  staff_login_007  21/21  ok
+  definer_008      25/105  FAILED (psql exit 3)
+  sessions_010     131/121  FAILED (psql exit 0)
+  control_coverage 121/181  FAILED (psql exit 3)
+  write_split_009  77/77  ok
+  rollback_008     FAILED
+  rollback_009     down file ok, suite fails on [B1]
+
+TESTS FAILED: at least one suite did not pass with its exact expected count.

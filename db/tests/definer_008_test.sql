@@ -435,11 +435,15 @@ select pg_temp.s008_assert_eq(:'ctl_tenant_n'::bigint, 1,
 
 -- [F2] resolve_staff_login: the row for this tenant's email, nothing for another
 -- tenant's, and a foreign tenant argument is refused with tenant_mismatch.
-set role portico_app;
+set role portico_auth;
 select count(*) as n, coalesce(max(id::text), '') as rid, coalesce(max(password_hash), '') as ph
 from resolve_staff_login(:'ta'::uuid, 'login@s008.test') \gset rs_
 select count(*) as n from resolve_staff_login(:'ta'::uuid, 'victim@s008.test') \gset rsx_
+reset role;
+set role portico_app;
 select count(*) as n from staff_user \gset direct_staff_
+reset role;
+set role portico_auth;
 do $t$ declare msg text; begin
   begin perform resolve_staff_login(gen_random_uuid(), 'login@s008.test');
   exception when sqlstate '42501' then msg := sqlerrm; end;
@@ -456,8 +460,12 @@ select pg_temp.s008_assert_true(:'direct_staff_n' = '0' and :'ctl_staff_n' = '3'
   '[F2] portico_app with no actor cannot read staff_user directly (a staff actor sees its 3)');
 
 -- [F3] resolve_business_login and resolve_session, re-owned alongside the rest.
-set role portico_app;
+set role portico_auth;
 select count(*) as n, coalesce(max(id::text), '') as rid from resolve_business_login(:'ta'::uuid, 'acct@s008.test') \gset rb_
+reset role;
+-- resolve_session (005) is executable by no login role since 010 (sessions are validated by session_validate);
+-- it is still owned and hardened by the definer, so it is exercised as the definer.
+set role portico_definer;
 select count(*) as n, coalesce(max(staff_id::text), '') as sid, coalesce(max(staff_role), '') as srole
 from resolve_session(:'ta'::uuid, (md5('sess-' || :'slug') || md5('xsess-' || :'slug'))) \gset rn_
 reset role;
@@ -468,9 +476,13 @@ select pg_temp.s008_assert_true(:'rn_n' = '1' and :'rn_sid' = :'login_id' and :'
 
 -- [F3x] Cross-tenant negatives, as portico_app in tenant A, each for a row that EXISTS in
 -- tenant B. The definer functions must return nothing (or raise), not another tenant's data.
-set role portico_app;
+set role portico_definer;
 select count(*) as n from resolve_session(:'ta'::uuid, (md5('sess-b-' || :'slug') || md5('xsess-b-' || :'slug'))) \gset x1_
+reset role;
+set role portico_auth;
 select count(*) as n from resolve_business_login(:'ta'::uuid, 'acctb@s008.test') \gset x2_
+reset role;
+set role portico_app;
 select count(*) as n from get_active_form(:'ta'::uuid, 'regb008') \gset x3_
 select count(*) as n from list_active_forms(:'ta'::uuid) where key = 'regb008' \gset x4_
 do $t$ declare msg text; begin
@@ -492,7 +504,7 @@ select pg_temp.s008_assert_eq((select count(*) from business where tenant_id = :
   '[F3x] the refused cross-tenant submission created nothing');
 
 -- [F4] record_login_attempt writes the row (incl. its sequence) and counts failures.
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'login@s008.test', false, null) as c1 \gset
 select record_login_attempt(:'ta'::uuid, 'staff', 'login@s008.test', false, '10.8.0.1') as c2 \gset
 reset role;
@@ -526,7 +538,7 @@ select pg_temp.s008_assert_true(
 
 -- [F6] record_staff_login_failure persists a lock: failed_logins 9, ten failures in the window.
 update staff_user set failed_logins = 9 where id = :'lock_id'::uuid;
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'lock@s008.test', false, null) from generate_series(1, 10);
 select record_staff_login_failure(:'ta'::uuid, :'lock_id'::uuid) as lock_result \gset
 reset role;
@@ -540,7 +552,7 @@ select pg_temp.s008_assert_true(
 -- consecutive-failure condition is met; only the window count decides. With 9
 -- failures in the window it must NOT lock, even though failed_logins reaches 11.
 update staff_user set failed_logins = 10 where id = :'nine_id'::uuid;
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'nine@s008.test', false, null) from generate_series(1, 9);
 select coalesce(record_staff_login_failure(:'ta'::uuid, :'nine_id'::uuid)::text, 'none') as nine_result \gset
 reset role;
@@ -548,7 +560,7 @@ select pg_temp.s008_assert_true(
   :'nine_result' = 'none'
   and (select locked_until is null and failed_logins = 11 from staff_user where id = :'nine_id'::uuid),
   '[F7] failed_logins 10 with only 9 window failures does not lock');
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'nine@s008.test', false, null);
 select record_staff_login_failure(:'ta'::uuid, :'nine_id'::uuid);
 reset role;
@@ -558,7 +570,7 @@ select pg_temp.s008_assert_true(
   '[F7] the tenth window failure, with failed_logins past 10, locks');
 
 -- [F7b] A staff id from another tenant does nothing.
-set role portico_app;
+set role portico_auth;
 select coalesce(record_staff_login_failure(:'ta'::uuid, :'victim_id'::uuid)::text, 'none') as victim_result \gset
 reset role;
 select pg_temp.s008_assert_true(
@@ -568,7 +580,7 @@ select pg_temp.s008_assert_true(
 
 -- [F8] begin_staff_login holds an advisory lock until the transaction ends, and
 -- refuses a foreign tenant.
-set role portico_app;
+set role portico_auth;
 do $t$ declare msg text; begin
   begin perform begin_staff_login(gen_random_uuid(), 'login@s008.test');
   exception when sqlstate '42501' then msg := sqlerrm; end;
@@ -654,7 +666,7 @@ select set_config('t008.ps1_sid', :'ps1_sid', false), set_config('t008.ps1_bid',
 -- business must not be bound to B, and no audit row may carry B as its actor.
 select set_config('app.actor_type', 'business', false);
 select set_config('app.account_id', :'acct_id', false);
-set role portico_app;
+set role portico_auth;
 do $t$
 declare r text := 'accepted';
 begin
@@ -678,7 +690,7 @@ select pg_temp.s008_assert_eq(
   '[X1] no audit row names the passed account as its actor');
 
 -- [F11] Every refusal, by exact message; none consumes the token, claims the business or audits.
-set role portico_app;
+set role portico_auth;
 do $t$
 declare c record; msg text;
 begin
@@ -752,7 +764,7 @@ update business set account_id = null where id = :'claim_biz_id'::uuid;
 -- Happy path: a business actor claims, and the account bound and audited is the session's.
 select set_config('app.actor_type', 'business', false);
 select set_config('app.account_id', :'acct_id', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n, coalesce(max(business_id::text), '') as bid
 from claim_business(:'ta'::uuid, (md5('tok-a-' || :'slug') || md5('xtok-a-' || :'slug'))) \gset cb_
 reset role;
@@ -778,7 +790,7 @@ do $t$ begin
   end if;
 end $t$;
 select set_config('app.account_id', :'acct2_id', false);
-set role portico_app;
+set role portico_auth;
 do $t$
 declare c record; msg text;
 begin

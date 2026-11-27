@@ -221,7 +221,8 @@ select pg_temp.s010_true(
                 and (has_table_privilege('portico_auth', c.oid, 'select, insert, update, delete, truncate, references, trigger')
                      or has_any_column_privilege('portico_auth', c.oid, 'select, insert, update, references')))
   and not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
-                  where n.nspname = 'public' and c.relkind = 'S' and has_sequence_privilege('portico_auth', c.oid, 'usage, select, update')),
+                  where n.nspname = 'public'
+                    and case when c.relkind = 'S' then has_sequence_privilege('portico_auth', c.oid, 'usage, select, update') else false end),
   '[X2] portico_auth holds no privilege on any table, column or sequence');
 
 -- [X3] THE mint. portico_app can set its own identity (it has to: the middleware does), and then calls
@@ -323,7 +324,7 @@ select pg_temp.s010_true(
 -- session_create: identity comes from the verified context the app set, never a parameter
 -- ===========================================================================
 select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n, coalesce(max(session_id::text), '') as sid from session_create(:'ta'::uuid, :'h_staff', '10.1.0.1', 'agent') \gset sc1_
 reset role;
 select pg_temp.s010_true(:'sc1_n' = '1'
@@ -339,7 +340,7 @@ select pg_temp.s010_true(
   '[SC1] session_create wrote its audit row in the same transaction');
 
 select set_config('app.actor_type', 'business', false), set_config('app.staff_id', '', false), set_config('app.account_id', :'acc_ok', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n, coalesce(max(session_id::text), '') as sid from session_create(:'ta'::uuid, :'h_biz', null, null) \gset sc2_
 reset role;
 select pg_temp.s010_true(:'sc2_n' = '1'
@@ -355,7 +356,7 @@ select pg_temp.s010_true(
   '[SC2] session_create audited the business session as that business actor');
 
 -- Refusals, by exact message. The context is the ONLY identity input.
-set role portico_app;
+set role portico_auth;
 do $t$
 declare c record; msg text;
   ta text := current_setting('t010.ta'); good text := current_setting('t010.h_refuse');
@@ -398,7 +399,7 @@ select pg_temp.s010_true(not exists (select 1 from app_session where token_hash 
 insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
 values (:'ta'::uuid, 'staff', :'st1'::uuid, :'h_rep0', now() + interval '1 hour');
 select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n from session_create(:'ta'::uuid, :'h_rep1', null, null, :'h_rep0') \gset sc4_
 select count(*) as n from session_create(:'ta'::uuid, :'h_rep2', null, null, :'h_staffb') \gset sc5_
 reset role;
@@ -539,7 +540,7 @@ select set_config('app.actor_type', '', false), set_config('app.account_id', '',
 select pg_temp.s010_true(
   exists (select 1 from pg_proc where oid = 'begin_business_login(uuid,citext)'::regprocedure and 'lock_timeout=3s' = any (proconfig)),
   '[BL1] begin_business_login waits at most 3 s for the per-account lock');
-set role portico_app;
+set role portico_auth;
 begin;
 select begin_business_login(:'ta'::uuid, 'Lock@S010.test');
 select count(*) as held from pg_locks where locktype = 'advisory' and pid = pg_backend_pid() \gset
@@ -550,31 +551,31 @@ select pg_temp.s010_true(:'held' = '1' and :'after' = '0',
   '[BL2] begin_business_login holds an advisory lock until the transaction ends');
 
 update business_account set failed_logins = 9 where id = :'acc_lock'::uuid;
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'business', 'lock@s010.test', false, null) from generate_series(1, 9);
 select coalesce(record_business_login_failure(:'ta'::uuid, :'acc_lock'::uuid)::text, 'none') as f9 \gset
 reset role;
 select pg_temp.s010_true(:'f9' = 'none' and (select locked_until is null and failed_logins = 10 from business_account where id = :'acc_lock'::uuid),
   '[BL3] failed_logins 10 with only 9 window failures does not lock');
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'business', 'lock@s010.test', false, null);
 select record_business_login_failure(:'ta'::uuid, :'acc_lock'::uuid) as f10 \gset
 reset role;
 select pg_temp.s010_true((select locked_until > now() + interval '14 minutes' from business_account where id = :'acc_lock'::uuid)
   and :'f10'::timestamptz = (select locked_until from business_account where id = :'acc_lock'::uuid),
   '[BL4] the tenth window failure locks for 15 minutes and returns the persisted time');
-set role portico_app;
+set role portico_auth;
 select coalesce(record_business_login_failure(:'ta'::uuid, :'acc_b'::uuid)::text, 'none') as fb \gset
 reset role;
 select pg_temp.s010_true(:'fb' = 'none' and (select failed_logins = 0 and locked_until is null from business_account where id = :'acc_b'::uuid),
   '[BL5] another tenant''s account is untouched');
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'business', 'nine@s010.test', false, null) from generate_series(1, 10);
 select coalesce(record_business_login_failure(:'ta'::uuid, :'acc_nine'::uuid)::text, 'none') as n9 \gset
 reset role;
 select pg_temp.s010_true(:'n9' = 'none' and (select failed_logins = 9 and locked_until is null from business_account where id = :'acc_nine'::uuid),
   '[BL6] failed_logins 9 with 10 window failures does not lock');
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'business', 'nine@s010.test', false, null);
 select record_business_login_failure(:'ta'::uuid, :'acc_nine'::uuid);
 reset role;
@@ -584,7 +585,7 @@ select pg_temp.s010_true((select locked_until > now() + interval '14 minutes' fr
 -- ===========================================================================
 -- claim_invitation: issue (staff reviewer or above, from the context), consume, register, claim
 -- ===========================================================================
-set role portico_app;
+set role portico_auth;
 do $t$
 declare c record; msg text;
 begin
@@ -617,7 +618,7 @@ reset role;
 select pg_temp.s010_true(not exists (select 1 from claim_token where token_hash = :'h_tok1'), '[TI1] none of the refusals stored a token');
 
 select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n, coalesce(max(email::text), '') as e from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok1', :'biz_a'::uuid, null) \gset ti2_
 reset role;
 select pg_temp.s010_true(:'ti2_n' = '1' and :'ti2_e' = 'owner-a@s010.test',
@@ -630,7 +631,7 @@ select pg_temp.s010_true(
   exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'claim.invited' and entity_id = :'biz_a'::uuid
             and after->>'invited_by_staff_id' = :'st1' and after::text not like '%owner-a@%'),
   '[TI2] token_issue audited the invitation (by staff id, recipient hashed) in the same transaction');
-set role portico_app;
+set role portico_auth;
 select count(*) as n from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok2', :'biz_a'::uuid, null) \gset ti3_
 reset role;
 select pg_temp.s010_true(:'ti3_n' = '1'
@@ -639,7 +640,7 @@ select pg_temp.s010_true(:'ti3_n' = '1'
   and (select count(*) = 1 from claim_token where business_id = :'biz_a'::uuid and consumed_at is null),
   '[TI3] a new invitation retires the previous one: exactly one open token per business');
 do $t$ declare msg text; begin
-  set role portico_app;
+  set role portico_auth;
   begin perform * from token_issue(current_setting('t010.ta')::uuid, 'claim_invitation', 'NOT-HEX', current_setting('t010.biz_a')::uuid, null);
   exception when others then msg := sqlerrm; end;
   if msg is distinct from 'token_hash_invalid' then raise exception 'FAIL [TI4] bad hash: %', coalesce(msg, '(accepted)'); end if;
@@ -653,7 +654,7 @@ end $t$;
 
 -- Email verification resend: anonymous, silent about whether an account exists, retires the open token.
 select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n from token_issue(:'ta'::uuid, 'email_verification', :'h_rv1', null, 'unv@s010.test') \gset ev1_
 select count(*) as n from token_issue(:'ta'::uuid, 'email_verification', encode(digest('h-rv2-' || :'slug', 'sha256'), 'hex'), null, 'nobody@s010.test') \gset ev2_
 select count(*) as n from token_issue(:'ta'::uuid, 'email_verification', encode(digest('h-rv3-' || :'slug', 'sha256'), 'hex'), null, 'sus@s010.test') \gset ev3_
@@ -668,7 +669,7 @@ select pg_temp.s010_true(
 
 -- Two more invitations for the cases below, issued by staff.
 select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok_e', :'biz_e'::uuid, null) \gset te_
 select count(*) as n from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok_f', :'biz_f'::uuid, null) \gset tf_
 reset role;
@@ -683,14 +684,14 @@ set session_replication_role = origin;
 select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
 
 -- token_consume
-set role portico_app;
+set role portico_auth;
 select count(*) as n, coalesce(max(legal_name), '') as l, coalesce(bool_or(account_exists)::text, '') as ae
 from token_consume(:'ta'::uuid, 'claim_invitation', :'h_tok2', false) \gset tc1_
 reset role;
 select pg_temp.s010_true(:'tc1_n' = '1' and :'tc1_l' = 'Claim Co A' and :'tc1_ae' = 'false'
   and (select consumed_at is null from claim_token where token_hash = :'h_tok2'),
   '[TC1] token_consume(consume = false) confirms the business without burning the token');
-set role portico_app;
+set role portico_auth;
 do $t$
 declare c record; msg text;
 begin
@@ -720,7 +721,7 @@ reset role;
 update business set contact_email = 'changed-e@s010.test' where id = :'biz_e'::uuid;
 select pg_temp.s010_true((select consumed_at is not null from claim_token where token_hash = :'h_tok_e'),
   '[TC3] changing the contact email burned the outstanding claim token');
-set role portico_app;
+set role portico_auth;
 do $t$ declare msg text; begin
   begin perform * from token_consume(current_setting('t010.ta')::uuid, 'claim_invitation', current_setting('t010.h_tok_e'), false);
   exception when others then msg := sqlerrm; end;
@@ -730,7 +731,7 @@ end $t$;
 reset role;
 
 -- register_business_account: only through a valid, address-matching token; verified, active; token left for claim_business.
-set role portico_app;
+set role portico_auth;
 select register_business_account(:'ta'::uuid, :'h_tok2', '$argon2id$v=19$fake') as new_acc \gset
 reset role;
 select pg_temp.s010_true(
@@ -741,7 +742,7 @@ select pg_temp.s010_true(
 select pg_temp.s010_true(
   exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'business_account.created' and entity_id = :'new_acc'::uuid),
   '[RA1] register_business_account audited the account creation in the same transaction');
-set role portico_app;
+set role portico_auth;
 do $t$
 declare c record; msg text;
 begin
@@ -767,12 +768,12 @@ reset role;
 
 -- The leaked link: a valid invitation for A2 in the hands of ANOTHER verified, signed-in account.
 select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok_leak', :'biz_a2'::uuid, null) \gset tl_
 reset role;
 select set_config('app.actor_type', 'business', false), set_config('app.staff_id', '', false), set_config('app.account_id', :'acc_ok', false);
 do $t$ declare msg text; begin
-  set role portico_app;
+  set role portico_auth;
   begin perform * from claim_business(current_setting('t010.ta')::uuid, current_setting('t010.h_tok_leak'));
   exception when others then msg := sqlerrm; end;
   reset role;
@@ -786,7 +787,7 @@ select pg_temp.s010_true(
 
 -- End to end: the account created above claims the business it was invited for.
 select set_config('app.actor_type', 'business', false), set_config('app.account_id', :'new_acc', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n from claim_business(:'ta'::uuid, :'h_tok2') \gset cl_
 reset role;
 select pg_temp.s010_true(:'cl_n' = '1'
@@ -799,14 +800,14 @@ select pg_temp.s010_true(
 
 -- Email verification consumption, with the token the resend issued.
 select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n from token_consume(:'ta'::uuid, 'email_verification', :'h_rv1', true) \gset ev_
 reset role;
 select pg_temp.s010_true(:'ev_n' = '1'
   and (select status = 'active' and email_verified_at is not null from business_account where id = :'acc_unv'::uuid)
   and (select consumed_at is not null from auth_token where token_hash = :'h_rv1'),
   '[TV1] consuming an email verification token verifies and activates the account');
-set role portico_app;
+set role portico_auth;
 do $t$ declare msg text; begin
   begin perform * from token_consume(current_setting('t010.ta')::uuid, 'email_verification', current_setting('t010.h_rv1'), true);
   exception when others then msg := sqlerrm; end;
@@ -820,9 +821,9 @@ end $t$;
 reset role;
 
 -- ===========================================================================
--- Every function refuses a tenant that is not the session's, as portico_app
+-- Every function refuses a tenant that is not the session's, as the login role that may execute it
 -- ===========================================================================
-set role portico_app;
+set role portico_auth;
 do $t$
 declare c record; msg text;
 begin
@@ -840,8 +841,11 @@ begin
   ) as v(fn, stmt)
   loop
     msg := null;
+    -- Each function is called as the role that is allowed to execute it (otherwise the refusal would be a privilege error).
+    execute format('set role %I', case when c.fn in ('session_validate', 'session_revoke', 'session_revoke_all') then 'portico_app' else 'portico_auth' end);
     begin execute format(c.stmt, gen_random_uuid()::text);
     exception when sqlstate '42501' then msg := sqlerrm; end;
+    reset role;
     if msg is distinct from 'tenant_mismatch' then
       raise exception 'FAIL [TM] % with a foreign tenant: expected tenant_mismatch, got %', c.fn, coalesce(msg, '(accepted)');
     end if;

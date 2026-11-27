@@ -92,6 +92,19 @@ begin
   end if;
 end $r$;
 
+-- The login-only role. NOLOGIN here, exactly as 002 creates portico_app: setup.sh grants LOGIN from
+-- PORTICO_AUTH_PASSWORD. It has no table, column or sequence privilege of any kind (it reaches data only
+-- through definer functions) and it is the ONLY role that can execute session_create and token_issue.
+do $r$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'portico_auth') then
+    create role portico_auth nologin nosuperuser nobypassrls nocreaterole nocreatedb noreplication;
+  end if;
+end $r$;
+grant usage on schema public to portico_auth;
+revoke all on all tables    in schema public from portico_auth;
+revoke all on all sequences in schema public from portico_auth;
+
 -- The staff id the application established after verifying a staff member (set with app.actor_type).
 create or replace function app_staff() returns uuid
 language sql stable as $$
@@ -101,7 +114,10 @@ $$;
 -- ---------------------------------------------------------------------------
 -- 1. The application role no longer writes sessions, tokens or login attempts.
 -- ---------------------------------------------------------------------------
-revoke insert, update, delete on app_session, auth_token, login_attempt from portico_app;
+revoke insert, update, delete on app_session, auth_token, login_attempt, claim_token from portico_app;
+-- Accounts exist only through register_business_account, and change only through the definer functions
+-- (the application issues no direct write to business_account; it only reads its own row).
+revoke insert, update, delete on business_account from portico_app;
 
 -- ---------------------------------------------------------------------------
 -- 2. Schema: recipient email, integrity constraints, indexes.
@@ -643,7 +659,51 @@ begin
     execute format('alter function %s owner to portico_definer', f);
     execute format('alter function %s set search_path = pg_catalog, public, pg_temp', f);
     execute format('revoke all on function %s from public', f);
-    execute format('grant execute on function %s to portico_app', f);
+  end loop;
+end $r$;
+
+-- EXECUTE, per login role, for EVERY definer function in public. Each role gets exactly what the code on
+-- its own connection calls, so a SQL-injection-grade compromise of the request path (portico_app) cannot reach
+-- the account-creating, lockout-capable, enumeration-capable or session-minting paths:
+--   portico_app  - the request path: session_validate (middleware), session_revoke (logout), session_revoke_all,
+--                  record_auth_event (logout audit), resolve_tenant, and the public form functions.
+--   portico_auth - sign-in and claim, on the AuthDb connection: session_create, token_issue, token_consume,
+--                  register_business_account, claim_business, begin_*_login, resolve_*_login,
+--                  record_*_login_failure, record_login_attempt, plus session_validate (the pre-MFA and invite
+--                  endpoints establish an actor from a session on their OWN connection) and record_auth_event.
+--   neither      - resolve_session (005, unused since sessions are validated by session_validate) and the trigger function.
+-- db/rollback/010_down.sql puts 005-009's grants back. DbRoleGuard and sessions_010 pin the same two lists.
+do $r$
+declare
+  p record;
+  app_fns  constant text[] := array[
+    'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text)', 'list_active_forms(uuid)',
+    'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)', 'record_auth_event(uuid,text,citext,inet,jsonb)',
+    'resolve_tenant(text)', 'session_revoke(uuid,text)', 'session_revoke_all(uuid,text)', 'session_validate(uuid,text)'];
+  auth_fns constant text[] := array[
+    'begin_business_login(uuid,citext)', 'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)',
+    'record_auth_event(uuid,text,citext,inet,jsonb)', 'record_business_login_failure(uuid,uuid)',
+    'record_login_attempt(uuid,text,citext,boolean,inet)', 'record_staff_login_failure(uuid,uuid)',
+    'register_business_account(uuid,text,text)', 'resolve_business_login(uuid,citext)', 'resolve_staff_login(uuid,citext)',
+    'session_create(uuid,text,inet,text,text)', 'session_validate(uuid,text)', 'token_consume(uuid,text,text,boolean)',
+    'token_issue(uuid,text,text,uuid,citext)'];
+  f text;
+begin
+  -- A name in either list that does not exist is a typo or a dropped function: refuse, do not skip.
+  foreach f in array app_fns || auth_fns loop
+    if to_regprocedure(f) is null then raise exception '010: % is in a role EXECUTE list but does not exist', f; end if;
+  end loop;
+
+  for p in
+    select pr.oid, pr.oid::regprocedure::text as sig
+    from pg_proc pr join pg_namespace n on n.oid = pr.pronamespace
+    where n.nspname = 'public' and pr.prosecdef
+  loop
+    execute format('revoke all on function %s from public', p.oid::regprocedure);
+    if p.sig = any (app_fns)  then execute format('grant execute on function %s to portico_app', p.oid::regprocedure);
+                              else execute format('revoke execute on function %s from portico_app', p.oid::regprocedure); end if;
+    if p.sig = any (auth_fns) then execute format('grant execute on function %s to portico_auth', p.oid::regprocedure);
+                              else execute format('revoke execute on function %s from portico_auth', p.oid::regprocedure); end if;
   end loop;
 end $r$;
 

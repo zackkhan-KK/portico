@@ -41,7 +41,7 @@ SUITES=(
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
   "definer_008|definer_008_test.sql|105|"
-  "sessions_010|sessions_010_test.sql|121|"
+  "sessions_010|sessions_010_test.sql|131|"
   "control_coverage|control_coverage_test.sql|181|"
   "write_split_009|write_split_009_test.sql|77|"
 )
@@ -82,6 +82,13 @@ if [[ -n "${PORTICO_APP_PASSWORD:-}" ]]; then
   # Environment provisioning, not schema: 002_rls.sql creates portico_app as NOLOGIN.
   echo "alter role portico_app login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -v pw="$PORTICO_APP_PASSWORD" -d "$DB"
   echo "    portico_app may now log in (password from PORTICO_APP_PASSWORD)"
+fi
+if [[ -n "${PORTICO_AUTH_PASSWORD:-}" ]]; then
+  # 010 creates portico_auth as NOLOGIN. It is the login-only role behind ConnectionStrings:Auth: no table
+  # privileges, and the only role that may execute session_create and token_issue. Use a DIFFERENT password
+  # from portico_app's, held by a different secret, so a leak of one connection string does not mint sessions.
+  echo "alter role portico_auth login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -v pw="$PORTICO_AUTH_PASSWORD" -d "$DB"
+  echo "    portico_auth may now log in (password from PORTICO_AUTH_PASSWORD)"
 fi
 
 echo "==> test suites (one database per suite, from migrations)"
