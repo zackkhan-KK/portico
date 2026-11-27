@@ -322,6 +322,39 @@ public sealed class UploadRateLimitTests
         Assert.Equal(6, reached.Count);                                // and the endpoint was reached exactly six times
     }
 
+    [Fact]
+    public void Hammered_by_dedicated_threads_the_limiter_admits_exactly_the_limit_in_every_round()
+    {
+        // Sixteen threads are released together by a barrier, each round on a fresh client: a limiter without its lock lets two threads create the client's window, or both
+        // see "five admitted" and admit a sixth, in some of the 400 rounds. 200 tasks on the thread pool (the test above) can happen to run one after the other; these cannot.
+        const int threads = 16, rounds = 400, limit = 6;
+        var mw = Make(new ManualTime(Start), new Reached(), limit.ToString());
+        var admitted = new int[rounds];
+        var errors = new List<string>();
+        using var barrier = new Barrier(threads);
+        var workers = Enumerable.Range(0, threads).Select(_ => new Thread(() =>
+        {
+            try
+            {
+                for (var r = 0; r < rounds; r++)
+                {
+                    if (!barrier.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException("the other threads did not arrive");
+                    var ctx = Request(Address(r));                        // every thread of a round is the same client
+                    mw.InvokeAsync(ctx).GetAwaiter().GetResult();
+                    if (ctx.Response.StatusCode == 200) Interlocked.Increment(ref admitted[r]);
+                }
+            }
+            catch (Exception e) { lock (errors) errors.Add(e.GetType().Name + ": " + e.Message); }
+        })).ToList();
+
+        workers.ForEach(t => t.Start());
+        foreach (var t in workers) Assert.True(t.Join(TimeSpan.FromSeconds(60)), "a worker thread did not finish");
+
+        Assert.True(errors.Count == 0, "the limiter threw under contention: " + string.Join("; ", errors.Distinct()));
+        var wrong = Enumerable.Range(0, rounds).Where(r => admitted[r] != limit).Select(r => $"round {r}: {admitted[r]}").ToList();
+        Assert.True(wrong.Count == 0, $"{wrong.Count} of {rounds} rounds did not admit exactly {limit}: " + string.Join(", ", wrong.Take(10)));
+    }
+
     // ---- round 2 (security 1, QA 4): the table is bounded ----
 
     private static string Address(int i) => $"10.{i / 65536}.{i / 256 % 256}.{i % 256}";
