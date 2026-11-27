@@ -27,6 +27,7 @@ public static class BusinessUiServices
     public static IServiceCollection AddPorticoBusinessUi(this IServiceCollection services)
     {
         services.AddSingleton<BusinessAssets>();
+        services.AddSingleton<Portico.Api.Infrastructure.Http.BusinessRequestLimiter>();
         services.AddScoped<BusinessPageAuth>();
         services.AddSingleton<IEndpointModule, BusinessUiEndpoints>();
         return services;

@@ -182,29 +182,30 @@ public sealed class BusinessPageRound1bTests(PorticoFixture fx)
         var account = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("lim2"), legalName: "Ceiling Page LLC");
         var cookie = await BusinessLogin.SignInAsync(client, account);
         var path = $"/account/records/{account.BusinessId}";
-        using var open = new HttpRequestMessage(HttpMethod.Get, path); open.Headers.Add("Cookie", cookie);
-        var page = await client.SendAsync(open);
-        var html = await page.Content.ReadAsStringAsync();
-        var version = Regex.Match(html, @"name=""version"" value=""([^""]*)""").Groups[1].Value;
-        async Task<HttpResponseMessage> Save(string city, string v)
+        // Each save opens the form first (a page read is not counted: the ceiling is on what writes) and posts what it shows.
+        async Task<HttpResponseMessage> Save(string city)
         {
-            var token = TokenOf(html);
+            using var open = new HttpRequestMessage(HttpMethod.Get, path); open.Headers.Add("Cookie", cookie);
+            var page = await client.SendAsync(open);
+            var html = await page.Content.ReadAsStringAsync();
+            var version = Regex.Match(html, @"name=""version"" value=""([^""]*)""").Groups[1].Value;
             var af = page.Headers.GetValues("Set-Cookie").Select(c => c.Split(';')[0]).First(c => c.StartsWith("__Host-portico-antiforgery", StringComparison.Ordinal));
-            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["city"] = city, ["version"] = v, ["__RequestVerificationToken"] = token }) };
+            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["city"] = city, ["version"] = version, ["__RequestVerificationToken"] = TokenOf(html) }) };
             request.Headers.Add("Cookie", $"{cookie}; {af}");
             return await client.SendAsync(request);
         }
         async Task<int> Updates() { await using var db = await fx.OpenPrivilegedAsync(); return await db.ExecuteScalarAsync<int>("select count(*) from audit_event where action = 'business.updated' and entity_id = @id", new { id = account.BusinessId }); }
 
-        // The page GET above was request 1. One save is request 2; the next is over the ceiling.
-        var saved = await Save("One", version);
-        var refused = await Save("Two", version);
+        var first = await Save("One");
+        var second = await Save("Two");
+        var refused = await Save("Three");                                          // the third write in the minute: over the ceiling of two
 
-        Assert.Equal(HttpStatusCode.SeeOther, saved.StatusCode);
+        Assert.Equal(HttpStatusCode.SeeOther, first.StatusCode);
+        Assert.Equal(HttpStatusCode.SeeOther, second.StatusCode);
         Assert.Equal(HttpStatusCode.TooManyRequests, refused.StatusCode);
         Assert.True(refused.Headers.Contains("Retry-After"));
-        Assert.Equal(1, await Updates());                                           // the refused post wrote nothing
+        Assert.Equal(2, await Updates());                                           // the refused post wrote nothing
         await using var db = await fx.OpenPrivilegedAsync();
-        Assert.Equal("One", await db.ExecuteScalarAsync<string>("select city from business where id = @id", new { id = account.BusinessId }));
+        Assert.Equal("Two", await db.ExecuteScalarAsync<string>("select city from business where id = @id", new { id = account.BusinessId }));
     }
 }

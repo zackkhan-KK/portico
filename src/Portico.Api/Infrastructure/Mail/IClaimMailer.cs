@@ -31,6 +31,9 @@ public interface IClaimMailer
 /// </summary>
 public sealed class FileOutboxClaimMailer(OutboxLocation location) : IClaimMailer
 {
+    /// <summary>It writes a file. Nothing is emailed: whoever reads the outbox passes the link on.</summary>
+    public ClaimDelivery Delivery => ClaimDelivery.Outbox;
+
     public async Task SendAsync(ClaimInvitationMessage message, CancellationToken ct)
     {
         location.Ensure();

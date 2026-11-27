@@ -26,6 +26,8 @@ public sealed class BusinessModel : StaffPageModel
     public bool CanInvite => InviteServed && Business is { Claimed: false, ContactEmail.Length: > 0 } && Role is { } r && r >= StaffRole.Reviewer;
     public string? WhyNotInvite { get; private set; }
 
+    /// <summary>"outbox", "email" or "unknown": how the registered mailer delivers an invitation, so the page says only what is true.</summary>
+    public string Delivery { get; private set; } = "unknown";
     public bool Throttled { get; private set; }
     public string? Wait { get; private set; }
 
@@ -60,6 +62,12 @@ public sealed class BusinessModel : StaffPageModel
             .WriteAsync("business.read", "business", businessId, actor: AuditWriter.Actor.Staff(StaffId!.Value), ct: ct);
 
         InviteServed = Serves("POST", "/api/staff/businesses/{id}/claim-invitations");
+        Delivery = HttpContext.RequestServices.GetRequiredService<Portico.Api.Infrastructure.Mail.IClaimMailer>().Delivery switch
+        {
+            Portico.Api.Infrastructure.Mail.ClaimDelivery.Outbox => "outbox",
+            Portico.Api.Infrastructure.Mail.ClaimDelivery.Email => "email",
+            _ => "unknown",
+        };
         WhyNotInvite = !InviteServed ? null
             : Business.Claimed ? "This business has already claimed its record."
             : string.IsNullOrWhiteSpace(Business.ContactEmail) ? "There is no contact email on record, so there is nowhere to send an invitation."

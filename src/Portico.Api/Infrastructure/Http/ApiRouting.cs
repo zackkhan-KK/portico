@@ -82,6 +82,22 @@ public static class ApiRouting
                 headers.Vary = "Cookie";
                 return SameOriginWrites.Check(ctx.HttpContext.Request) ?? await next(ctx);
             });
+
+            // A ceiling per business account (default 60 a minute), the twin of the per-staff one above: every record edit writes a
+            // business.updated audit row, and an account with no ceiling can fill the audit log. Counted after the origin guard, so a
+            // request another site made cannot spend an account's quota; a refused request writes nothing.
+            group.AddEndpointFilter(async (ctx, next) =>
+            {
+                var session = ctx.HttpContext.RequestServices.GetRequiredService<SessionContext>();
+                var limiter = ctx.HttpContext.RequestServices.GetRequiredService<BusinessRequestLimiter>();
+                if (session.AccountId is { } accountId && !limiter.TryAcquire(accountId, out var retryAfter))
+                {
+                    ctx.HttpContext.Response.Headers.RetryAfter = retryAfter.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    return ApiErrors.Of(StatusCodes.Status429TooManyRequests, "rate_limited",
+                        "You are making requests faster than this account allows. Wait a moment, then try again. Nothing was changed.");
+                }
+                return await next(ctx);
+            });
         }
         group.AddEndpointFilter(async (ctx, next) =>
         {

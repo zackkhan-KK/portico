@@ -34,7 +34,7 @@ public sealed class SignInModel(BusinessPageAuth auth) : BusinessPageModel
         Next = SafeNext(form?["next"].ToString());
         var password = form?["password"].ToString() ?? "";
 
-        await Db.CommitAsync(ct);   // nothing of the anonymous transaction is needed; the sign-in has its own connection and transaction
+        await Db.CommitAndReleaseAsync(ct);   // nothing of the anonymous transaction is needed; the sign-in has its own connection, and portico_app's goes back to the pool first
         var outcome = await auth.SignInAsync(HttpContext, Email, password, ct);
         if (outcome.Ok) return SeeOther(Next);
 

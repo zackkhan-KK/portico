@@ -38,7 +38,8 @@ test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
       await page.getByRole('link', { name: 'Business record' }).click();
       await expect(page).toHaveURL(new RegExp(`${ROUTES.staffBusiness(id)}$`));
       await page.getByRole('button', { name: /invite|send claim/i }).click();
-      await expect(page.getByRole('status')).toContainText(/sent/i);
+      await expect(page.getByRole('status')).toContainText(/ready in the outbox/i);       // what happened: the only mailer writes a file; nothing was emailed
+      await expect(page.getByRole('status')).not.toContainText(/emailed|\bsent\b/i);
       await a11y('invite sent');
 
       const mail = await waitForMailTo(record.contact_email, sent);

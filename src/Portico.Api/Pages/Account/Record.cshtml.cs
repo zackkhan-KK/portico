@@ -59,12 +59,26 @@ public sealed class RecordModel : BusinessPageModel
 
     public async Task<IActionResult> OnPostAsync(string id)
     {
+        var typedAfterRefusal = new Dictionary<string, string>();
         if (!TenantResolved) return NotFound();
         if (!await IdentifyAsync()) return ToSignIn();
         var ct = HttpContext.RequestAborted;
         if (!Guid.TryParse(id, out var businessId)) return NotFoundPage();
         var form = Request.HasFormContentType ? await Request.ReadFormAsync(ct) : null;
         PostedVersion = form is not null && form.TryGetValue("version", out var openedWith) ? openedWith.ToString() : null;
+
+        // The same per-account ceiling the JSON API has (every save writes a business.updated audit row): a refused post writes nothing, keeps
+        // what was typed, and says how long to wait.
+        var limiter = HttpContext.RequestServices.GetRequiredService<Portico.Api.Infrastructure.Http.BusinessRequestLimiter>();
+        if (!limiter.TryAcquire(Me!.AccountId, out var retryAfter))
+        {
+            foreach (var key in BusinessRecordsEndpoints.Editable.Keys)
+                if (form is not null && form.TryGetValue(key, out var kept)) typedAfterRefusal[key] = kept.ToString().Trim();
+            Typed = typedAfterRefusal;
+            Notice = $"You are saving faster than this page allows. Wait {WaitWords.For(retryAfter)}, then try again. What you typed is still in the boxes. Nothing was saved.";
+            Response.Headers.RetryAfter = retryAfter.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return await LoadOrNotFound(id) ?? PageWithStatus(StatusCodes.Status429TooManyRequests);
+        }
 
         // A field that is not one of the nine refuses the whole form: nothing beside it is saved, and the page says which.
         var allowed = new HashSet<string>(BusinessRecordsEndpoints.Editable.Keys, StringComparer.Ordinal) { "version", "__RequestVerificationToken" };

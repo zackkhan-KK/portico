@@ -36,7 +36,7 @@ public sealed class ClaimModel(BusinessPageAuth auth) : BusinessPageModel
         Hold();
         Token = token ?? "";
         var signedIn = await IdentifyAsync();
-        await Db.CommitAsync(HttpContext.RequestAborted);
+        await Db.CommitAndReleaseAsync(HttpContext.RequestAborted);   // portico_app's connection goes back to the pool before the auth connection is taken
         await LookUpAsync(signedIn);
         return Result();
     }
@@ -51,7 +51,7 @@ public sealed class ClaimModel(BusinessPageAuth auth) : BusinessPageModel
         var password = form?["password"].ToString() ?? "";
         var confirm = form?["password_confirm"].ToString() ?? "";
         var signedIn = await IdentifyAsync();
-        await Db.CommitAsync(ct);
+        await Db.CommitAndReleaseAsync(ct);   // not held while the password is hashed: with the auth connection that would be two slots for one request
 
         // The two things only this page can know are checked before the claim runs, so the claim (which uses its connection once) runs once.
         if (!signedIn && (password != confirm || password.Length < BusinessAuthEndpoints.MinNewPasswordLength))
