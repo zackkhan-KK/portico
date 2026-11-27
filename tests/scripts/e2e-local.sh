@@ -61,6 +61,8 @@ dotnet run --project "$ROOT/tests/E2eProvision" -- --keys "$WORK/keys" --port "$
 # the spec by a stubbed 429; here it is lifted so the suite measures the pages, not the limiter.
 ASPNETCORE_ENVIRONMENT=Development \
 Limits__StaffRequestsPerMinute=5000 \
+RateLimit__Auth__PerIpPerMinute=100000 \
+RateLimit__Auth__PerEmailPerMinute=1000 \
 ASPNETCORE_URLS="https://127.0.0.1:$PORT" \
 ASPNETCORE_Kestrel__Certificates__Default__Path="$WORK/cert.pfx" \
 ASPNETCORE_Kestrel__Certificates__Default__Password=e2e \

@@ -52,6 +52,10 @@ export Mail__OutboxPath="$WORK/outbox"
 # three staff accounts in for every test and read far more than that in a minute, so the app SERVED FOR TESTS lifts the ceiling.
 # The ceiling itself is proven by the .NET suite (StaffRateLimitTests); production and development keep the default.
 export Limits__StaffRequestsPerMinute="${Limits__StaffRequestsPerMinute:-5000}"
+# Likewise the sign-in limiter (RateLimit:Auth, W1.1c): 60 requests a minute per client address, and the authz matrix and every spec sign in
+# from one address. Lifted here (Development allows it; it is refused in production); the limiter itself is proven by the .NET suite.
+export RateLimit__Auth__PerIpPerMinute="${RateLimit__Auth__PerIpPerMinute:-100000}"
+export RateLimit__Auth__PerEmailPerMinute="${RateLimit__Auth__PerEmailPerMinute:-1000}"
 echo "database $APPDB, work dir $WORK, outbox $WORK/outbox"
 cd "$SRC"
 exec dotnet run --project src/Portico.Api --no-launch-profile -c Release
