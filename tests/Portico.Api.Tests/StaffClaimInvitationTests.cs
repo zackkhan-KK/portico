@@ -201,7 +201,8 @@ public sealed class StaffClaimInvitationTests(PorticoFixture fx)
     [Fact]
     public async Task A_second_invitation_retires_the_first_and_only_the_newest_link_works()
     {
-        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        // The cooldown (InvitationThrottleTests) is off here: this test is about what a SECOND invitation does when one is allowed.
+        using var host = new PorticoApiFactory(fx.AppConnectionString, new Dictionary<string, string> { ["Invitations:PerBusinessCooldownSeconds"] = "0" });
         var client = Client(host);
         var business = await fx.SeedBusinessAsync(fx.LakeForestId, "Twice Invited Co", BusinessLogin.NewEmail("owner"));
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);

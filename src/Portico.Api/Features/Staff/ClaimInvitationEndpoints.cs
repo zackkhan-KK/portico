@@ -53,10 +53,31 @@ public sealed class ClaimInvitationEndpoints : IEndpointModule
         ApiErrors.Of(StatusCodes.Status404NotFound, "not_found", "No such business record.");
 
     private static async Task<IResult> CreateAsync(
-        string id, AuthDb db, SessionContext session, IClaimMailer mailer, PublicUrls urls, CancellationToken ct)
+        string id, HttpContext ctx, AuthDb db, SessionContext session, IClaimMailer mailer, PublicUrls urls, InvitationThrottle throttle, CancellationToken ct)
     {
         if (!Guid.TryParse(id, out var businessId)) return NotFound();
 
+        // Throttle first, before token_issue: a refusal must not retire the link already out. A caller the database will
+        // refuse anyway (not staff, not reviewer) cannot reach here with a valid slot taken: a slot is only held by an attempt
+        // that ends in a sent invitation, and is given back otherwise.
+        if (session.StaffId is not { } staffId) return ApiErrors.Unauthenticated();
+        if (throttle.TryAcquire(session.TenantId, staffId, businessId) is { } wait) return ApiErrors.RetryLater(ctx, wait);
+        var sent = false;
+        try
+        {
+            var result = await IssueAndSendAsync(businessId, db, session, mailer, urls, ct);
+            sent = result.Sent;
+            return result.Response;
+        }
+        finally
+        {
+            if (!sent) throttle.Release(session.TenantId, staffId, businessId);
+        }
+    }
+
+    private static async Task<(IResult Response, bool Sent)> IssueAndSendAsync(
+        Guid businessId, AuthDb db, SessionContext session, IClaimMailer mailer, PublicUrls urls, CancellationToken ct)
+    {
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
         Issued? issued;
@@ -70,20 +91,20 @@ public sealed class ClaimInvitationEndpoints : IEndpointModule
                                            && ex.MessageText is "insufficient_role" or "not_authenticated" or "claim_not_available")
         {
             await db.RollbackAndRestartAsync(ct);   // the failed call aborted the transaction
-            return ex.MessageText switch
+            return (ex.MessageText switch
             {
                 "insufficient_role" => ApiErrors.Forbidden(),
                 "not_authenticated" => ApiErrors.Unauthenticated(),
                 _ => NotFound(),   // not in this tenant, already claimed, or no contact email: not distinguished
-            };
+            }, false);
         }
-        if (issued is null) return NotFound();
+        if (issued is null) return (NotFound(), false);
 
         var expires = DateTime.SpecifyKind(issued.ExpiresAt, DateTimeKind.Utc);
         var link = urls.ClaimLink(session.TenantSlug, token);   // configured host, never the request's
         await mailer.SendAsync(
             new ClaimInvitationMessage(session.TenantSlug, businessId, issued.Email, issued.LegalName, link, new DateTimeOffset(expires)), ct);
 
-        return Results.Json(new { expires_at = expires }, statusCode: StatusCodes.Status202Accepted);
+        return (Results.Json(new { expires_at = expires }, statusCode: StatusCodes.Status202Accepted), true);
     }
 }

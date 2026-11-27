@@ -21,6 +21,13 @@ public static class ApiErrors
     public static IResult Forbidden() =>
         Of(StatusCodes.Status403Forbidden, "forbidden", "Your role does not allow this.");
 
+    /// <summary>429 for a throttled action (not the sign-in limiter, whose code is rate_limited). The caller can try again after the wait.</summary>
+    public static IResult RetryLater(HttpContext ctx, TimeSpan wait)
+    {
+        ctx.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(wait.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Of(StatusCodes.Status429TooManyRequests, "retry_later", "Too many invitations just now. Try again later.");
+    }
+
     public static IResult PayloadTooLarge() =>
         Of(StatusCodes.Status413PayloadTooLarge, "payload_too_large", "That request is too large.");
 

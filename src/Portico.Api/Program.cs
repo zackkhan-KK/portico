@@ -88,10 +88,12 @@ services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();
 services.AddSingleton<IEndpointModule, BusinessAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffSubmissionsEndpoints>();
 services.AddSingleton<IEndpointModule, ClaimInvitationEndpoints>();
+services.AddSingleton<InvitationThrottle>();
 
 // Claim invitations are delivered through ONE interface. The only implementation writes to a local file outbox
 // (Mail:OutboxPath); a real mail provider is an owner decision and replaces this one registration.
 services.AddSingleton<OutboxLocation>();
+services.AddHostedService<OutboxSweeper>();   // 24 h sweep; also makes a missing Mail:OutboxPath a startup failure outside Development/Testing
 services.AddSingleton<IClaimMailer, FileOutboxClaimMailer>();
 
 var app = builder.Build();

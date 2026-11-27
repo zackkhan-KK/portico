@@ -19,15 +19,14 @@ public interface IClaimMailer
 }
 
 /// <summary>
-/// Writes each message as one JSON file under Mail:OutboxPath (default: ./outbox under the content root).
-/// The file contains the claim link, so the directory is as sensitive as the tokens it holds: keep it off
-/// shared storage, and expect it to be replaced by a real mailer.
+/// Writes each message as one JSON file under Mail:OutboxPath (default in Development and Testing only: ./outbox under the
+/// content root). The file contains the claim link, so the directory is as sensitive as the tokens it holds (0700, files 0600,
+/// swept after 24 hours: see OutboxLocation). Keep it off shared storage, and expect it to be replaced by a real mailer.
 /// </summary>
 public sealed class FileOutboxClaimMailer(OutboxLocation location) : IClaimMailer
 {
     public async Task SendAsync(ClaimInvitationMessage message, CancellationToken ct)
     {
-        var dir = location.Directory;
         location.Ensure();
 
         var body = JsonSerializer.Serialize(new
@@ -42,7 +41,7 @@ public sealed class FileOutboxClaimMailer(OutboxLocation location) : IClaimMaile
             queued_at = DateTimeOffset.UtcNow,
         }, new JsonSerializerOptions { WriteIndented = true });
 
-        var path = Path.Combine(dir, $"{DateTimeOffset.UtcNow:yyyyMMddTHHmmssfff}-{Guid.NewGuid():N}.json");
-        await File.WriteAllTextAsync(path, body, ct);
+        await using var file = location.CreateMessageFile($"{DateTimeOffset.UtcNow:yyyyMMddTHHmmssfff}-{Guid.NewGuid():N}.json");
+        await file.WriteAsync(System.Text.Encoding.UTF8.GetBytes(body), ct);
     }
 }

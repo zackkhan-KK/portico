@@ -116,10 +116,10 @@ public sealed class MailOutboxHygieneTests
     [Fact]
     public void The_outbox_directory_is_git_ignored()
     {
-        var root = AppContext.BaseDirectory;
-        while (root is not null && !File.Exists(Path.Combine(root, ".gitignore"))) root = Path.GetDirectoryName(root);
-        Assert.NotNull(root);
-        var lines = File.ReadAllLines(Path.Combine(root!, ".gitignore")).Select(l => l.Trim()).ToList();
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Portico.slnx"))) dir = dir.Parent;   // the repository root, as ArchitectureTests finds it
+        Assert.NotNull(dir);
+        var lines = File.ReadAllLines(Path.Combine(dir!.FullName, ".gitignore")).Select(l => l.Trim()).ToList();
         Assert.Contains("outbox/", lines);
     }
 }

@@ -445,6 +445,8 @@ paths:
         in the response: it exists only in the message the mailer delivers (until real mail is chosen, a file
         outbox). 404 not_found covers a business that does not exist in this tenant, is already claimed, or
         has no contact email: the cases are not distinguished. The issue is audited (claim.invited).
+        Throttled: one invitation per business per 10 minutes and 30 per staff member per hour (configurable), otherwise
+        429 `retry_later` with `Retry-After`, decided before anything is issued, so the link already sent stays valid.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "202":
@@ -453,6 +455,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
 components:
   securitySchemes:
@@ -507,6 +510,7 @@ components:
                 - invalid_host
                 - payload_too_large
                 - request_timeout
+                - retry_later
                 - not_found
                 - internal_error
                 - temporarily_unavailable
