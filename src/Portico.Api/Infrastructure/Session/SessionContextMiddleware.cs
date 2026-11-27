@@ -56,24 +56,16 @@ public sealed partial class SessionContextMiddleware(RequestDelegate next)
             return;
         }
 
-        // The definer functions assert the tenant against app.tenant_id, so it is set before anything else.
-        await db.SetContextAsync("app.tenant_id", tenantId.Value.ToString(), ct);
-        await db.SetContextAsync("app.actor_type", "", ct);
-        await db.SetContextAsync("app.account_id", "", ct);
-        await db.SetContextAsync("app.staff_id", "", ct);
-
-        var validated = await ValidatedSessionAsync(ctx, db, tenantId.Value, ct);
+        // Tenant, then the actor from the validated session (or none). The same steps run again on the
+        // portico_auth connection for the sign-in endpoints (AuthDb), which never trust this connection's answer.
+        var validated = await EstablishAsync(ctx, db, tenantId.Value, ct);
         switch (validated)
         {
             case { ActorType: "staff", StaffId: { } staffId } v when StaffRoles.Parse(v.StaffRole) is { } role:
                 session.SetStaff(tenantId.Value, slug, staffId, role, v.DisplayName ?? "", v.TokenHash);
-                await db.SetContextAsync("app.actor_type", "staff", ct);
-                await db.SetContextAsync("app.staff_id", staffId.ToString(), ct);
                 break;
             case { ActorType: "business", AccountId: { } accountId } v:
                 session.SetBusiness(tenantId.Value, slug, accountId, v.TokenHash);
-                await db.SetContextAsync("app.actor_type", "business", ct);
-                await db.SetContextAsync("app.account_id", accountId.ToString(), ct);
                 break;
             default:
                 session.SetAnonymous(tenantId.Value, slug);
@@ -91,7 +83,36 @@ public sealed partial class SessionContextMiddleware(RequestDelegate next)
         await next(ctx);
     }
 
-    private sealed record Validated(Guid SessionId, string ActorType, Guid? StaffId, Guid? AccountId, string? StaffRole, string? DisplayName)
+    /// <summary>
+    /// Sets the tenant, then the actor, on THIS connection's transaction, and returns the validated session (or
+    /// null). The actor comes from session_validate on this same connection: the definer functions assert the
+    /// tenant against app.tenant_id, so it is set before anything else. Used by this middleware (portico_app)
+    /// and by AuthDb (portico_auth), so each connection establishes its own context from the cookie.
+    /// </summary>
+    internal static async Task<Validated?> EstablishAsync(HttpContext ctx, RequestDb db, Guid tenantId, CancellationToken ct)
+    {
+        await db.SetContextAsync("app.tenant_id", tenantId.ToString(), ct);
+        await db.SetContextAsync("app.actor_type", "", ct);
+        await db.SetContextAsync("app.account_id", "", ct);
+        await db.SetContextAsync("app.staff_id", "", ct);
+
+        var validated = await ValidatedSessionAsync(ctx, db, tenantId, ct);
+        switch (validated)
+        {
+            case { ActorType: "staff", StaffId: { } staffId } v when StaffRoles.Parse(v.StaffRole) is not null:
+                await db.SetContextAsync("app.actor_type", "staff", ct);
+                await db.SetContextAsync("app.staff_id", staffId.ToString(), ct);
+                return v;
+            case { ActorType: "business", AccountId: { } accountId } v:
+                await db.SetContextAsync("app.actor_type", "business", ct);
+                await db.SetContextAsync("app.account_id", accountId.ToString(), ct);
+                return v;
+            default:
+                return null;
+        }
+    }
+
+    internal sealed record Validated(Guid SessionId, string ActorType, Guid? StaffId, Guid? AccountId, string? StaffRole, string? DisplayName)
     {
         public string TokenHash { get; init; } = "";
     }

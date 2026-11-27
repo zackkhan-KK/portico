@@ -145,6 +145,42 @@ drop index if exists auth_token_one_open_per_account_purpose;
 -- app_session_expires_idx and login_attempt_attempted_idx are KEPT: the retention job (W1.1c) uses them.
 alter table claim_token drop column if exists recipient_email;
 
+-- 8a. record_staff_login_failure back to 007's definition (010 made it keep an active lock and audit a new one).
+create or replace function record_staff_login_failure(p_tenant uuid, p_staff_id uuid)
+returns timestamptz
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+declare
+  v_email    citext;
+  v_failures bigint;
+  v_locked   timestamptz;
+begin
+  perform assert_session_tenant(p_tenant);
+
+  select s.email into v_email
+  from staff_user s
+  where s.id = p_staff_id and s.tenant_id = p_tenant
+  for update;
+  if not found then
+    return null;
+  end if;
+
+  select count(*) into v_failures
+  from login_attempt l
+  where l.tenant_id = p_tenant and l.actor_type = 'staff'
+    and l.email = v_email and not l.succeeded
+    and l.attempted_at > now() - interval '15 minutes';
+
+  update staff_user u
+  set failed_logins = u.failed_logins + 1,
+      locked_until  = case when v_failures >= 10 and u.failed_logins + 1 >= 10
+                           then now() + interval '15 minutes'
+                           else u.locked_until end
+  where u.id = p_staff_id and u.tenant_id = p_tenant
+  returning u.locked_until into v_locked;
+
+  return v_locked;
+end $fn$;
+
 -- 8b. The audit policies as 005 and 008 left them (010 added staff attribution to both).
 alter policy audit_append on audit_event
   with check (

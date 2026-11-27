@@ -460,9 +460,12 @@ begin
     and l.email = v_email and not l.succeeded
     and l.attempted_at > now() - interval '15 minutes';
 
+  -- A failure recorded while the account is ALREADY locked (the sign-in path calls this on every rejection so the
+  -- locked path costs the same as the others) changes nothing about the lock: it is never extended by more guesses.
   update business_account a
   set failed_logins = a.failed_logins + 1,
-      locked_until  = case when v_failures >= 10 and a.failed_logins + 1 >= 10
+      locked_until  = case when a.locked_until > now() then a.locked_until
+                           when v_failures >= 10 and a.failed_logins + 1 >= 10
                            then now() + interval '15 minutes' else a.locked_until end
   where a.id = p_account_id and a.tenant_id = p_tenant
   returning a.locked_until into v_locked;
@@ -472,6 +475,48 @@ begin
   if v_locked is not null and v_locked > now() and (v_prev is null or v_prev <= now()) then
     insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
     values (p_tenant, 'system', 'auth.locked', 'business_account', p_account_id,
+            jsonb_build_object('locked_until', v_locked, 'window_failures', v_failures + 1));
+  end if;
+
+  return v_locked;
+end $fn$;
+
+-- 007's staff twin, replaced here for the same two reasons: a failure recorded on an already-locked account must not
+-- extend the lock (so the sign-in path can call it on EVERY rejection, locked included, and every rejection does the
+-- same database work), and a lock newly set is audited inside the function. Ownership, search_path and grants are
+-- unchanged (create or replace keeps the owner; the grant loop at the end of this file pins who may execute it).
+create or replace function record_staff_login_failure(p_tenant uuid, p_staff_id uuid)
+returns timestamptz
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+declare
+  v_email    citext;
+  v_failures bigint;
+  v_locked   timestamptz;
+  v_prev     timestamptz;
+begin
+  perform assert_session_tenant(p_tenant);
+
+  select s.email, s.locked_until into v_email, v_prev from staff_user s
+  where s.id = p_staff_id and s.tenant_id = p_tenant
+  for update;
+  if not found then return null; end if;
+
+  select count(*) into v_failures from login_attempt l
+  where l.tenant_id = p_tenant and l.actor_type = 'staff'
+    and l.email = v_email and not l.succeeded
+    and l.attempted_at > now() - interval '15 minutes';
+
+  update staff_user u
+  set failed_logins = u.failed_logins + 1,
+      locked_until  = case when u.locked_until > now() then u.locked_until
+                           when v_failures >= 10 and u.failed_logins + 1 >= 10
+                           then now() + interval '15 minutes' else u.locked_until end
+  where u.id = p_staff_id and u.tenant_id = p_tenant
+  returning u.locked_until into v_locked;
+
+  if v_locked is not null and v_locked > now() and (v_prev is null or v_prev <= now()) then
+    insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
+    values (p_tenant, 'system', 'auth.locked', 'staff_user', p_staff_id,
             jsonb_build_object('locked_until', v_locked, 'window_failures', v_failures + 1));
   end if;
 

@@ -83,8 +83,9 @@ public sealed class StaffAuthLockTimeoutTests(PorticoFixture fx)
     {
         // 57014 (query_canceled) is what statement_timeout raises while the call waits for the lock.
         // Set it for this app instance only, ahead of the function's own 3 s lock_timeout.
-        var cs = new NpgsqlConnectionStringBuilder(fx.AppConnectionString) { Options = "-c statement_timeout=1000" }.ConnectionString;
-        using var factory = new PorticoApiFactory(cs);
+        // Staff sign-in runs on the portico_auth connection, so that is the connection the timeout goes on.
+        var cs = new NpgsqlConnectionStringBuilder(fx.AuthConnectionString) { Options = "-c statement_timeout=1000" }.ConnectionString;
+        using var factory = new PorticoApiFactory(fx.AppConnectionString, new Dictionary<string, string> { ["ConnectionStrings:Auth"] = cs });
         using var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
         {
             BaseAddress = new Uri("https://lakeforest.portico.test"),

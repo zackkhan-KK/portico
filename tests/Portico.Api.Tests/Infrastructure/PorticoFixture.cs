@@ -23,6 +23,7 @@ namespace Portico.Api.Tests.Infrastructure;
 public sealed class PorticoFixture : IAsyncLifetime
 {
     public const string AppPassword = "portico_app_test_pw";
+    public const string AuthPassword = "portico_auth_test_pw";   // a DIFFERENT login from portico_app, as in production
     public const string StaffPassword = "correct horse battery staple 1";
 
     private readonly PostgreSqlContainer _pg = new PostgreSqlBuilder("postgres:16-alpine")
@@ -35,6 +36,13 @@ public sealed class PorticoFixture : IAsyncLifetime
     {
         Username = "portico_app",
         Password = AppPassword,
+    }.ConnectionString;
+
+    /// <summary>The sign-in login (portico_auth), same database. Sign-in and claim run on this connection.</summary>
+    public string AuthConnectionString => new NpgsqlConnectionStringBuilder(PrivilegedConnectionString)
+    {
+        Username = "portico_auth",
+        Password = AuthPassword,
     }.ConnectionString;
 
     public PorticoApiFactory Factory { get; private set; } = null!;
@@ -76,6 +84,7 @@ public sealed class PorticoFixture : IAsyncLifetime
                 await db.ExecuteAsync(await File.ReadAllTextAsync(file));
 
             await db.ExecuteAsync($"alter role portico_app login password '{AppPassword}'");
+            await db.ExecuteAsync($"alter role portico_auth login password '{AuthPassword}'");
             await db.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(root, "db", "seed", "000_test_fixture.sql")));
 
             // A third tenant with enough rows to exercise the server-side limit cap and cursor walk.
@@ -220,6 +229,11 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
     {
         builder.UseEnvironment("Testing");
         builder.UseSetting("ConnectionStrings:App", appConnectionString);
+        // The sign-in login: same server and database as whatever app connection the test uses, as portico_auth.
+        // A test about the Auth connection overrides ConnectionStrings:Auth through `settings`.
+        builder.UseSetting("ConnectionStrings:Auth", string.IsNullOrWhiteSpace(appConnectionString)
+            ? ""
+            : new NpgsqlConnectionStringBuilder(appConnectionString) { Username = "portico_auth", Password = PorticoFixture.AuthPassword, Options = null }.ConnectionString);
         // The sign-in rate limiter is OFF for the test host (the burst tests send 30 parallel attempts from
         // one address); a test that is about the limiter turns it back on through `settings`. The switch is
         // honoured only in Development and Testing: AuthRateLimiter refuses to start with it off elsewhere.

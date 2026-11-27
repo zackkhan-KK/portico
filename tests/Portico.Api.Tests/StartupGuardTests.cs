@@ -111,6 +111,79 @@ public sealed class StartupGuardTests(PorticoFixture fx)
         using var client = healthy.CreateClient();
     }
 
+    // The two-login contract of migration 010. Each break is the SMALLEST drift that defeats the split; the guard
+    // must name it, and the host must boot again once it is repaired.
+    [Theory]
+    [InlineData("grant execute on function session_create(uuid, text, inet, text, text) to portico_app",
+                "revoke execute on function session_create(uuid, text, inet, text, text) from portico_app", "session_create")]
+    [InlineData("grant execute on function token_issue(uuid, text, text, uuid, citext) to portico_app",
+                "revoke execute on function token_issue(uuid, text, text, uuid, citext) from portico_app", "token_issue")]
+    [InlineData("grant execute on function register_business_account(uuid, text, text) to portico_app",
+                "revoke execute on function register_business_account(uuid, text, text) from portico_app", "register_business_account")]
+    [InlineData("grant execute on function resolve_session(uuid, text) to portico_app",
+                "revoke execute on function resolve_session(uuid, text) from portico_app", "resolve_session")]
+    [InlineData("revoke execute on function session_validate(uuid, text) from portico_auth",
+                "grant execute on function session_validate(uuid, text) to portico_auth", "session_validate")]
+    [InlineData("grant execute on function session_revoke(uuid, text) to portico_auth",
+                "revoke execute on function session_revoke(uuid, text) from portico_auth", "session_revoke")]
+    [InlineData("grant select on app_session to portico_auth", "revoke select on app_session from portico_auth", "table privileges")]
+    [InlineData("grant update (revoked_at) on app_session to portico_auth", "revoke update (revoked_at) on app_session from portico_auth", "table privileges")]
+    [InlineData("grant insert on claim_token to portico_app", "revoke insert on claim_token from portico_app", "claim_token")]
+    [InlineData("grant insert on app_session to portico_app", "revoke insert on app_session from portico_app", "app_session")]
+    [InlineData("grant update on business_account to portico_app", "revoke update on business_account from portico_app", "business_account")]
+    [InlineData("alter role portico_auth bypassrls", "alter role portico_auth nobypassrls", "BYPASSRLS")]
+    [InlineData("grant portico_definer to portico_auth", "revoke portico_definer from portico_auth", "portico_definer")]
+    public async Task App_refuses_to_start_when_the_two_login_split_of_migration_010_has_drifted(
+        string breakIt, string repair, string expectedInMessage)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        await db.ExecuteAsync(breakIt);
+        try
+        {
+            using var factory = new PorticoApiFactory(fx.AppConnectionString);
+            var ex = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+            Assert.Contains(expectedInMessage, Flatten(ex));
+        }
+        finally
+        {
+            await db.ExecuteAsync(repair);
+        }
+
+        using var healthy = new PorticoApiFactory(fx.AppConnectionString);
+        using var client = healthy.CreateClient();
+    }
+
+    [Fact]
+    public void App_refuses_to_start_when_the_request_path_connects_as_portico_auth()
+    {
+        using var factory = new PorticoApiFactory(fx.AuthConnectionString);
+
+        var ex = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+
+        Assert.Contains("ConnectionStrings:App connects as portico_auth", Flatten(ex));
+    }
+
+    [Fact]
+    public void App_refuses_to_start_when_the_sign_in_connection_is_not_portico_auth()
+    {
+        using var factory = new PorticoApiFactory(fx.AppConnectionString,
+            new Dictionary<string, string> { ["ConnectionStrings:Auth"] = fx.AppConnectionString });
+
+        var ex = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+
+        Assert.Contains("ConnectionStrings:Auth must log in as portico_auth", Flatten(ex));
+    }
+
+    [Fact]
+    public void App_refuses_to_start_without_a_sign_in_connection_string()
+    {
+        using var factory = new PorticoApiFactory(fx.AppConnectionString, new Dictionary<string, string> { ["ConnectionStrings:Auth"] = "" });
+
+        var ex = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+
+        Assert.Contains("ConnectionStrings:Auth", Flatten(ex));
+    }
+
     [Fact]
     public async Task A_database_without_migration_008_is_refused_when_the_definer_role_is_required_and_allowed_when_it_is_not()
     {

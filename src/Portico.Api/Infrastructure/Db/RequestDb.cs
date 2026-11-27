@@ -21,7 +21,11 @@ using Npgsql;
 
 namespace Portico.Api.Infrastructure.Db;
 
-public sealed class RequestDb : IAsyncDisposable
+/// <remarks>
+/// Not sealed for exactly one reason: <see cref="AuthDb"/>, the same transaction machinery on the portico_auth
+/// connection. Nothing else may derive from it.
+/// </remarks>
+public class RequestDb : IAsyncDisposable
 {
     private NpgsqlConnection? _connection;
     private NpgsqlTransaction? _transaction;

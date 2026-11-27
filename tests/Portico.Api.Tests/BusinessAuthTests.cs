@@ -139,8 +139,10 @@ public sealed class BusinessAuthTests(PorticoFixture fx)
         Assert.Equal(10, Count("wrong_password"));
         Assert.Equal(20, Count("locked"));
         Assert.Equal(0, Count("lock_timeout"));
+        // auth.locked is written by record_business_login_failure itself (migration 010), keyed by the account, exactly once.
         Assert.Equal(1, db.ExecuteScalar<long>(
-            "select count(*) from audit_event where tenant_id = @t and action = 'auth.locked' and after->>'email_hash' = @h", new { t = fx.LakeForestId, h = hash }));
+            "select count(*) from audit_event where tenant_id = @t and action = 'auth.locked' and entity_type = 'business_account' and entity_id = @id",
+            new { t = fx.LakeForestId, id = account.Id }));
     }
 
     [Fact]

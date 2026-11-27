@@ -60,6 +60,56 @@ public sealed partial class ArchitectureTests
         Assert.DoesNotContain("public async Task PromoteToVerified", requestDb);
     }
 
+    // The only places that may name AuthDb, the portico_auth connection that can mint sessions and claim links:
+    // the type itself, the route group that opens it, the sign-in endpoints, and the staff claim-invitation endpoint.
+    private static readonly string[] MayNameAuthDb =
+        ["AuthDb.cs", "ApiRouting.cs", "StaffAuthEndpoints.cs", "BusinessAuthEndpoints.cs", "ClaimInvitationEndpoints.cs"];
+
+    [Fact]
+    public void Only_the_sign_in_endpoints_and_the_claim_invitation_endpoint_may_name_AuthDb()
+    {
+        // Comments may talk about it (RequestDb and the middleware explain why AuthDb exists); code may not use it.
+        var offenders = Sources()
+            .Where(f => Regex.IsMatch(Regex.Replace(File.ReadAllText(f), @"//.*$", "", RegexOptions.Multiline), @"\bAuthDb\b"))
+            .Select(Path.GetFileName)
+            .Where(n => !MayNameAuthDb.Contains(n))
+            .ToList();
+
+        Assert.True(offenders.Count == 0,
+            "AuthDb is the portico_auth connection: the only role that can execute session_create and token_issue. " +
+            "Only Features/Auth/** and the staff claim-invitation endpoint may use it. Offenders: " + string.Join(", ", offenders));
+    }
+
+    [GeneratedRegex("""(?<group>\w+)\s*=\s*\w+\.MapAuthApiGroup\(""")]
+    private static partial Regex AuthGroupDeclaration();
+
+    [Fact]
+    public void An_endpoint_on_an_auth_group_resolves_AuthDb_and_never_RequestDb()
+    {
+        // One connection and one commit per request: an auth endpoint must not ALSO take the request-path
+        // connection, or atomicity across the two would be assumed somewhere.
+        var checkedHandlers = 0;
+        foreach (var file in Sources().Where(f => File.ReadAllText(f).Contains("MapAuthApiGroup(") && !f.EndsWith("ApiRouting.cs")))
+        {
+            var text = File.ReadAllText(file);
+            var groups = AuthGroupDeclaration().Matches(text).Select(m => m.Groups["group"].Value).ToList();
+            Assert.NotEmpty(groups);
+            foreach (var group in groups)
+            foreach (Match map in Regex.Matches(text, $@"\b{group}\.Map(?:Post|Get|Put|Patch|Delete)\(\s*""[^""]*""\s*,\s*([A-Za-z_.]+)\s*\)"))
+            {
+                var handler = map.Groups[1].Value.Split('.').Last();
+                var declaration = Regex.Match(text, $@"static\s+(?:async\s+)?(?:Task<)?[\w<>?]*\s*{handler}\s*\((?<args>[^)]*)\)", RegexOptions.Singleline);
+                Assert.True(declaration.Success, $"{Path.GetFileName(file)}: could not find the declaration of {handler}");
+                var args = declaration.Groups["args"].Value;
+                Assert.Contains("AuthDb", args);
+                Assert.DoesNotContain("RequestDb", args);
+                Assert.DoesNotContain("AuditWriter", args);   // the app-connection audit writer: use db.Audit
+                checkedHandlers++;
+            }
+        }
+        Assert.True(checkedHandlers >= 5, $"expected to check at least login, mfa verify, business login and both claim handlers; checked {checkedHandlers}");
+    }
+
     [Fact]
     public void Every_function_the_endpoints_call_on_the_session_path_is_named_in_a_migration()
     {

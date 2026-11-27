@@ -52,11 +52,13 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
 
     public void Map(IEndpointRouteBuilder app)
     {
-        var auth = app.MapApiGroup("/api/auth/business");
+        // Sign-in and claim run on the portico_auth connection (AuthDb), one transaction per request. The claim
+        // pages are bearer-credential pages (the link IS the credential): never cached, never leaking a Referer.
+        var auth = app.MapAuthApiGroup("/api/auth/business");
         auth.MapPost("/login", LoginAsync);
-        auth.MapPost("/logout", StaffAuthEndpoints.LogoutAsync);
         auth.MapPost("/claim/verify", ClaimVerifyAsync);
         auth.MapPost("/claim/complete", ClaimCompleteAsync);
+        app.MapApiGroup("/api/auth/business").MapPost("/logout", StaffAuthEndpoints.LogoutAsync);
 
         app.MapApiGroup("/api/business/me").MapGet("", MeAsync);
     }
@@ -70,9 +72,10 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
     // ---------------------------------------------------------------------------------------- login
 
     private static async Task<IResult> LoginAsync(
-        HttpRequest request, HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session,
+        HttpRequest request, HttpContext ctx, AuthDb db, SessionContext session,
         IPasswordHasher hasher, DummyPasswordHash dummy, AuthRateLimiter limiter, CancellationToken ct)
     {
+        var audit = db.Audit;
         var body = await ApiBody.ReadAsync<StaffAuthEndpoints.LoginRequest>(request, ct);
         var email = body?.Email?.Trim() ?? "";
         var password = body?.Password ?? "";
@@ -138,8 +141,7 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
 
         await RecordAttemptAsync(ctx, db, session.TenantId, email, succeeded: true, ct);
         await db.PromoteToVerifiedBusinessAsync(user.Id, ct);   // only now, after the password verified
-        await audit.WriteAsync("auth.login_succeeded", "business_account", user.Id,
-            actor: AuditWriter.Actor.Business(user.Id), ct: ct);
+        // auth.login_succeeded is written by session_create itself, as this account, in this transaction.
         await IssueSessionAsync(ctx, db, session.TenantId, ct);
         return Results.NoContent();
     }
@@ -149,7 +151,7 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
     /// (57014, statement_timeout): the transaction is aborted, so it is rolled back, restarted, and the
     /// attempt is audited. The caller answers with the ordinary 401.
     /// </summary>
-    private static async Task<bool> TryLockAsync(RequestDb db, AuditWriter audit, Guid tenantId, string email, CancellationToken ct)
+    private static async Task<bool> TryLockAsync(AuthDb db, AuditWriter audit, Guid tenantId, string email, CancellationToken ct)
     {
         try
         {
@@ -164,33 +166,31 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
         }
     }
 
-    private static Task<AccountRow?> ResolveAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct) =>
+    private static Task<AccountRow?> ResolveAsync(AuthDb db, Guid tenantId, string email, CancellationToken ct) =>
         db.QuerySingleOrDefaultAsync<AccountRow>("""
             select id, password_hash, status, email_verified_at, locked_until
             from resolve_business_login(@tenantId, @email::citext)
             """, new { tenantId, email }, ct);
 
-    private static Task RecordAttemptAsync(HttpContext ctx, RequestDb db, Guid tenantId, string email, bool succeeded, CancellationToken ct) =>
+    private static Task RecordAttemptAsync(HttpContext ctx, AuthDb db, Guid tenantId, string email, bool succeeded, CancellationToken ct) =>
         db.ExecuteScalarAsync<long>("""
             select record_login_attempt(@tenantId, 'business', @email::citext, @succeeded, @ip::inet)
             """, new { tenantId, email, succeeded, ip = ctx.Connection.RemoteIpAddress?.ToString() }, ct);
 
-    private static async Task RecordFailureAsync(HttpContext ctx, RequestDb db, AuditWriter audit,
+    private static async Task RecordFailureAsync(HttpContext ctx, AuthDb db, AuditWriter audit,
         Guid tenantId, string email, Guid? accountId, string reason, CancellationToken ct)
     {
         await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
         await audit.WriteAuthEventAsync(AuthAuditAction.LoginFailed, email, new { reason }, ct);
         // An unknown email makes the same database call, against a random id that matches nothing, so the
         // work done (and the time it takes) does not say whether the account exists.
-        var lockedUntil = await db.ExecuteScalarAsync<DateTime?>(
+        // The function audits auth.locked itself when it newly sets a lock (migration 010).
+        await db.ExecuteScalarAsync<DateTime?>(
             "select record_business_login_failure(@tenantId, @accountId)", new { tenantId, accountId = accountId ?? Guid.NewGuid() }, ct);
-        if (accountId is not null && lockedUntil > DateTime.UtcNow)
-            await audit.WriteAuthEventAsync(AuthAuditAction.Locked, email,
-                new { minutes = Math.Round((lockedUntil.Value - DateTime.UtcNow).TotalMinutes) }, ct);
     }
 
     /// <summary>Issues the server-side session for the actor already promoted in this request, and sets the cookie.</summary>
-    private static async Task IssueSessionAsync(HttpContext ctx, RequestDb db, Guid tenantId, CancellationToken ct)
+    private static async Task IssueSessionAsync(HttpContext ctx, AuthDb db, Guid tenantId, CancellationToken ct)
     {
         var token = SessionCookie.NewToken();
         await db.ExecuteScalarAsync<Guid>(
@@ -222,8 +222,9 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
     // ---------------------------------------------------------------------------------------- claim
 
     private static async Task<IResult> ClaimVerifyAsync(
-        HttpRequest request, RequestDb db, AuditWriter audit, SessionContext session, CancellationToken ct)
+        HttpRequest request, AuthDb db, SessionContext session, CancellationToken ct)
     {
+        var audit = db.Audit;
         var body = await ApiBody.ReadAsync<ClaimVerifyRequest>(request, ct);
         if (body?.Token is not { Length: > 0 and <= MaxTokenLength } token)
             return ApiBody.Invalid("token", "A claim token is required.");
@@ -235,9 +236,10 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
     }
 
     private static async Task<IResult> ClaimCompleteAsync(
-        HttpRequest request, HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session,
+        HttpRequest request, HttpContext ctx, AuthDb db, SessionContext session,
         IPasswordHasher hasher, CancellationToken ct)
     {
+        var audit = db.Audit;
         var body = await ApiBody.ReadAsync<ClaimCompleteRequest>(request, ct);
         if (body?.Token is not { Length: > 0 and <= MaxTokenLength } token)
             return ApiBody.Invalid("token", "A claim token is required.");
@@ -267,7 +269,7 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
                 "select register_business_account(@tenantId, @tokenHash, @passwordHash)",
                 new { tenantId = session.TenantId, tokenHash, passwordHash }, ct);
         }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InvalidParameterValue)
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.InvalidParameterValue or PostgresErrorCodes.DeadlockDetected)
         {
             await db.RollbackAndRestartAsync(ct);
             if (ex.MessageText == "account_exists")
@@ -283,16 +285,19 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
 
     /// <summary>claim_business (008): binds the session's own account and consumes the token; maps its errors.</summary>
     private static async Task<IResult> BindAsync(
-        RequestDb db, AuditWriter audit, Guid tenantId, string tokenHash, bool createdSession, HttpContext ctx, CancellationToken ct)
+        AuthDb db, AuditWriter audit, Guid tenantId, string tokenHash, bool createdSession, HttpContext ctx, CancellationToken ct)
     {
         try
         {
             await db.ExecuteScalarAsync<Guid>("select business_id from claim_business(@tenantId, @tokenHash)",
                 new { tenantId, tokenHash }, ct);
         }
-        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.InsufficientPrivilege or PostgresErrorCodes.InvalidParameterValue)
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.InsufficientPrivilege or PostgresErrorCodes.InvalidParameterValue
+                                                         or PostgresErrorCodes.DeadlockDetected)
         {
             // 42501: the actor is not an eligible business account (401 / 403).  22023: the token is gone (410).
+            // 40P01: a deadlock with a concurrent claim or invitation (the lock order is business first, so this
+            // should not happen; if it ever does, the loser is told the link is no longer usable, the same 410).
             await db.RollbackAndRestartAsync(ct);
             switch (ex.MessageText)
             {
@@ -302,7 +307,8 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
                     return ApiErrors.Of(StatusCodes.Status403Forbidden, "claim_account_not_eligible",
                         "This account cannot claim a business yet. Confirm your email address first.");
                 default:
-                    await audit.WriteAuthEventAsync(AuthAuditAction.ClaimFailed, null, new { reason = ex.MessageText }, ct);
+                    var reason = ex.SqlState == PostgresErrorCodes.DeadlockDetected ? "deadlock" : ex.MessageText;
+                    await audit.WriteAuthEventAsync(AuthAuditAction.ClaimFailed, null, new { reason }, ct);
                     return ClaimGone();
             }
         }
@@ -313,7 +319,7 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
 
     /// <summary>The claim token's business name and whether an account exists, or null (and an audit row) when the token is gone.</summary>
     private static async Task<ClaimInfo?> ReadClaimAsync(
-        RequestDb db, AuditWriter audit, Guid tenantId, string tokenHash, string stage, CancellationToken ct)
+        AuthDb db, AuditWriter audit, Guid tenantId, string tokenHash, string stage, CancellationToken ct)
     {
         try
         {

@@ -50,10 +50,12 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
     public void Map(IEndpointRouteBuilder app)
     {
-        var group = app.MapApiGroup("/api/auth/staff");
-        group.MapPost("/login", LoginAsync);
-        group.MapPost("/mfa/verify", VerifyAsync);
-        group.MapPost("/logout", LogoutAsync);
+        // Sign-in runs on the portico_auth connection (AuthDb): password, TOTP, lockout counters, audit and
+        // session_create in one transaction. Logout and "me" are the request path (portico_app).
+        var auth = app.MapAuthApiGroup("/api/auth/staff");
+        auth.MapPost("/login", LoginAsync);
+        auth.MapPost("/mfa/verify", VerifyAsync);
+        app.MapApiGroup("/api/auth/staff").MapPost("/logout", LogoutAsync);
 
         app.MapApiGroup("/api/staff/me").MapGet("", MeAsync).RequireStaff(StaffRole.Viewer);
     }
@@ -71,7 +73,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     /// Serialises attempts on one account until this request's transaction ends (begin_staff_login, 007).
     /// Must be the first database statement of the endpoint, before any read of the account's state.
     /// </summary>
-    private static Task BeginAttemptAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct) =>
+    private static Task BeginAttemptAsync(AuthDb db, Guid tenantId, string email, CancellationToken ct) =>
         db.ExecuteAsync("select begin_staff_login(@tenantId, @email::citext)", new { tenantId, email }, ct);
 
     /// <summary>
@@ -81,7 +83,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     /// so it is rolled back here, explicitly, and nothing is continued on it or committed.
     /// Returns false when the wait timed out.
     /// </summary>
-    private static async Task<bool> TryBeginAttemptAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct)
+    private static async Task<bool> TryBeginAttemptAsync(AuthDb db, Guid tenantId, string email, CancellationToken ct)
     {
         try
         {
@@ -98,16 +100,17 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
     // Sign-in runs before any actor exists, so staff_user is read only through the
     // resolve_staff_login definer function (migration 005); a direct SELECT sees nothing.
-    private static Task<StaffAuthRow?> ResolveAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct) =>
+    private static Task<StaffAuthRow?> ResolveAsync(AuthDb db, Guid tenantId, string email, CancellationToken ct) =>
         db.QuerySingleOrDefaultAsync<StaffAuthRow>("""
             select id, password_hash, status, locked_until, mfa_secret, mfa_enrolled_at
             from resolve_staff_login(@tenantId, @email::citext)
             """, new { tenantId, email }, ct);
 
     private static async Task<IResult> LoginAsync(
-        LoginRequest body, HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session,
+        LoginRequest body, HttpContext ctx, AuthDb db, SessionContext session,
         IPasswordHasher hasher, DummyPasswordHash dummy, AuthRateLimiter limiter, CancellationToken ct)
     {
+        var audit = db.Audit;
         var email = body.Email?.Trim() ?? "";
         var password = body.Password ?? "";
         if (email.Length is 0 or > MaxEmailLength || password.Length is 0 or > MaxPasswordLength)
@@ -173,9 +176,10 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     }
 
     private static async Task<IResult> VerifyAsync(
-        VerifyRequest body, HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session,
+        VerifyRequest body, HttpContext ctx, AuthDb db, SessionContext session,
         TotpService totp, CancellationToken ct)
     {
+        var audit = db.Audit;
         var pending = await ctx.AuthenticateAsync(AuthSchemes.StaffMfaPending);
         var email = pending.Principal?.FindFirstValue(ClaimTypes.Email);
         if (!pending.Succeeded
@@ -226,8 +230,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         // above the verification.
         await RecordAttemptAsync(ctx, db, session.TenantId, email, succeeded: true, ct);
         await db.PromoteToVerifiedStaffAsync(user.Id, ct);
-        await audit.WriteAsync("auth.login_succeeded", "staff_user", user.Id,
-            actor: AuditWriter.Actor.Staff(user.Id), ct: ct);
+        // auth.login_succeeded is written by session_create itself, as this staff member, in this transaction.
 
         var token = SessionCookie.NewToken();
         await db.ExecuteScalarAsync<Guid>(
@@ -269,7 +272,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     }
 
     /// <summary>Records one attempt in login_attempt through record_login_attempt (005).</summary>
-    private static Task RecordAttemptAsync(HttpContext ctx, RequestDb db, Guid tenantId, string email, bool succeeded, CancellationToken ct) =>
+    private static Task RecordAttemptAsync(HttpContext ctx, AuthDb db, Guid tenantId, string email, bool succeeded, CancellationToken ct) =>
         db.ExecuteScalarAsync<long>("""
             select record_login_attempt(@tenantId, 'staff', @email::citext, @succeeded, @ip::inet)
             """, new { tenantId, email, succeeded, ip = ctx.Connection.RemoteIpAddress?.ToString() }, ct);
@@ -279,7 +282,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     /// 'locked'. It is not counted towards a new lock and never writes auth.locked.
     /// </summary>
     private static async Task RecordWhileLockedAsync(HttpContext ctx,
-        RequestDb db, AuditWriter audit, Guid tenantId, string email, AuthAuditAction action, CancellationToken ct)
+        AuthDb db, AuditWriter audit, Guid tenantId, string email, AuthAuditAction action, CancellationToken ct)
     {
         await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
         await audit.WriteAuthEventAsync(action, email, new { reason = "locked" }, ct);
@@ -293,7 +296,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     /// future after the call can only be one this very call just set.
     /// </summary>
     private static async Task RecordFailureAsync(HttpContext ctx,
-        RequestDb db, AuditWriter audit, Guid tenantId, string email, Guid? staffId, AuthAuditAction action, string reason, CancellationToken ct)
+        AuthDb db, AuditWriter audit, Guid tenantId, string email, Guid? staffId, AuthAuditAction action, string reason, CancellationToken ct)
     {
         await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
         await audit.WriteAuthEventAsync(action, email, new { reason }, ct);

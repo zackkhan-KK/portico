@@ -1001,6 +1001,36 @@ select pg_temp.s010_true(
   (select count(*) = 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.locked' and entity_id = :'acc_lock'::uuid),
   '[AU1] a further failure while the account is already locked does not write a second auth.locked');
 
+-- [LK] A failure recorded on an account that is ALREADY locked does not extend the lock (the sign-in path calls the
+-- failure function on every rejection, locked included, so every rejection does the same database work), for both
+-- the business function and 007's staff twin that 010 replaces; a lock newly set on a staff account is audited too.
+update business_account set locked_until = now() + interval '5 minutes' where id = :'acc_acl'::uuid;
+select locked_until as acl_before from business_account where id = :'acc_acl'::uuid \gset
+update staff_user set locked_until = now() + interval '5 minutes', failed_logins = 20 where id = :'stl'::uuid;
+select locked_until as stl_before from staff_user where id = :'stl'::uuid \gset
+set role portico_auth;
+select record_login_attempt(:'ta'::uuid, 'business', 'acl@s010.test', false, null) from generate_series(1, 12);
+select record_business_login_failure(:'ta'::uuid, :'acc_acl'::uuid);
+select record_login_attempt(:'ta'::uuid, 'staff', 'staffl@s010.test', false, null) from generate_series(1, 12);
+select record_staff_login_failure(:'ta'::uuid, :'stl'::uuid);
+reset role;
+select pg_temp.s010_true(
+  (select locked_until = :'acl_before'::timestamptz and failed_logins >= 1 from business_account where id = :'acc_acl'::uuid)
+  and (select locked_until = :'stl_before'::timestamptz from staff_user where id = :'stl'::uuid)
+  and not exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.locked'
+                    and entity_id in (:'acc_acl'::uuid, :'stl'::uuid)),
+  '[LK1] a failure recorded on an already-locked account (business and staff) leaves the lock as it was and audits nothing new');
+update staff_user set locked_until = null, failed_logins = 0 where id = :'stv'::uuid;
+set role portico_auth;
+select record_login_attempt(:'ta'::uuid, 'staff', 'staffv@s010.test', false, null) from generate_series(1, 10);
+select record_staff_login_failure(:'ta'::uuid, :'stv'::uuid) from generate_series(1, 10);
+reset role;
+select pg_temp.s010_true(
+  (select locked_until > now() + interval '14 minutes' from staff_user where id = :'stv'::uuid)
+  and (select count(*) = 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.locked'
+         and entity_type = 'staff_user' and entity_id = :'stv'::uuid),
+  '[LK2] the failure that newly locks a staff account audits auth.locked exactly once, inside record_staff_login_failure');
+
 -- [AU2] auth.email_verified is written inside token_consume when an email_verification token is burned.
 select pg_temp.s010_true(
   (select count(*) = 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.email_verified'

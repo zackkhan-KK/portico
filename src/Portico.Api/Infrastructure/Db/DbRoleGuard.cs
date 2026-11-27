@@ -20,8 +20,31 @@ using Npgsql;
 namespace Portico.Api.Infrastructure.Db;
 
 public sealed class DbRoleGuard(
-    NpgsqlDataSource dataSource, ILogger<DbRoleGuard> log, IConfiguration config, IHostEnvironment env) : IHostedService
+    NpgsqlDataSource dataSource, [FromKeyedServices(AuthDataSource.Key)] NpgsqlDataSource authSource,
+    ILogger<DbRoleGuard> log, IConfiguration config, IHostEnvironment env) : IHostedService
 {
+    // The EXACT definer functions each login role may execute (migration 010, pinned there in sessions_010 [E2], [E3]).
+    // Any drift, in either direction, stops the host: a function nobody listed here must not be reachable.
+    internal static readonly string[] AppExecute =
+    [
+        "get_active_form(uuid,text)", "issue_upload_intent(uuid,text,bigint,text)", "list_active_forms(uuid)",
+        "public_submit(uuid,text,jsonb,jsonb,text[],text,inet)", "record_auth_event(uuid,text,citext,inet,jsonb)",
+        "resolve_tenant(text)", "session_revoke(uuid,text)", "session_revoke_all(uuid,text)", "session_validate(uuid,text)",
+    ];
+
+    internal static readonly string[] AuthExecute =
+    [
+        "begin_business_login(uuid,citext)", "begin_staff_login(uuid,citext)", "claim_business(uuid,text)",
+        "record_auth_event(uuid,text,citext,inet,jsonb)", "record_business_login_failure(uuid,uuid)",
+        "record_login_attempt(uuid,text,citext,boolean,inet)", "record_staff_login_failure(uuid,uuid)",
+        "register_business_account(uuid,text,text)", "resolve_business_login(uuid,citext)", "resolve_staff_login(uuid,citext)",
+        "session_create(uuid,text,inet,text,text)", "session_validate(uuid,text)", "token_consume(uuid,text,text,boolean)",
+        "token_issue(uuid,text,text,uuid,citext)",
+    ];
+
+    /// <summary>Tables the request-path role may only read (every write is a definer function, executed by portico_auth).</summary>
+    internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account"];
+
     public async Task StartAsync(CancellationToken ct)
     {
         await using var conn = await dataSource.OpenConnectionAsync(ct);
@@ -79,9 +102,106 @@ public sealed class DbRoleGuard(
         else
         {
             await AssertDefinerHardenedAsync(conn);
+
+            // Migration 010: the login-only role. Sign-in runs on ConnectionStrings:Auth, so a database without 010 cannot
+            // serve a single login. Refused everywhere unless the same explicit Development/Testing opt-in is set.
+            var has010 = await conn.ExecuteScalarAsync<bool>(
+                "select to_regprocedure('session_create(uuid,text,inet,text,text)') is not null");
+            if (!has010)
+            {
+                if (required)
+                    throw new InvalidOperationException(
+                        "Refusing to start: migration 010 is not applied in this database (no session_create), so nobody can sign in " +
+                        "and the portico_auth role does not exist. Apply db/migrations through 010.");
+                log.LogWarning("Migration 010 is not applied; sign-in is unavailable. Allowed in {Environment}.", env.EnvironmentName);
+            }
+            else
+            {
+                await using var authConn = await authSource.OpenConnectionAsync(ct);
+                await AssertRoleSplitAsync(conn, authConn);
+            }
         }
 
         log.LogInformation("Database role check passed: connected as {Role}", role);
+    }
+
+    /// <summary>
+    /// The two-login contract of migration 010, checked on the two live connections: the Auth connection IS portico_auth
+    /// and has no table privilege, the App connection is NOT portico_auth, each executes exactly its pinned definer
+    /// functions, and the request path cannot write the session, token or account tables.
+    /// </summary>
+    private static async Task AssertRoleSplitAsync(NpgsqlConnection app, NpgsqlConnection auth)
+    {
+        var authUser = await auth.ExecuteScalarAsync<string>("select current_user");
+        var authLogin = await auth.ExecuteScalarAsync<string>("select session_user");
+        if (authUser != "portico_auth" || authLogin != "portico_auth")
+            throw new InvalidOperationException(
+                $"Refusing to start: ConnectionStrings:Auth must log in as portico_auth (it is '{authLogin}', running as '{authUser}'). " +
+                "Sign-in and claim are the only code that may mint sessions and claim links.");
+
+        var appUser = await app.ExecuteScalarAsync<string>("select current_user");
+        if (appUser == "portico_auth")
+            throw new InvalidOperationException(
+                "Refusing to start: ConnectionStrings:App connects as portico_auth. The request path must use portico_app, " +
+                "or it can mint sessions.");
+
+        foreach (var (conn, label) in new[] { (auth, "Auth"), (app, "App") })
+        {
+            // Not just "not a superuser": membership of anything privileged, or of the definer, defeats the split.
+            var bad = (await conn.QueryAsync<string>("""
+                select r.rolname from pg_roles r
+                where (r.rolsuper or r.rolbypassrls or r.rolname = 'portico_definer')
+                  and (pg_has_role(current_user, r.oid, 'MEMBER') or pg_has_role(session_user, r.oid, 'MEMBER'))
+                order by 1
+                """)).ToList();
+            if (bad.Count > 0)
+                throw new InvalidOperationException(
+                    $"Refusing to start: the ConnectionStrings:{label} role is SUPERUSER, BYPASSRLS or a member of such a role or of " +
+                    $"portico_definer ({string.Join(", ", bad)}). See migration 010.");
+        }
+
+        // portico_auth reaches data only through functions: no table, view or column privilege of any kind.
+        var withPrivilege = (await auth.QueryAsync<string>("""
+            select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and c.relkind in ('r', 'v', 'm', 'p', 'f')
+              and (has_table_privilege(current_user, c.oid, 'select, insert, update, delete, truncate, references, trigger')
+                   or has_any_column_privilege(current_user, c.oid, 'select, insert, update, references'))
+            order by 1
+            """)).ToList();
+        if (withPrivilege.Count > 0)
+            throw new InvalidOperationException(
+                $"Refusing to start: portico_auth holds table privileges ({string.Join(", ", withPrivilege)}). It must hold none (migration 010).");
+
+        // The request path may not write the tables the sign-in functions own.
+        var writable = (await app.QueryAsync<string>("""
+            select t from unnest(@tables::text[]) as t
+            where has_table_privilege(current_user, 'public.' || t, 'insert, update, delete')
+               or has_any_column_privilege(current_user, 'public.' || t, 'insert, update')
+            order by 1
+            """, new { tables = WriteRevokedFromApp })).ToList();
+        if (writable.Count > 0)
+            throw new InvalidOperationException(
+                $"Refusing to start: the ConnectionStrings:App role can write {string.Join(", ", writable)}. Those tables are written only by " +
+                "definer functions executed by portico_auth (migration 010).");
+
+        await AssertExecuteSetAsync(app, "App", AppExecute);
+        await AssertExecuteSetAsync(auth, "Auth", AuthExecute);
+    }
+
+    private static async Task AssertExecuteSetAsync(NpgsqlConnection conn, string label, string[] expected)
+    {
+        var actual = (await conn.QueryAsync<string>("""
+            select p.oid::regprocedure::text
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.prosecdef and has_function_privilege(current_user, p.oid, 'execute')
+            """)).ToHashSet();
+        var extra = actual.Except(expected).Order().ToList();
+        var missing = expected.Except(actual).Order().ToList();
+        if (extra.Count > 0 || missing.Count > 0)
+            throw new InvalidOperationException(
+                $"Refusing to start: the ConnectionStrings:{label} role's EXECUTE on definer functions is not the pinned set (migration 010). " +
+                $"Extra: [{string.Join(", ", extra)}]. Missing: [{string.Join(", ", missing)}]. " +
+                "session_create and token_issue are executable by portico_auth only.");
     }
 
     private static async Task AssertDefinerHardenedAsync(NpgsqlConnection conn)
