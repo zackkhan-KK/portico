@@ -70,10 +70,15 @@ services.ConfigureHttpJsonOptions(o =>
 // request pipeline below is unchanged.
 services.AddRazorPages();
 services.AddPorticoWeb();
+services.AddPorticoStaffUi();   // the staff console's pages, stylesheet and script (Web/StaffUi.cs)
 
 services.AddSingleton<IEndpointModule, StaffAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();
 services.AddSingleton<IEndpointModule, StaffSubmissionsEndpoints>();
+services.AddSingleton<IEndpointModule, StaffDocumentsEndpoints>();
+services.AddSingleton<IEndpointModule, StaffFormsEndpoints>();
+services.AddSingleton<IEndpointModule, StaffBusinessDetailEndpoints>();
+services.AddSingleton<IEndpointModule, StaffLogoutEndpoints>();
 
 var app = builder.Build();
 

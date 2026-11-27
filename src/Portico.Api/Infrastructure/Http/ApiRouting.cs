@@ -14,6 +14,7 @@
 // order of three, so it is a comparison rather than a permission catalogue.
 using Portico.Api.Infrastructure.Auth;
 using Portico.Api.Infrastructure.Db;
+using Portico.Api.Infrastructure.Http;
 using Portico.Api.Infrastructure.Session;
 
 namespace Portico.Api.Infrastructure;
@@ -41,6 +42,27 @@ public static class ApiRouting
                 var headers = ctx.HttpContext.Response.Headers;
                 headers.CacheControl = "no-store";
                 headers.Vary = "Cookie";
+                return await next(ctx);
+            });
+
+            // Tenants are sibling subdomains of one site, so SameSite cookies do not keep one tenant's pages from
+            // making a browser send a staff cookie to another's. Every write under /api/staff must be JSON and must
+            // say it came from this origin (see SameOriginWrites).
+            group.AddEndpointFilter(async (ctx, next) =>
+                SameOriginWrites.Check(ctx.HttpContext.Request) ?? await next(ctx));
+
+            // A ceiling per staff member (default 60 a minute) so the audit rows these routes write cannot be flooded.
+            // The middleware has already refused anyone who is not signed-in staff, so the id is always there.
+            group.AddEndpointFilter(async (ctx, next) =>
+            {
+                var session = ctx.HttpContext.RequestServices.GetRequiredService<SessionContext>();
+                var limiter = ctx.HttpContext.RequestServices.GetRequiredService<StaffRequestLimiter>();
+                if (session.StaffId is { } staffId && !limiter.TryAcquire(staffId, out var retryAfter))
+                {
+                    ctx.HttpContext.Response.Headers.RetryAfter = retryAfter.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    return ApiErrors.Of(StatusCodes.Status429TooManyRequests, "rate_limited",
+                        "You are making requests faster than this console allows. Wait a moment, then try again. Nothing was changed.");
+                }
                 return await next(ctx);
             });
         }

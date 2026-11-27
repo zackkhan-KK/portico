@@ -162,6 +162,29 @@ public sealed class DesignDirectionTokenTests
         Assert.InRange(ratio, 6.1, 6.3);                                   // 6.21
     }
 
+    /// <summary>
+    /// The sign-out alert sits in the console header's command bar, so its focus outline is drawn on the header's colour.
+    /// It once used the error colour there, 2.29:1 on navy. The pair this test reads out of the two stylesheets must clear
+    /// the 3:1 a focus indicator needs (WCAG 1.4.11), and must be a pair the token file declares.
+    /// </summary>
+    [Fact]
+    public void The_sign_out_alerts_focus_ring_clears_3_to_1_on_the_header_it_sits_in()
+    {
+        var root = Path.Combine(PublicForms.RepoRoot(), "src", "Portico.Api", "Web", "Assets");
+        var staff = File.ReadAllText(Path.Combine(root, "staff.css"));
+        var ring = Regex.Match(staff, @"#signout-alert\s+\.error-summary:focus\s*\{[^}]*outline-color:\s*var\(--color-([a-z-]+)\)");
+        var header = Regex.Match(Css(), @"\.site-header\s*\{[^}]*?background:\s*var\(--color-([a-z-]+)\)");
+        Assert.True(ring.Success, "staff.css has no outline-color token for #signout-alert .error-summary:focus");
+        Assert.True(header.Success, "portico.css has no background token for .site-header");
+
+        var ratio = Wcag.Contrast(Color(ring.Groups[1].Value), Color(header.Groups[1].Value));
+
+        Assert.True(ratio >= 3.0, $"the sign-out alert's focus ring ({ring.Groups[1].Value}) on the header ({header.Groups[1].Value}) is {ratio:0.00}:1, needs 3:1");
+        using var doc = Tokens();
+        Assert.Contains(doc.RootElement.GetProperty("contrastPairs").EnumerateArray(),
+            p => p.GetProperty("fg").GetString() == ring.Groups[1].Value && p.GetProperty("bg").GetString() == header.Groups[1].Value && p.GetProperty("use").GetString() == "non-text");
+    }
+
     [Fact]
     public void The_skip_link_focus_ring_is_gold_because_the_link_sits_over_the_navy_header() =>
         Assert.Matches(@"\.skip-link:focus-visible\s*\{[^}]*outline-color:\s*var\(--color-gold\)", Css());
