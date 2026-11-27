@@ -29,14 +29,24 @@ public sealed class PublicFormService(RequestDb db, SessionContext session, ILog
         Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    public static string? ClientIp(System.Net.IPAddress? ip) => ip?.ToString();   // STUB for the red run
+    /// <summary>
+    /// The address stored with a submission, in a form the ::inet cast accepts: an IPv6 zone id
+    /// ("fe80::1%5") is not valid inet text, and an IPv4-mapped IPv6 address is stored as the IPv4 it is.
+    /// </summary>
+    public static string? ClientIp(System.Net.IPAddress? ip)
+    {
+        if (ip is null) return null;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        else if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && ip.ScopeId != 0) ip = new System.Net.IPAddress(ip.GetAddressBytes());
+        return ip.ToString();
+    }
 
     public static bool IsIssuedKeyShape(string? key) =>
         key is { Length: >= 22 and <= 128 } && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
     /// <summary>Keys a JSON client may choose. Weaker than ours, so the page never accepts them.</summary>
     public static bool IsClientKeyShape(string? key) =>
-        key is { Length: >= 8 and <= 200 } && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':');
+        key is { Length: >= 22 and <= 200 } && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':');
 
     public async Task<FormLookup> GetActiveAsync(string key, CancellationToken ct)
     {

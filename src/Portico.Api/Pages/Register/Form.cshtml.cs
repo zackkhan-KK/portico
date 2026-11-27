@@ -16,6 +16,7 @@ public enum RegisterView { Form, NotFound, Unavailable, Received }
 public sealed class FormModel(PublicFormService forms) : PublicPageModel
 {
     public const int PostLimitBytes = 256 * 1024;
+    public const string FieldPrefix = "f.";
 
     private static readonly HashSet<string> Framework = new(StringComparer.Ordinal)
         { "__RequestVerificationToken", "idempotency_key", "form_version" };
@@ -25,10 +26,31 @@ public sealed class FormModel(PublicFormService forms) : PublicPageModel
     public string IdempotencyKey { get; private set; } = "";
     public string? Notice { get; private set; }
     public string? Reference { get; private set; }
+
+    /// <summary>What the error summary lists: at most 20, then "and N more".</summary>
     public IReadOnlyList<FieldError> Errors { get; private set; } = [];
+
+    /// <summary>Every field error, so each invalid field is marked inline even when the summary is capped.</summary>
+    public IReadOnlyList<FieldError> FieldErrors { get; private set; } = [];
+
     public IReadOnlyDictionary<string, string> Values { get; private set; } = new Dictionary<string, string>();
 
-    public string? ErrorFor(string fieldKey) => Errors.FirstOrDefault(e => e.FieldKey == fieldKey)?.Message;
+    public string? ErrorFor(string fieldKey) => FieldErrors.FirstOrDefault(e => e.FieldKey == fieldKey)?.Message;
+
+    /// <summary>
+    /// The page title, which a screen reader announces first on every load. A failed post says so
+    /// ("Error: ...") and so does a stale form ("Form updated: ..."), because the heading alone is the
+    /// same as before.
+    /// </summary>
+    public string PageTitle => View switch
+    {
+        RegisterView.Received => "Submission received",
+        RegisterView.NotFound => "Form not found",
+        RegisterView.Unavailable => "Form unavailable",
+        _ when Notice is not null => $"Form updated: {Form?.Title}",
+        _ when Errors.Count > 0 => $"Error: {Form?.Title}",
+        _ => Form?.Title ?? "Form",
+    };
 
     public async Task<IActionResult> OnGetAsync(string formKey, CancellationToken ct)
     {
@@ -48,10 +70,10 @@ public sealed class FormModel(PublicFormService forms) : PublicPageModel
 
         var posted = Request.Form;
         var key = posted["idempotency_key"].ToString();
-        var errors = new List<FieldError>();
 
-        // The version the visitor saw is the version their answers are checked against. If the form
-        // moved on while they were typing, send them back to it rather than judge old answers by new rules.
+        // The version the visitor saw is the version their answers are checked against. A missing,
+        // non-numeric or stale version means the form moved on (or the post is not from our page): send
+        // them back to it with a fresh key rather than judge old answers by new rules.
         if (!int.TryParse(posted["form_version"], out var seenVersion) || seenVersion != form.Version)
         {
             IdempotencyKey = PublicFormService.NewIdempotencyKey();
@@ -60,6 +82,7 @@ public sealed class FormModel(PublicFormService forms) : PublicPageModel
             return PageWithStatus(StatusCodes.Status409Conflict);
         }
 
+        var errors = new List<FieldError>();
         if (!PublicFormService.IsIssuedKeyShape(key))
         {
             errors.Add(new FieldError(null, "This page was not loaded correctly. Check your answers, then submit again."));
@@ -70,23 +93,31 @@ public sealed class FormModel(PublicFormService forms) : PublicPageModel
         foreach (var name in posted.Keys)
         {
             if (Framework.Contains(name)) continue;
-            // Only names this page itself issued (f.<field key>) are fields. Anything else is an unknown field.
-            var fieldName = name.StartsWith("f.", StringComparison.Ordinal) ? name[2..] : name;
-            foreach (var value in posted[name]) pairs.Add(new(Clip(fieldName), value));
+            // Only names this page itself issued (f.<field key>) are fields. A field's bare key, or
+            // anything else, is an unknown field: rejected, not stripped, and never matched to a field.
+            if (!name.StartsWith(FieldPrefix, StringComparison.Ordinal))
+            {
+                errors.Add(new FieldError(null, FormValidator.UnknownFieldMessage(name)));
+                continue;
+            }
+            foreach (var value in posted[name]) pairs.Add(new(name[FieldPrefix.Length..], value));
         }
 
         var outcome = FormValidator.Validate(form.Schema, pairs);
-        errors.AddRange(outcome.Errors);
+        var all = errors.Concat(outcome.AllErrors).ToList();
 
-        if (errors.Count > 0)
+        if (all.Count > 0)
         {
             IdempotencyKey = key;
-            Errors = errors;
+            FieldErrors = all;
+            Errors = all.Count <= FormValidator.MaxReportedErrors
+                ? all
+                : [.. all.Take(FormValidator.MaxReportedErrors), new FieldError(null, $"and {all.Count - FormValidator.MaxReportedErrors} more")];
             Values = Echo(form.Schema, posted);
             return PageWithStatus(StatusCodes.Status400BadRequest);
         }
 
-        Reference = await forms.SubmitAsync(form, outcome.Data, key, HttpContext.Connection.RemoteIpAddress?.ToString(), ct);
+        Reference = await forms.SubmitAsync(form, outcome.Data, key, PublicFormService.ClientIp(HttpContext.Connection.RemoteIpAddress), ct);
         View = RegisterView.Received;
         return Page();
     }
@@ -125,12 +156,10 @@ public sealed class FormModel(PublicFormService forms) : PublicPageModel
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var f in schema.Fields.Where(f => f.IsCollected))
         {
-            var raw = posted["f." + f.Key];
+            var raw = posted[FieldPrefix + f.Key];
             if (raw.Count > 0) values[f.Key] = raw[0] ?? "";
             else if (f.Type == FieldTypes.Checkbox) values[f.Key] = "false";
         }
         return values;
     }
-
-    private static string Clip(string name) => name.Length <= 80 ? name : name[..80] + "…";
 }

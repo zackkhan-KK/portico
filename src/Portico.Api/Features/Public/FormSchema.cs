@@ -44,7 +44,31 @@ public sealed record FormField(
     /// <summary>Whether a visitor can supply this field through the pages and JSON endpoint of this slice.</summary>
     public bool IsCollected => Type != FieldTypes.FileMulti;
 
-    public string? Autocomplete => null;   // STUB for the red run
+    /// <summary>
+    /// The HTML autocomplete token (WCAG 1.3.5), from what the field maps to, so a browser can fill name,
+    /// organisation and address fields. With no recognised mapping it falls back to the field type
+    /// (email, phone, url) and otherwise has none: a wrong token is worse than no token.
+    /// </summary>
+    public string? Autocomplete => MapsTo switch
+    {
+        "business.legal_name" => "organization",
+        "business.contact_name" => "name",
+        "business.address_line1" => "address-line1",
+        "business.address_line2" => "address-line2",
+        "business.city" => "address-level2",
+        "business.state" => "address-level1",
+        "business.postal_code" => "postal-code",
+        "business.contact_email" => "email",
+        "business.contact_phone" => "tel",
+        "business.website" => "url",
+        _ => Type switch
+        {
+            FieldTypes.Email => "email",
+            FieldTypes.Phone => "tel",
+            FieldTypes.Url => "url",
+            _ => null,
+        },
+    };
 
     public bool DefaultChecked => Type == FieldTypes.Checkbox && Default is "true";
 }

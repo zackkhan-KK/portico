@@ -2,13 +2,7 @@
 @model FormModel
 @{
     var form = Model.Form;
-    ViewData["Title"] = Model.View switch
-    {
-        RegisterView.Received => "Submission received",
-        RegisterView.NotFound => "Form not found",
-        RegisterView.Unavailable => "Form unavailable",
-        _ => form?.Title,
-    };
+    ViewData["Title"] = Model.PageTitle;
 }
 
 @switch (Model.View)
@@ -30,18 +24,15 @@
         break;
 
     default:
-        <h1>@form!.Title</h1>
-        @if (!string.IsNullOrWhiteSpace(form.Schema.Description))
-        {
-            <p class="lede">@form.Schema.Description</p>
-        }
+        @* The notice and the error summary come FIRST in <main>, before the h1 (GOV.UK pattern), so they
+           are the first thing read and the first thing reached with no script. With script, focus moves to them. *@
         @if (Model.Notice is not null)
         {
-            <p class="notice" role="status">@Model.Notice</p>
+            <p id="form-notice" class="notice" tabindex="-1">@Model.Notice</p>
         }
         @if (Model.Errors.Count > 0)
         {
-            <div id="error-summary" class="error-summary" role="alert" tabindex="-1" aria-labelledby="error-summary-title">
+            <div id="error-summary" class="error-summary" role="group" tabindex="-1" aria-labelledby="error-summary-title">
                 <h2 id="error-summary-title">There is a problem</h2>
                 <ul>
                     @foreach (var error in Model.Errors)
@@ -60,6 +51,12 @@
                 </ul>
             </div>
         }
+        <h1>@form!.Title</h1>
+        @if (!string.IsNullOrWhiteSpace(form.Schema.Description))
+        {
+            <p class="lede">@form.Schema.Description</p>
+        }
+        <p>All fields are required unless marked optional.</p>
         <form method="post" novalidate>
             @Html.AntiForgeryToken()
             <input type="hidden" name="idempotency_key" value="@Model.IdempotencyKey">

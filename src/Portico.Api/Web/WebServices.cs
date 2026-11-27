@@ -12,8 +12,17 @@ namespace Portico.Api.Web;
 
 public static class WebServices
 {
+    public const int FormValueCountLimit = 256;
+
     public static IServiceCollection AddPorticoWeb(this IServiceCollection services)
     {
+        // The antiforgery cookie is HTTPS-only whatever the request looked like to a proxy (item 16).
+        services.AddAntiforgery(o => o.Cookie.SecurePolicy = CookieSecurePolicy.Always);
+
+        // An explicit ceiling on form fields, far above any real form and far below the default 1024, so a
+        // junk-field flood is refused before it is parsed. Raise it deliberately if a schema ever needs more.
+        services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o => o.ValueCountLimit = FormValueCountLimit);
+
         services.AddSingleton(_ => DesignTokens.LoadEmbedded());
         services.AddSingleton<SiteAssets>();
         services.AddScoped<TenantView>();

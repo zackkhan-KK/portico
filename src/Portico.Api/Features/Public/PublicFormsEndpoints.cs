@@ -4,11 +4,16 @@
 //
 // Both ride the API session-context middleware (anonymous actor unless a staff cookie is present,
 // which grants nothing here) and the unit-of-work filter of MapApiGroup. Rate limiting (5/hour and
-// 20/day per IP in the contract) is NOT here yet; see the W2.1 report.
+// 20/day per IP in the contract) is NOT here; the review assigns it to W1.1b.
+//
+// NOT here either: binding an Idempotency-Key to its payload so a reused key with different content
+// gives 409 idempotency_conflict (review item 12). public_submit returns the existing row for a key
+// and the anonymous role cannot read submission, so there is nowhere app-side to keep or compare a
+// payload hash. That needs a migration, which this slice may not write; see the W2.1 report.
+using System.Net.Mime;
 using System.Text.Json;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Http;
-using Portico.Api.Infrastructure.Session;
 
 namespace Portico.Api.Features.Public;
 
@@ -30,22 +35,25 @@ public sealed class PublicFormsEndpoints : IEndpointModule
                     key = lookup.Form!.Key,
                     version = lookup.Form.Version,
                     title = lookup.Form.Title,
-                    schema = JsonSerializer.Deserialize<JsonElement>(lookup.Form.Schema.Json),
+                    schema = PublicFormProjection.Build(lookup.Form.Schema),
                 }),
                 FormLookupStatus.Unavailable => ApiErrors.Of(StatusCodes.Status503ServiceUnavailable, "form_unavailable", "This form is temporarily unavailable."),
                 _ => ApiErrors.Of(StatusCodes.Status404NotFound, "form_not_found", "No active form with that key."),
             };
         });
 
-        api.MapPost("/submissions", async (HttpContext http, PublicFormService forms, SessionContext session) =>
+        api.MapPost("/submissions", async (HttpContext http, PublicFormService forms) =>
         {
             var ct = http.RequestAborted;
+
+            if (!IsJson(http.Request.ContentType))
+                return ApiErrors.Of(StatusCodes.Status415UnsupportedMediaType, "unsupported_media_type", "Send the submission as application/json.");
 
             var idem = http.Request.Headers["Idempotency-Key"].ToString();
             if (idem.Length == 0) idem = PublicFormService.NewIdempotencyKey();   // no header: no dedupe, still a valid key
             else if (!PublicFormService.IsClientKeyShape(idem))
                 return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_idempotency_key",
-                    "Idempotency-Key must be 8 to 200 letters, digits, '-', '_', '.' or ':'.");
+                    "Idempotency-Key must be 22 to 200 letters, digits, '-', '_', '.' or ':'.");
 
             var body = await ReadBoundedAsync(http.Request, ct);
             if (body is null) return ApiErrors.Of(StatusCodes.Status413PayloadTooLarge, "payload_too_large", "The request body is too large.");
@@ -62,7 +70,11 @@ public sealed class PublicFormsEndpoints : IEndpointModule
                     || !root.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Object)
                     return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_request", "Expected { form, version, data }.");
 
-                var lookup = await forms.GetActiveAsync(formEl.GetString()!, ct);
+                string formKey;
+                try { formKey = formEl.GetString()!; }
+                catch (InvalidOperationException) { return Malformed(); }
+
+                var lookup = await forms.GetActiveAsync(formKey, ct);
                 if (lookup.Status == FormLookupStatus.NotFound)
                     return ApiErrors.Of(StatusCodes.Status404NotFound, "form_not_found", "No active form with that key.");
                 if (lookup.Status == FormLookupStatus.Unavailable)
@@ -73,29 +85,17 @@ public sealed class PublicFormsEndpoints : IEndpointModule
                     && !(versionEl.ValueKind == JsonValueKind.Number && versionEl.TryGetInt32(out var v) && v == form.Version))
                     return ApiErrors.Of(StatusCodes.Status409Conflict, "form_version_changed", "The form has changed. Fetch it again.");
 
-                var pairs = new List<KeyValuePair<string, string?>>();
-                var invalid = new List<FieldError>();
-                foreach (var p in dataEl.EnumerateObject())
-                {
-                    switch (p.Value.ValueKind)
-                    {
-                        case JsonValueKind.String: pairs.Add(new(p.Name, p.Value.GetString())); break;
-                        case JsonValueKind.Number: pairs.Add(new(p.Name, p.Value.GetRawText())); break;
-                        case JsonValueKind.True: pairs.Add(new(p.Name, "true")); break;
-                        case JsonValueKind.False: pairs.Add(new(p.Name, "false")); break;
-                        case JsonValueKind.Null: pairs.Add(new(p.Name, null)); break;
-                        default: invalid.Add(new(p.Name, "Must be a string, number or boolean.")); break;
-                    }
-                }
+                var read = SubmissionJson.Read(dataEl);
+                if (read.Malformed) return Malformed();
 
-                var outcome = FormValidator.Validate(form.Schema, pairs);
-                var errors = invalid.Concat(outcome.Errors).ToList();
+                var outcome = FormValidator.Validate(form.Schema, read.Pairs);
+                var errors = read.Invalid.Concat(outcome.Errors).ToList();
                 if (errors.Count > 0)
                 {
                     var fields = new Dictionary<string, string>(StringComparer.Ordinal);
                     foreach (var e in errors)
                     {
-                        // An unknown field is reported under its own name so the caller can see exactly what was refused.
+                        // An unknown field is reported under its own (clipped) name so the caller sees what was refused.
                         var name = e.FieldKey ?? UnknownName(e.Message);
                         fields.TryAdd(name, e.Message);
                     }
@@ -104,11 +104,19 @@ public sealed class PublicFormsEndpoints : IEndpointModule
                         statusCode: StatusCodes.Status400BadRequest);
                 }
 
-                var reference = await forms.SubmitAsync(form, outcome.Data, idem, http.Connection.RemoteIpAddress?.ToString(), ct);
+                var reference = await forms.SubmitAsync(form, outcome.Data, idem, PublicFormService.ClientIp(http.Connection.RemoteIpAddress), ct);
                 return Results.Json(new { reference }, statusCode: StatusCodes.Status201Created);
             }
         });
     }
+
+    private static IResult Malformed() =>
+        ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_json", "The request body holds text that is not valid Unicode.");
+
+    private static bool IsJson(string? contentType) =>
+        contentType is not null
+        && System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(contentType, out var parsed)
+        && string.Equals(parsed.MediaType, MediaTypeNames.Application.Json, StringComparison.OrdinalIgnoreCase);
 
     private static string UnknownName(string message)
     {

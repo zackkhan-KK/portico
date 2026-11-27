@@ -27,6 +27,10 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
       await expect(page.getByLabel(f.label, { exact: true }), `${f.key} invalid`).toHaveAttribute('aria-invalid', 'true');
     }
     await expect(page.locator(':focus')).toBeVisible();
+    // Item 5: the title says the page now holds errors, so a screen reader announces it on load.
+    expect(await page.title()).toContain(`Error: ${form.title}`);
+    // Item 6: focus is on the error summary itself, not merely on something visible.
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('error-summary');
     await a11y('validation errors');
 
     await fillForm(page, fields, syntheticValues(fields));
@@ -67,7 +71,8 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     await surfaces.require(WITHOUT_ATTACHMENTS);
     const form = await liveForm(request, FORM);
     const body = submissionBody(form, syntheticValues(form.fields));
-    const headers = { 'Idempotency-Key': `e2e-${Date.now()}` };
+    // At least 22 characters (review item 12).
+    const headers = { 'Idempotency-Key': `e2e-${Date.now()}-${Math.random().toString(36).slice(2)}` };
     const first = await request.post('/api/public/submissions', { data: body, headers });
     const second = await request.post('/api/public/submissions', { data: body, headers });
     expect(first.status()).toBe(201);

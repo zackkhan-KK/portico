@@ -34,7 +34,8 @@ public sealed partial class TenantView
         }
     }
 
-    public static bool IsSafeEmail(string s) => EmailPattern().IsMatch(s);   // STUB for the red run
+    /// <summary>A support address safe to put in a mailto: link: no query or list separators, no trailing newline.</summary>
+    public static bool IsSafeEmail(string s) => EmailPattern().IsMatch(s);
 
     internal void Set(string name, string? brandingJson, DesignTokens tokens)
     {
@@ -49,7 +50,7 @@ public sealed partial class TenantView
                 PortalTitle = Text(b, "portal_title", 120) ?? name;
                 SupportPhone = Text(b, "support_phone", 40);
                 var email = Text(b, "support_email", 254);
-                SupportEmail = email is not null && EmailPattern().IsMatch(email) ? email : null;
+                SupportEmail = email is not null && IsSafeEmail(email) ? email : null;
                 Brand = BrandPalette.From(b.Clone(), tokens);
             }
         }
@@ -60,6 +61,6 @@ public sealed partial class TenantView
         b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
         && v.GetString() is { Length: > 0 } s && s.Length <= max ? s : null;
 
-    [GeneratedRegex(@"^[^@\s<>""]+@[^@\s<>""]+\.[^@\s<>""]+$")]
+    [GeneratedRegex(@"\A[^@\s<>""?&,;%]+@[^@\s<>""?&,;%]+\.[^@\s<>""?&,;%]+\z")]
     private static partial Regex EmailPattern();
 }

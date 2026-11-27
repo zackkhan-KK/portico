@@ -40,7 +40,7 @@ public sealed partial class DesignTokens
     public string RootCustomProperties() =>
         ":root{" + string.Concat(Colors.Select(c => $"--color-{c.Key}:{c.Value};")) + "}";
 
-    [GeneratedRegex("^#[0-9a-fA-F]{6}$")]
+    [GeneratedRegex(@"\A#[0-9a-fA-F]{6}\z")]
     internal static partial Regex HexPattern();
 }
 

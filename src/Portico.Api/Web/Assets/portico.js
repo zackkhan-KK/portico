@@ -4,8 +4,9 @@
 (function () {
   'use strict';
 
-  var summary = document.getElementById('error-summary');
-  if (summary) summary.focus();
+  // The summary (failed post) or the notice (form changed under the visitor), whichever is on the page.
+  var first = document.getElementById('error-summary') || document.getElementById('form-notice');
+  if (first) first.focus();
 
   document.addEventListener('click', function (event) {
     var link = event.target instanceof Element ? event.target.closest('#error-summary a[href^="#"]') : null;

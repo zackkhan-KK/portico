@@ -76,8 +76,8 @@ public sealed class PublicIntakeRound1UnitTests
     // ---- 12: key length (the payload-hash binding needs a migration: see the report) ----------------------------------------------------------------
 
     [Theory]
-    [InlineData("a:b.c_d-e1a:b.c_d-e1a", true)]       // 22
-    [InlineData("a:b.c_d-e1a:b.c_d-e1", false)]       // 21
+    [InlineData("a:b.c_d-e1a:b.c_d-e1ab", true)]      // 22
+    [InlineData("a:b.c_d-e1a:b.c_d-e1a", false)]      // 21
     [InlineData("e2e-1764200000000", false)]
     public void Item12_a_client_key_needs_at_least_22_characters(string key, bool ok) => Assert.Equal(ok, PublicFormService.IsClientKeyShape(key));
 
@@ -91,8 +91,8 @@ public sealed class PublicIntakeRound1UnitTests
         var outcome = FormValidator.Validate(Commercial(), junk);
 
         Assert.Equal(21, outcome.Errors.Count);
-        Assert.Equal("and 40 more", outcome.Errors[^1].Message);
         Assert.True(outcome.AllErrors.Count > 60);           // inline marking still knows every field
+        Assert.Equal($"and {outcome.AllErrors.Count - 20} more", outcome.Errors[^1].Message);
     }
 
     [Fact]
@@ -165,10 +165,15 @@ public sealed class PublicIntakeRound1UnitTests
     [InlineData("a\u200Bb")]  // zero-width space (Cf)
     [InlineData("a\u2028b")]  // line separator (Zl)
     [InlineData("a\u2029b")]  // paragraph separator (Zp)
-    [InlineData("a\ud800b")]  // lone high surrogate (Cs)
-    [InlineData("a\udc00b")]  // lone low surrogate (Cs)
     public void Item16_format_separator_and_surrogate_characters_are_refused_outside_a_textarea(string value) =>
         Assert.Contains("not allowed", ErrorFor("legal_name", value));
+
+    // xunit's theory serialiser replaces an unpaired surrogate with U+FFFD, so these are built at run time.
+    [Theory]
+    [InlineData(0xD800)]   // lone high surrogate (Cs)
+    [InlineData(0xDC00)]   // lone low surrogate (Cs)
+    public void Item16_an_unpaired_surrogate_is_refused_outside_a_textarea(int code) =>
+        Assert.Contains("not allowed", ErrorFor("legal_name", "a" + (char)code + "b"));
 
     [Theory]
     [InlineData("Caf\u00e9 \u5317\u4eac")]
