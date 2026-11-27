@@ -156,20 +156,113 @@ select pg_temp.s010_true(
   and not has_table_privilege('portico_app', 'login_attempt', 'delete')
   and not has_table_privilege('portico_app', 'login_attempt', 'truncate'),
   '[P3] portico_app may select login_attempt and may not insert, update, delete or truncate it');
+select pg_temp.s010_true(
+  has_table_privilege('portico_app', 'claim_token', 'select')
+  and not has_table_privilege('portico_app', 'claim_token', 'insert')
+  and not has_table_privilege('portico_app', 'claim_token', 'update')
+  and not has_table_privilege('portico_app', 'claim_token', 'delete')
+  and not has_table_privilege('portico_app', 'claim_token', 'truncate')
+  and not has_any_column_privilege('portico_app', 'claim_token', 'insert, update'),
+  '[P4] portico_app may select claim_token and may not insert, update, delete or truncate it');
+select pg_temp.s010_true(
+  has_table_privilege('portico_app', 'business_account', 'select')
+  and not has_table_privilege('portico_app', 'business_account', 'insert')
+  and not has_table_privilege('portico_app', 'business_account', 'update')
+  and not has_table_privilege('portico_app', 'business_account', 'delete')
+  and not has_any_column_privilege('portico_app', 'business_account', 'insert, update'),
+  '[P5] portico_app may select business_account and may not insert, update or delete it (accounts exist only through register_business_account)');
 
 -- [E] No definer function is executable by PUBLIC; portico_app can execute every one 010 added.
 select pg_temp.s010_true(
   not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
               where n.nspname = 'public' and p.prosecdef and has_function_privilege('public', p.oid, 'execute')),
   '[E1] PUBLIC may execute no security definer function');
+-- [E2] The EXACT set each login role may execute, pinned: a function added, or a grant left behind, fails here.
+-- portico_app serves the request path (sessions are validated and revoked there, public forms are served);
+-- portico_auth serves sign-in and claim (the only role that can mint a session or a claim link).
 select pg_temp.s010_true(
-  (select bool_and(has_function_privilege('portico_app', f::regprocedure, 'execute'))
-   from unnest(array['session_create(uuid,text,inet,text,text)', 'session_validate(uuid,text)', 'session_revoke(uuid,text)',
-                     'session_revoke_all(uuid,text)', 'begin_business_login(uuid,citext)', 'record_business_login_failure(uuid,uuid)',
-                     'token_issue(uuid,text,text,uuid,citext)', 'token_consume(uuid,text,text,boolean)',
-                     'register_business_account(uuid,text,text)', 'claim_business(uuid,text)']) as f)
-  and not has_function_privilege('portico_app', 'invalidate_claim_tokens_on_email_change()', 'execute'),
-  '[E2] portico_app may execute the ten session, token and claim functions, and not the trigger function');
+  (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
+   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_app', p.oid, 'execute'))
+  = (select array_agg(f order by f) from unnest(array[
+       'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text)', 'list_active_forms(uuid)',
+       'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)', 'record_auth_event(uuid,text,citext,inet,jsonb)',
+       'resolve_tenant(text)', 'session_revoke(uuid,text)', 'session_revoke_all(uuid,text)', 'session_validate(uuid,text)']) as f),
+  '[E2] portico_app may execute exactly the nine request-path definer functions');
+select pg_temp.s010_true(
+  (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
+   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_auth', p.oid, 'execute'))
+  = (select array_agg(f order by f) from unnest(array[
+       'begin_business_login(uuid,citext)', 'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)',
+       'record_auth_event(uuid,text,citext,inet,jsonb)', 'record_business_login_failure(uuid,uuid)',
+       'record_login_attempt(uuid,text,citext,boolean,inet)', 'record_staff_login_failure(uuid,uuid)',
+       'register_business_account(uuid,text,text)', 'resolve_business_login(uuid,citext)', 'resolve_staff_login(uuid,citext)',
+       'session_create(uuid,text,inet,text,text)', 'session_validate(uuid,text)', 'token_consume(uuid,text,text,boolean)',
+       'token_issue(uuid,text,text,uuid,citext)']) as f),
+  '[E3] portico_auth may execute exactly the fourteen sign-in and claim definer functions');
+select pg_temp.s010_true(
+  not has_function_privilege('portico_app', 'invalidate_claim_tokens_on_email_change()', 'execute')
+  and not has_function_privilege('portico_auth', 'invalidate_claim_tokens_on_email_change()', 'execute')
+  and not has_function_privilege('portico_app', 'resolve_session(uuid,text)', 'execute')
+  and not has_function_privilege('portico_auth', 'resolve_session(uuid,text)', 'execute'),
+  '[E4] neither login role may execute the trigger function or the retired resolve_session');
+
+-- [X] portico_auth: a login-only role with NO table privileges, and the only way to mint a session or a link.
+select pg_temp.s010_true(
+  exists (select 1 from pg_roles where rolname = 'portico_auth' and not rolsuper and not rolbypassrls and not rolcreaterole
+                                   and not rolcreatedb and not rolreplication)
+  and not exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.roleid
+                  where m.member = 'portico_auth'::regrole and (r.rolsuper or r.rolbypassrls or r.rolname = 'portico_definer')),
+  '[X1] portico_auth exists, is NOSUPERUSER and NOBYPASSRLS, and is a member of no privileged role or the definer');
+select pg_temp.s010_true(
+  not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+              where n.nspname = 'public' and c.relkind in ('r', 'v', 'm', 'p', 'f')
+                and (has_table_privilege('portico_auth', c.oid, 'select, insert, update, delete, truncate, references, trigger')
+                     or has_any_column_privilege('portico_auth', c.oid, 'select, insert, update, references')))
+  and not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                  where n.nspname = 'public' and c.relkind = 'S' and has_sequence_privilege('portico_auth', c.oid, 'usage, select, update')),
+  '[X2] portico_auth holds no privilege on any table, column or sequence');
+
+-- [X3] THE mint. portico_app can set its own identity (it has to: the middleware does), and then calls
+-- session_create or token_issue. That must be refused by privilege, before any function body runs.
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
+set role portico_app;
+do $t$
+declare msg text; st text;
+begin
+  begin perform * from session_create(current_setting('t010.ta')::uuid, current_setting('t010.h_refuse'), null, null);
+  exception when others then msg := sqlerrm; st := sqlstate; end;
+  if st is distinct from '42501' or msg not like 'permission denied for function session_create%' then
+    raise exception 'FAIL [X3] portico_app minted (or was refused for another reason) with a staff identity of its own choosing: % %', st, coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [X3] portico_app with a staff identity it set itself cannot call session_create (42501)';
+
+  msg := null; st := null;
+  begin perform * from token_issue(current_setting('t010.ta')::uuid, 'claim_invitation', current_setting('t010.h_tok1'),
+                                   current_setting('t010.biz_a')::uuid, null);
+  exception when others then msg := sqlerrm; st := sqlstate; end;
+  if st is distinct from '42501' or msg not like 'permission denied for function token_issue%' then
+    raise exception 'FAIL [X3] portico_app issued a claim link with a staff identity of its own choosing: % %', st, coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [X3] portico_app with a staff identity it set itself cannot call token_issue (42501)';
+
+  perform set_config('app.actor_type', 'business', false);
+  perform set_config('app.staff_id', '', false);
+  perform set_config('app.account_id', current_setting('t010.acc_ok'), false);
+  msg := null; st := null;
+  begin perform * from session_create(current_setting('t010.ta')::uuid, current_setting('t010.h_refuse'), null, null);
+  exception when others then msg := sqlerrm; st := sqlstate; end;
+  if st is distinct from '42501' or msg not like 'permission denied for function session_create%' then
+    raise exception 'FAIL [X3] portico_app minted a business session with an account identity of its own choosing: % %', st, coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [X3] portico_app with a business identity it set itself cannot call session_create (42501)';
+end $t$;
+reset role;
+select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false), set_config('app.account_id', '', false);
+select pg_temp.s010_true(not exists (select 1 from app_session where token_hash = :'h_refuse')
+  and not exists (select 1 from claim_token where token_hash = :'h_tok1'),
+  '[X3] and nothing was minted');
 
 -- [C] Integrity: a malformed hash, an expiry not after creation, a second open token, and the indexes.
 do $t$
