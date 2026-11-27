@@ -52,7 +52,7 @@ public sealed class StaffExportsTests(PorticoFixture fx)
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(path, content);
         await using var db = await fx.OpenPrivilegedAsync();
-        await db.ExecuteAsync("insert into export_job (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, completed_at) values (@id, @tenant, @requestedBy, 'full', 'csv', 'complete', @key, 3, now() - @age::interval)",
+        await db.ExecuteAsync("insert into export_job (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, created_at, completed_at) values (@id, @tenant, @requestedBy, 'full', 'csv', 'complete', @key, 3, now() - interval '2 days' - @age::interval, now() - @age::interval)",
             new { id, tenant, requestedBy, key, age = $"{(int)age.TotalSeconds} seconds" });
         return (id, key);
     }

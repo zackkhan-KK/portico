@@ -1,21 +1,31 @@
-// The export API, REQUEST HALF (W5.1 round 1, item 12). The rules live in the database (export_request, export_download_open: role, tenant,
-// window, prefix, abandoned jobs, one open export per tenant); this layer maps them to HTTP and adds what the database cannot see.
+// The export API, REQUEST HALF (W5.1 rounds 1 and 2). The rules live in the database (export_request, export_download_open: role, tenant, window,
+// prefix, abandoned jobs, one open export per tenant, and BOTH caps, atomically); this layer maps them to HTTP and adds what the database cannot see.
 //
-//   POST /api/staff/exports                 staff_admin. Body optional: { scope: "full", format: "csv" } (anything else is 400); unknown members are 400.
-//                                           202 { id, status, already_open }. A repeat while one is open returns THAT job. Capped: Exports:MaxRequestsPer24h
-//                                           (default 3) NEW exports per tenant per 24 h, counted in audit_event, otherwise 429 retry_later.
-//   GET  /api/staff/exports/{id}            any staff. The status columns only: never a storage key, attempts or lease. Unknown and another tenant's: the same 404.
-//   POST /api/staff/exports/{id}/download   staff_admin. export_download_open, then the transaction is COMMITTED, then the file streams: a failed
-//                                           commit means no download. Unknown, foreign and not complete: the same 404. Past the one-hour window: 410 export_expired.
-//                                           Capped: Exports:MaxDownloadOpensPerJob (default 5) opens per job, counted in audit_event, otherwise 429.
+//   POST /api/staff/exports                 staff_admin, same-origin only. Body optional: JSON { scope: "full", format: "csv" }. A body that is present
+//                                           must be application/json (else 415); only a truly empty body means the defaults; an unknown member is 400
+//                                           unknown_field (named); another scope or format is 400. 202 { id, status, already_open } with Location and
+//                                           Retry-After: 5. At most Exports:MaxRequestsPer24h (default 3) NEW exports per tenant per 24 h: the DATABASE
+//                                           counts and refuses (export_rate_limited), this maps it to 429 retry_later with Retry-After from the oldest job.
+//   GET  /api/staff/exports                 any staff. The latest five jobs of the tenant, so a console can resume after a reload.
+//   GET  /api/staff/exports/{id}            any staff. Status columns plus expires_at; never a storage key, attempts, lease or opens. Unknown and another
+//                                           tenant's: the same 404.
+//   GET  /api/staff/exports/{id}/download   staff_admin, same-origin or a plain navigation (Sec-Fetch-Site same-origin or none), so a link on a page works
+//                                           without JavaScript. The cross-site check runs BEFORE anything is counted. The DATABASE opens it (and counts the
+//                                           open against Exports:MaxDownloadOpensPerJob, default 5: export_open_limit, 429 with NO Retry-After, "request a
+//                                           new export"). Unknown, foreign and not complete: the same 404. Past the window: 410 export_expired.
 //
-// REFUSALS ARE AUDITED HERE. A database refusal is an exception, which aborts the transaction and rolls back anything the function wrote,
-// including any audit row it meant to write. So after the refusal the transaction is restarted and THIS layer writes the audit row
-// (export.request_refused / export.download_refused, with the reason), through the ordinary request-path audit writer. Rate-limit
-// refusals are audited the same way.
+// COMMIT ORDER AND THE MISSING FILE. The open (its count and its audit row) is made inside the request transaction. The store is opened BEFORE the
+// commit: if the object is missing the transaction is ROLLED BACK (so the open and its audit row are reversed: a missing file is never counted as a
+// download), `export.download_failed` (reason object_missing) is audited, and the answer is 503 temporarily_unavailable. Only when the file opens is the
+// transaction COMMITTED, and only then does a byte stream: a commit that fails means there is no download.
+//
+// AUDIT OF REFUSALS. A database refusal is an exception, which aborts the transaction, so this layer restarts it and writes the audit row itself
+// (export.request_refused / export.download_refused, with the reason), at most one per (staff, job, reason) per minute so a loop cannot flood the
+// trail. A request refused by the ROLE filter (a viewer or reviewer on an admin route) or by the same-origin check never reaches the database and is
+// NOT audited here: it is refused before any handler runs.
 //
 // NOT IN THIS SLICE (recorded in PILOT-READINESS): a recent-MFA step-up before a download, and notifying the other admins of a tenant.
-// The session is already MFA-verified: a pending-MFA cookie is not a staff session at all.
+using System.Text.Json;
 using Npgsql;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Audit;
@@ -27,83 +37,127 @@ using Portico.Api.Infrastructure.Session;
 
 namespace Portico.Api.Features.Staff;
 
+/// <summary>The two caps, clamped to a documented range. The effective values are logged at startup.</summary>
+public static class ExportLimits
+{
+    public const int MaxRequestsPer24hCeiling = 20;
+    public const int MaxOpensPerJobCeiling = 50;
+
+    public static int RequestsPer24h(IConfiguration c) => Math.Clamp(c.GetValue("Exports:MaxRequestsPer24h", 3), 1, MaxRequestsPer24hCeiling);
+    public static int OpensPerJob(IConfiguration c) => Math.Clamp(c.GetValue("Exports:MaxDownloadOpensPerJob", 5), 1, MaxOpensPerJobCeiling);
+}
+
 public sealed class StaffExportsEndpoints : IEndpointModule
 {
     public void Map(IEndpointRouteBuilder app)
     {
         var group = app.MapApiGroup("/api/staff/exports");
-        group.MapPost("", CreateAsync).RequireStaff(StaffRole.Admin);
+        group.MapPost("", CreateAsync).RequireStaff(StaffRole.Admin).RequireSameOrigin();
+        group.MapGet("", ListAsync).RequireStaff(StaffRole.Viewer);
         group.MapGet("/{id}", GetAsync).RequireStaff(StaffRole.Viewer);
-        group.MapPost("/{id}/download", DownloadAsync).RequireStaff(StaffRole.Admin);
+        group.MapGet("/{id}/download", DownloadAsync).RequireStaff(StaffRole.Admin).RequireSameOrigin();
     }
 
-    private sealed record CreateBody(string? Scope, string? Format);
     private sealed record Created(Guid JobId, string Status, bool AlreadyOpen);
-    private sealed record StatusRow(Guid Id, string Scope, string Format, string Status, long? RowCount, DateTime CreatedAt, DateTime? CompletedAt, string? FailureCode);
+    private sealed record StatusRow(Guid Id, string Scope, string Format, string Status, long? RowCount, DateTime CreatedAt, DateTime? CompletedAt, string? FailureCode, DateTime? ExpiresAt);
     private sealed record Opened(string StorageKey, long? RowCount);
+
+    private const string StatusColumns = "id, scope, format, status, row_count, created_at, completed_at, failure_code, " +
+                                         "case when status = 'complete' and completed_at is not null then completed_at + interval '1 hour' end as expires_at";   // the window of export_download_open
 
     private static IResult NotFound() => ApiErrors.Of(StatusCodes.Status404NotFound, "not_found", "No such export.");
 
-    private static IResult RetryLater(HttpContext ctx, TimeSpan after)
+    private static object Json(StatusRow r) => new
     {
-        ctx.Response.Headers.RetryAfter = ((int)after.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return ApiErrors.Of(StatusCodes.Status429TooManyRequests, "retry_later", "Too many export requests just now. Try again later.");
-    }
+        id = r.Id, scope = r.Scope, format = r.Format, status = r.Status, row_count = r.RowCount,
+        created_at = r.CreatedAt, completed_at = r.CompletedAt, failure_code = r.FailureCode, expires_at = r.ExpiresAt,
+    };
 
     /// <summary>Maps a refusal the export functions raise. Null when it is not one of theirs.</summary>
-    private static IResult? Refusal(PostgresException ex) => ex.MessageText switch
+    private static IResult? Refusal(HttpContext ctx, PostgresException ex) => ex.MessageText switch
     {
         "insufficient_role" => ApiErrors.Forbidden(),
         "not_authenticated" or "tenant_mismatch" => ApiErrors.Unauthenticated(),
         "export_unsupported" => ApiBody.Invalid("scope", "Only a full export in CSV is available."),
         "export_not_available" => NotFound(),
         "export_expired" => ApiErrors.Of(StatusCodes.Status410Gone, "export_expired", "This export is no longer available. Request a new one."),
+        "export_rate_limited" => ApiErrors.RetryLater(ctx, TimeSpan.FromSeconds(long.TryParse(ex.Detail, out var seconds) ? seconds : 3600),
+                                                       "You have reached the limit of new exports for today. Try again later."),
+        "export_open_limit" => ApiErrors.Of(StatusCodes.Status429TooManyRequests, "export_open_limit", "This export has been opened as many times as allowed. Request a new export."),
         _ => null,
     };
+
+    /// <summary>Audits a refusal at most once per (staff, job, reason) per minute.</summary>
+    private static async Task AuditRefusalAsync(RequestDb db, AuditWriter audit, SessionContext session, string action, Guid? jobId, string reason, CancellationToken ct)
+    {
+        var seen = await db.ExecuteScalarAsync<bool>(
+            "select exists (select 1 from audit_event where action = @action and actor_id = @staff and entity_id is not distinct from @jobId " +
+            "and (after->>'reason') = @reason and created_at > now() - interval '1 minute')",
+            new { action, staff = session.StaffId, jobId, reason }, ct);
+        if (!seen) await audit.WriteAsync(action, "export_job", jobId, after: new { reason }, ct: ct);
+    }
 
     private static async Task<IResult> CreateAsync(
         HttpRequest request, HttpContext ctx, RequestDb db, SessionContext session, AuditWriter audit, IConfiguration config, CancellationToken ct)
     {
-        CreateBody body;
-        if (request.ContentLength is 0 || !request.HasJsonContentType()) body = new CreateBody(null, null);
-        else if (await ApiBody.ReadAsync<CreateBody>(request, ct) is { } read) body = read;
-        else return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_body", "The request body is not valid.");
-
-        // New exports per tenant per 24 h. A request that would only return the job already open is not a new export.
-        var cap = Math.Max(1, config.GetValue("Exports:MaxRequestsPer24h", 3));
-        var open = await db.ExecuteScalarAsync<bool>("select exists (select 1 from export_job where scope = 'full' and format = 'csv' and status in ('queued', 'running'))", null, ct);
-        var made = await db.ExecuteScalarAsync<long>("select count(*) from audit_event where action = 'export.requested' and created_at > now() - interval '24 hours'", null, ct);
-        if (!open && made >= cap)
+        string scope = "full", format = "csv";
+        using var reader = new StreamReader(request.Body, System.Text.Encoding.UTF8);
+        var text = await reader.ReadToEndAsync(ct);
+        if (text.Trim().Length > 0)
         {
-            await audit.WriteAsync("export.request_refused", "export_job", null, after: new { reason = "rate_limit" }, ct: ct);
-            return RetryLater(ctx, TimeSpan.FromHours(1));
+            if (!request.HasJsonContentType())
+                return ApiErrors.Of(StatusCodes.Status415UnsupportedMediaType, "unsupported_media_type", "Send the request as application/json.");
+            JsonDocument doc;
+            try { doc = JsonDocument.Parse(text); }
+            catch (JsonException) { return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_body", "The request body is not valid JSON."); }
+            using (doc)
+            {
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                    return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_body", "The request body must be a JSON object.");
+                foreach (var property in doc.RootElement.EnumerateObject())
+                {
+                    switch (property.Name)
+                    {
+                        case "scope" when property.Value.ValueKind == JsonValueKind.String: scope = property.Value.GetString()!; break;
+                        case "format" when property.Value.ValueKind == JsonValueKind.String: format = property.Value.GetString()!; break;
+                        case "scope" or "format": return ApiBody.Invalid(property.Name, "Must be a string.");
+                        default:
+                            return Results.Json(new ApiErrors.ErrorBody(new ApiErrors.ErrorDetail("unknown_field", "The request has a field this endpoint does not accept.",
+                                new Dictionary<string, string> { [property.Name] = "Not accepted." })), statusCode: StatusCodes.Status400BadRequest);
+                    }
+                }
+            }
         }
 
         try
         {
             var created = await db.QuerySingleOrDefaultAsync<Created>(
-                "select job_id, status, already_open from export_request(@tenantId, @scope, @format)",
-                new { tenantId = session.TenantId, scope = body.Scope ?? "full", format = body.Format ?? "csv" }, ct);
-            return Results.Json(new { id = created!.JobId, status = created.Status, already_open = created.AlreadyOpen }, statusCode: StatusCodes.Status202Accepted);
+                "select job_id, status, already_open from export_request(@tenantId, @scope, @format, @cap)",
+                new { tenantId = session.TenantId, scope, format, cap = ExportLimits.RequestsPer24h(config) }, ct);
+            ctx.Response.Headers.Location = $"/api/staff/exports/{created!.JobId}";
+            ctx.Response.Headers.RetryAfter = "5";   // how soon a poller should look at the status
+            return Results.Json(new { id = created.JobId, status = created.Status, already_open = created.AlreadyOpen }, statusCode: StatusCodes.Status202Accepted);
         }
-        catch (PostgresException ex) when (Refusal(ex) is not null)
+        catch (PostgresException ex) when (Refusal(ctx, ex) is not null)
         {
             await db.RollbackAndRestartAsync(ct);   // the refusal aborted the transaction (and with it anything the function wrote)
-            await audit.WriteAsync("export.request_refused", "export_job", null, after: new { reason = ex.MessageText }, ct: ct);
-            return Refusal(ex)!;
+            await AuditRefusalAsync(db, audit, session, "export.request_refused", null, ex.MessageText, ct);
+            return Refusal(ctx, ex)!;
         }
+    }
+
+    private static async Task<IResult> ListAsync(RequestDb db, CancellationToken ct)
+    {
+        var rows = await db.QueryAsync<StatusRow>($"select {StatusColumns} from export_job order by created_at desc, id desc limit 5", null, ct);
+        return Results.Json(new { items = rows.Select(Json) });
     }
 
     private static async Task<IResult> GetAsync(string id, RequestDb db, CancellationToken ct)
     {
         if (!Guid.TryParse(id, out var jobId)) return NotFound();
-        // No tenant filter and no storage_key/attempts/lease_until: row-level security scopes the tenant, and column privileges scope the columns.
-        var row = await db.QuerySingleOrDefaultAsync<StatusRow>(
-            "select id, scope, format, status, row_count, created_at, completed_at, failure_code from export_job where id = @jobId", new { jobId }, ct);
-        return row is null
-            ? NotFound()
-            : Results.Json(new { id = row.Id, scope = row.Scope, format = row.Format, status = row.Status, row_count = row.RowCount,
-                                 created_at = row.CreatedAt, completed_at = row.CompletedAt, failure_code = row.FailureCode });
+        // No tenant filter and no storage_key/attempts/lease_until/opens: row-level security scopes the tenant, column privileges scope the columns.
+        var row = await db.QuerySingleOrDefaultAsync<StatusRow>($"select {StatusColumns} from export_job where id = @jobId", new { jobId }, ct);
+        return row is null ? NotFound() : Results.Json(Json(row));
     }
 
     private static async Task<IResult> DownloadAsync(
@@ -111,33 +165,38 @@ public sealed class StaffExportsEndpoints : IEndpointModule
     {
         if (!Guid.TryParse(id, out var jobId)) return NotFound();
 
-        var maxOpens = Math.Max(1, config.GetValue("Exports:MaxDownloadOpensPerJob", 5));
-        var opens = await db.ExecuteScalarAsync<long>("select count(*) from audit_event where action = 'export.downloaded' and entity_id = @jobId", new { jobId }, ct);
-        if (opens >= maxOpens)
-        {
-            await audit.WriteAsync("export.download_refused", "export_job", jobId, after: new { reason = "open_cap" }, ct: ct);
-            return RetryLater(ctx, TimeSpan.FromHours(1));
-        }
-
         Opened? opened;
         try
         {
             opened = await db.QuerySingleOrDefaultAsync<Opened>(
-                "select storage_key, row_count from export_download_open(@tenantId, @jobId)", new { tenantId = session.TenantId, jobId }, ct);
+                "select storage_key, row_count from export_download_open(@tenantId, @jobId, @cap)",
+                new { tenantId = session.TenantId, jobId, cap = ExportLimits.OpensPerJob(config) }, ct);
         }
-        catch (PostgresException ex) when (Refusal(ex) is not null)
+        catch (PostgresException ex) when (Refusal(ctx, ex) is not null)
         {
             await db.RollbackAndRestartAsync(ct);
-            await audit.WriteAsync("export.download_refused", "export_job", jobId, after: new { reason = ex.MessageText }, ct: ct);
-            return Refusal(ex)!;
+            await AuditRefusalAsync(db, audit, session, "export.download_refused", jobId, ex.MessageText, ct);
+            return Refusal(ctx, ex)!;
         }
 
-        // The open (and its audit row) is made durable BEFORE a byte is streamed: a commit that fails means there is no download.
-        await db.CommitAndReleaseAsync(ct);
-
+        // The object is opened BEFORE the commit. Missing: roll the open (and its audit row) back, audit the failure, answer 503. Never counted.
         var stream = store.OpenRead(session.TenantId, opened!.StorageKey);
-        return stream is null
-            ? NotFound()   // the row says complete but the object is gone: an operational fault, not something to describe to the caller
-            : Results.File(stream, "text/csv", $"portico-export-{jobId}.csv");
+        if (stream is null)
+        {
+            await db.RollbackAndRestartAsync(ct);
+            await audit.WriteAsync("export.download_failed", "export_job", jobId, after: new { reason = "object_missing" }, ct: ct);
+            return ApiErrors.Of(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", "This export cannot be read right now. Try again in a moment.");
+        }
+
+        try
+        {
+            await db.CommitAndReleaseAsync(ct);   // durable BEFORE a byte is streamed: a commit that fails means there is no download
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
+        return Results.File(stream, "text/csv; charset=utf-8", $"portico-export-{jobId}.csv");
     }
 }

@@ -44,6 +44,7 @@ public static class ApiRouting
                 var headers = ctx.HttpContext.Response.Headers;
                 headers.CacheControl = "no-store";
                 headers.Vary = "Cookie";
+                headers.XContentTypeOptions = "nosniff";   // a staff response is exactly what it says it is (an export is a CSV, never HTML)
                 return await next(ctx);
             });
         }

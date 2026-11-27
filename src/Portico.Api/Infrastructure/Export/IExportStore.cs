@@ -1,15 +1,18 @@
 // Where finished export files are read from. The READ side only: nothing writes a file until the export worker half exists (after 011).
 //
-// The key arrives from export_download_open, which has already checked that it lies under exports/<this tenant>/. This class does not trust
-// that alone: the key must be exactly exports/<guid>/<guid>.csv, and the resolved path must stay inside the store's root, so a stored key
-// can never walk out of it.
+// The key arrives from export_download_open, which has already checked that it lies under exports/<this tenant>/. This class does not trust that
+// alone (W5.1 round 2, security 2 and 3):
+//   - OpenRead takes the SESSION tenant and the key's tenant segment must equal it;
+//   - the key must be exactly exports/<guid>/<guid>.csv, anchored with \A and \z (a plain $ also matches before a final newline);
+//   - the path is resolved under the store's root, and neither the file nor any directory between the root and it may be a symbolic link:
+//     a link in the store could point anywhere on the host, and the store's own root is the only thing it is allowed to read from.
 using System.Text.RegularExpressions;
 
 namespace Portico.Api.Infrastructure.Export;
 
 public interface IExportStore
 {
-    /// <summary>The file for <paramref name="key"/> opened for reading, or null if the key is malformed or the file is not there.</summary>
+    /// <summary>The file for <paramref name="key"/> opened for reading, or null if the key is malformed, belongs to another tenant, passes through a link, or the file is not there.</summary>
     Stream? OpenRead(Guid tenant, string key);
 }
 
@@ -17,16 +20,24 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
 {
     private readonly string _root = Path.GetFullPath(config["Export:StoragePath"] is { Length: > 0 } p ? p : Path.Combine(env.ContentRootPath, "export-store"));
 
-    public Stream? OpenRead(Guid tenant, string key) => OpenRead(key);   // RED STUB: ignores the tenant
-
-    private Stream? OpenRead(string key)
+    public Stream? OpenRead(Guid tenant, string key)
     {
-        if (!KeyPattern().IsMatch(key)) return null;
-        var path = Path.GetFullPath(Path.Combine(_root, key.Replace('/', Path.DirectorySeparatorChar)));
-        if (!path.StartsWith(_root + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return null;
-        return File.Exists(path) ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan) : null;
+        var m = KeyPattern().Match(key);
+        if (!m.Success || !Guid.TryParse(m.Groups["tenant"].Value, out var keyTenant) || keyTenant != tenant) return null;
+
+        // Walk from the root down: no link may appear on the way (the root itself may be one, as /tmp is on macOS: it is the operator's choice).
+        var current = _root;
+        foreach (var segment in key.Split('/'))
+        {
+            current = Path.Combine(current, segment);
+            FileSystemInfo info = segment.EndsWith(".csv", StringComparison.Ordinal) ? new FileInfo(current) : new DirectoryInfo(current);
+            if (!info.Exists || info.LinkTarget is not null) return null;
+        }
+        var full = Path.GetFullPath(current);
+        if (!full.StartsWith(_root + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return null;
+        return new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
     }
 
-    [GeneratedRegex(@"^exports/[0-9a-fA-F-]{36}/[0-9a-fA-F-]{36}\.csv$")]
+    [GeneratedRegex(@"\Aexports/(?<tenant>[0-9a-fA-F-]{36})/[0-9a-fA-F-]{36}\.csv\z")]
     private static partial Regex KeyPattern();
 }

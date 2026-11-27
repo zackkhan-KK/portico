@@ -430,20 +430,44 @@ paths:
         any other value, and any unknown member, is 400. The requester is always the signed-in admin (the body cannot name one). Idempotent:
         while the tenant has an open export (queued, or running with a live lease) a repeat returns THAT job with `already_open: true`
         and writes no second job. A job queued for more than 15 minutes, or running with an expired lease, is abandoned and replaced.
-        At most 3 NEW exports per tenant per 24 hours (configurable), then 429 `retry_later` with `Retry-After`; refusals are audited
-        (`export.request_refused`). CSV is UTF-8 with a BOM so Excel renders accented characters correctly. Backs the Data Portability
+        At most the configured number (default 3, ceiling 20) of NEW exports per tenant per 24 hours: the DATABASE counts the tenant's jobs in the
+        insert's own transaction and refuses (`export_rate_limited`); the API answers 429 `retry_later` with `Retry-After` computed from the oldest
+        counted job. A repeat of an OPEN job is not a new export. Refusals are audited (`export.request_refused`, at most one per staff, reason and
+        minute). Same-origin only: a cross-site request is 403 before anything is counted. A body that is present must be `application/json` (else
+        415); only an empty body means the defaults; an unknown member is 400 `unknown_field`, with the member named in `fields`. The 202 carries
+        `Location` (the status URL) and `Retry-After: 5` (when to look at it). CSV is UTF-8 with a BOM so Excel renders accented characters correctly. Backs the Data Portability
         Commitment, which is a contractual term, so this must stay self-service.
+      x-error-codes: [unknown_field, invalid_body, validation_failed, unsupported_media_type, unauthenticated, forbidden, retry_later]
       requestBody:
         required: false
         content: { application/json: { schema: { $ref: "#/components/schemas/ExportCreate" } } }
       responses:
         "202":
           description: The export is queued (or the one already open is returned)
+          headers:
+            Location: { description: The status URL of the job, schema: { type: string } }
+            Retry-After: { description: Seconds until a poller should look at the status (5), schema: { type: integer } }
           content: { application/json: { schema: { $ref: "#/components/schemas/ExportAccepted" } } }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [staff]
+      operationId: exportList
+      summary: The latest exports of the tenant
+      x-min-role: staff_viewer
+      security: [{ staffSession: [] }]
+      x-error-codes: [unauthenticated]
+      description: >
+        Min role staff_viewer (any staff role). The latest five jobs of the tenant, newest first, with the same columns as the single status (no storage key,
+        attempts, lease or open count), so a console can resume after a reload without remembering a job id.
+      responses:
+        "200":
+          description: The latest five jobs
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExportList" } } }
+        "401": { $ref: "#/components/responses/Error" }
 
   /api/staff/exports/{id}:
     get:
@@ -453,8 +477,10 @@ paths:
       x-min-role: staff_viewer
       security: [{ staffSession: [] }]
       description: >
-        Min role staff_viewer (any staff role). The status columns only: never a storage key, an attempt count or a lease. A job that does
-        not exist and a job in another tenant are the same 404.
+        Min role staff_viewer (any staff role). The status columns plus `expires_at` (when the download window closes; computed by the database,
+        null unless the job is complete): never a storage key, an attempt count, a lease or an open count. A job that does not exist and a job in
+        another tenant are the same 404.
+      x-error-codes: [unauthenticated, not_found]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200":
@@ -464,18 +490,23 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
 
   /api/staff/exports/{id}/download:
-    post:
+    get:
       tags: [staff]
       operationId: exportDownload
       summary: Download a finished export
       x-min-role: staff_admin
       security: [{ staffSession: [] }]
+      x-error-codes: [unauthenticated, forbidden, not_found, export_expired, export_open_limit, temporarily_unavailable]
       description: >
-        Min role staff_admin. The database opens the download (role, tenant, status, key prefix, completion time), the transaction is
-        committed, and only then does the file stream, as an attachment with `Cache-Control: no-store`. The storage key is never in a
-        response. An export that does not exist, belongs to another tenant, or is not complete is the same 404; one completed more than
-        an hour ago is 410 `export_expired`; more than 5 opens of one job is 429 `retry_later`. Every open is audited
-        (`export.downloaded`) and every refusal too (`export.download_refused`). Nothing is complete until the export worker exists.
+        Min role staff_admin. A GET, so the console can offer a plain link that works without JavaScript. A cross-site request (`Sec-Fetch-Site`
+        other than same-origin or none) is 403 BEFORE anything is counted. The database opens the download (role, tenant, status, key prefix,
+        completion time) and counts the open against the configured number (default 5, ceiling 50) of opens per job; the object is opened and
+        only then is the transaction committed, and only then does the file stream, as a UTF-8 CSV attachment with `Cache-Control: no-store` and
+        `X-Content-Type-Options: nosniff`. The storage key is never in a response. An export that does not exist, belongs to another tenant, or is not complete is
+        the same 404; one completed more than an hour ago is 410 `export_expired`; one opened the maximum number of times is 429 `export_open_limit` with NO
+        Retry-After (request a new export); a job whose file cannot be read is 503 `temporarily_unavailable` and is NOT counted as an open. Every open is
+        audited (`export.downloaded`) and every refusal too (`export.download_refused`, `export.download_failed`). Nothing is complete until the export
+        worker exists.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200":
@@ -486,6 +517,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "410": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 
   /api/staff/businesses/{id}/claim-invitations:
     post:
@@ -568,6 +600,8 @@ components:
                 - request_timeout
                 - retry_later
                 - export_expired
+                - export_open_limit
+                - unsupported_media_type
                 - not_found
                 - internal_error
                 - temporarily_unavailable
@@ -639,7 +673,7 @@ components:
         already_open: { type: boolean }
     ExportStatus:
       type: object
-      required: [id, scope, format, status, row_count, created_at, completed_at, failure_code]
+      required: [id, scope, format, status, row_count, created_at, completed_at, failure_code, expires_at]
       properties:
         id: { type: string, format: uuid }
         scope: { type: string }
@@ -649,6 +683,12 @@ components:
         created_at: { type: string, format: date-time }
         completed_at: { type: [string, "null"], format: date-time }
         failure_code: { type: [string, "null"], enum: [storage_error, source_error, attempts_exhausted, internal, legacy, abandoned, null] }
+        expires_at: { type: [string, "null"], format: date-time }
+    ExportList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/ExportStatus" } }
     ClaimInvitationAccepted:
       type: object
       required: [expires_at]

@@ -89,7 +89,8 @@ services.AddSingleton<IEndpointModule, BusinessAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffSubmissionsEndpoints>();
 services.AddSingleton<IEndpointModule, ClaimInvitationEndpoints>();
 services.AddSingleton<IEndpointModule, StaffExportsEndpoints>();
-services.AddSingleton<Portico.Api.Infrastructure.Export.IExportStore, Portico.Api.Infrastructure.Export.LocalExportStore>();   // read side only until the export worker half
+services.AddSingleton<Portico.Api.Infrastructure.Export.IExportStore, Portico.Api.Infrastructure.Export.LocalExportStore>();
+services.AddHostedService<Portico.Api.Infrastructure.Export.ExportStoreStartup>();   // Export:StoragePath required in production, private directory, effective limits logged   // read side only until the export worker half
 services.AddSingleton<InvitationThrottle>();
 
 // Claim invitations are delivered through ONE interface. The only implementation writes to a local file outbox
