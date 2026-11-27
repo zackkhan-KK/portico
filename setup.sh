@@ -57,7 +57,7 @@ SUITES=(
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
   "control_coverage|control_coverage_test.sql|181|"
-  "write_split_009|write_split_009_test.sql|81|"
+  "write_split_009|write_split_009_test.sql|77|"
 )
 
 echo "==> test suites (one database per suite, from migrations)"
@@ -87,6 +87,23 @@ for entry in "${SUITES[@]}"; do
     grep -E "FAIL|ERROR|pass  " <<< "$output" >&2 || true
   fi
 done
+
+# The rollback of 009 is part of the tool: apply everything, run db/rollback/009_down.sql, and
+# prove write_split_009_test.sql then fails on [B1]. Own database, built fresh.
+rdb9="${DB}_t_rollback_009"
+recreate "$rdb9"
+set +e
+rollback9_out="$(db/tests/rollback_009_check.sh "$rdb9" 2>&1)"
+rollback9_status=$?
+set -e
+if [[ $rollback9_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' rollback_009 'down file ok, suite fails on [B1]')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' rollback_009 'FAILED')")
+  echo "---- rollback_009: output (database $rdb9 kept for inspection) ----" >&2
+  echo "$rollback9_out" >&2
+fi
 
 echo
 printf '%s\n' "${summary[@]}"

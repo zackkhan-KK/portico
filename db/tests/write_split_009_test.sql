@@ -76,16 +76,6 @@ begin
   raise notice 'pass  %', label;
 end $fn$;
 
--- The write changed nothing: 0 rows, or refused with 42501.
-create or replace function ws_assert_blocked(actual text, label text)
-returns void language plpgsql as $fn$
-begin
-  if actual is distinct from 'rows=0' and actual not like 'err=42501:%' then
-    raise exception 'FAIL % : expected rows=0 or 42501, got [%]', label, actual;
-  end if;
-  raise notice 'pass  %', label;
-end $fn$;
-
 create or replace function ws_ctx(p_tenant text, p_actor text, p_account text)
 returns void language plpgsql as $fn$
 begin
@@ -247,12 +237,12 @@ select ws_run($q$insert into submission_document (tenant_id, submission_id, file
                          current_setting('ws.slug') || '-ins-none', 'x')$q$) as r \gset
 select ws_assert_text(:'r', 'err=42501: %row-level security%', '[B16] an anonymous actor cannot insert a document (42501, row-level security)');
 select ws_run($q$delete from submission_document$q$) as r \gset
-select ws_assert_blocked(:'r', '[B17] an anonymous actor removes no document');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[B17] an anonymous actor cannot remove a document (42501, no DELETE grant)');
 
 -- acct3: the destructive probes, on rows nothing else depends on.
 select ws_ctx(:'ta', 'business', :'acct3');
 select ws_run($q$delete from submission_document where id = current_setting('ws.d5')::uuid$q$) as r \gset
-select ws_assert_blocked(:'r', '[B9] a business cannot remove its own document (0 rows, or 42501)');
+select ws_assert_text(:'r', 'err=42501: permission denied%', '[B9] a business cannot remove its own document (42501, no DELETE grant)');
 select ws_run($q$delete from submission where id = current_setting('ws.s3')::uuid$q$) as r \gset
 select ws_assert_text(:'r', 'err=42501: permission denied%', '[B4] a business cannot delete its own submission (42501, no DELETE grant)');
 -- acct4: the unconditioned delete, on a business of its own (on the old policy acct3's delete above
@@ -378,35 +368,10 @@ select ws_assert_true((select data = '{"k":"original"}'::jsonb and business_id =
                            from submission where id = :'s1'::uuid),
                       '[V13] the decision columns changed and the data columns did not');
 
--- ================================================================ [E] DELETE on submission_document: the POLICIES, with the grant restored
--- The DELETE grant is revoked, so everything above is refused at the grant. A re-run of 002 would
--- grant DELETE again; this section grants it back INSIDE A TRANSACTION (rolled back at the end, and
--- on any failure) and checks that the policies alone still hold the line.
-begin;
-grant delete on submission_document to portico_app;
-set role portico_app;
-
-select ws_ctx(:'ta', 'business', :'acct1');
-select ws_run($q$delete from submission_document$q$) as r \gset
-select ws_assert_rows(:'r', 0, '[E1] with DELETE granted, a business still removes no document (the restrictive staff-only policy)');
-select ws_ctx(:'ta', 'none', '');
-select ws_run($q$delete from submission_document$q$) as r \gset
-select ws_assert_rows(:'r', 0, '[E2] with DELETE granted, an anonymous actor still removes no document');
-select ws_ctx(:'tb', 'staff', '');
-select ws_run($q$delete from submission_document$q$) as r \gset
-select ws_assert_rows(:'r', 1, '[E3] with DELETE granted, an unconditioned DELETE by tenant B staff removes only tenant B''s one document');
-select ws_ctx(:'ta', 'staff', '');
-select ws_run($q$delete from submission_document where id = current_setting('ws.d6')::uuid$q$) as r \gset
-select ws_assert_rows(:'r', 1, '[E4] with DELETE granted, staff of tenant A removes a tenant A document (the policies are not simply closed)');
-
-reset role;
-rollback;
-
 -- ---------------------------------------------------------------- cleanup (superuser)
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');
 drop function ws_run(text);
 drop function ws_ctx(text, text, text);
-drop function ws_assert_blocked(text, text);
 drop function ws_assert_rows(text, bigint, text);
 drop function ws_assert_text(text, text, text);
 drop function ws_assert_true(boolean, text);

@@ -38,9 +38,7 @@
 --             user could otherwise flip scan_status from 'infected' to 'clean' with no audit. The
 --             audited path (a definer function that enforces pending -> clean/infected/skipped and
 --             writes an audit row) belongs with the attachments slice (W2.2).
---     DELETE  grant revoked, and also a permissive tenant policy + RESTRICTIVE staff-only policy, so
---             a re-granted DELETE still does not let a business remove its own evidence. Documents
---             are evidence.
+--     DELETE  none (grant revoked, no policy). Documents are evidence.
 --   business
 --     DELETE  revoked. ON DELETE SET NULL on submission.business_id would silently detach a
 --             business's submissions from it, unaudited. business UPDATE is left alone: the
@@ -133,18 +131,11 @@ create policy submission_document_insert_staff_only on submission_document as re
 drop policy if exists submission_document_update on submission_document;
 drop policy if exists submission_document_update_staff_only on submission_document;
 
--- DELETE: revoked below AND governed by policy, so the property does not rest on a grant alone. A
--- re-run of 002 (which grants DELETE on this table) between 002 and 009 would otherwise leave a
--- window in which a business could delete its own evidence. The restrictive policy denies every
--- non-staff actor; the permissive one scopes staff to the tenant. A restrictive policy on its own
--- would be unobservable (no permissive policy means nothing is deletable by anyone), so both exist.
+-- DELETE: no policy either. The grant is revoked below, so a policy would be unreachable in any real
+-- path (and a restrictive policy with no permissive partner is unobservable). Not in a draft of this
+-- file, either.
 drop policy if exists submission_document_delete on submission_document;
-create policy submission_document_delete on submission_document for delete to portico_app
-  using (tenant_id = app_tenant());
-
 drop policy if exists submission_document_delete_staff_only on submission_document;
-create policy submission_document_delete_staff_only on submission_document as restrictive for delete to portico_app
-  using (app_actor_type() = 'staff');
 
 revoke delete on submission_document from portico_app;
 revoke update on submission_document from portico_app;

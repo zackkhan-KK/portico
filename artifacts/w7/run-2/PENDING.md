@@ -8,7 +8,7 @@ reds were reds for the wrong reason).
 | Evidence | Status | How to produce |
 |---|---|---|
 | `write_split_009` red on main (001-007, no 009), every red listed | pending Docker | `run-evidence.sh` step 1 |
-| `write_split_009` green on main + 009 (expect 81 passes) | pending Docker | step 2 |
+| `write_split_009` green on main + 009 (expect 77 passes) | pending Docker | step 2 |
 | `write_split_009` green on 008 + 009 (W1 `9684c6a`) | pending Docker | step 3 |
 | `control_coverage` green on main + 009 and on 008 + 009 (expect 181 passes) | pending Docker | steps 4, 5 |
 | `control_coverage` red on main without 009 | pending Docker | step 6 |
@@ -21,23 +21,24 @@ reds were reds for the wrong reason).
 | `dotnet test` | pending Docker | `dotnet test` (the fixture applies every migration) |
 
 Expected pass counts are derived by counting assertion sites, not observed:
-`write_split_009` 81 (66 call sites, two of them loops of 8 and 9), `control_coverage` 181
+`write_split_009` 77 (62 call sites, two of them loops of 8 and 9), `control_coverage` 181
 (165 + 4 for the W14 assertion now made on all six tables + 6 for W15 + 6 for the W8b positive control).
 If a run shows a different count, the registered number in `setup.sh`, CI and `bin/status.sh` is wrong and must be corrected.
 
-Policies 009 creates (the gate filter, 10): on `submission`: `submission_select`, `submission_insert`,
+Policies 009 creates (the gate filter, 8): on `submission`: `submission_select`, `submission_insert`,
 `submission_update`, `submission_insert_staff_only`, `submission_update_staff_only`; on
 `submission_document`: `submission_document_select`, `submission_document_insert`,
-`submission_document_delete`, `submission_document_insert_staff_only`,
-`submission_document_delete_staff_only`. There is no submission delete policy and no
-submission_document update policy by design (the grants are revoked, nothing to govern).
+`submission_document_insert_staff_only`. There is no delete policy on either table and no
+submission_document update policy, by design (the grants are revoked, nothing to govern; the
+migration drops those names if a draft created them).
 
 Mutants that rest on grants rather than policies (the gate does not mutate grants) are covered by the
 `grant_*` neuters in step 7: `grant delete on submission`, `grant update on submission`,
 `grant update (scan_status)` / `grant update` / `grant delete` on `submission_document`, `grant delete on business`.
 
-Decision to flag: sme-database asked for a restrictive DELETE policy on `submission_document`. A
-restrictive policy with no permissive policy beside it is unobservable (nothing is deletable, so
-neutering it changes nothing and the gate would report a survivor), so 009 adds the permissive tenant
-policy as its partner, and `write_split_009` section [E] re-grants DELETE inside a rolled-back
-transaction to exercise both.
+Ruling applied: the `submission_document` DELETE policies and the re-grant section [E] were removed.
+DELETE on that table is refused at the grant, and `write_split_009` asserts staff [C9], business [B9]
+and anonymous [B17] each get "permission denied".
+
+Wiring: `db/tests/rollback_009_check.sh` runs from `setup.sh` (after the suites, as `rollback_008`
+does on W1's branch) and from its own CI step. It is not a SUITES entry, so it has no pass count.

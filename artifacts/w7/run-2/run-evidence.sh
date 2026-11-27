@@ -89,8 +89,6 @@ neuter submission_insert_staff_only_off   write_split_009_test.sql "alter policy
 neuter submission_select_widen            write_split_009_test.sql "alter policy submission_select on submission using (tenant_id = app_tenant())"
 neuter submdoc_insert_check_true          write_split_009_test.sql "alter policy submission_document_insert on submission_document with check (true)"
 neuter submdoc_insert_staff_only_off      write_split_009_test.sql "alter policy submission_document_insert_staff_only on submission_document with check (true)"
-neuter submdoc_delete_using_true          write_split_009_test.sql "alter policy submission_document_delete on submission_document using (true)"
-neuter submdoc_delete_staff_only_off      write_split_009_test.sql "alter policy submission_document_delete_staff_only on submission_document using (true)"
 neuter submdoc_select_widen               write_split_009_test.sql "alter policy submission_document_select on submission_document using (tenant_id = app_tenant())"
 neuter grant_submission_delete            write_split_009_test.sql "grant delete on submission to portico_app"
 neuter grant_submission_update_all        write_split_009_test.sql "grant update on submission to portico_app"

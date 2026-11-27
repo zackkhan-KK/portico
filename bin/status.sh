@@ -111,7 +111,7 @@ if psql -c 'select 1' >/dev/null 2>&1; then
   run_suite "auth audit 006" db/tests/auth_audit_006_test.sql 7  "" a006
   run_suite "staff login 007" db/tests/staff_login_007_test.sql 21 "" s007
   run_suite "control coverage" db/tests/control_coverage_test.sql 181 "" cc
-  run_suite "write split 009" db/tests/write_split_009_test.sql 81 "" ws9
+  run_suite "write split 009" db/tests/write_split_009_test.sql 77 "" ws9
 else
   echo "db suites         NOT RUN (database unreachable)"
 fi
