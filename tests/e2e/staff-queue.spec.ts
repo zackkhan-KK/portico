@@ -744,7 +744,7 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     const table = queueTable(page);
     await expect(table.getByRole('link', { name: home.businessName })).toBeVisible();
     await expect(table.getByRole('link', { name: plain.businessName })).toHaveCount(0);
-    await expect(page.locator('#list-status')).toContainText('filtered by Home Occupancy Certification, received');
+    await expect(page.locator('#list-status')).toContainText('filtered by Home Occupancy Self-Certification, received');
     await a11y('list filtered by form and status');
 
     await table.getByRole('link', { name: home.businessName }).click();

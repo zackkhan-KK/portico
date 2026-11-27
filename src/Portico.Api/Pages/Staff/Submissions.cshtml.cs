@@ -23,6 +23,7 @@ public sealed class SubmissionsModel : StaffPageModel
         }
 
         SelectedId = id is { Length: <= 64 } ? id : "";
+        Shell = SignedInShell();
         return Page();
     }
 }

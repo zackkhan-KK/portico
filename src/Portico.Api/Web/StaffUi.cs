@@ -93,6 +93,15 @@ public abstract class StaffPageModel : PublicPageModel
             "form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
     }
 
+    /// <summary>What the shared _Layout draws around a staff page: the console chrome, with a rail and a sign-out button once signed in.</summary>
+    public ShellModel Shell { get; protected set; } = new(HeaderTitle: "Staff review");
+
+    protected static ShellModel SignedInShell() => new(
+        Rail: [new RailItem("Applications", "/staff/submissions")],
+        CommandBar: new CommandBarModel(Controls: [new CommandControl("Sign out", Id: "sign-out", AlertId: "signout-alert")]),
+        LandmarkLabel: "Staff",
+        HeaderTitle: "Staff review");
+
     /// <summary>
     /// True when the request carries a valid staff session cookie for THIS host's tenant. A cookie from another
     /// tenant, or a pending-MFA cookie, is not one. The API still decides everything that matters.

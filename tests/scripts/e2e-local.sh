@@ -20,7 +20,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 ROOT="$PWD"
 
-DB="${DB:-portico}"
+DB="${DB:-portico_e2e}"
 PORT="${E2E_PORT:-7443}"
 : "${PGHOST:?PGHOST is required}" "${PGPORT:?PGPORT is required}" "${PGUSER:?PGUSER is required}" "${PGPASSWORD:?PGPASSWORD is required}"
 : "${PORTICO_APP_PASSWORD:?PORTICO_APP_PASSWORD is required}"
@@ -34,8 +34,8 @@ case "$PGHOST" in
   *) echo "Refusing: PGHOST '$PGHOST' is not this machine." >&2; exit 2 ;;
 esac
 case "$DB" in
-  portico|portico_e2e|portico_w42|portico_test) ;;
-  *) [[ "${PORTICO_E2E_CONFIRM:-}" == "1" ]] || { echo "Refusing: database '$DB' is not a throwaway name. Set PORTICO_E2E_CONFIRM=1 to say you mean it." >&2; exit 2; } ;;
+  portico_e2e) ;;
+  *) [[ "${PORTICO_E2E_CONFIRM:-}" == "1" ]] || { echo "Refusing: database '$DB' is not portico_e2e. Create that database for end-to-end runs (DB=portico_e2e ./setup.sh), or set PORTICO_E2E_CONFIRM=1 to say you mean it." >&2; exit 2; } ;;
 esac
 umask 077   # the accounts file holds passwords and TOTP secrets: this user only
 APP="Host=$PGHOST;Port=$PGPORT;Database=$DB;Username=portico_app;Password=$PORTICO_APP_PASSWORD"
@@ -52,7 +52,11 @@ fi
 dotnet build "$ROOT/src/Portico.Api" -v q --nologo >/dev/null
 dotnet run --project "$ROOT/tests/E2eProvision" -- --keys "$WORK/keys" --port "$PORT" --out "$WORK/accounts.json"
 
+# The specs sign the same three staff accounts in again and again within minutes, which the real per-staff ceiling
+# (60 a minute) would refuse. The ceiling itself is proven in the dotnet suite (StaffRateLimitTests) and its message in
+# the spec by a stubbed 429; here it is lifted so the suite measures the pages, not the limiter.
 ASPNETCORE_ENVIRONMENT=Development \
+Limits__StaffRequestsPerMinute=5000 \
 ASPNETCORE_URLS="https://127.0.0.1:$PORT" \
 ASPNETCORE_Kestrel__Certificates__Default__Path="$WORK/cert.pfx" \
 ASPNETCORE_Kestrel__Certificates__Default__Password=e2e \
@@ -69,8 +73,13 @@ for _ in $(seq 1 60); do
 done
 
 cd "$ROOT/tests"
-PORTICO_BASE_URL="https://lakeforest.localhost:$PORT" \
-PORTICO_TEST_ACCOUNTS="$WORK/accounts.json" \
-DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$DB" \
-PORTICO_STRICT_SURFACES=1 \
-  bash -c 'if [[ -n "${E2E_COMMAND:-}" ]]; then eval "$E2E_COMMAND"; else npx playwright test -c scripts/playwright.local.config.ts "$@"; fi' _ "$@"
+export PORTICO_BASE_URL="https://lakeforest.localhost:$PORT"
+export PORTICO_TEST_ACCOUNTS="$WORK/accounts.json"
+export DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$DB"
+export PORTICO_STRICT_SURFACES=1
+if [[ -n "${E2E_COMMAND:-}" ]]; then
+  # A command to run against the served app instead of Playwright. It gets its own shell, not eval in this one.
+  bash -c "$E2E_COMMAND"
+else
+  npx playwright test -c scripts/playwright.local.config.ts "$@"
+fi

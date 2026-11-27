@@ -9,8 +9,9 @@
 // fixture does. The APP runs as portico_app and never sees this connection.
 //
 // GUARD. This tool writes known passwords and TOTP secrets. It refuses unless the server is on this machine
-// (127.0.0.1, localhost or ::1, or a unix socket) AND the database name is one of the throwaway names below, or
-// PORTICO_E2E_CONFIRM=1 says the caller means it. A production or shared database is neither.
+// (127.0.0.1, localhost or ::1, or a unix socket) AND the database is named portico_e2e, or PORTICO_E2E_CONFIRM=1 says
+// the caller means it. The ordinary development database name ("portico") is deliberately NOT accepted: it is the one
+// somebody might point this at by mistake.
 // --keys must be the same directory the app is given as DataProtection:KeysPath, because the TOTP secret
 //   is protected with the app's data-protection key ring and only that ring can read it back.
 //
@@ -157,7 +158,9 @@ var accounts = new
     },
 };
 
-// Passwords and TOTP secrets: readable by this user only, from the moment the file exists.
+// Passwords and TOTP secrets: readable by this user only BEFORE anything is written. A file left by an earlier run may
+// have looser permissions, so they are tightened first; a new file is created owner-only.
+if (!OperatingSystem.IsWindows() && File.Exists(outPath)) File.SetUnixFileMode(outPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
 await using (var file = new FileStream(outPath, new FileStreamOptions
 {
     Mode = FileMode.Create,
@@ -178,9 +181,8 @@ static void Guard(string connectionString)
     if (!loopback)
         throw new InvalidOperationException($"Refusing: the database host '{host}' is not this machine. This tool writes known passwords and TOTP secrets; it only runs against 127.0.0.1, localhost, ::1 or a unix socket.");
 
-    string[] throwaway = ["portico", "portico_e2e", "portico_w42", "portico_test"];
-    if (!throwaway.Contains(b.Database, StringComparer.Ordinal) && Environment.GetEnvironmentVariable("PORTICO_E2E_CONFIRM") != "1")
-        throw new InvalidOperationException($"Refusing: database '{b.Database}' is not one of {string.Join(", ", throwaway)}. Set PORTICO_E2E_CONFIRM=1 to say you mean it.");
+    if (b.Database != "portico_e2e" && Environment.GetEnvironmentVariable("PORTICO_E2E_CONFIRM") != "1")
+        throw new InvalidOperationException($"Refusing: database '{b.Database}' is not portico_e2e. Create that database for end-to-end runs, or set PORTICO_E2E_CONFIRM=1 to say you mean it.");
 }
 
 static Dictionary<string, string> ParseArgs(string[] args)

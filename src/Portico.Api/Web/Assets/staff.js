@@ -70,7 +70,7 @@
   };
   var DOWNLOAD_REFUSAL_OTHER = 'We couldn\'t download this file. Nothing was changed. Try again; if it keeps happening, contact your administrator.';
 
-  var SITE = document.body.getAttribute('data-site') || '';
+  var SITE = ((document.getElementById('queue') || document.getElementById('signin')) || document.body).getAttribute('data-site') || '';
 
   // Set by the queue: "may the reader leave this page / this application?" Asked before sign-out, back, and so on.
   var leaveGuard = function () { return true; };
@@ -475,9 +475,18 @@
       }, function () { /* replaced by a newer load */ });
     }
 
+    /** What an empty, filtered list says, as a sentence; the same words on screen and in the announcement. Empty when unfiltered. */
+    function emptyWords() {
+      var word = filter ? filterWords()[filter].toLowerCase() : null;
+      var form = formFilter ? (formByKey(formFilter) || { title: formFilter }).title : null;
+      if (word) return 'No applications are ' + word + (form ? ' in ' + form : '') + '.';
+      if (form) return 'No ' + form + ' applications yet.';
+      return '';
+    }
+
     function listSummary() {
       var filtered = filterSentence();
-      if (rows.length === 0) return filtered.length ? 'No applications match: ' + filtered.join(', ') + '.' : 'No applications yet.';
+      if (rows.length === 0) return emptyWords() || 'No applications yet.';
       var more = nextCursor ? ', more available' : '';
       return rows.length + (rows.length === 1 ? ' application' : ' applications') + (filtered.length ? ', filtered by ' + filtered.join(', ') : '') + more + '.';
     }
@@ -518,10 +527,8 @@
             syncUrl();
             loadList(false, 'select');
           });
-          var words = filter ? filterWords()[filter].toLowerCase() : null;
-          var form = formFilter ? (formByKey(formFilter) || { title: formFilter }).title : null;
           list.replaceChildren(h('div', { class: 'state' },
-            h('p', null, words ? 'No applications are ' + words + (form ? ' in ' + form : '') + '.' : 'No ' + form + ' applications yet.'),
+            h('p', null, emptyWords()),
             h('p', null, 'Choose a different filter, or clear the filter to see every application.'),
             h('div', { class: 'actions' }, clear)));
         } else {
@@ -658,7 +665,7 @@
       var area = h('textarea', { id: 'unsent-note', rows: '4', readonly: true });
       area.value = text;
       return h('section', { class: 'unsent-note', 'aria-labelledby': 'h-unsent' },
-        h('h3', { id: 'h-unsent' }, 'Your unsent note'),
+        h('h3', { id: 'h-unsent' }, 'Unsent note'),
         h('div', { class: 'field' },
           h('label', { for: 'unsent-note' }, 'Your unsent note'),
           area,

@@ -36,8 +36,10 @@ public sealed class StaffPagesTests(PorticoFixture fx)
         Assert.DoesNotContain(@"input[type=""password""]", css);
         Assert.DoesNotContain("aria-invalid", css);                 // invalid fields use the shared .field--error
         Assert.DoesNotMatch(@"#[0-9a-fA-F]{3,8}\b", css);
-        foreach (var shellRule in new[] { ".skip-link", ".visually-hidden", ":focus-visible", "*::before", "box-sizing", ".alert", ".btn" })
+        foreach (var shellRule in new[] { ".skip-link", ".visually-hidden", ":focus-visible", "*::before", "box-sizing", ".alert", ".btn", ".staff-wrap", ".command-bar" })
             Assert.DoesNotContain(shellRule, css);
+        // No rule that DEFINES a shell or primitive class (the shared sheet owns them): none starts a rule here.
+        Assert.DoesNotMatch(@"(?m)^\.(shell|shell-wrap|shell-header|rail|rail-link|command-bar|command-search|account|stack|actions|status|state|toolbar|button)([\s,{.:\[-]|$)", css);
         Assert.DoesNotMatch(@"(?m)^\.button\s*\{", css);
         Assert.Contains("var(--color-", css);
     }
@@ -132,7 +134,7 @@ public sealed class StaffPagesTests(PorticoFixture fx)
 
         Assert.Contains("id=\"sign-out\"", signedIn);
         Assert.Contains("aria-label=\"Staff\"", signedIn);
-        Assert.Matches(@"<a href=""/staff/submissions"" aria-current=""page"">Applications</a>", signedIn);   // from the route
+        Assert.Matches(@"<a class=""rail-link"" href=""/staff/submissions"" aria-current=""page"">Applications</a>", signedIn);   // computed from the route by the shared layout
         Assert.DoesNotContain("id=\"sign-out\"", signedOut);
         Assert.DoesNotContain("aria-label=\"Staff\"", signedOut);
     }
