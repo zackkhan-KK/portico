@@ -743,10 +743,10 @@ select s011_eq((select count(*) from list_pending_documents(:'ta'::uuid, :'r_at'
   '[R2] and a page never repeats what it was told it had seen');
 select s011_true((select bool_and(uploaded_at is not null) from list_pending_documents(:'ta'::uuid)), '[R3] each row carries its uploaded_at, the cursor for the next page');
 :to_priv
-select s011_true((select indpred is not null from pg_index where indexrelid = 'submission_document_pending_idx'::regclass),
+select s011_true((select indpred is not null from pg_index where indexrelid = to_regclass('submission_document_pending_idx')),
   '[R4] submission_document_pending_idx exists and is PARTIAL (only the pending documents)');
 select s011_text((select string_agg(a.attname, ',' order by k.n) from pg_index i cross join lateral unnest(i.indkey) with ordinality k(attnum, n) join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-                  where i.indexrelid = 'submission_document_pending_idx'::regclass), 'tenant_id,uploaded_at,id', '[R4] on (tenant_id, uploaded_at, id), the order the queue reads');
+                  where i.indexrelid = to_regclass('submission_document_pending_idx')), 'tenant_id,uploaded_at,id', '[R4] on (tenant_id, uploaded_at, id), the order the queue reads');
 
 -- ===========================================================================
 -- [O] Round 3 amendment (docs/reviews/W2.2-round3.md item 1): the scanner-only functions refuse what only a bug or a hostile caller would send.
