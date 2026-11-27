@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { ignoreTls } from './lib/paths.ts';
 
 /**
  * Projects
@@ -30,7 +31,7 @@ export default defineConfig({
     : [['list'], ['html', { open: 'never' }]],
   // PORTICO_IGNORE_HTTPS_ERRORS=1: the app under test is served with a self-signed certificate (the __Host- cookies and the
   // antiforgery cookie need HTTPS, so plain HTTP is not an option). Never set against a real deployment.
-  use: { baseURL, ignoreHTTPSErrors: process.env.PORTICO_IGNORE_HTTPS_ERRORS === '1', trace: 'retain-on-failure', screenshot: 'only-on-failure' },
+  use: { baseURL, ignoreHTTPSErrors: ignoreTls(), trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [
     { name: 'harness', testDir: './harness', use: { ...devices['Desktop Chrome'] } },
     { name: 'db', testDir: './db', timeout: 120_000 },
