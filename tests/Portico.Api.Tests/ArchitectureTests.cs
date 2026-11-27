@@ -86,6 +86,16 @@ public sealed partial class ArchitectureTests
     }
 
     [Fact]
+    public void No_migration_sorts_after_990_the_role_grants_which_must_run_last()
+    {
+        // 990 pins who may execute every definer function and refuses a function nobody decided about. It only means anything if
+        // it sees the FINAL schema, so it is the last file in lexical order, setup.sh's and CI's migration order.
+        var names = Directory.GetFiles(Path.Combine(Root(), "db", "migrations"), "*.sql")
+            .Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal).ToList();
+        Assert.Equal("990_role_grants.sql", names[^1]);
+    }
+
+    [Fact]
     public void An_endpoint_on_an_auth_group_is_a_named_method_never_a_lambda()
     {
         // A lambda can capture RequestDb (or any request-path service) from its closure without naming it in a signature

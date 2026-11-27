@@ -194,14 +194,26 @@ select pg_temp.s010_true(
 -- portico_app serves the request path (sessions are validated and revoked there, public forms are served);
 -- portico_auth serves sign-in and claim (the only role that can mint a session or a claim link).
 select pg_temp.s010_true(
-  (select count(*) = 9 from role_execute_pin where role_name = 'portico_app')
+  -- the pin IS this literal list (so editing 990 without editing this fails), and the real EXECUTE equals the pin
+  (select count(*) = 9 and bool_and(signature = any (array[
+      'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text)', 'list_active_forms(uuid)',
+      'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)', 'record_app_auth_event(uuid,text,citext,inet,jsonb)',
+      'resolve_tenant(text)', 'session_revoke(uuid,text)', 'session_revoke_all(uuid,text)', 'session_validate(uuid,text)']))
+   from role_execute_pin where role_name = 'portico_app')
   and (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_app', p.oid, 'execute'))
       = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_app'),
   '[E2] portico_app may execute exactly its pinned definer functions (nine)');
 select pg_temp.s010_true(
-  (select count(*) = 14 from role_execute_pin where role_name = 'portico_auth')
+  (select count(*) = 14 and bool_and(signature = any (array[
+      'begin_business_login(uuid,citext)', 'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)',
+      'record_auth_event(uuid,text,citext,inet,jsonb)', 'record_business_login_failure(uuid,uuid)',
+      'record_login_attempt(uuid,text,citext,boolean,inet)', 'record_staff_login_failure(uuid,uuid)',
+      'register_business_account(uuid,text,text)', 'resolve_business_login(uuid,citext)', 'resolve_staff_login(uuid,citext)',
+      'session_create(uuid,text,inet,text,text)', 'session_validate(uuid,text)', 'token_consume(uuid,text,text,boolean)',
+      'token_issue(uuid,text,text,uuid,citext)']))
+   from role_execute_pin where role_name = 'portico_auth')
   and (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_auth', p.oid, 'execute'))
@@ -235,6 +247,23 @@ rollback;
   select pg_temp.s010_true(false, '[GR2] 990 refused to run with a pinned signature missing (it ran)');
 \endif
 select pg_temp.s010_true(to_regprocedure('token_consume(uuid,text,text,boolean)') is not null, '[GR2] the rolled-back rename left the function as it was');
+-- [GR3] A NEW security-definer function that nobody decided about (not pinned to a role, not on the executable-by-nobody list) makes
+-- 990 refuse: "default-deny" must be a decision, not an omission.
+\unset LAST_ERROR_MESSAGE
+\set ON_ERROR_STOP off
+begin;
+create function public.gr3_undecided() returns int language sql security definer set search_path = pg_catalog, public, pg_temp as 'select 1';
+alter function public.gr3_undecided() owner to portico_definer;
+\ir ../migrations/990_role_grants.sql
+rollback;
+\set ON_ERROR_STOP on
+\if :{?LAST_ERROR_MESSAGE}
+  select pg_temp.s010_true(:'LAST_ERROR_MESSAGE' like '990: security-definer function gr3_undecided()%is neither pinned to a role nor on the executable-by-nobody list',
+    '[GR3] 990 refuses a security-definer function that is neither pinned nor on the executable-by-nobody list');
+\else
+  select pg_temp.s010_true(false, '[GR3] 990 accepted a security-definer function nobody had decided about');
+\endif
+select pg_temp.s010_true(to_regprocedure('gr3_undecided()') is null, '[GR3] and the rolled-back probe function is gone');
 select pg_temp.s010_true(
   not has_function_privilege('portico_app', 'invalidate_claim_tokens_on_email_change()', 'execute')
   and not has_function_privilege('portico_auth', 'invalidate_claim_tokens_on_email_change()', 'execute')
@@ -1252,12 +1281,18 @@ select set_config('app.actor_type', '', false), set_config('app.account_id', '',
 
 -- [BA] business.account_id is the CLAIM: whoever can write it can take over a business with no token. It is written only by
 -- claim_business (a definer function). The request path may still maintain the other columns (009's write split).
+-- The request path may UPDATE exactly the nine columns W3's PATCH allow-list names (docs/reviews/W3-contract.md), and INSERT
+-- none (no endpoint creates a business: public_submit, a definer function, does). contact_email is NOT among them: it is the
+-- address a claim invitation is bound to, so a write there redirects the next invitation (and the trigger burns open tokens).
 select pg_temp.s010_true(
-  not has_column_privilege('portico_app', 'business', 'account_id', 'update')
-  and not has_column_privilege('portico_app', 'business', 'account_id', 'insert')
-  and has_column_privilege('portico_app', 'business', 'dba', 'update')
-  and has_column_privilege('portico_app', 'business', 'legal_name', 'insert'),
-  '[BA1] portico_app cannot write business.account_id but can still maintain the other business columns');
+  (select coalesce(string_agg(column_name, ',' order by column_name), '') from information_schema.columns
+   where table_schema = 'public' and table_name = 'business' and has_column_privilege('portico_app', 'public.business', column_name, 'update'))
+  = 'address_line1,address_line2,city,contact_name,contact_phone,dba,postal_code,state,website'
+  and not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'business'
+                  and has_column_privilege('portico_app', 'public.business', column_name, 'insert'))
+  and not has_table_privilege('portico_app', 'business', 'delete')
+  and not has_table_privilege('portico_app', 'business', 'truncate'),
+  '[BA1] portico_app may UPDATE exactly the nine W3 allow-list columns of business and INSERT, DELETE or wipe none');
 select coalesce(account_id::text, '') as ba_before from business where id = :'biz_e'::uuid \gset
 select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
 set role portico_app;
@@ -1270,6 +1305,13 @@ begin
     raise exception 'FAIL [BA2] portico_app with a forged staff identity bound a business to an account of its choosing: % %', coalesce(st, '-'), coalesce(msg, '(accepted)');
   end if;
   raise notice 'pass  [BA2] a forged staff context cannot bind a business to an account (42501)';
+  msg := null; st := null;
+  begin update business set contact_email = 'attacker@s010.test' where id = current_setting('t010.biz_e')::uuid;
+  exception when others then msg := sqlerrm; st := sqlstate; end;
+  if st is distinct from '42501' or msg not like 'permission denied for table business%' then
+    raise exception 'FAIL [BA2] portico_app with a forged staff identity redirected a business''s contact email (the next claim invitation): % %', coalesce(st, '-'), coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [BA2] nor redirect its contact email, the address the next claim invitation is bound to (42501)';
   update business set dba = 'Control Doing Business As' where id = current_setting('t010.biz_e')::uuid;
   raise notice 'pass  [BA3] and can still update the columns it is meant to maintain';
 end $t$;
@@ -1288,7 +1330,7 @@ select pg_temp.s010_true(
   and has_function_privilege('portico_app', 'record_app_auth_event(uuid,text,citext,inet,jsonb)', 'execute')
   and not has_function_privilege('portico_auth', 'record_app_auth_event(uuid,text,citext,inet,jsonb)', 'execute'),
   '[AE1] portico_app cannot execute record_auth_event; it has record_app_auth_event, and portico_auth has the full function');
-select count(*) as ae_before from audit_event where tenant_id = :'ta'::uuid and action like 'auth.%' or action like 'claim.%' \gset
+select count(*) as ae_before from audit_event where tenant_id = :'ta'::uuid and (action like 'auth.%' or action like 'claim.%') \gset
 select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false), set_config('app.account_id', '', false);
 set role portico_app;
 do $t$
@@ -1319,7 +1361,7 @@ begin
 end $t$;
 reset role;
 select pg_temp.s010_true(
-  (select count(*) from audit_event where tenant_id = :'ta'::uuid and action like 'auth.%' or action like 'claim.%') = :'ae_before'::bigint + 1,
+  (select count(*) from audit_event where tenant_id = :'ta'::uuid and (action like 'auth.%' or action like 'claim.%')) = :'ae_before'::bigint + 1,
   '[AE5] exactly one audit row came out of all those calls: the auth.logout');
 
 -- [RB] "In the same transaction": a rolled-back sign-in leaves no session and no audit row behind.

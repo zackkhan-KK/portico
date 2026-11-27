@@ -88,6 +88,8 @@ begin
 
   select * into v_biz from business b
   where b.id = v_token.business_id and b.tenant_id = p_tenant for update;
+  -- A token whose business is not in this tenant (or is gone) is not a claim token here. Without
+  -- this, v_biz is NULL, the bind below updates nothing, and the token is still consumed.
   if not found then
     raise exception 'claim_token_invalid' using errcode = '22023';
   end if;
@@ -157,12 +159,14 @@ declare
 begin
   perform assert_session_tenant(p_tenant);
 
+  -- Lock the row BEFORE counting, so the count is taken after any concurrent
+  -- attempt on this account has committed its own.
   select s.email into v_email
   from staff_user s
   where s.id = p_staff_id and s.tenant_id = p_tenant
   for update;
   if not found then
-    return null;
+    return null;  -- another tenant's staff id, or none: do nothing, reveal nothing
   end if;
 
   select count(*) into v_failures

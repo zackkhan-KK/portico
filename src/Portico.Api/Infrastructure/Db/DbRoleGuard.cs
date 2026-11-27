@@ -165,7 +165,7 @@ public sealed class DbRoleGuard(
         // The request path may not write the tables the sign-in functions own.
         var writable = (await app.QueryAsync<string>("""
             select t from unnest(@tables::text[]) as t
-            where has_table_privilege(current_user, 'public.' || t, 'insert, update, delete')
+            where has_table_privilege(current_user, 'public.' || t, 'insert, update, delete, truncate')
                or has_any_column_privilege(current_user, 'public.' || t, 'insert, update')
             order by 1
             """, new { tables = WriteRevokedFromApp })).ToList();
@@ -173,6 +173,14 @@ public sealed class DbRoleGuard(
             throw new InvalidOperationException(
                 $"Refusing to start: the ConnectionStrings:App role can write {string.Join(", ", writable)}. Those tables are written only by " +
                 "definer functions executed by portico_auth (migration 010).");
+
+        // business.account_id IS the claim: only claim_business (definer) may write it. The rest of business is column-granted
+        // (W3's allow-list), so the table is not in the list above; this one column is checked on its own.
+        if (await app.ExecuteScalarAsync<bool>(
+                "select has_column_privilege(current_user, 'public.business', 'account_id', 'insert, update')"))
+            throw new InvalidOperationException(
+                "Refusing to start: the ConnectionStrings:App role can write business.account_id, the claim itself. Only claim_business " +
+                "(a definer function executed by portico_auth) may write it (migration 010).");
 
         // The pin is read over the App connection (portico_auth holds no table privilege, not even this one).
         if (!await app.ExecuteScalarAsync<bool>("select to_regclass('public.role_execute_pin') is not null"))

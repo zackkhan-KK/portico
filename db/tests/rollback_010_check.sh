@@ -19,6 +19,13 @@ DBN="${1:?usage: rollback_010_check.sh <empty database>}"
 PSQL=(psql -X -q -v ON_ERROR_STOP=1 -d "$DBN")
 SUITE=db/tests/sessions_010_test.sql
 SNAP="$(mktemp -d)"
+# portico_auth is a CLUSTER-wide role and step 6 dirties it on purpose. However this script ends (a failed step, ^C), leave it
+# unprivileged and member of nothing, so the next database, the next test run and the mutation gate never inherit a dirty role.
+renormalise() {
+  psql -X -q -c "alter role portico_auth nosuperuser nobypassrls nocreaterole nocreatedb noreplication" postgres >/dev/null 2>&1 || true
+  psql -X -q -c "revoke pg_read_all_data from portico_auth" postgres >/dev/null 2>&1 || true
+}
+trap renormalise EXIT
 fail() { echo "ROLLBACK 010 CHECK FAILED: $*" >&2; exit 1; }
 quiet() { PGOPTIONS='-c client_min_messages=warning' "${PSQL[@]}" "$@" >/dev/null; }
 
@@ -29,6 +36,7 @@ select 'fn|' || p.oid::regprocedure::text || '|owner=' || pg_get_userbyid(p.proo
        || '|app=' || has_function_privilege('portico_app', p.oid, 'execute')
        || '|definer=' || has_function_privilege('portico_definer', p.oid, 'execute')
        || '|path=' || coalesce(array_to_string(p.proconfig, ','), '')
+       || '|body=' || md5(p.prosrc)         -- a restored function must be 008's BODY, not just have the right name and grants
 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
 where n.nspname = 'public' and p.prosecdef
 union all
@@ -43,7 +51,9 @@ where grantee = 'portico_app' and table_name in ('app_session','auth_token','log
 group by table_name
 union all
 select 'pol|' || policyname || '|' || cmd || '|' || permissive || '|' || array_to_string(roles, ',') || '|' || coalesce(qual, '') || '|' || coalesce(with_check, '')
-from pg_policies where tablename = 'audit_event' and policyname in ('audit_append', 'definer_insert_actor_type')
+from pg_policies
+where tablename in ('audit_event', 'app_session', 'auth_token', 'login_attempt', 'claim_token', 'business_account', 'staff_user', 'business')
+  and schemaname = 'public'
 union all
 select 'pin|' || (to_regclass('public.role_execute_pin') is not null)::text
 order by 1;
@@ -106,8 +116,11 @@ after="$(suite_passes 'after re-applying 010 and 990')"
 # and the mutation gate runs suites in parallel against clones of one cluster, so a suite must never dirty a shared role.
 login_before="$(q "select rolcanlogin from pg_roles where rolname = 'portico_auth'")"
 psql -X -q -v ON_ERROR_STOP=1 -d "$DBN" -c "alter role portico_auth superuser bypassrls createrole createdb replication" || fail "could not dirty portico_auth"
+psql -X -q -v ON_ERROR_STOP=1 -d "$DBN" -c "grant pg_read_all_data to portico_auth" || fail "could not give portico_auth a membership"
 for f in db/migrations/010_sessions_tokens.sql db/migrations/990_role_grants.sql; do quiet -f "$f"; done
 [[ "$(q "select count(*) from pg_roles where rolname = 'portico_auth' and not rolsuper and not rolbypassrls and not rolcreaterole and not rolcreatedb and not rolreplication and rolcanlogin = '$login_before'")" == 1 ]] \
   || fail "re-applying 010 did not normalise a portico_auth that had every dangerous attribute (or changed its LOGIN setting)"
+[[ "$(q "select count(*) from pg_auth_members where member = 'portico_auth'::regrole")" == 0 ]] \
+  || fail "re-applying 010 left portico_auth a member of another role"
 
 echo "rollback_010: a pre-existing privileged portico_auth is normalised; 990_down + 010_down are idempotent and restore the pre-010 state exactly (EXECUTE lists incl. resolve_session, write grants on 6 tables, audit policies, no pin), portico_auth holds nothing, the chain applies twice and re-applies green ($after passes)"

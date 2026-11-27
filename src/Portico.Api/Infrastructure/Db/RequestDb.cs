@@ -74,6 +74,21 @@ public class RequestDb : IAsyncDisposable
     }
 
     /// <summary>
+    /// The ANONYMOUS request context: this tenant, no actor type, no account, no staff member. The one way any caller (the
+    /// session-context middleware, and the public pages that run outside /api) establishes it, so no other file ever names an
+    /// app.* identity setting (ArchitectureTests pins the allow-list at exactly RequestDb and the middleware). Remembered, so a
+    /// restarted transaction gets it again. It also overwrites anything an earlier step set: an anonymous context never inherits
+    /// an identity.
+    /// </summary>
+    internal async Task EstablishAnonymousAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await SetContextAsync("app.tenant_id", tenantId.ToString(), ct);
+        await SetContextAsync("app.actor_type", "", ct);
+        await SetContextAsync("app.account_id", "", ct);
+        await SetContextAsync("app.staff_id", "", ct);
+    }
+
+    /// <summary>
     /// A setting established by a verification made in THIS request (a password, a claim token), as opposed to
     /// the baseline the middleware established from the validated session. It survives RestartAsync (a commit:
     /// the verification stands) but NOT RollbackAndRestartAsync (the work that established it was rolled back,

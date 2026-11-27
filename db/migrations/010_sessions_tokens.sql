@@ -143,7 +143,11 @@ end $r$;
 do $r$
 begin
   if not exists (select 1 from pg_roles where rolname = 'portico_auth') then
-    create role portico_auth nologin nosuperuser nobypassrls nocreaterole nocreatedb noreplication;
+    begin
+      create role portico_auth nologin nosuperuser nobypassrls nocreaterole nocreatedb noreplication;
+    exception when duplicate_object then
+      null;   -- another database migrating at the same moment created it between the check and here: the normalising block below handles it
+    end;
   end if;
 end $r$;
 -- A role outlives databases, so portico_auth may already exist in this cluster with attributes it must not have (left by an
@@ -157,6 +161,15 @@ begin
              and (rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication)) then
     alter role portico_auth nosuperuser nobypassrls nocreaterole nocreatedb noreplication;
   end if;
+end $r$;
+-- ... and it is a member of NO role: a membership would hand it that role's privileges (pg_read_all_data, a table owner, the
+-- definer). Every one is revoked, again only when there is one to revoke.
+do $r$
+declare m record;
+begin
+  for m in select r.rolname from pg_auth_members am join pg_roles r on r.oid = am.roleid where am.member = 'portico_auth'::regrole loop
+    execute format('revoke %I from portico_auth', m.rolname);
+  end loop;
 end $r$;
 grant usage on schema public to portico_auth;
 revoke all on all tables    in schema public from portico_auth;
@@ -181,18 +194,24 @@ revoke insert, update, delete on business_account from portico_app;
 -- (under the tenant policy). Nothing in src writes staff_user; anything that needs to later goes through a definer function.
 revoke insert, update, delete, truncate on staff_user from portico_app;
 
--- business.account_id IS the claim. With it writable, a request-path compromise that forges a staff identity could bind any
--- business to an account of its choosing, with no token and no invitation. Only claim_business (a definer function) writes
--- it. No endpoint writes business at all today; the other columns stay maintainable (009's write split) through COLUMN
--- grants, so a column added later is denied until someone grants it on purpose.
+-- business: the request path may UPDATE exactly the columns W3's PATCH allow-list names (docs/reviews/W3-contract.md: contact_name,
+-- contact_phone, website, dba, address_line1, address_line2, city, state, postal_code), and INSERT nothing. Everything else is
+-- written by definer functions or not at all:
+--   account_id     IS the claim. Writable, a request-path compromise that forges a staff identity could bind any business to an
+--                  account of its choosing, with no token and no invitation. Only claim_business writes it.
+--   contact_email  is the address a claim invitation is BOUND to: writable, an injection could redirect the next invitation (the
+--                  email-change trigger would burn the open tokens, but the attacker then owns the next one). W3 does not edit it.
+--   legal_name, business_type, naics, status, source, tenant_id, id, created_at: identity and classification, not self-service.
+--   updated_at     is maintained by a trigger (001), which needs no column grant.
+-- Column grants, so a column added later is denied until someone grants it on purpose. A new writer edits THIS list in the same commit.
 do $r$
-declare cols text;
+declare all_cols text;
 begin
   revoke insert, update on business from portico_app;
-  select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into cols
-  from information_schema.columns
-  where table_schema = 'public' and table_name = 'business' and column_name <> 'account_id';
-  execute format('grant insert (%s), update (%s) on business to portico_app', cols, cols);
+  select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into all_cols
+  from information_schema.columns where table_schema = 'public' and table_name = 'business';
+  execute format('revoke insert (%s), update (%s) on business from portico_app', all_cols, all_cols);   -- column grants from any earlier run
+  grant update (contact_name, contact_phone, website, dba, address_line1, address_line2, city, state, postal_code) on business to portico_app;
 end $r$;
 
 -- ---------------------------------------------------------------------------

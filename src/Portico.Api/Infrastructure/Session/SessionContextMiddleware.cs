@@ -91,10 +91,7 @@ public sealed partial class SessionContextMiddleware(RequestDelegate next)
     /// </summary>
     internal static async Task<Validated?> EstablishAsync(HttpContext ctx, RequestDb db, Guid tenantId, CancellationToken ct)
     {
-        await db.SetContextAsync("app.tenant_id", tenantId.ToString(), ct);
-        await db.SetContextAsync("app.actor_type", "", ct);
-        await db.SetContextAsync("app.account_id", "", ct);
-        await db.SetContextAsync("app.staff_id", "", ct);
+        await db.EstablishAnonymousAsync(tenantId, ct);
 
         var validated = await ValidatedSessionAsync(ctx, db, tenantId, ct);
         switch (validated)
