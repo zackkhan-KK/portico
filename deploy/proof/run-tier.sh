@@ -32,8 +32,8 @@ sha="$(git -C "$ROOT" rev-parse "$ref")"; head="$(git -C "$ROOT" rev-parse HEAD)
 export PROOF_PROJECT="${PROOF_PROJECT:-portico-w6proof}" PROOF_DIR="${PROOF_DIR_BASE:-${TMPDIR:-/tmp}/portico-proof}/$tier" PROOF_TAG="$tier" PROOF_SRC="$tree" PROOF_MANIFEST="$tier-backup-restore"
 export PROOF_PORT="${PORT:-7870}" PROOF_APPPORT="${APPPORT:-7871}" PROOF_HTTPPORT="${HTTPPORT:-7872}" PROOF_DBPORT="${DBPORT:-55876}"
 [[ -n "$scanner" ]] && export PROOF_SCANNER=1
-# t0, t1 and t2 do not honour X-Forwarded-Proto (gap 24): behind a plain-HTTP proxy their form pages answer 500, so they are served with TLS of their own. t3 and t4 are proved through the proxy.
-case "$tier" in t0|t1|t2) [[ -n "${PROOF_PROXIED:-}" ]] || export PROOF_DIRECT_TLS=1 ;; esac   # PROOF_PROXIED=1 serves them through the proxy anyway (the proxy-form measurement)
+# t0, t1, t2 and t4 do not honour X-Forwarded-Proto (gap 24): behind a plain-HTTP proxy their form pages answer 500, so they are served with TLS of their own. Only t3 (w1.1e) is proved through the proxy.
+case "$tier" in t0|t1|t2|t4) [[ -n "${PROOF_PROXIED:-}" ]] || export PROOF_DIRECT_TLS=1 ;; esac   # PROOF_PROXIED=1 serves them through the proxy anyway (the proxy-form measurement)
 # The staff accounts the clamd-down, restored-download and specs steps sign in with are made by main's provisioner (tests/E2eProvision), whatever tree is served.
 msha="$(git -C "$ROOT" rev-parse main)"; ptree="$TREES/t0-${msha:0:7}-d${head:0:7}"
 [[ -d "$ptree" ]] || "$ROOT/deploy/proof/make-tree.sh" main "$ptree" > /dev/null || exit 1
