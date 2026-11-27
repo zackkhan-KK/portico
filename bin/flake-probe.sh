@@ -22,7 +22,9 @@ for i in $(seq 1 240); do
   sleep 1
 done
 rec() {
-  git rev-parse HEAD
+  # FLAKE_STAMP/FLAKE_LABEL: for a tree that is a `git archive` of another commit (the "before the fix" runs), whose sha is then the stamp and whose label says so.
+  echo "${FLAKE_STAMP:-$(git rev-parse HEAD)}"
+  [[ -n "${FLAKE_LABEL:-}" ]] && echo "tree: $FLAKE_LABEL"
   echo "mode $mode $n; spec $spec; args: $*; node $(node -v); $(nproc 2>/dev/null || sysctl -n hw.ncpu) cpus"
   ok=0; flaky=0; bad=0
   if [[ "$mode" == --repeat ]]; then
