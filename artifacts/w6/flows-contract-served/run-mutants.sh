@@ -13,8 +13,11 @@ port=${START_PORT:-7460}
 for name in "${NAMES[@]}"; do
   port=$((port + 1)); dir="$WORK/$name"; out="$HERE/results/$name.txt"
   mkdir -p "$dir"; cp -R "$BASE/." "$dir/"
-  (cd "$dir" && patch -p1 -s < "$HERE/mutants/$name.patch") || { echo "$name: patch failed" | tee "$out"; continue; }
-  "$REPO/artifacts/w6/serve-app.sh" "$dir" "$port" "$WORK/$name-work" > "$WORK/$name.serve.log" 2>&1 &
+  # The name "pristine" applies no patch: the green record the red ones are measured against, same runner, same format.
+  if [[ "$name" != pristine ]]; then
+    (cd "$dir" && patch -p1 -s < "$HERE/mutants/$name.patch") || { echo "$name: patch failed" | tee "$out"; continue; }
+  fi
+  "$REPO/bin/serve-app.sh" "$dir" "$port" "$WORK/$name-work" > "$WORK/$name.serve.log" 2>&1 &
   for _ in $(seq 1 120); do grep -q "Now listening" "$WORK/$name.serve.log" 2>/dev/null && break; sleep 1; done
   if ! grep -q "Now listening" "$WORK/$name.serve.log"; then echo "$name: app did not start (build error?)" | tee "$out"; tail -5 "$WORK/$name.serve.log" >> "$out"; pkill -f "$WORK/$name/" 2>/dev/null; continue; fi
   db=$(sed -n 's/^database \([a-z0-9_]*\),.*/\1/p' "$WORK/$name.serve.log" | head -1)
@@ -28,11 +31,16 @@ for name in "${NAMES[@]}"; do
     npx playwright test --project=authz -g 'POST /register/\{key\} anonymous' --reporter=list --output="$WORK/$name-results-authz" 2>&1
   ) > "$raw"
   {
+    git -C "$REPO" rev-parse HEAD   # first line of every record: the commit of the specs that ran (APP_REF names the app export they ran against)
+    echo "mutant $name; app: ${APP_REF:-unnamed export}"
     grep -E "^\s+(✓|✘)" "$raw" | sed -E 's/ \([0-9.]+m?s\)//'
     echo
     echo "first error lines of each red test:"
-    awk '/^  [0-9]+\) \[/ { sub(/^  [0-9]+\) /, ""); print "FAIL " $0; n = 0; inb = 1; next }
-         inb && /^    (Error:|Expected|Received)/ && n < 3 { sub(/^ +/, ""); print "    " $0; n++ }
+    # Per red test: the first three Error/Expected/Received lines. A toEqual error prints only "Error: expect(received).toEqual(expected)" and then a diff,
+    # so after one the next 3 non-blank lines are kept too: the line that differs is in the record, not just the name of the matcher.
+    awk '/^  [0-9]+\) \[/ { sub(/^  [0-9]+\) /, ""); print "FAIL " $0; n = 0; cap = 0; inb = 1; next }
+         inb && cap > 0 && NF > 0 { sub(/^ +/, ""); print "      " $0; cap--; next }
+         inb && /^    (Error:|Expected|Received)/ && n < 3 { l = $0; sub(/^ +/, "", l); print "    " l; n++; if (l ~ /toEqual|toStrictEqual/) cap = 3; next }
          /^  [0-9]+ (failed|passed)/ { inb = 0 }' "$raw" | cut -c1-260
     echo
     grep -E "^\s+[0-9]+ (failed|passed|skipped)" "$raw"

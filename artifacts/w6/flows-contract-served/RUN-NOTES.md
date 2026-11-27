@@ -33,7 +33,7 @@ which nothing provisions yet (unproven in CI until W4.2's provisioner lands).
 
 ## Red: the assertions fail when the page is broken
 
-Nine mutants, each applied alone to a copy of the app (`mutants/*.patch`, runner `run-mutants.sh`, per-mutant output with the FIRST
+Ten mutants, each applied alone to a copy of the app (`mutants/*.patch`, runner `run-mutants.sh`, per-mutant output with the FIRST
 `Error:` / `Expected` / `Received` lines of every red test in `results/<mutant>.txt`). The runner executes F1, F4, F6 and the two
 anonymous `/register` authz cells. Every run also shows the one standing F4 failure (W4), which does not count.
 
@@ -48,6 +48,12 @@ anonymous `/register` authz cells. Every run also shows the one standing F4 fail
 | m7 the tenant resolver ignores the Host header | the othercity test: expected title "Other City Business Registration", got "Business Registration Form" |
 | m8 the idempotency key is regenerated per POST | same-key twice: reference "2026-000006" then "2026-000007" |
 | m9 antiforgery disabled | the token test (without the token: expected 400, got 200), and both anonymous authz cells (a bare POST: 409, a complete body: 200) |
+
+m10 (round 2, QA F2): the form is looked up for the host's tenant, the registration is written for Lake Forest. `patch`: PublicFormService.SubmitAsync clears the
+session tenant, resolves `lakeforest`, sets `app.tenant_id` to it and passes it to `public_submit` (the database's own `assert_session_tenant` guard agrees, because the
+session variable is changed too, which is why the mutant does it: a bare wrong argument would be refused with a 500). Red: ONLY the othercity test, `Error: rows for othercity`.
+`results/pristine.txt` is the green record of the same runner (`pristine` applies no patch): the one standing F4 red and nothing else. Both records start with
+`git rev-parse HEAD` and name the app export (w2.2-attachments fc66670).
 
 First round, three defects at once (`red-against-mutant-app.txt`): sniffer accepts everything, summary `role="alert"`, `aria-live` removed.
 
