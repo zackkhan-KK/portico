@@ -29,12 +29,6 @@ public sealed class PublicFormService(RequestDb db, SessionContext session, ILog
         Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    /// <summary>STUB (review round 1): replaced by the zone-id and v4-mapping strip.</summary>
-    public static string? ClientIp(System.Net.IPAddress? ip) => ip?.ToString();
-
-    /// <summary>STUB for the red run.</summary>
-    public static string DerivedKey(string clientKey, string formKey, int version, IReadOnlyDictionary<string, object> data) => clientKey;
-
     public static bool IsIssuedKeyShape(string? key) =>
         key is { Length: >= 22 and <= 128 } && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 

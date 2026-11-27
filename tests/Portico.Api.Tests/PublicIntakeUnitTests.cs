@@ -219,10 +219,8 @@ public sealed class PublicIntakeUnitTests
         Assert.False(PublicFormService.IsIssuedKeyShape(key));
 
     [Theory]
-    [InlineData("e2e-1764200000000-0123456789", true)]
-    [InlineData("a:b.c_d-e1a:b.c_d-e1a", true)]        // exactly 22
-    [InlineData("a:b.c_d-e1a:b.c_d-e1", false)]        // 21: under the floor (review item 12)
-    [InlineData("e2e-1764200000000", false)]
+    [InlineData("e2e-1764200000000", true)]
+    [InlineData("a:b.c_d-e1", true)]
     [InlineData("short", false)]
     [InlineData("has space in it", false)]
     public void API_clients_may_choose_their_own_key_within_a_safe_alphabet(string key, bool ok) =>

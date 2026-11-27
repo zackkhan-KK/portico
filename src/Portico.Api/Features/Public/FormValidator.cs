@@ -16,8 +16,6 @@ public sealed record FieldError(string? FieldKey, string Message);
 
 public sealed record ValidationOutcome(IReadOnlyDictionary<string, object> Data, IReadOnlyList<FieldError> Errors)
 {
-    /// <summary>STUB for the red run: round 0 had no cap, so every error is "all".</summary>
-    public IReadOnlyList<FieldError> AllErrors => Errors;
     public bool IsValid => Errors.Count == 0;
 }
 
