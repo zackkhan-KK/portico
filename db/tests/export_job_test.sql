@@ -81,12 +81,14 @@ end $fn$;
 delete from tenant where slug like 'ej-ctl-%';
 
 select 'ej-ctl-' || substr(md5(random()::text), 1, 10) as slug \gset
-insert into tenant (slug, name) values (:'slug' || '-a', 'EJ A'), (:'slug' || '-b', 'EJ B');
+insert into tenant (slug, name) values (:'slug' || '-a', 'EJ A'), (:'slug' || '-b', 'EJ B'), (:'slug' || '-c', 'EJ C');
 select (select id::text from tenant where slug = :'slug' || '-a') as ta,
-       (select id::text from tenant where slug = :'slug' || '-b') as tb \gset
+       (select id::text from tenant where slug = :'slug' || '-b') as tb,
+       (select id::text from tenant where slug = :'slug' || '-c') as tc \gset
 insert into staff_user (tenant_id, email, password_hash, display_name, role) values
   (:'ta'::uuid, 'sa@ej.test', 'HASH', 'SA', 'staff_admin'),
   (:'tb'::uuid, 'sb@ej.test', 'HASH', 'SB', 'staff_admin'),
+  (:'tc'::uuid, 'sc@ej.test', 'HASH', 'SC', 'staff_admin'),
   (:'ta'::uuid, 'viewer@ej.test', 'HASH', 'SV', 'staff_viewer'),
   (:'ta'::uuid, 'reviewer@ej.test', 'HASH', 'SR', 'staff_reviewer');
 insert into staff_user (tenant_id, email, password_hash, display_name, role, status) values
@@ -95,15 +97,16 @@ insert into business_account (tenant_id, email, status) values (:'ta'::uuid, 'ac
 select (select id::text from staff_user where email = 'sa@ej.test') as sa,
        (select id::text from staff_user where email = 'sb@ej.test') as sb,
        (select id::text from staff_user where email = 'viewer@ej.test') as sv,
+       (select id::text from staff_user where email = 'sc@ej.test') as sc,
        (select id::text from staff_user where email = 'reviewer@ej.test') as srev,
        (select id::text from staff_user where email = 'suspended@ej.test') as ssusp,
        (select id::text from business_account where email = 'acct@ej.test') as acct \gset
 
 -- Two jobs in tenant A, one in tenant B. The filter column carries a marker the negative-write checks look for.
-insert into export_job (tenant_id, requested_by, scope, format, filter, status) values
-  (:'ta'::uuid, :'sa'::uuid, 'full',        'zip',  '{"m":"orig"}', 'queued'),
-  (:'ta'::uuid, :'sa'::uuid, 'submissions', 'csv',  '{"m":"orig"}', 'complete'),
-  (:'tb'::uuid, :'sb'::uuid, 'businesses',  'json', '{"m":"orig"}', 'queued');
+insert into export_job (tenant_id, requested_by, scope, format, filter, status, storage_key, completed_at) values
+  (:'ta'::uuid, :'sa'::uuid, 'full', 'csv', '{"m":"orig"}', 'failed',   null, null),
+  (:'ta'::uuid, :'sa'::uuid, 'full', 'csv', '{"m":"orig"}', 'complete', 'exports/' || :'ta' || '/orig.csv', now() - interval '3 days'),
+  (:'tb'::uuid, :'sb'::uuid, 'full', 'csv', '{"m":"orig"}', 'failed',   null, null);
 select set_config('ej.ta', :'ta', false), set_config('ej.tb', :'tb', false),
        set_config('ej.sa', :'sa', false), set_config('ej.sb', :'sb', false);
 
@@ -211,8 +214,8 @@ select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uu
                     '[V3] tenant A has exactly its two original jobs: no refused INSERT and no refused request added one');
 select ej_assert_eq((select count(*) from export_job where tenant_id = :'tb'::uuid), 1,
                     '[V4] tenant B still has exactly its one job');
-select ej_assert_eq((select count(*) from export_job where storage_key is not null), 0,
-                    '[V4b] no job was given a storage key');
+select ej_assert_eq((select count(*) from export_job where storage_key is not null), 1,
+                    '[V4b] no job was given a storage key: the fixture''s one complete job still holds the only one');
 
 set role portico_app;
 select ej_ctx(:'tb', 'staff', '', :'sb');
@@ -274,7 +277,7 @@ select job_id::text as job_id, already_open::text as already_open from export_re
 select ej_assert_text(:'x10_already_open', 'false', '[X10] tenant B''s admin gets its own, separate job (an open job in A does not answer B)');
 
 reset role;
-select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid and scope = 'full' and format = 'csv'), 1, '[V6] exactly one full/csv job exists for tenant A after two requests and every refusal');
+select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid and scope = 'full' and format = 'csv' and status in ('queued', 'running')), 1, '[V6] exactly one OPEN full/csv job exists for tenant A after two requests and every refusal');
 select ej_assert_text((select requested_by::text || ' ' || status from export_job where id = :'x1_job_id'::uuid), :'sa' || ' queued',
                       '[V7] requested_by is the SESSION''s staff user (the caller named nobody), and the job is queued');
 select ej_assert_text((select requested_by::text from export_job where id = :'x10_job_id'::uuid), :'sb', '[V7b] tenant B''s job names tenant B''s admin');
@@ -285,6 +288,11 @@ select ej_assert_text((select actor_type || ' ' || actor_id::text || ' ' || (aft
                       'staff ' || :'sa' || ' full csv', '[A2] the audit row names who (actor staff, the admin), and what (scope, format)');
 select ej_assert_eq((select count(*) from audit_event where action = 'export.requested' and tenant_id = :'ta'::uuid), 1,
                     '[A3] no audit row for a refused request');
+select ej_assert_text((select actor_type || ' ' || actor_id::text || ' ' || (after->>'job_requested_by') from audit_event
+                        where entity_id = :'x1_job_id'::uuid and action = 'export.request_reused'),
+                      'staff ' || :'sa' || ' ' || :'sa', '[A7] asking again while a job is open is audited too (export.request_reused): who asked, and who the open job belongs to');
+select ej_assert_eq((select count(*) from audit_event where action = 'export.request_reused' and tenant_id = :'ta'::uuid), 1,
+                    '[A8] exactly one reuse row: the one repeated request');
 
 -- A role that is not portico_app cannot call it at all (990's pin).
 set role portico_auth;
@@ -294,14 +302,17 @@ reset role;
 
 -- ================================================================ export_download_open (012)
 select gen_random_uuid()::text as dl_ok, gen_random_uuid()::text as dl_55, gen_random_uuid()::text as dl_65,
-       gen_random_uuid()::text as dl_b, gen_random_uuid()::text as dl_q \gset
+       gen_random_uuid()::text as dl_b,
+       gen_random_uuid()::text as dl_future, gen_random_uuid()::text as dl_other_prefix \gset
 insert into export_job (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, completed_at) values
   (:'dl_ok'::uuid, :'ta'::uuid, :'sa'::uuid, 'full', 'csv', 'complete', 'exports/' || :'ta' || '/' || :'dl_ok' || '.csv', 7, now() - interval '5 minutes'),
   (:'dl_55'::uuid, :'ta'::uuid, :'sa'::uuid, 'full', 'csv', 'complete', 'exports/' || :'ta' || '/' || :'dl_55' || '.csv', 3, now() - interval '55 minutes'),
   (:'dl_65'::uuid, :'ta'::uuid, :'sa'::uuid, 'full', 'csv', 'complete', 'exports/' || :'ta' || '/' || :'dl_65' || '.csv', 3, now() - interval '65 minutes'),
   (:'dl_b'::uuid,  :'tb'::uuid, :'sb'::uuid, 'full', 'csv', 'complete', 'exports/' || :'tb' || '/' || :'dl_b'  || '.csv', 9, now() - interval '5 minutes');
-insert into export_job (id, tenant_id, requested_by, scope, format, status) values
-  (:'dl_q'::uuid, :'ta'::uuid, :'sa'::uuid, 'businesses', 'csv', 'queued');
+-- Rows no honest path writes but a planted or legacy row could be: a completion time in the future, and a key under ANOTHER tenant's prefix.
+insert into export_job (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, completed_at) values
+  (:'dl_future'::uuid,       :'ta'::uuid, :'sa'::uuid, 'full', 'csv', 'complete', 'exports/' || :'ta' || '/' || :'dl_future' || '.csv', 3, now() + interval '10 years'),
+  (:'dl_other_prefix'::uuid, :'ta'::uuid, :'sa'::uuid, 'full', 'csv', 'complete', 'exports/' || :'tb' || '/' || :'dl_other_prefix' || '.csv', 3, now() - interval '5 minutes');
 
 set role portico_app;
 select ej_ctx(:'ta', 'staff', '', :'sa');
@@ -312,8 +323,12 @@ select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q
 select ej_assert_text(:'r', 'rows=1', '[D2] a job completed 55 minutes ago is still inside the one-hour window');
 select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_65')) as r \gset
 select ej_assert_text(:'r', 'err=22023: export_expired', '[D3] a job completed 65 minutes ago has expired (22023 export_expired)');
-select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_q')) as r \gset
-select ej_assert_text(:'r', 'err=22023: export_not_available', '[D4] a queued job cannot be downloaded (22023 export_not_available)');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'x1_job_id')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_not_available', '[D4] a queued job (the one [X1] opened) cannot be downloaded (22023 export_not_available)');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_future')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_not_available', '[D4b] a job whose completed_at is in the FUTURE is not available (a planted row would otherwise download for ever)');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_other_prefix')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_not_available', '[D4c] a key under another tenant''s prefix is not available');
 select ej_run(format($q$select * from export_download_open(%L::uuid, gen_random_uuid())$q$, :'ta')) as r \gset
 select ej_assert_text(:'r', 'err=22023: export_not_available', '[D5] an unknown job id says exactly the same');
 select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_b')) as r \gset
@@ -349,8 +364,60 @@ select ej_assert_eq((select count(*) from audit_event where action like 'export.
                        and (coalesce(after::text, '') like '%exports/%' or coalesce(before::text, '') like '%exports/%')), 0,
                     '[A6] no audit row, of any export action, contains a storage key');
 
+-- ================================================================ CONSTRAINTS AND THE ONE-OPEN-EXPORT INDEX (the second writer: the owner)
+-- Anything that writes as the owner (a migration, a worker function, a future endpoint) is held to the same shape.
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'documents', 'csv')$q$, :'ta', :'sa')) as r \gset
+select ej_assert_text(:'r', 'err=23514: %export_job_scope_format_check%', '[K1] the OWNER cannot insert a scope other than full: the table says so, not only the function');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sa')) as r \gset
+select ej_assert_text(:'r', 'err=23514: %export_job_scope_format_check%', '[K2] nor a format other than csv');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format, status) values (%L::uuid, %L::uuid, 'full', 'csv', 'complete')$q$, :'tb', :'sb')) as r \gset
+select ej_assert_text(:'r', 'err=23514: %export_job_complete_has_key_check%', '[K3] a complete job without a storage key and a completion time is refused');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format, status, storage_key) values (%L::uuid, %L::uuid, 'full', 'csv', 'complete', 'exports/x')$q$, :'tb', :'sb')) as r \gset
+select ej_assert_text(:'r', 'err=23514: %export_job_complete_has_key_check%', '[K3b] a key alone is not enough: it needs the completion time too');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format, status) values (%L::uuid, %L::uuid, 'full', 'csv', 'queued')$q$, :'ta', :'sa')) as r \gset
+select ej_assert_text(:'r', 'err=23505: %export_job_one_open_full_csv%', '[K4] a second OPEN full export for a tenant is refused by the schema (unique index), whoever writes it');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format, status) values (%L::uuid, %L::uuid, 'full', 'csv', 'failed')$q$, :'ta', :'sa')) as r \gset
+select ej_assert_text(:'r', 'rows=1', '[K5] a terminal job does not count as open: any number of failed jobs may exist (positive control)');
+
+-- ================================================================ ABANDONED JOBS never block the tenant (tenant C)
+set role portico_app;
+select ej_ctx(:'tc', 'staff', '', :'sc');
+reset role;
+-- (a) a job queued 20 minutes ago and never claimed is abandoned: a new request replaces it
+insert into export_job (id, tenant_id, requested_by, scope, format, status, created_at) values
+  (gen_random_uuid(), :'tc'::uuid, :'sc'::uuid, 'full', 'csv', 'queued', now() - interval '20 minutes');
+select id::text as old_queued from export_job where tenant_id = :'tc'::uuid and status = 'queued' \gset
+set role portico_app;
+select ej_ctx(:'tc', 'staff', '', :'sc');
+select job_id::text as job_id, already_open::text as already_open from export_request(:'tc'::uuid, 'full', 'csv') \gset ab1_
+select ej_assert_text(:'ab1_already_open', 'false', '[X11] a job queued 20 minutes ago is abandoned: a new request makes a NEW job');
+reset role;
+select ej_assert_eq((select count(*) from export_job where id = :'old_queued'::uuid and status = 'failed' and failure_code = 'abandoned'), 1, '[X11b] and the old job is marked failed / abandoned');
+select ej_assert_eq((select count(*) from export_job where tenant_id = :'tc'::uuid and status in ('queued', 'running')), 1, '[X11c] still exactly one open job');
+-- (b) a FRESH queued job (just made, [X11]'s) still dedupes
+set role portico_app;
+select ej_ctx(:'tc', 'staff', '', :'sc');
+select job_id::text as job_id, already_open::text as already_open from export_request(:'tc'::uuid, 'full', 'csv') \gset ab2_
+select ej_assert_text(:'ab2_job_id', :'ab1_job_id', '[X12] a fresh queued job still dedupes: the same job comes back');
+select ej_assert_text(:'ab2_already_open', 'true', '[X12b] and says so');
+reset role;
+-- (c) a running job whose lease is still in the future dedupes; (d) one whose lease has expired is abandoned
+update export_job set status = 'running', lease_until = now() + interval '5 minutes', created_at = now() - interval '2 hours' where id = :'ab1_job_id'::uuid;
+set role portico_app;
+select ej_ctx(:'tc', 'staff', '', :'sc');
+select job_id::text as job_id, already_open::text as already_open from export_request(:'tc'::uuid, 'full', 'csv') \gset ab3_
+select ej_assert_text(:'ab3_job_id', :'ab1_job_id', '[X13] a RUNNING job with a live lease dedupes, however old it is');
+reset role;
+update export_job set lease_until = now() - interval '1 minute' where id = :'ab1_job_id'::uuid;
+set role portico_app;
+select ej_ctx(:'tc', 'staff', '', :'sc');
+select job_id::text as job_id, already_open::text as already_open from export_request(:'tc'::uuid, 'full', 'csv') \gset ab4_
+select ej_assert_text(:'ab4_already_open', 'false', '[X14] a RUNNING job whose lease expired is abandoned: a new request makes a NEW job');
+reset role;
+select ej_assert_eq((select count(*) from export_job where id = :'ab1_job_id'::uuid and status = 'failed' and failure_code = 'abandoned'), 1, '[X14b] and the expired one is marked failed / abandoned');
+
 -- ---------------------------------------------------------------- cleanup (superuser)
-delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');
+delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b', :'slug' || '-c');
 drop function ej_run(text);
 drop function ej_ctx(text, text, text, text);
 drop function ej_assert_text(text, text, text);
