@@ -42,7 +42,8 @@ const COLD = args.includes('--cold');
 const WORKFLOW_FILE = opt('--workflow', '');
 const HEAD = git('rev-parse', REF);                                           // the stamp of every log is the sha of the tree that was tested
 if (!/^[0-9a-f]{40}$/.test(HEAD)) die(64, `cannot resolve --ref ${REF}`);
-const dirty = REF === 'HEAD' ? git('status', '--porcelain') : '';
+// Evidence files under artifacts/ change while the rehearsal runs (the logs it writes), and the archive of HEAD does not include them: only OTHER uncommitted changes are worth a warning.
+const dirty = REF === 'HEAD' ? git('status', '--porcelain', '--', '.', ':!artifacts').trim() : '';
 if (dirty) console.error('WARNING: uncommitted changes are NOT part of the rehearsal (it runs a git archive of HEAD):\n' + dirty);
 
 const WS = '/home/runner/work/portico/portico', TMP = '/home/runner/work/_temp';

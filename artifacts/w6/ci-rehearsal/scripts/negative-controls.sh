@@ -14,6 +14,9 @@ case_() {
   local name="$1" want="$2" must="$3" mustnot="$4"; shift 5
   local log="$OUT/$name.txt" out rc verdict=PASS
   out="$(node bin/ci-rehearsal.mjs "$@" 2>&1)"; rc=$?
+  # the job logs the run wrote (PARTIAL, ASSUMED, ... are written to the job's own log, not to stdout): checked and recorded with the output
+  local ld=""; local prev=""; for a in "$@"; do [[ "$prev" == --logs ]] && ld="$a"; prev="$a"; done
+  if [[ -n "$ld" ]]; then for lf in "$ld"/*.txt; do [[ -f "$lf" ]] && out+=$'\n'"--- job log $(basename "$lf")"$'\n'"$(cat "$lf")"; done; fi
   [[ $rc -eq $want ]] || verdict="FAIL (exit $rc, wanted $want)"
   grep -Eq -- "$must" <<< "$out" || verdict="FAIL (missing: $must)"
   if [[ -n "$mustnot" ]] && grep -Eq -- "$mustnot" <<< "$out"; then verdict="FAIL (must not appear: $mustnot)"; fi
@@ -33,7 +36,6 @@ case_ 03-unknown-job-refused             64 'unknown job id "no-such-job"' '' --
 case_ 04-zero-jobs-ran                   1  'NOT GREEN: no job ran' '' -- --image "$IMAGE" --jobs ledger-red --logs "$T/zero-logs"
 case_ 05-requested-job-skipped           1  'NOT GREEN: ledger-red=skipped' '' -- --image "$IMAGE" --jobs ledger-red,gate --logs "$T/skipped-logs"
 case_ 06-assumed-needs-are-logged        0  'ASSUMED success \(not run\)' '' -- --image "$IMAGE" --jobs gate --logs "$T/assumed-logs"
-[[ -f "$T/assumed-logs/gate.txt" ]] && { echo "--- the gate job's own log:"; cat "$T/assumed-logs/gate.txt"; } >> "$OUT/06-assumed-needs-are-logged.txt"
 case_ 07-default-list-is-derived         0  'would run: .*lint-job-added-by-the-negative-control' '' -- --list --workflow "$T/wf-plus-job.yml"
 case_ 08-default-list-excludes-ledger-red 0 'excluded by default: ledger-red' 'would run: .*ledger-red' -- --list
 case_ 09-nightly-includes-ledger-red     0  'would run: .*ledger-red' 'excluded by default: ledger-red' -- --list --event schedule
