@@ -148,3 +148,15 @@ python3 $M $SCH 'var ok = args.Length == 0 ||' 'var ok = true || args.Length == 
 python3 $M src/Portico.Api/Infrastructure/Db/ScannerDb.cs 'builder.KeepAlive = DefaultKeepaliveSeconds;' '/* MUTANT: no keepalive */' $O/dotnet-r1-no-keepalive.txt "21c round 1: the scanner's connection has no keepalive" dotnet "$WP"
 python3 $M src/Portico.Api/Features/Scanning/DocumentScanService.cs 'public void RequestScan() => wake.Wake();' 'public void RequestScan() { db.PauseAsync(); wake.Wake(); }' $O/dotnet-r1-pause-called-from-another-file.txt "21c round 1: a request service calls PauseAsync (the caller pin)" dotnet "$F~ArchitectureTests"
 python3 $M $IN 'seconds > MaxBodyDeadlineSeconds)' 'seconds >= MaxBodyDeadlineSeconds)' $O/dotnet-r1-deadline-bound-off-by-one.txt "21c round 1: a body deadline of exactly an hour is refused (>= instead of >)" dotnet "$F~AttachmentRound1Tests"
+
+# ---- gap 21f: encrypted PDFs ----
+python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs 'if (encrypted)' 'if (false)' $O/dotnet-g21f-encrypted-pdf-accepted.txt "gap 21f: an encrypted PDF is accepted" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF 'if (IsNameEnd(span[after])) return true;' 'return true;' $O/dotnet-g21f-longer-key-taken-for-encrypt.txt "gap 21f: /EncryptMetadata is taken for /Encrypt (the name is not read whole)" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF 'carried = Math.Min(span.Length, key.Length);' 'carried = 0;' $O/dotnet-g21f-key-split-across-blocks.txt "gap 21f: a key split across two 64 KB reads is missed" dotnet "$F~EncryptedPdfTests"
+# ---- W2.5: the received page ----
+python3 $M src/Portico.Api/Pages/Register/Form.cshtml '<p class="next-steps">' '<p class="next-stepz">' $O/dotnet-w25-next-steps-line-removed.txt "W2.5: the received page no longer says what happens next" dotnet "$F~FormsSayOnlyTrueTests"
+python3 $M src/Portico.Api/Pages/Register/Form.cshtml '@if (Tenant.SupportEmail is not null || Tenant.SupportPhone is not null)
+        {
+            <p class="contact">' '@if (true)
+        {
+            <p class="contact">' $O/dotnet-w25-contact-invented-for-a-tenant-with-none.txt "W2.5: a contact line is shown even for a tenant with no contact details" dotnet "$F~FormsSayOnlyTrueTests"

@@ -35,6 +35,47 @@ public static class FileSniffer
     private const int MaxTextPartBytes = 50 * 1024 * 1024;
     private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
+    /// <summary>
+    /// True when a PDF carries an /Encrypt entry (the trailer, or the cross-reference stream's dictionary): it is password-protected, and nothing can look inside it, so it can never be
+    /// scanned and never be released. The key is found whole: "/Encrypt" followed by anything that cannot continue a name ("/EncryptMetadata" is another key and is not it). The
+    /// stream must be seekable; its position is restored. A scan of the file's bytes, bounded by the size the form allows.
+    /// </summary>
+    public static bool IsEncryptedPdf(Stream s)
+    {
+        var origin = s.Position;
+        try
+        {
+            s.Position = 0;
+            ReadOnlySpan<byte> key = "/Encrypt"u8;
+            var buffer = new byte[64 * 1024 + 16];
+            var carried = 0;                                    // bytes kept from the previous block, so a key split across two blocks is still found
+            int read;
+            while ((read = s.Read(buffer, carried, buffer.Length - carried)) > 0)
+            {
+                var span = new ReadOnlySpan<byte>(buffer, 0, carried + read);
+                var start = 0;
+                while (start < span.Length)
+                {
+                    var found = span[start..].IndexOf(key);
+                    if (found < 0) break;
+                    var after = start + found + key.Length;
+                    if (after >= span.Length) break;            // the byte that decides is in the next block
+                    if (IsNameEnd(span[after])) return true;
+                    start += found + 1;
+                }
+                carried = Math.Min(span.Length, key.Length);
+                span[^carried..].CopyTo(buffer);
+            }
+            return false;
+        }
+        catch (Exception e) when (e is IOException or NotSupportedException or ObjectDisposedException) { return false; }
+        finally { s.Position = origin; }
+
+    }
+
+    /// <summary>A byte that ends a PDF name: white space or a delimiter (a regular character would make it a longer name).</summary>
+    private static bool IsNameEnd(byte b) => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n' or (byte)'\f' or 0 or (byte)'/' or (byte)'<' or (byte)'>' or (byte)'[' or (byte)']' or (byte)'(' or (byte)')' or (byte)'{' or (byte)'}' or (byte)'%';
+
     /// <summary>The stream must be seekable. Its position is restored before returning.</summary>
     public static string? Sniff(Stream s)
     {

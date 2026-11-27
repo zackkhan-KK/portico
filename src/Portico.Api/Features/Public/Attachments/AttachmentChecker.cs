@@ -103,6 +103,18 @@ public static class AttachmentChecker
                 continue;
             }
 
+            // A password-protected PDF can never be scanned, so it could never be released: refuse it HERE, on the field, with what to do (not later, as a file that stays "not checked").
+            if (type == FileSniffer.Pdf)
+            {
+                bool encrypted;
+                using (var stream = file.Open()) encrypted = FileSniffer.IsEncryptedPdf(stream);
+                if (encrypted)
+                {
+                    errors.Add(new FieldError(field.Key, $"{name}: This PDF is password-protected. Upload a copy without a password."));
+                    continue;
+                }
+            }
+
             accepted.Add(new AcceptedFile(field, name, type, file.Length, file.Open));
         }
 

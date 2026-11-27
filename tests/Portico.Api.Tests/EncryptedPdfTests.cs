@@ -45,6 +45,18 @@ public sealed class EncryptedPdfTests(PorticoFixture fx)
         Assert.Contains(Message, Assert.Single(Check(Encrypted(tail)).Errors).Message);
 
     [Fact]
+    public void The_Encrypt_entry_is_found_wherever_it_falls_in_a_large_file_including_across_a_64_KB_read_boundary()
+    {
+        for (var padding = 65500; padding < 65560; padding++)      // the key's position sweeps across the first block boundary, whole or split
+        {
+            var bytes = Encoding.ASCII.GetBytes("%PDF-1.7\n" + new string('x', padding) + "\ntrailer\n<< /Encrypt 5 0 R >>\n%%EOF\n");
+            using var stream = new MemoryStream(bytes);
+            Assert.True(FileSniffer.IsEncryptedPdf(stream), $"missed at padding {padding}");
+            Assert.Equal(0, stream.Position);                       // and the position is put back
+        }
+    }
+
+    [Fact]
     public void A_PDF_that_is_not_encrypted_is_still_accepted_even_when_it_mentions_a_longer_key_that_starts_the_same_way()
     {
         var plain = AttachmentUnitTests.PdfBytes();
