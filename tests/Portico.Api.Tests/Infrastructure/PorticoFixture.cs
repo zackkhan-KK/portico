@@ -31,6 +31,9 @@ public sealed class PorticoFixture : IAsyncLifetime
 
     private readonly PostgreSqlContainer _pg = new PostgreSqlBuilder("postgres:16-alpine")
         .WithDatabase("portico_it")
+        // Every test host holds an idle pooled connection for each of its three logins (App, Auth, Scanner), and a host a test derives with WithWebHostBuilder is never
+        // disposed: 100 connections (the default) are not enough for the whole suite. A disposable container, so the limit is the test harness's to raise.
+        .WithCommand("-c", "max_connections=400")
         .Build();
 
     public string PrivilegedConnectionString => _pg.GetConnectionString();
