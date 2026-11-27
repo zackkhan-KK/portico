@@ -115,7 +115,7 @@ Alert on these, from the VM, with whatever you run:
 
 ```
 deploy/proof/run-tier.sh t0 up migrate-twice seed-once pool-budget provision ledger refuse refuse-no-init   # main: 9 migrations
-deploy/proof/run-tier.sh t1 up seed-once pool-budget clamd-down backup-restore restored-download specs refuse refuse-no-init   # W2.2: attachments, clamd
+deploy/proof/run-tier.sh t1 up seed-once pool-budget provision clamd-down backup-restore restored-download specs refuse refuse-no-init   # W2.2: attachments, clamd
 deploy/proof/run-tier.sh t2 up migrate-twice seed-once pool-budget refuse refuse-no-init                    # W1.1c: 010/990, portico_auth
 ```
 

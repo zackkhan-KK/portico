@@ -21,7 +21,10 @@ sha="$(git -C "$ROOT" rev-parse "$ref")"; tree="$TREES/$tier-${sha:0:7}"
 [[ -d "$tree" ]] || "$ROOT/deploy/proof/make-tree.sh" "$ref" "$tree" > /dev/null || exit 1
 export PROOF_PROJECT="${PROOF_PROJECT:-portico-w6proof}" PROOF_DIR="${PROOF_DIR_BASE:-${TMPDIR:-/tmp}/portico-proof}/$tier" PROOF_TAG="$tier" PROOF_SRC="$tree"
 export PROOF_PORT="${PORT:-7870}" PROOF_DBPORT="${DBPORT:-55876}"
-[[ "$tier" == t0 ]] && export PROOF_PROVISIONER_SRC="$tree"
+# The staff accounts the clamd-down, restored-download and specs steps sign in with are made by main's provisioner (tests/E2eProvision), whatever tree is served.
+msha="$(git -C "$ROOT" rev-parse main)"; ptree="$TREES/t0-${msha:0:7}"
+[[ -d "$ptree" ]] || "$ROOT/deploy/proof/make-tree.sh" main "$ptree" > /dev/null || exit 1
+export PROOF_PROVISIONER_SRC="$ptree"
 cd "$ROOT" || exit 1
 rc=0
 for s in "$@"; do
