@@ -47,7 +47,7 @@ tests_label() {   # the specs and the ledger come from main's tests/: print both
   echo "tests/ tree: this checkout $h; main $m: $([[ "$h" == "$m" ]] && echo identical || echo "DIFFERENT (the specs are not main's)")"
   [[ "$h" == "$m" ]]
 }
-ensure_env() { [[ -f "$DIR/env" && -f "$DIR/certs/cert.pfx" ]] || "$ROOT/deploy/proof/make-env.sh" "$DIR" "$PROJECT" "$APPPORT" "$DBPORT" "$PORT" "$HTTPPORT" > /dev/null; }
+ensure_env() { [[ -f "$DIR/env" && -f "$DIR/certs/cert.pfx" ]] && openssl x509 -noout -ext subjectAltName -in "$DIR/certs/cert.pem" 2>/dev/null | grep -q '\*\.portico\.localhost' || "$ROOT/deploy/proof/make-env.sh" "$DIR" "$PROJECT" "$APPPORT" "$DBPORT" "$PORT" "$HTTPPORT" > /dev/null; }
 sanitise() { sed -E "s#$ROOT#<repo>#g; s#$DIR#<proof-dir>#g; s#/(private/)?tmp/claude-[0-9]+#<tmp>#g; s#/var/folders/[A-Za-z0-9_/.-]*#<tmp>#g; s#/Users/[A-Za-z0-9._-]+#<home>#g"; }
 psql_db() { docker exec -e PGPASSWORD="$(envval POSTGRES_PASSWORD)" "${PROJECT}-db-1" psql -X -At -U postgres -d "$(envval POSTGRES_DB)" "$@"; }
 app_health() { docker inspect -f '{{.State.Health.Status}}' "${PROJECT}-app-1" 2>/dev/null; }
@@ -662,15 +662,15 @@ case "$step" in
       dc up -d --no-deps --force-recreate app > /dev/null 2>&1; wait_health healthy 150
       cb="$(docker run -d --rm --network "${PROJECT}_edge" --entrypoint sleep "portico-app:$TAG" 600)"
       cbip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$cb")"
-      R="--resolve lakeforest.localhost:443:172.28.0.250"
-      ca="$(docker run --rm --network "${PROJECT}_edge" --entrypoint sh "portico-app:$TAG" -c "for i in \$(seq 1 70); do curl -sk -o /dev/null -w '%{http_code}\n' $R -H 'X-Forwarded-For: $cbip' https://lakeforest.localhost/api/auth/probe; done | sort | uniq -c | tr '\n' ' '")"
-      cbo="$(docker exec "$cb" sh -c "curl -sk -o /dev/null -w '%{http_code}' $R https://lakeforest.localhost/api/auth/probe")"
+      th="lakeforest.$(envval PORTICO_BASE_DOMAIN)"; R="--resolve $th:443:172.28.0.250"
+      ca="$(docker run --rm --network "${PROJECT}_edge" --entrypoint sh "portico-app:$TAG" -c "for i in \$(seq 1 70); do curl -sk -o /dev/null -w '%{http_code}\n' $R -H 'X-Forwarded-For: $cbip' https://$th/api/auth/probe; done | sort | uniq -c | tr '\n' ' '")"
+      cbo="$(docker exec "$cb" sh -c "curl -sk -o /dev/null -w '%{http_code}' $R https://$th/api/auth/probe")"
       echo "client A, 70 requests, each claiming to be client B ($cbip): $ca"; echo "client B, 1 request, honest: $cbo"
       grep -q 429 <<< "$ca" && [[ "$cbo" != 429 ]] && echo "PROXY KEY holds: A exhausted ITS OWN budget despite claiming to be B; B was served (the proxy overwrote the header, the app trusted the proxy)" || { echo "PROXY KEY did NOT hold"; bad=$((bad + 1)); }
       docker rm -f "$cb" > /dev/null 2>&1
       echo; echo "### a body that does not arrive within the deadline is cut by the proxy: one byte, then nothing, through the proxy (INTAKE_BODY_DEADLINE_SECONDS=$(envval INTAKE_BODY_DEADLINE_SECONDS))"
       t0=$(date +%s)
-      o="$( (printf 'a'; sleep 45) | curl -sk -m 60 -o /dev/null -w '%{http_code} after %{time_total}s' --resolve "lakeforest.localhost:$PORT:127.0.0.1" -X POST -H 'Transfer-Encoding: chunked' -T - "https://lakeforest.localhost:$PORT/api/auth/probe" 2>&1)"; el=$(( $(date +%s) - t0 ))
+      o="$( (printf 'a'; sleep 45) | curl -sk -m 60 -o /dev/null -w '%{http_code} after %{time_total}s' --resolve "$th:$PORT:127.0.0.1" -X POST -H 'Transfer-Encoding: chunked' -H 'Content-Type: application/json' -T - "https://$th:$PORT/api/auth/staff/login" 2>&1)"; el=$(( $(date +%s) - t0 ))
       echo "slow body: $o (wall $el s)"
       [[ $el -ge 15 && $el -le 35 ]] && echo "slow body cut after about $el s, near the $(envval INTAKE_BODY_DEADLINE_SECONDS) s deadline: ok" || { echo "slow body NOT cut near the deadline"; bad=$((bad + 1)); }
       echo; [[ $bad -eq 0 ]] && echo "PROXY: PASS" || echo "PROXY: FAIL ($bad)"
@@ -742,7 +742,7 @@ case "$step" in
     {
       header
       [[ -n "${PROOF_DIRECT_TLS:-}" ]] && { echo "PROXY FORM: FAIL (this stack is served with TLS of its own, not through the proxy: nothing was measured)"; exit 0; }
-      h="https://lakeforest.localhost:$PORT"; R="--resolve lakeforest.localhost:$PORT:127.0.0.1"
+      th="lakeforest.$(envval PORTICO_BASE_DOMAIN)"; h="https://$th:$PORT"; R="--resolve $th:$PORT:127.0.0.1"
       echo "### GET /register/commercial_registration through the proxy"
       g="$(curl -sk -o /dev/null -w '%{http_code}' $R "$h/register/commercial_registration")"; echo "status: $g"
       echo "the app's own log says: $(docker logs "${PROJECT}-app-1" 2>&1 | grep -m1 -E 'antiforgery|SecurePolicy|not an SSL' | sed 's/^ *//' | cut -c1-240)"

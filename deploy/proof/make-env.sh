@@ -30,9 +30,11 @@ PORTICO_HEALTH_HOST=lakeforest.portico.localhost
 ATTACHMENTS_IP_HASH_KEY=$(secret)$(secret)
 INTAKE_BODY_DEADLINE_SECONDS=20
 EOF
-if [[ ! -f "$dir/certs/cert.pem" ]]; then
+if ! openssl x509 -noout -ext subjectAltName -in "$dir/certs/cert.pem" 2>/dev/null | grep -q '\*\.portico\.localhost'; then
+  # *.localhost for the older trees' tenant hosts (lakeforest.localhost), *.portico.localhost for the proxied tiers (the base domain is portico.localhost: a tenant is its first label)
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$dir/certs/key.pem" -out "$dir/certs/cert.pem" -days 2 -subj "/CN=lakeforest.localhost" \
-    -addext "subjectAltName=DNS:*.localhost,DNS:localhost,DNS:lakeforest.localhost,DNS:othercity.localhost" 2>/dev/null
+    -addext "subjectAltName=DNS:*.localhost,DNS:*.portico.localhost,DNS:localhost,DNS:lakeforest.localhost,DNS:othercity.localhost" 2>/dev/null
+  rm -f "$dir/certs/cert.pfx"
 fi
 if [[ ! -f "$dir/certs/cert.pfx" ]]; then
   openssl pkcs12 -export -out "$dir/certs/cert.pfx" -inkey "$dir/certs/key.pem" -in "$dir/certs/cert.pem" -passout pass:proof   # for the direct-TLS overlay (Kestrel wants a PFX)
