@@ -74,6 +74,20 @@ public class RequestDb : IAsyncDisposable
     }
 
     /// <summary>
+    /// The context of a request that has no signed-in actor: this tenant, no actor, no account, no staff member. What a public page
+    /// (registration, sign-in) runs as. It goes through the same remembered-settings path as the middleware's own establishment, so
+    /// a restarted transaction gets it again, and no other file names an app.* setting (ArchitectureTests holds that rule to exactly
+    /// RequestDb and SessionContextMiddleware).
+    /// </summary>
+    internal async Task EstablishAnonymousAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await SetContextAsync("app.tenant_id", tenantId.ToString(), ct);
+        await SetContextAsync("app.actor_type", "", ct);
+        await SetContextAsync("app.account_id", "", ct);
+        await SetContextAsync("app.staff_id", "", ct);
+    }
+
+    /// <summary>
     /// A setting established by a verification made in THIS request (a password, a claim token), as opposed to
     /// the baseline the middleware established from the validated session. It survives RestartAsync (a commit:
     /// the verification stands) but NOT RollbackAndRestartAsync (the work that established it was rolled back,

@@ -73,12 +73,8 @@ internal static class AnonymousSession
 
         session.SetAnonymous(tenant.Id, slug);
 
-        await db.ExecuteAsync("""
-            select set_config('app.tenant_id',  @tenant,  true),
-                   set_config('app.actor_type', @actor,   true),
-                   set_config('app.account_id', @account, true)
-            """,
-            new { tenant = tenant.Id.ToString(), actor = "", account = "" }, ct);
+        // The anonymous context goes through RequestDb, on the same path the middleware uses: no other file sets an identity setting.
+        await db.EstablishAnonymousAsync(tenant.Id, ct);
 
         view.Set(tenant.Name, tenant.Branding, tokens);
         return true;
