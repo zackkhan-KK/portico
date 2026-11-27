@@ -39,6 +39,13 @@ public interface IAttachmentStore
     /// Anything else in there is not ours and is not listed. The reconcile pass asks the database which of them it still knows about.
     /// </summary>
     IEnumerable<StoredFileInfo> EnumerateTenantFiles(Guid tenantId);
+
+    /// <summary>
+    /// The same, in ORDINAL key order, starting after <paramref name="afterKey"/> (null: from the start). The reconcile pass keeps a cursor per tenant so its
+    /// per-run cap moves through the files instead of examining the same first ones every time. The default sorts everything; the disk store walks lazily.
+    /// </summary>
+    IEnumerable<StoredFileInfo> EnumerateTenantFiles(Guid tenantId, string? afterKey) =>
+        EnumerateTenantFiles(tenantId).OrderBy(f => f.Key, StringComparer.Ordinal).Where(f => afterKey is null || string.CompareOrdinal(f.Key, afterKey) > 0);
 }
 
 public sealed record StoredFileInfo(string Key, DateTime LastWriteUtc);
@@ -176,6 +183,28 @@ public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
             catch (IOException) { /* in use or already gone: next run */ }
         }
         return Task.FromResult(removed);
+    }
+
+    public IEnumerable<StoredFileInfo> EnumerateTenantFiles(Guid tenantId, string? afterKey)
+    {
+        // Lazily, in order: the first-level directories sorted, and inside each the files sorted. A directory before the cursor's is never opened.
+        var dir = Path.Combine(Root, tenantId.ToString("D"));
+        if (!Directory.Exists(dir)) yield break;
+        var afterDir = afterKey is null ? null : afterKey[..Math.Max(0, afterKey.IndexOf('/'))];
+        foreach (var first in Directory.EnumerateDirectories(dir).OrderBy(d => Path.GetFileName(d), StringComparer.Ordinal))
+        {
+            var a = Path.GetFileName(first);
+            if (afterDir is not null && string.CompareOrdinal(a, afterDir) < 0) continue;
+            foreach (var file in Directory.EnumerateFiles(first).OrderBy(f => Path.GetFileName(f), StringComparer.Ordinal))
+            {
+                var key = a + "/" + Path.GetFileName(file);
+                if (afterKey is not null && string.CompareOrdinal(key, afterKey) <= 0) continue;
+                if (!KeyPattern().IsMatch(key)) continue;
+                DateTime written;
+                try { written = File.GetLastWriteTimeUtc(file); } catch (IOException) { continue; }
+                yield return new StoredFileInfo(key, written);
+            }
+        }
     }
 
     public IEnumerable<StoredFileInfo> EnumerateTenantFiles(Guid tenantId)

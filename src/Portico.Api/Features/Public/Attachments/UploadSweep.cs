@@ -27,8 +27,11 @@ public sealed class UploadSweep(ScannerDbFactory db, IAttachmentStore store, ILo
     /// <summary>A file this old that no intent and no document names is an orphan (an intent lives 24 hours; this is twice that).</summary>
     public static readonly TimeSpan OrphanAge = TimeSpan.FromHours(48);
 
-    /// <summary>The most files one run of the reconcile pass examines, over all tenants (the next run goes on from where files remain).</summary>
+    /// <summary>The most files one run of the reconcile pass examines, over all tenants. Each tenant has a cursor, so the next run goes on from where this one stopped.</summary>
     public int ReconcileFileLimit { get; set; } = 50_000;
+
+    /// <summary>Per tenant: the key of the last old file the reconcile pass examined, or absent when it has run off the end (the next run begins at the start). In memory: a restart begins again.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, string> _reconcileCursor = new();
 
     public async Task<SweepResult> RunOnceAsync(CancellationToken ct)
     {
@@ -85,7 +88,15 @@ public sealed class UploadSweep(ScannerDbFactory db, IAttachmentStore store, ILo
     private async Task<int> ReconcileAsync(Guid tenant, CancellationToken ct, Func<int> budget, Action<int> spend)
     {
         var cutoff = DateTime.UtcNow - OrphanAge;
-        var old = store.EnumerateTenantFiles(tenant).Where(f => f.LastWriteUtc < cutoff).Take(budget()).ToList();
+        // From the cursor to the end, then (if the budget is not used up) from the start up to the cursor: every old file is examined within a few runs, however many
+        // there are, and a run that reached the end starts the next from the beginning, so files that arrived behind the cursor are found too.
+        _reconcileCursor.TryGetValue(tenant, out var cursor);
+        var old = store.EnumerateTenantFiles(tenant, cursor).Where(f => f.LastWriteUtc < cutoff).Take(budget()).ToList();
+        var reachedEnd = old.Count < budget();
+        if (cursor is not null && reachedEnd)
+            old.AddRange(store.EnumerateTenantFiles(tenant, null).TakeWhile(f => string.CompareOrdinal(f.Key, cursor) <= 0).Where(f => f.LastWriteUtc < cutoff).Take(budget() - old.Count));
+        if (old.Count > 0 && !(reachedEnd && cursor is null)) _reconcileCursor[tenant] = old[^1].Key;
+        else _reconcileCursor.TryRemove(tenant, out _);
         spend(old.Count);
         var removed = 0;
         foreach (var batch in old.Chunk(500))

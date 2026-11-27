@@ -148,7 +148,9 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
     {
         // An ANSWER from a server that is still running a normal statement: severity ERROR, and not a connection failure (class 08) or an
         // operator intervention (class 57: a shutdown, a terminated backend). Those arrive as FATAL while the commit may or may not have completed.
-        PostgresException pe => pe.Severity == "ERROR" && !pe.SqlState.StartsWith("08", StringComparison.Ordinal) && !pe.SqlState.StartsWith("57", StringComparison.Ordinal),
+        // InvariantSeverity, never Severity: the server's own words ("ERREUR", "FEHLER") follow its lc_messages, and a comparison with "ERROR" would then be false for a
+        // definite refusal (files kept for good) and, with a word that happens to read as ERROR on a FATAL answer, true for an unknown outcome (files lost).
+        PostgresException pe => pe.InvariantSeverity == "ERROR" && !pe.SqlState.StartsWith("08", StringComparison.Ordinal) && !pe.SqlState.StartsWith("57", StringComparison.Ordinal),
         AggregateException a => a.InnerExceptions.Any(IsDefiniteRollback),
         _ => e.InnerException is not null && IsDefiniteRollback(e.InnerException),
     };
