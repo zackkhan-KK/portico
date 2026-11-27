@@ -576,7 +576,7 @@ case "$step" in
         o="$(client "$net" "curl -sk -o /dev/null -w '%{http_code}' --ciphers 'DEFAULT:@SECLEVEL=0' --tlsv$v --tls-max $v $R https://lakeforest.localhost/ 2>&1; echo \" curl exit \$?\"")"; echo "TLS $v: $o"
         grep -q 'curl exit 0' <<< "$o" && no "TLS $v: ACCEPTED" || ok "TLS $v: refused (the handshake failed)"
       done
-      for v in 1.2 1.3; do o="$(client "$net" "curl -sk -o /dev/null -w '%{http_code} %{ssl_version}' --tlsv$v --tls-max $v $R https://lakeforest.localhost/ 2>&1")"; echo "TLS $v: $o"; [[ "$o" == 200* ]] && ok "TLS $v: accepted" || no "TLS $v: refused"; done
+      for v in 1.2 1.3; do o="$(client "$net" "curl -sk -o /dev/null -w '%{http_code}' --tlsv$v --tls-max $v $R https://lakeforest.localhost/ 2>&1")"; echo "TLS $v (the client is held to exactly that version): $o"; [[ "$o" == 200* ]] && ok "TLS $v: accepted" || no "TLS $v: refused"; done
       echo; echo "### the proxy OVERWRITES forwarded headers (the echo backend prints what it received; the client sent invented values)"
       cip="$(docker run --rm --network "$net" --entrypoint sh "portico-app:$TAG" -c "hostname -i")"
       o="$(client "$net" "curl -sk $R -H 'X-Forwarded-For: 6.6.6.6, 7.7.7.7' -H 'X-Forwarded-Proto: http' -H 'X-Forwarded-Host: evil.example' -H 'Forwarded: for=6.6.6.6;proto=http' https://lakeforest.localhost/")"
@@ -589,9 +589,13 @@ case "$step" in
       o2="$(client "$net" "head -c 59768832 /dev/zero > /tmp/b; curl -sk -o /dev/null -w '%{http_code}' $R -X POST --data-binary @/tmp/b https://lakeforest.localhost/")"; echo "57 MiB body: $o2"
       [[ "$o1" == 200 && "$o2" == 413 ]] && ok "body cap: ok" || no "body cap: wrong"
       echo; echo "### the config as Caddy loaded it: body timeout equals INTAKE_BODY_DEADLINE_SECONDS ($secs s)"
-      docker exec "$px" caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile 2>/dev/null | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const s=Object.values(j.apps.http.servers)[0]; console.log("read_body (ns):", s.read_body_timeout, "= "+s.read_body_timeout/1e9+" s; read_header (ns):", s.read_header_timeout)' 2>&1 | head -2
-      rb="$(docker exec "$px" caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile 2>/dev/null | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const s=Object.values(j.apps.http.servers).find(x=>x.read_body_timeout); console.log(s.read_body_timeout/1e9)')"
-      [[ "$rb" == "$secs" ]] && ok "read_body timeout $rb s = INTAKE_BODY_DEADLINE_SECONDS $secs: ok" || no "read_body timeout $rb s != $secs"
+      adapted="$(docker exec "$px" caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile 2>/dev/null)"
+      # Caddyfile `read_body` is the JSON server's read_timeout: how long the whole request, body included, may take to arrive.
+      rb="$(node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const s=Object.values(j.apps.http.servers).find(x=>x.tls_connection_policies); console.log(s.read_timeout/1e9)' <<< "$adapted")"
+      echo "read timeout (Caddyfile read_body) as loaded: $rb s; header timeout $(node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const s=Object.values(j.apps.http.servers).find(x=>x.tls_connection_policies); console.log(s.read_header_timeout/1e9)' <<< "$adapted") s"
+      [[ "$rb" == "$secs" ]] && ok "read timeout $rb s = INTAKE_BODY_DEADLINE_SECONDS $secs: ok" || no "read timeout $rb s != $secs"
+      pm="$(node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const s=Object.values(j.apps.http.servers).find(x=>x.tls_connection_policies); console.log(s.tls_connection_policies.map(p=>(p.protocol_min||"default")+"-"+(p.protocol_max||"default")).join(" "))' <<< "$adapted")"
+      echo "TLS policies as loaded (min-max): $pm"; [[ "$pm" == tls1.2-tls1.3* ]] && ok "TLS policy: 1.2 to 1.3: ok" || no "TLS policy: not 1.2 to 1.3"
       docker rm -f "$px" "$echo_" > /dev/null 2>&1; docker network rm "$net" > /dev/null 2>&1
       echo; [[ $bad -eq 0 ]] && echo "PROXY CONFIG: PASS" || echo "PROXY CONFIG: FAIL ($bad)"
     } 2>&1 | sanitise > "$LOG"

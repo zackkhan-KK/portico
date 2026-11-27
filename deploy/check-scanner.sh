@@ -35,5 +35,5 @@ clean="$(scan "$CLEAN_PDF_B64")"; enc="$(scan "$ENCRYPTED_PDF_B64")"
 echo "clean PDF:     ${clean:-no answer}"; echo "encrypted PDF: ${enc:-no answer}"
 if [[ -z "$clean" || "$clean" != *": OK" ]]; then echo "FAIL: clamd did not answer OK for the clean control (no running clamd, or it cannot be asked): the check proves nothing"; exit 64; fi
 if [[ "$enc" == *"FOUND" ]]; then echo "encrypted PDF refused: ok"; else echo "FAIL: clamd let a password-protected PDF through ('$enc'): AlertEncrypted is off in the running daemon"; rc=1; fi
-[[ $rc -eq 0 ]] && echo "SCANNER CHECK: PASS" || echo "SCANNER CHECK: FAIL"
+[[ $rc -eq 0 ]] && echo "check-scanner result: PASS" || echo "check-scanner result: FAIL"
 exit $rc
