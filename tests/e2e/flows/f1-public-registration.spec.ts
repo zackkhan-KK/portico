@@ -244,8 +244,7 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     const withToken = syntheticValues(fields);
     const withoutToken = syntheticValues(fields, `${Date.now().toString(36)}x`);
     const ok = await postRegistration(request, FORM, withToken);
-    expect(ok.status, 'with the token').toBeGreaterThanOrEqual(200);
-    expect(ok.status, 'with the token').toBeLessThan(400);
+    expect(ok.status, 'with the token').toBe(200);   // pinned: the page answers its received page with 200, not 201 or a redirect (QA F8)
     expect(ok.reference).toMatch(/[A-Z0-9][A-Z0-9-]{5,}/);
     const refused = await postRegistration(request, FORM, withoutToken, { token: false });
     expect(refused.status, 'without the token').toBe(400);
@@ -264,6 +263,24 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     expect(first.status()).toBe(201);
     expect([200, 201]).toContain(second.status());
     expect(await second.json()).toEqual(await first.json());
+  });
+
+  // The key belongs to the first body. A second body under the same key is a different registration pretending to be a retry: it must be
+  // refused (409 idempotency_conflict, the API's own refusal) and must write nothing, and the first registration must stay exactly as it was.
+  test('the same Idempotency-Key with a DIFFERENT body is refused with 409 and writes no rows', async ({ request, surfaces }) => {
+    await surfaces.require(PUBLIC_WITH_DB);
+    const form = await liveForm(request, FORM);
+    const first = syntheticValues(form.fields);
+    const second = syntheticValues(form.fields, `${Date.now().toString(36)}y`);
+    expect(second.legal_name, 'the two bodies differ').not.toBe(first.legal_name);
+    const headers = { 'Idempotency-Key': `e2e-conflict-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+    const created = await request.post('/api/public/submissions', { data: submissionBody(form, first), headers });
+    expect(created.status(), 'the first body is created').toBe(201);
+    const refused = await request.post('/api/public/submissions', { data: submissionBody(form, second), headers });
+    expect(refused.status(), 'the second body under the same key').toBe(409);
+    expect((await refused.json()).error?.code, 'the refusal names the conflict').toBe('idempotency_conflict');
+    expect(rowsForLegalName(String(second.legal_name)), 'rows for the refused body').toEqual({ businesses: 0, submissions: 0, documents: 0 });
+    expect(rowsForLegalName(String(first.legal_name)), 'rows for the first body').toEqual({ businesses: 1, submissions: 1, documents: 0 });
   });
 
   test('unknown fields are rejected with 400, never silently stripped', async ({ request, surfaces }) => {

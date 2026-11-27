@@ -55,6 +55,10 @@ session variable is changed too, which is why the mutant does it: a bare wrong a
 `results/pristine.txt` is the green record of the same runner (`pristine` applies no patch): the one standing F4 red and nothing else. Both records start with
 `git rev-parse HEAD` and name the app export (w2.2-attachments fc66670).
 
+m11 (round 2, QA F8): migration 011's `public_submit` stops comparing the stored payload hash, so a different body under a used Idempotency-Key is answered as a replay.
+Red: ONLY the new F1 test "the same Idempotency-Key with a DIFFERENT body is refused with 409 and writes no rows" (`Expected: 409`, `Received: 201`). The same commit pins the
+with-token page response to exactly 200 (it accepted any 2xx or 3xx). `results/pristine.txt` is re-measured with the new test in: 27 green, the standing F4 red.
+
 First round, three defects at once (`red-against-mutant-app.txt`): sniffer accepts everything, summary `role="alert"`, `aria-live` removed.
 
 ## Limits stated plainly
