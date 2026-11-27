@@ -35,7 +35,7 @@ public sealed class ConcurrencyCapKestrelTests
         public TaskCompletionSource Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Reached;
 
-        public static async Task<Loopback> StartAsync(IDictionary<string, string?> config, HttpProtocols protocols = HttpProtocols.Http1, string? unixSocket = null, string? codeUnixSocket = null)
+        public static async Task<Loopback> StartAsync(IDictionary<string, string?> config, HttpProtocols protocols = HttpProtocols.Http1, string? unixSocket = null, string? codeUnixSocket = null, Action<KestrelServerOptions>? kestrel = null)
         {
             var host = new Loopback();
             var builder = WebApplication.CreateBuilder();
@@ -43,11 +43,12 @@ public sealed class ConcurrencyCapKestrelTests
             builder.Configuration.AddInMemoryCollection(config);
             builder.WebHost.ConfigureKestrel(o =>
             {
-                KestrelTcpOnly.Apply(o);   // the same bind-time refusal of a non-IP endpoint the real host has
+                kestrel?.Invoke(o);
                 if (codeUnixSocket is not null) o.ListenUnixSocket(codeUnixSocket);   // asked for in CODE: no address is listed for it anywhere
                 else if (unixSocket is null) o.ListenAnyIP(0, l => l.Protocols = protocols);   // dual-stack: 127.0.0.1 and ::1 are different clients
             });
             // A Unix socket the way an operator asks for one: a Kestrel endpoint in configuration (Kestrel does not list code-configured endpoints as addresses).
+            builder.Services.AddTcpOnlyListeners();   // the same refusal of a non-IP endpoint the real host registers
             if (unixSocket is not null) builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Kestrel:Endpoints:Sock:Url"] = $"http://unix:{unixSocket}" });
             host.App = builder.Build();
             host.App.UsePorticoForwardedHeaders(builder.Configuration);
@@ -352,6 +353,42 @@ public sealed class ConcurrencyCapKestrelTests
     }
 
     // ---- the listener ----
+
+    [Fact]
+    public async Task ListenHandle_and_systemd_activated_sockets_are_refused_like_any_endpoint_that_is_not_TCP()
+    {
+        var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), kestrel: o => o.ListenHandle(1234));
+        });
+        Assert.Contains("not TCP", ex.ToString());
+    }
+
+    [Fact]
+    public async Task A_named_pipe_is_refused_like_any_endpoint_that_is_not_TCP()
+    {
+        var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), kestrel: o => o.ListenNamedPipe("portico-test-" + Guid.NewGuid().ToString("N")[..12]));
+        });
+        Assert.Contains("not TCP", ex.ToString());
+    }
+
+    [Fact]
+    public async Task A_later_ConfigureEndpointDefaults_does_not_lift_the_refusal_and_neither_does_the_order_of_the_calls()
+    {
+        var socket = Path.Combine("/tmp", $"pc{Guid.NewGuid():N}"[..14] + ".sock");
+        try
+        {
+            var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+            {
+                // The socket is asked for FIRST, then the endpoint defaults are replaced: on net10 the second call replaces whatever the first installed.
+                await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), kestrel: o => { o.ListenUnixSocket(socket); o.ConfigureEndpointDefaults(_ => { }); });
+            });
+            Assert.Contains("not TCP", ex.ToString());
+        }
+        finally { if (File.Exists(socket)) File.Delete(socket); }
+    }
 
     [Fact]
     public async Task A_Unix_socket_asked_for_in_CODE_refuses_to_start_at_bind_time()
