@@ -17,11 +17,11 @@ Earlier STATUS blocks called every branch below "approved". That was false. A br
 
 | Branch | Merge at | Reviews of record at that sha | Still needed |
 | --- | --- | --- | --- |
-| w1.1b | 212465d | database APPROVE (W5.1-round2.md). Security APPROVE and QA REJECT narrow, both at f34a46f (round 4) | QA closure and a security review of f34a46f..212465d, both running |
+| w1.1b | 212465d, then merged with main | database APPROVE (W5.1-round2.md); **security APPROVE at 212465d (round 5)**; QA REJECT narrow (round 5: no evidence on a tree merged with main) | the owner's merge of main, then W1's one evidence commit (W1.1b-round5.md) |
 | w1.1c | ce6bcd2 | see W1.1c-round2.md and W5.1-round2.md | the merge conditions in step 2 |
 | w1.1e | after W1.1e.1 | round 2 REJECT narrow (de6254d) | W1.1e.1 (re-cut, ruling 11(c)), then a security review of only that diff |
-| w2.4-scanner | 64ce45d (code) | database APPROVE and security APPROVE with conditions (round 5). QA REJECT narrow (round 5). Gap 22 security APPROVE (round 6). | the round-5 QA closure (running); review of 92e037d and 21c (security REJECT narrow; QA running) |
-| w5.1 | 895b78e, plus gap 23 after review | api and security APPROVE, database REJECT narrow (round 3) | database closure (running); review of gap 23 (94bd965) when W1 hands it back |
+| w2.4-scanner | 64ce45d (code) | database APPROVE and security APPROVE with conditions (round 5); **QA round-5 closure APPROVE**; gap 22 security APPROVE (round 6) | the gap 21c rework (W2.4-21c-round1.md: security and QA REJECT narrow), then the step-4 merge train |
+| w5.1 | 895b78e, plus gap 23 after review | api and security APPROVE (round 3); **database APPROVE (round 4, closure)** | review of gap 23 (94bd965) when W1 hands it back; merge to-dos in W5.1-round4.md (the definer column pin; re-measure definer_008 and sessions_010) |
 | w3.2 | — | round 1 REJECT narrow from all four reviewers | W4's rework |
 
 ## Order
