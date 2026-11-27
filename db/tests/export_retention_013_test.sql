@@ -260,7 +260,7 @@ select er_eq((select count(*) from audit_event where entity_id = :'ja_old'::uuid
 select er_eq((select count(*) from audit_event a where a.tenant_id in (:'ta'::uuid, :'tb'::uuid) and a.action in ('export.purged', 'export.purge_file_absent') and a.after::text like '%exports/%'), 0, '[M5] and no audit row of the purge carries a storage key');
 select er_text(:'m3', 'err=22023: export_not_purgeable%', '[M6] a job still inside the window cannot be marked purged (the database decides, not the sweep)');
 select er_text(:'m4', 'purged', '[M7] a failed job is marked purged with no file deleted');
-select er_eq((select count(*) from audit_event where entity_id = :'ja_fail_old'::uuid and action = 'export.purged'), 0, '[M8] and then no export.purged row is written: nothing was purged');
+select er_eq((select count(*) from audit_event where entity_id = :'ja_fail_old'::uuid and action like 'export.purge%'), 0, '[M8] and then no audit row of the purge, of either kind, is written for a failed job: nothing was purged');
 select er_text(:'m5', 'err=22023: export_not_available%', '[M9] an unknown job is refused');
 select er_text(:'m6', 'err=42501: tenant_mismatch%', '[M10] marking tenant B''s job under tenant A''s connection is refused');
 select er_true((select j.purged_at is null from export_job j where j.id = :'ja_65'::uuid), '[M11] and tenant B''s tenant-A-named job is untouched');
@@ -283,6 +283,8 @@ select er_true(:'m15' = 'already_purged' and (select count(*) from audit_event w
 select er_eq((select count(*) from (select j.id from export_job j left join audit_event a on a.entity_id = j.id and a.action in ('export.purged', 'export.purge_file_absent')
                                     where j.id in (:'ja_old'::uuid, :'ja_65'::uuid) group by j.id having count(a.id) <> 1) bad), 0,
   '[M18] every purged complete job of tenant A has exactly one audit row of the purge');
+select er_eq((select count(*) from audit_event a where a.tenant_id = :'ta'::uuid and a.action like 'export.purge%' and a.after::text like '%exports/%'), 0,
+  '[M19] and no audit row of the purge, of either kind, carries a storage key');
 select er_ctx(:'tg');
 :to_scanner
 select er_val(format('select export_purge_mark(%L::uuid, %L::uuid, true)', :'tg', :'jg_run')) as m13 \gset
