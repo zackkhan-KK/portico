@@ -62,6 +62,15 @@ public sealed class Argon2idPasswordHasherTests
     }
 
     [Fact]
+    public void An_empty_password_is_rejected_not_thrown_and_never_hashed()
+    {
+        var hash = _hasher.Hash("correct horse");
+
+        Assert.False(_hasher.Verify("", hash));
+        Assert.Throws<ArgumentException>(() => _hasher.Hash(""));
+    }
+
+    [Fact]
     public void Same_password_hashes_differently_each_time()
     {
         Assert.NotEqual(_hasher.Hash("pw"), _hasher.Hash("pw"));
