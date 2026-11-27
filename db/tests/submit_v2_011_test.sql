@@ -324,6 +324,47 @@ select s011_true(not has_table_privilege('portico_app', 'upload_intent', 'DELETE
                  and not has_column_privilege('portico_app', 'submission_document', 'scan_status', 'UPDATE'),
   '[G4] portico_app itself gained nothing');
 
+-- ===========================================================================
+-- [H] The definer's OWN walls for the three policies 011 adds. Acting as portico_definer with tenant A in the
+-- session (only a superuser can: it is NOLOGIN), it reads, updates and deletes nothing that belongs to tenant B.
+-- Every function above also checks the tenant itself, so only a test AS the role can tell the policy is real.
+-- Each denial has a control that succeeds for tenant A, so a denial is the policy and not an empty table.
+-- ===========================================================================
+set role portico_app;
+select set_config('app.tenant_id', :'tb', false), set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
+select storage_key as hb_k from issue_upload_intent(:'tb'::uuid, 'application/pdf', 10, 'iph') \gset
+select submission_id as sid_hb from public_submit(:'tb'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"B Doc"}'::jsonb, array[:'hb_k']::text[], 'hb-key-0123456789abcdefgh', null, 1, repeat('4', 64)) \gset
+select set_config('app.tenant_id', :'ta', false);
+select storage_key as ha_k from issue_upload_intent(:'ta'::uuid, 'application/pdf', 10, 'iph') \gset
+select submission_id as sid_ha from public_submit(:'ta'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"A Doc"}'::jsonb, array[:'ha_k']::text[], 'ha-key-0123456789abcdefgh', null, 3, repeat('5', 64)) \gset
+reset role;
+-- a recent, unconsumed intent in each tenant for the delete probe
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, expires_at)
+values (:'ta'::uuid, 'h-intent-a-' || :'slug', 'application/pdf', 10, now() + interval '1 day'),
+       (:'tb'::uuid, 'h-intent-b-' || :'slug', 'application/pdf', 10, now() + interval '1 day');
+
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+set role portico_definer;
+select s011_true((select count(*) from submission_document where tenant_id = :'ta'::uuid) > 0
+                 and (select count(*) from submission_document where tenant_id = :'tb'::uuid) = 0,
+  '[H1] as the definer with tenant A in the session, submission_document shows tenant A rows and not one tenant B row');
+select s011_eq((select count(*) from submission_document), (select count(*) from submission_document where tenant_id = :'ta'::uuid),
+  '[H1] and an unfiltered read of it returns only tenant A''s rows');
+
+update submission_document set scan_status = 'skipped';
+delete from upload_intent;
+reset role;
+select s011_true((select count(*) from submission_document where tenant_id = :'ta'::uuid) > 0
+                 and (select bool_and(scan_status = 'skipped') from submission_document where tenant_id = :'ta'::uuid),
+  '[H2] an unfiltered UPDATE of submission_document by the definer changed tenant A''s documents');
+select s011_true((select count(*) from submission_document where tenant_id = :'tb'::uuid) > 0
+                 and (select bool_and(scan_status = 'pending') from submission_document where tenant_id = :'tb'::uuid),
+  '[H2] and left tenant B''s documents pending');
+select s011_eq((select count(*) from upload_intent where tenant_id = :'ta'::uuid), 0,
+  '[H3] an unfiltered DELETE of upload_intent by the definer removed tenant A''s intents');
+select s011_true((select count(*) from upload_intent where tenant_id = :'tb'::uuid) > 0,
+  '[H3] and left every one of tenant B''s');
+
 -- Cleanup.
 delete from tenant where slug like 's011-%';
 do $post$
