@@ -5,7 +5,7 @@
 #
 # The log is artifacts/w5/gap23/<log name>.log. Its FIRST line is the full `git rev-parse HEAD`. The script REFUSES to run unless src/, tests/ and
 # db/ are exactly what HEAD has (no tracked change, no untracked file there), so the stamp always names the tree that was tested.
-#   - <filter> empty: the whole suite;  e.g. "FullyQualifiedName~ProcessIdentityTests|FullyQualifiedName~StaffExportsTests|FullyQualifiedName~ExportRefusalMappingTests|FullyQualifiedName~ExportStoreTests" for the focused run.
+#   - <filter> empty: the whole suite;  e.g. "FullyQualifiedName~ProcessIdentity|FullyQualifiedName~StaffExportsTests|FullyQualifiedName~ExportRefusalMappingTests|FullyQualifiedName~ExportStoreTests" for the focused run.
 #   - reverse sets PORTICO_TEST_ORDER=reverse (the suite runs its classes in reverse order in the same process).
 # `pipefail` is on, and a BUILD that fails stops the run with exit 7 and a log that says so: no test result is ever recorded for a tree that did not build.
 # Run it OUTSIDE a restrictive sandbox: the suite needs the Docker socket (Testcontainers) and real Kestrel on loopback. See artifacts/w5/gap23/README.md.
