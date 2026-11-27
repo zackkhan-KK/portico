@@ -274,6 +274,22 @@ public sealed class StaffBusinessExportPagesTests(PorticoFixture fx)
         Assert.Equal(2, await Reads());
     }
 
+    // ---- W3.2 round 2, before-merge item 4: the export page is reached by the rail, which marks where you are ------------------------------
+
+    [Fact]
+    public async Task The_rail_offers_Data_export_from_the_queue_and_marks_it_current_on_the_export_page()
+    {
+        using var client = Client(true, out var factory);
+        await using var _ = factory;
+        var admin = await StaffLogin.SignInAsync(client, await NewStaffAsync("staff_admin"));
+
+        var queue = await Get(client, "/staff/submissions", admin);
+        var exports = await Get(client, "/staff/exports", admin);
+
+        Assert.Matches(@"<a class=""rail-link"" href=""/staff/exports""\s*>Data export</a>", queue.Html);                        // offered, not current, on the queue
+        Assert.Matches(@"<a class=""rail-link"" href=""/staff/exports"" aria-current=""page"">Data export</a>", exports.Html);   // current on its own page (what the f5 e2e asserts in a browser)
+    }
+
     // ---- W3.2 round 2, before-merge item 3: a link from an email or chat is refused with words, not a blank page -------------------------------
 
     [Theory]

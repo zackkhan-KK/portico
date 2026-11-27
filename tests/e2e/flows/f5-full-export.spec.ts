@@ -12,7 +12,11 @@ test.describe(`${FLOWS.F5.id}: ${FLOWS.F5.title}`, () => {
   test('an admin exports every business as CSV, UTF-8 with BOM, and the rows reconcile to the database', async ({ page, accounts, a11y }) => {
     test.setTimeout(180_000);
     await signInStaffUI(page, accounts.staff.staff_admin);
-    await page.goto(ROUTES.staffExports);
+    // Reached the way a person reaches it: the rail link on the page they land on after signing in, not by typing the address.
+    const rail = page.getByRole('navigation', { name: 'Staff' });
+    await rail.getByRole('link', { name: 'Data export' }).click();
+    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffExports}$`));
+    await expect(rail.getByRole('link', { name: 'Data export' }), 'the rail marks where you are').toHaveAttribute('aria-current', 'page');
     await page.getByLabel(/scope|what to export/i).selectOption({ label: 'Businesses' });
     await page.getByLabel(/format/i).selectOption({ label: 'CSV' });
     await page.getByRole('button', { name: /request|start|export/i }).click();
