@@ -46,7 +46,7 @@ for sig in 'issue_upload_intent(uuid,text,bigint,text)' 'public_submit(uuid,text
     || fail "$sig is not back as a pinned definer function owned by portico_definer, executable by portico_app only"
 done
 for sig in 'issue_upload_intent(uuid,text,bigint,text,text,text)' 'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)' 'list_tenant_ids()' \
-           'list_unconsumed_upload_keys(uuid,interval)' 'delete_unconsumed_upload_keys(uuid,text[],interval)' 'set_document_scan_status(uuid,text,text)'; do
+           'list_unconsumed_upload_keys(uuid,interval)' 'delete_unconsumed_upload_keys(uuid,text[],interval)' 'known_storage_keys(uuid,text[])' 'set_document_scan_status(uuid,text,text)'; do
   [[ "$(q "select to_regprocedure('$sig') is null")" == t ]] || fail "$sig still exists after the rollback"
 done
 [[ "$(q "select count(*) from information_schema.columns where (table_name = 'submission' and column_name = 'payload_hash') or (table_name = 'upload_intent' and column_name in ('filename','checksum'))")" == 0 ]] \

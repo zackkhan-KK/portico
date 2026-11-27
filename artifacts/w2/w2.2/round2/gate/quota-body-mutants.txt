@@ -1,0 +1,31 @@
+a71f9f94cdf0a6af0d17489991b72b982c70e103
+command: sh /tmp/sqlsuite.sh <fresh db> <mutated 011>  (db/tests/submit_v2_011_test.sql, 123 assertions)
+
+KILLED   Q1 the per-source check is gone
+    psql:db/tests/submit_v2_011_test.sql:501: ERROR:  FAIL [M1] the 51st outstanding intent of one source in the last hour is refused with 53400 upload_quota_exceeded : expected like [err=53400: upload_quota_exceed
+    passes: 103
+KILLED   Q2 per-source count compares > instead of >= (allows 51)
+    psql:db/tests/submit_v2_011_test.sql:501: ERROR:  FAIL [M1] the 51st outstanding intent of one source in the last hour is refused with 53400 upload_quota_exceeded : expected like [err=53400: upload_quota_exceed
+    passes: 103
+KILLED   Q3 per-source bytes cap raised to 5 GiB
+    psql:db/tests/submit_v2_011_test.sql:526: ERROR:  FAIL [M5] one byte over 200 MiB is refused : expected like [err=53400:%], got [ok]
+    passes: 110
+KILLED   Q4 per-source counts consumed intents too
+    psql:db/tests/submit_v2_011_test.sql:513: ERROR:  FAIL [M4] the second freed slot is usable too : expected [ok], got [err=53400: upload_quota_exceeded]
+    passes: 107
+KILLED   Q5 per-source counts intents of any age
+    psql:db/tests/submit_v2_011_test.sql:513: ERROR:  FAIL [M4] the second freed slot is usable too : expected [ok], got [err=53400: upload_quota_exceeded]
+    passes: 107
+KILLED   Q6 the tenant cap compares > instead of >=
+    psql:db/tests/submit_v2_011_test.sql:535: ERROR:  FAIL [M6] the 2001st outstanding intent in a tenant is refused, from a source that has none : expected like [err=53400:%], got [ok]
+    passes: 111
+KILLED   Q7 the tenant byte cap raised to 50 GiB
+    psql:db/tests/submit_v2_011_test.sql:554: ERROR:  FAIL [M7] one byte over 5 GiB is refused : expected like [err=53400:%], got [ok]
+    passes: 115
+SURVIVED Q8 known_storage_keys also answers for other tenants (tenant filter dropped on the intent side)
+    passes: 123
+KILLED   Q9 known_storage_keys forgets documents
+    psql:db/tests/submit_v2_011_test.sql:564: ERROR:  FAIL [M8] a key that is ONLY a document (no intent row) is known : expected 1, got 0
+    passes: 118
+
+NOTE Q8 is an EQUIVALENT mutant: with the tenant filter dropped from the query, the definer role's own tenant policy (definer_select, tested in [H]) still bounds the rows to the session tenant, so no suite can tell the two apart.

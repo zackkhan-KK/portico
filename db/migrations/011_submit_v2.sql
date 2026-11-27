@@ -149,7 +149,10 @@ create or replace function issue_upload_intent(
   p_filename text default null, p_sha256 text default null)
 returns table (storage_key text, expires_at timestamptz)
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
-declare v_key text;
+declare
+  v_key text;
+  v_n bigint;
+  v_bytes numeric;
 begin
   perform assert_session_tenant(p_tenant);
   if p_declared_type not in (
@@ -166,6 +169,26 @@ begin
   end if;
   if p_sha256 is not null and p_sha256 !~ '^[0-9a-f]{64}$' then
     raise exception 'checksum_invalid' using errcode = '22023';
+  end if;
+
+  -- QUOTA (W2.2 round 2, security 3): a cap on what one source can have outstanding. Counted over UNCONSUMED intents of the last
+  -- hour (an intent lives 24 hours, so created in the last hour is expires_at more than 23 hours away), so a visitor whose
+  -- submissions succeed never feels it: success consumes the intents, and a refused request removes its own. Per source
+  -- (ip_hash, when the caller knows it): 50 intents and 200 MB. Per tenant, whoever it is: 2000 intents and 5 GB.
+  -- This is the database's backstop; the request rate limiter in front of it arrives with W1.1b and is required before public exposure.
+  if p_ip_hash is not null then
+    select count(*), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
+    from upload_intent u
+    where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at > now() + interval '23 hours' and u.ip_hash = p_ip_hash;
+    if v_n >= 50 or v_bytes + p_max_bytes > 209715200 then
+      raise exception 'upload_quota_exceeded' using errcode = '53400';
+    end if;
+  end if;
+  select count(*), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
+  from upload_intent u
+  where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at > now() + interval '23 hours';
+  if v_n >= 2000 or v_bytes + p_max_bytes > 5368709120 then
+    raise exception 'upload_quota_exceeded' using errcode = '53400';
   end if;
 
   v_key := gen_random_uuid()::text || '/' || gen_random_uuid()::text;
@@ -355,6 +378,20 @@ begin
     returning u.storage_key;
 end $fn$;
 
+-- Which of these storage keys does the database still know about, as an intent OR as a document? The reconcile pass (W2.2 round 2, security 5)
+-- asks this about the files it finds on disk, and removes only a file that NEITHER names. It tells the caller nothing about any key it
+-- did not ask about, and nothing outside the session tenant.
+create or replace function known_storage_keys(p_tenant uuid, p_keys text[])
+returns table (storage_key text)
+language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $fn$
+begin
+  perform assert_session_tenant(p_tenant);
+  return query
+    select u.storage_key from upload_intent u where u.tenant_id = p_tenant and u.storage_key = any(p_keys)
+    union
+    select d.storage_key from submission_document d where d.tenant_id = p_tenant and d.storage_key = any(p_keys);
+end $fn$;
+
 -- ---------------------------------------------------------------------------
 -- The audited scan verdict
 -- ---------------------------------------------------------------------------
@@ -417,6 +454,7 @@ begin
     'list_tenant_ids()'::regprocedure,
     'list_unconsumed_upload_keys(uuid, interval)'::regprocedure,
     'delete_unconsumed_upload_keys(uuid, text[], interval)'::regprocedure,
+    'known_storage_keys(uuid, text[])'::regprocedure,
     'set_document_scan_status(uuid, text, text)'::regprocedure
   ] loop
     execute format('alter function %s owner to portico_definer', f);
