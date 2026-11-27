@@ -29,8 +29,8 @@ those clusters. W4.2.2 (item 20) is `3f878a3` on `w4.2.2`: 1 of 20 failed before
 | 29 the account pages release portico_app's connection before the password check (pool of one) | `red/items-28-30-red.log` | `green/items-28-30-green.log` |
 | 30 per-account ceiling on `/api/business/**` and the record page post | `red/items-28-30-red.log` | `green/items-28-30-green.log` |
 
-Full runs on the rework: dotnet **967 of 967** in the default and the reverse class order at 2ee307c (`round1/final-dotnet/`), re-run at the final
-head (see the last section); the served ledger **324 passed, 17 skipped, 0 failed, 0 flaky, twice in a row**: `round1/ledger-run-1/` (at 922cc68, which
+Full runs on the rework: dotnet **967 of 967** in the default and the reverse class order at 2ee307c (`round1/final-dotnet/`), and **968 of 968** in both orders at the
+final head f734b1f (`round1/final-dotnet-head/`, one test added since: the sign-in Referer); the served ledger **324 passed, 17 skipped, 0 failed, 0 flaky, twice in a row**: `round1/ledger-run-1/` (at 922cc68, which
 re-pinned the ledger) and `round1/ledger-run-2/` (at e725734, from the committed ledger: `skips:check` clean before and after, empty diff).
 `round1/ledger-attempt-1-f3-race-and-totp-wait/` is the earlier full run that found two timing problems (1 failed, 1 flaky), kept, fixed in 922cc68.
 
