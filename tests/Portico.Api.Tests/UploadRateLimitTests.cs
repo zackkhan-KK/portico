@@ -301,7 +301,8 @@ public sealed class UploadRateLimitPipelineTests(PorticoFixture fx)
     private PorticoApiFactory Factory(int perMinute, int? perClient = null)
     {
         var settings = new Dictionary<string, string> { [UploadRateLimitMiddleware.Setting] = perMinute.ToString() };
-        if (perClient is { } n) { settings["Http:Concurrency:PerClient"] = n.ToString(); settings["Http:Concurrency:AllowAbovePool"] = "true"; }
+        // the upload POST has its own fixed per-client limit of 2 (not a share of PerClient), so a limit of 1 on it is named too
+        if (perClient is { } n) { settings["Http:Concurrency:PerClient"] = n.ToString(); settings["Http:Concurrency:AllowAbovePool"] = "true"; settings["Http:Concurrency:Limits:" + Upload] = n.ToString(); }
         return new PorticoApiFactory(fx.AppConnectionString, settings);
     }
 

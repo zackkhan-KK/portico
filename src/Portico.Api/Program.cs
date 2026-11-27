@@ -107,6 +107,7 @@ app.UseExceptionHandler(e => e.Run(ctx =>
 }));
 app.UsePorticoForwardedHeaders(builder.Configuration);   // X-Forwarded-For is believed ONLY from Http:TrustedProxies; nothing by default
 app.UseMiddleware<ConcurrencyCapMiddleware>();            // gap 18: a per-client cap on requests in flight, before a body is read or a connection opened
+app.UseMiddleware<UploadRateLimitMiddleware>();           // gap 18 / decision 3: a per-client, per-minute limit on the public upload path; AFTER the cap, so a request the cap refused spends no budget
 app.UseMiddleware<RequestBodyGuardMiddleware>();   // before ANY connection is opened: a slow body costs a socket, not a pool slot
 app.UseMiddleware<AuthRateLimitMiddleware>();
 app.UseMiddleware<SessionContextMiddleware>();

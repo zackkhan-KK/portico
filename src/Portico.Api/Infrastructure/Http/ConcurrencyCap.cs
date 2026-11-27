@@ -10,11 +10,11 @@
 //
 // HOW BIG (round 2). The session middleware opens a database connection for every admitted request, so every budget is a FRACTION of the app pool
 // (PoolDefaults.AppMaxPoolSize, 40), and one client can never take it all:
-//     /api                       a quarter of the pool (10)            Http:Concurrency:PerClient
+//     /api, /account, /staff     a quarter of the pool (10)            Http:Concurrency:PerClient   (/account and /staff: W8 F3, the pages that hold two pool slots during Argon2)
 //     /register                  a FIXED 4                             (not a share of PerClient: it is a public page set)
 //     /api/public/submissions    a FIXED 2 (the upload POST)           (under /api; it takes the lower limit)
 //   Http:Concurrency:Limits:<path>  sets the limit of any path under a capped prefix (the longest matching path decides).
-//   Http:Concurrency:Prefixes       ADDS capped prefixes to /api and /register; it can never remove them (a configured list that replaced the
+//   Http:Concurrency:Prefixes       ADDS capped prefixes to /api, /register, /account and /staff; it can never remove them (a configured list that replaced the
 //                                   defaults would un-cap the whole API by omission). Whole path segments, case-insensitive; "/" is refused.
 //   Http:Concurrency:AllowAbovePool a limit ABOVE the app pool (the connection string's "Maximum Pool Size", else 40) refuses to start unless this
 //                                   is true: one client could otherwise hold every connection. Raising the pool does NOT raise the numbers above.
@@ -41,7 +41,9 @@
 // whoever can choose those bits); and a PUBLIC range broader than /16 (IPv4) or /48 (IPv6). Private (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10),
 // loopback, link-local and unique-local (fc00::/7) space may be as broad as that space itself. Http:ForwardedHeaders:ForwardLimit (default 1, at most
 // 10) is the number of trusted hops. Nothing is trusted by default, so a deployment behind a load balancer MUST set the list, or every client shares
-// the balancer's budget: Production logs a WARNING at start when the list is empty (TrustedProxiesAdvisory).
+// the balancer's budget: Production logs a WARNING at start when the list is empty (TrustedProxiesAdvisory). X-Forwarded-PROTO (gap 24) is believed from the same proxies
+// and read the same way, the right-most hop(s) of the list, and only as http or https: behind a TLS-terminating proxy the application sees the scheme the browser used,
+// so SameOriginWrites compares the right Origin.
 //
 // SINGLE INSTANCE. The counts are in memory: each instance counts for itself, so with N instances the real cap is N times this. Recorded as a
 // deployment requirement in PILOT-READINESS gap 9a, the same as the invitation throttle.
@@ -70,7 +72,8 @@ public sealed class ConcurrencyCapMiddleware
     public const int DefaultUploadGlobal = 16;
     /// <summary>The upload POST (W2's public submissions, with their attachments).</summary>
     public const string UploadPath = "/api/public/submissions";
-    private static readonly string[] DefaultPrefixes = ["/api", "/register"];
+    // /account and /staff (W8 F3): the staff and business PAGES hold two pool slots during an Argon2 verification; they take the /api budget like any default prefix.
+    private static readonly string[] DefaultPrefixes = ["/api", "/register", "/account", "/staff"];
     private const string RetryAfterSeconds = "1";
 
     private readonly RequestDelegate _next;
@@ -137,10 +140,10 @@ public sealed class ConcurrencyCapMiddleware
     }
 
     /// <summary>"/a//b/" is "/a/b": empty segments dropped, no trailing slash. "/" alone is "" (the root).</summary>
-    private static string Canonical(string path) => "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries));
+    internal static string Canonical(string path) => "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>True when <paramref name="path"/> is <paramref name="prefix"/> or lies beneath it, on whole segments, case-insensitively.</summary>
-    private static bool Under(string path, string prefix) =>
+    internal static bool Under(string path, string prefix) =>
         path.Equals(prefix, StringComparison.OrdinalIgnoreCase) || path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The per-client limit that applies to this path, or null when the path is not capped. Canonical path, whole segments, case-insensitive, longest prefix wins.</summary>
@@ -280,7 +283,9 @@ public static class TrustedProxies
         var entries = config.GetSection("Http:TrustedProxies").GetChildren().ToList();
         if (entries.Count == 0) return app;
 
-        var options = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor, ForwardLimit = forwardLimit, RequireHeaderSymmetry = false };
+        // X-Forwarded-Proto (gap 24) is read from the same trusted proxies and the same right-most hop(s) as X-Forwarded-For: behind a TLS-terminating proxy the application would
+        // otherwise see "http" and SameOriginWrites (Origin must equal scheme://host) would refuse every browser write.
+        var options = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto, ForwardLimit = forwardLimit, RequireHeaderSymmetry = false };
         options.KnownProxies.Clear();
         options.KnownIPNetworks.Clear();
         foreach (var entry in entries)
@@ -312,8 +317,20 @@ public static class TrustedProxies
             if (slash < 0) options.KnownProxies.Add(address);
             else options.KnownIPNetworks.Add(new System.Net.IPNetwork(address, length));
         }
-        return app.UseForwardedHeaders(options);
+        // The framework accepts any scheme-shaped token from a trusted proxy ("ftp", "javascript"): only http and https are schemes this service serves, so anything else
+        // is not believed and the scheme the connection really had stays. (The proxy is trusted to say http or https, not to invent a scheme.)
+        app.Use((ctx, next) => { ctx.Items[SchemeBeforeForwarding] = ctx.Request.Scheme; return next(ctx); });
+        app.UseForwardedHeaders(options);
+        return app.Use((ctx, next) =>
+        {
+            var scheme = ctx.Request.Scheme;
+            if (!string.Equals(scheme, "http", StringComparison.OrdinalIgnoreCase) && !string.Equals(scheme, "https", StringComparison.OrdinalIgnoreCase))
+                ctx.Request.Scheme = ctx.Items[SchemeBeforeForwarding] as string ?? "http";
+            return next(ctx);
+        });
     }
+
+    private const string SchemeBeforeForwarding = "portico.scheme-before-forwarding";
 
     /// <summary>Why a trusted range is refused, or null when it is acceptable.</summary>
     internal static string? Problem(IPAddress address, int length)

@@ -32,6 +32,10 @@ public static class ApiErrors
     public static IResult TooManyRequests() =>
         Of(StatusCodes.Status429TooManyRequests, "retry_later", "Too many requests at once from your network. Try again in a moment.");
 
+    /// <summary>429 for too many uploads STARTED by one client in a minute (UploadRateLimitMiddleware). The caller sets Retry-After.</summary>
+    public static IResult UploadRate() =>
+        Of(StatusCodes.Status429TooManyRequests, "retry_later", "You have sent a lot of uploads in the last minute. Nothing was saved. Wait a minute and try again.");
+
     public static IResult PayloadTooLarge() =>
         Of(StatusCodes.Status413PayloadTooLarge, "payload_too_large", "That request is too large.");
 
