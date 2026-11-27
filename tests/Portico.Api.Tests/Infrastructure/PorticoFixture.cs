@@ -323,6 +323,10 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
         builder.UseSetting("DataProtection:AllowEphemeralKeys", "true");  // ditto: no key ring in a test host
         // The per-client concurrency cap is far above anything the suite sends from its one (absent) peer address; a test about the cap sets its own.
         builder.UseSetting("Http:Concurrency:PerClient", "1000000");
+        builder.UseSetting("Http:Concurrency:AllowAbovePool", "true");   // a million is above any pool: the suite's one (absent) peer must never be capped
+        builder.UseSetting("Http:Concurrency:Limits:/register", "1000000");                     // the fixed defaults for the public pages and the upload POST, and the
+        builder.UseSetting("Http:Concurrency:Limits:/api/public/submissions", "1000000");       // global upload ceiling, are real limits: the suite lifts them for its one peer
+        builder.UseSetting("Http:Concurrency:GlobalLimits:/api/public/submissions", "1000000");
         // Every factory writes its mail to its OWN directory, so a test reads exactly what its host sent.
         builder.UseSetting("Mail:OutboxPath", OutboxPath);
         foreach (var (key, value) in settings ?? new Dictionary<string, string>()) builder.UseSetting(key, value);

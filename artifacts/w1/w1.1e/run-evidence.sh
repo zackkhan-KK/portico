@@ -7,9 +7,11 @@
 # db/ are exactly what HEAD has (no tracked change, no untracked file there), so the stamp always names the tree that was tested.
 #   - <filter> empty: the whole suite;  e.g. "FullyQualifiedName~ConcurrencyCap" for the focused run.
 #   - reverse sets PORTICO_TEST_ORDER=reverse (the suite runs its classes in reverse order in the same process).
-# Run it OUTSIDE a restrictive sandbox: the suite needs the Docker socket (Testcontainers) and real Kestrel on loopback.
-# See artifacts/w1/w1.1e/README.md for why.
-set -u
+# `pipefail` is on, and a BUILD that fails stops the run with exit 7 and a log that says so: no test result is ever recorded for a tree that did not build.
+# Skips: the IPv6-loopback tests may be opted out with PORTICO_ALLOW_NO_IPV6=1; every such skip is written to a ledger (PORTICO_SKIP_LEDGER, set here to
+# <log name>-skip-ledger.txt) and copied to the END of the log. "# skips: none" means the tests that need ::1 ran.
+# Run it OUTSIDE a restrictive sandbox: the suite needs the Docker socket (Testcontainers) and real Kestrel on loopback. See artifacts/w1/w1.1e/README.md.
+set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 name="${1:?usage: run-evidence.sh <log name> [filter] [forward|reverse]}"
 filter="${2:-}"
@@ -21,20 +23,38 @@ if ! git diff --quiet HEAD -- src tests db || [ -n "$(git ls-files --others --ex
 fi
 
 out="artifacts/w1/w1.1e/${name}.log"
+ledger="artifacts/w1/w1.1e/${name}-skip-ledger.txt"
+rm -f "$ledger"
+export PORTICO_SKIP_LEDGER="$ledger"
+build_log="$(mktemp)"
+
+if ! dotnet build tests/Portico.Api.Tests -v q > "$build_log" 2>&1; then
+  { git rev-parse HEAD; echo "# BUILD FAILED: nothing was tested"; cat "$build_log"; } > "$out"
+  echo "BUILD FAILED: see $out" >&2
+  exit 7
+fi
+
 args=(tests/Portico.Api.Tests --no-build --blame-hang-timeout 300s)
 [ -n "$filter" ] && args+=(--filter "$filter")
 
 {
   git rev-parse HEAD
   echo "# order: ${order}; filter: ${filter:-<none: whole suite>}"
-  echo "# commands: dotnet build tests/Portico.Api.Tests -v q ; ${order/forward/}${order/reverse/PORTICO_TEST_ORDER=reverse }dotnet test ${args[*]}"
-  dotnet build tests/Portico.Api.Tests -v q 2>&1 | tail -3
-  if [ "$order" = "reverse" ]; then
-    PORTICO_TEST_ORDER=reverse dotnet test "${args[@]}" 2>&1
-  else
-    dotnet test "${args[@]}" 2>&1
-  fi
+  echo "# commands: dotnet build tests/Portico.Api.Tests -v q ; $([ "$order" = reverse ] && echo 'PORTICO_TEST_ORDER=reverse ')dotnet test ${args[*]}"
+  tail -3 "$build_log"
 } > "$out"
+
+if [ "$order" = "reverse" ]; then
+  PORTICO_TEST_ORDER=reverse dotnet test "${args[@]}" >> "$out" 2>&1
+else
+  dotnet test "${args[@]}" >> "$out" 2>&1
+fi
 status=$?
+
+if [ -s "$ledger" ]; then
+  { echo "# SKIPS (ledgered, from PORTICO_ALLOW_NO_IPV6=1):"; cat "$ledger"; } >> "$out"
+else
+  echo "# skips: none" >> "$out"
+fi
 grep -E '^(Passed|Failed)!' "$out" || echo "no summary line in $out"
 exit $status

@@ -37,6 +37,7 @@ using System.Net;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Portico.Api.Infrastructure.Db;
 
 namespace Portico.Api.Infrastructure.Http;
@@ -95,6 +96,9 @@ public sealed class ConcurrencyCapMiddleware
             if (path.StartsWithSegments(prefix)) return limit;
         return null;
     }
+
+    /// <summary>RED STUB (round 2): the global in-flight ceiling for a path, or null.</summary>
+    public int? GlobalLimitFor(PathString path) => null;
 
     public async Task InvokeAsync(HttpContext ctx)
     {
@@ -226,4 +230,17 @@ public static class TrustedProxies
         }
         return length >= 96 ? length - 96 : 0;
     }
+}
+
+/// <summary>RED STUB (round 2): refuses a non-IP endpoint at bind time.</summary>
+public static class KestrelTcpOnly
+{
+    public static void Apply(KestrelServerOptions options) { }
+}
+
+/// <summary>RED STUB (round 2): a Production warning when Http:TrustedProxies is empty.</summary>
+public sealed class TrustedProxiesAdvisory(IConfiguration config, IHostEnvironment env, ILogger<TrustedProxiesAdvisory> log) : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

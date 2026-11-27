@@ -221,8 +221,9 @@ public sealed class ConcurrencyCapUnitTests
         var register = cap.LimitFor("/register/business");
 
         Assert.Equal(PoolDefaults.AppMaxPoolSize / 4, api);          // 10 of 40: the session middleware opens a connection for every admitted /api request
-        Assert.Equal(PoolDefaults.AppMaxPoolSize / 2, register);     // a larger budget for the public pages, still only half of the pool
-        Assert.True(api < register && register < PoolDefaults.AppMaxPoolSize, "no single client may be allowed the whole pool");
+        Assert.Equal(4, register);                                   // the public pages: a FIXED 4 (round 2), not a share of the pool
+        Assert.Equal(2, cap.LimitFor("/api/public/submissions"));    // the upload POST: 2
+        Assert.True(register < api && api < PoolDefaults.AppMaxPoolSize, "no single client may be allowed the whole pool");
     }
 
     [Fact]
@@ -457,14 +458,14 @@ public sealed class ConcurrencyCapUnitTests
     [InlineData("::ffff:0:0/96")]           // the whole IPv4 internet, written as IPv4-mapped IPv6
     [InlineData("::ffff:0:0/100")]          // the same as an IPv4 /4
     [InlineData("::/64")]                    // an IPv6 range that contains the IPv4-mapped space
-    public void A_range_broader_than_slash_8_or_slash_32_is_refused(string range) =>
+    public void A_range_that_is_far_too_broad_is_refused(string range) =>
         Assert.Contains("Http:TrustedProxies", Assert.Throws<InvalidOperationException>(() => Forwarded(("Http:TrustedProxies:0", range))).Message);
 
     [Theory]
     [InlineData("10.0.0.0/8")]
     [InlineData("10.1.2.3")]
     [InlineData("10.1.2.3/32")]
-    [InlineData("2001:db8::/32")]
+    [InlineData("2001:db8::/48")]
     [InlineData("2001:db8::1")]
     [InlineData("::ffff:10.0.0.0/104")]     // the IPv4-mapped spelling of 10.0.0.0/8
     public void The_broadest_allowed_ranges_and_single_addresses_are_accepted(string range) =>
@@ -489,11 +490,11 @@ public sealed class ConcurrencyCapUnitTests
     // ---- scope ----
 
     [Fact]
-    public async Task Only_the_configured_prefixes_are_capped_and_the_default_covers_api_and_register()
+    public async Task Only_the_capped_prefixes_are_capped_and_api_and_register_share_one_in_flight_count_per_client()
     {
         var gate = new TaskCompletionSource();
-        var cap = Make(async _ => await gate.Task, perClient: 1, "/api", "/register");
-        var held = cap.InvokeAsync(Request("203.0.113.7", "/api/staff/me"));
+        var cap = Make(async _ => await gate.Task, perClient: 4, "/api", "/register");
+        var held = Enumerable.Range(0, 4).Select(_ => cap.InvokeAsync(Request("203.0.113.7", "/api/staff/me"))).ToArray();   // four /api requests: /api's whole budget
         await Task.Delay(30);
 
         var outside = Request("203.0.113.7", "/assets/site.css");
@@ -503,7 +504,7 @@ public sealed class ConcurrencyCapUnitTests
 
         Assert.Equal(StatusCodes.Status429TooManyRequests, register.Response.StatusCode);          // /register counts against the same client budget
         gate.SetResult();
-        await Task.WhenAll(held, outsideTask);
+        await Task.WhenAll(held.Append(outsideTask)).WaitAsync(Bound);
         Assert.NotEqual(StatusCodes.Status429TooManyRequests, outside.Response.StatusCode);        // a path outside the prefixes is not capped
 
         var gate2 = new TaskCompletionSource();
@@ -515,13 +516,13 @@ public sealed class ConcurrencyCapUnitTests
         await defaults.InvokeAsync(apiAgain).WaitAsync(Bound);
         Assert.Equal(StatusCodes.Status429TooManyRequests, apiAgain.Response.StatusCode);          // no configuration: /api is capped at PerClient
 
-        var regHeld = defaults.InvokeAsync(Request("203.0.113.9", "/register/x"));                   // admitted: /register has TWICE the /api budget by default
+        var regHeld = Enumerable.Range(0, 3).Select(i => defaults.InvokeAsync(Request("203.0.113.9", "/register/x" + i))).ToArray();   // /register has a FIXED 4: three more fit beside the held /api
         await Task.Delay(30);
         var regOver = Request("203.0.113.9", "/register/y");
         await defaults.InvokeAsync(regOver).WaitAsync(Bound);
-        Assert.Equal(StatusCodes.Status429TooManyRequests, regOver.Response.StatusCode);           // ...and is capped at twice PerClient
+        Assert.Equal(StatusCodes.Status429TooManyRequests, regOver.Response.StatusCode);           // the in-flight count (4) is shared and /register's limit is 4
         gate2.SetResult();
-        await Task.WhenAll(apiHeld, regHeld).WaitAsync(Bound);
+        await Task.WhenAll(regHeld.Append(apiHeld)).WaitAsync(Bound);
     }
 
     [Theory]

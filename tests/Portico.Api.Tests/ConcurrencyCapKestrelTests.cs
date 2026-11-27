@@ -18,6 +18,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Portico.Api.Infrastructure.Http;
+using Portico.Api.Tests.Infrastructure;
 using Xunit;
 
 namespace Portico.Api.Tests;
@@ -34,7 +35,7 @@ public sealed class ConcurrencyCapKestrelTests
         public TaskCompletionSource Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Reached;
 
-        public static async Task<Loopback> StartAsync(IDictionary<string, string?> config, HttpProtocols protocols = HttpProtocols.Http1, string? unixSocket = null)
+        public static async Task<Loopback> StartAsync(IDictionary<string, string?> config, HttpProtocols protocols = HttpProtocols.Http1, string? unixSocket = null, string? codeUnixSocket = null)
         {
             var host = new Loopback();
             var builder = WebApplication.CreateBuilder();
@@ -42,7 +43,9 @@ public sealed class ConcurrencyCapKestrelTests
             builder.Configuration.AddInMemoryCollection(config);
             builder.WebHost.ConfigureKestrel(o =>
             {
-                if (unixSocket is null) o.ListenAnyIP(0, l => l.Protocols = protocols);   // dual-stack: 127.0.0.1 and ::1 are different clients
+                KestrelTcpOnly.Apply(o);   // the same bind-time refusal of a non-IP endpoint the real host has
+                if (codeUnixSocket is not null) o.ListenUnixSocket(codeUnixSocket);   // asked for in CODE: no address is listed for it anywhere
+                else if (unixSocket is null) o.ListenAnyIP(0, l => l.Protocols = protocols);   // dual-stack: 127.0.0.1 and ::1 are different clients
             });
             // A Unix socket the way an operator asks for one: a Kestrel endpoint in configuration (Kestrel does not list code-configured endpoints as addresses).
             if (unixSocket is not null) builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Kestrel:Endpoints:Sock:Url"] = $"http://unix:{unixSocket}" });
@@ -85,15 +88,16 @@ public sealed class ConcurrencyCapKestrelTests
     }
 
     /// <summary>The tests below that use two clients need ::1 AND 127.0.0.1 to be two different cap keys. If this machine cannot give that, say so and fail.</summary>
-    private static async Task RequireTwoClientsAsync(HttpClient v4, HttpClient v6)
+    /// <summary>False when the machine has no IPv6 loopback AND PORTICO_ALLOW_NO_IPV6=1 opted out (the skip is written to the ledger); fails loudly otherwise.</summary>
+    private static async Task<bool> RequireTwoClientsAsync(HttpClient v4, HttpClient v6, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
     {
-        string a, b;
+        string a = "", b = "";
+        var works = true;
         try { a = await v4.GetStringAsync("/api/ip"); b = await v6.GetStringAsync("/api/ip"); }
-        catch (Exception ex)
-        {
-            throw new Xunit.Sdk.XunitException($"PRECONDITION: the IPv6 loopback (::1) client could not reach the dual-stack listener ({ex.GetType().Name}: {ex.Message}). These tests need two distinct loopback clients; enable IPv6 loopback or run them elsewhere.");
-        }
+        catch (Exception) { works = false; }
+        if (!Ipv6Precondition.CanProceed(works, test)) return false;
         Assert.NotEqual(ClientNetwork.Key(IPAddress.Parse(a)), ClientNetwork.Key(IPAddress.Parse(b)));
+        return true;
     }
 
     private static async Task<string> SeenKeyAsync(HttpClient client, string? forwardedFor)
@@ -111,7 +115,7 @@ public sealed class ConcurrencyCapKestrelTests
         using var v4 = host.V4();
         using var v6 = host.V6();
 
-        await RequireTwoClientsAsync(v4, v6);
+        if (!await RequireTwoClientsAsync(v4, v6)) return;
     }
 
     [Fact]
@@ -121,7 +125,7 @@ public sealed class ConcurrencyCapKestrelTests
         await using var host = await Loopback.StartAsync(new Dictionary<string, string?> { ["Http:Concurrency:PerClient"] = n.ToString() });
         using var v4 = host.V4();
         using var v6 = host.V6();
-        await RequireTwoClientsAsync(v4, v6);   // also warms both connections and the JIT
+        if (!await RequireTwoClientsAsync(v4, v6)) return;   // also warms both connections and the JIT
 
         var held = Enumerable.Range(0, n).Select(_ => Hold(v4, "/api/slow")).ToArray();
         await WaitForAsync(() => Volatile.Read(ref host.Reached) == n);
@@ -304,6 +308,9 @@ public sealed class ConcurrencyCapKestrelTests
     [InlineData("10.0.0.0/7")]
     [InlineData("::/0")]
     [InlineData("2001::/31")]
+    [InlineData("2002::/16")]      // 6to4
+    [InlineData("64:ff9b::/96")]   // NAT64
+    [InlineData("8.0.0.0/8")]      // public, broader than /16
     public async Task A_malformed_or_overly_broad_trusted_proxy_list_refuses_to_start(string entry)
     {
         var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
@@ -318,14 +325,48 @@ public sealed class ConcurrencyCapKestrelTests
     {
         await using var host = await Loopback.StartAsync(new Dictionary<string, string?>
         {
-            ["Http:TrustedProxies:0"] = "10.1.2.3", ["Http:TrustedProxies:1"] = "10.9.0.0/16", ["Http:TrustedProxies:2"] = "2001:db8::/32", ["Http:TrustedProxies:3"] = "::1",
+            ["Http:TrustedProxies:0"] = "10.1.2.3", ["Http:TrustedProxies:1"] = "10.9.0.0/16", ["Http:TrustedProxies:2"] = "2001:db8::/48", ["Http:TrustedProxies:3"] = "::1",
             ["Http:TrustedProxies:4"] = "10.0.0.0/8",   // the broadest IPv4 range allowed
         });
         using var v4 = host.V4();
         Assert.Equal(HttpStatusCode.OK, (await v4.GetAsync("/api/fast")).StatusCode);
     }
 
+    // ---- doubled slashes: the same path ----
+
+    [Fact]
+    public async Task A_path_with_a_doubled_leading_slash_is_capped_like_the_path_it_names()
+    {
+        await using var host = await Loopback.StartAsync(new Dictionary<string, string?> { ["Http:Concurrency:PerClient"] = "1" });
+        using var v4 = host.V4();
+        var held = Hold(v4, "/api/slow");
+        await WaitForAsync(() => Volatile.Read(ref host.Reached) == 1);
+
+        using var doubled = await v4.GetAsync("//api/fast");
+        using var tripled = await v4.GetAsync("///register/slow");
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, doubled.StatusCode);   // not slipped past the cap by a leading slash
+        Assert.Equal(HttpStatusCode.TooManyRequests, tripled.StatusCode);
+        host.Gate.SetResult();
+        (await held.WaitAsync(Bound)).Dispose();
+    }
+
     // ---- the listener ----
+
+    [Fact]
+    public async Task A_Unix_socket_asked_for_in_CODE_refuses_to_start_at_bind_time()
+    {
+        var socket = Path.Combine("/tmp", $"pc{Guid.NewGuid():N}"[..14] + ".sock");
+        try
+        {
+            var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+            {
+                await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), codeUnixSocket: socket);
+            });
+            Assert.Contains("not TCP", ex.ToString());
+        }
+        finally { if (File.Exists(socket)) File.Delete(socket); }
+    }
 
     [Fact]
     public async Task A_listener_that_is_not_TCP_refuses_to_start_because_every_client_would_have_the_same_cap_key()

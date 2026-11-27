@@ -19,7 +19,7 @@ public sealed class ConcurrencyCapPipelineTests(PorticoFixture fx)
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     private PorticoApiFactory Capped(int perClient) =>
-        new(fx.AppConnectionString, new Dictionary<string, string> { ["Http:Concurrency:PerClient"] = perClient.ToString() });
+        new(fx.AppConnectionString, new Dictionary<string, string> { ["Http:Concurrency:PerClient"] = perClient.ToString(), ["Http:Concurrency:AllowAbovePool"] = "true" });
 
     private static HttpClient Client(PorticoApiFactory factory) => factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
     {
@@ -74,6 +74,13 @@ public sealed class ConcurrencyCapPipelineTests(PorticoFixture fx)
         using var client = Client(factory);
         var held = client.GetAsync("/api/_probe/hold", HttpCompletionOption.ResponseHeadersRead);
         await WaitReachedAsync(1);
+        // Idle pooled connections (this host's and the shared host's, and the driver's own pools) would blur the count: close them first, so what
+        // is counted is the connection the HELD request is using and nothing else. ClearAllPools does not touch data-source pools, so those too.
+        Npgsql.NpgsqlConnection.ClearAllPools();
+        fx.Factory.Services.GetRequiredService<Npgsql.NpgsqlDataSource>().Clear();
+        fx.Factory.Services.GetRequiredKeyedService<Npgsql.NpgsqlDataSource>(Portico.Api.Infrastructure.Db.AuthDataSource.Key).Clear();
+        factory.Services.GetRequiredService<Npgsql.NpgsqlDataSource>().Clear();
+        factory.Services.GetRequiredKeyedService<Npgsql.NpgsqlDataSource>(Portico.Api.Infrastructure.Db.AuthDataSource.Key).Clear();
         var before = await AppBackendsAsync();
 
         // 200 000 bytes to /api/auth/staff/login: the body guard answers an oversized body 413 (its limit there is 4 KB). While the client's slot is
