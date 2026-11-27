@@ -633,3 +633,21 @@ Pushed:         yes, origin/main = this commit (CI did not run: billing)
 Demo flows:     2 of 6 on main (3, 4). Flow 2 approved and merge-ready behind W1.1b. Flow 5: worker built, one database
                 blocker. Flows 1 and 6: W2.6 in progress.
 ```
+
+```
+Cycle:          27 Nov, cycle 25
+Merged:         7672074 w6/serve-guard.2 (security APPROVE narrow; trial e0fc901 served clean twice 181/119/0, flaky 0;
+                gate 73/79, 0 inert; dotnet 612/612; harness 201/300/0).
+Gate:           W2.7 APPROVE narrow (security): w2.4-scanner merge input moves to a9b921b1 · W5.3 export retention: round 1
+                APPROVE narrow, and all 7 follow-ups checked by the supervisor at 93b88c7d (retention 62/62, SQL mutants
+                013 73 killed + 3 equivalent, 012 25/25, app mutants 19/19, dotnet 1351/1351, gate 125 mutants: 119 killed,
+                the same 6 owner-cut survivors). PILOT-READINESS gap 26 closed on the branch; w5.3 replaces w5.2 as the step-6
+                merge input.
+In progress:    W2.8 (a82ec312 code, final evidence running) · W6 deploy-1 round 1 on w6/deploy-1.2 (pilot gate; nothing
+                proven end to end yet) · serve-guard.3 later.
+Blocked:        W1.1b merge (owner): it holds W3.2, w2.4-scanner, w5.3, W1.1e.1 and integration steps 1-7 · W1 and W9
+                worktrees (owner unblock commands) · W4.3's commit (owner ruling on the hook block).
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 on main (3, 4). Flows 1, 2, 5 and 6 each have an approved branch, and all of them wait behind the
+                owner's W1.1b merge (flows 1 and 6 also need W2.6).
+```
