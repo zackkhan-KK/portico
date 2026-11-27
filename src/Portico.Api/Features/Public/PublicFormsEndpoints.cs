@@ -108,8 +108,21 @@ public sealed class PublicFormsEndpoints : IEndpointModule
                         statusCode: StatusCodes.Status400BadRequest);
                 }
 
-                var reference = await forms.SubmitAsync(form, outcome.Data, idem, PublicFormService.ClientIp(http.Connection.RemoteIpAddress), ct);
-                return Results.Json(new { reference }, statusCode: StatusCodes.Status201Created);
+                try
+                {
+                    var result = await forms.SubmitAsync(form, outcome.Data, idem, PublicFormService.ClientIp(http.Connection.RemoteIpAddress), ct);
+                    return Results.Json(new { reference = result.Reference }, statusCode: StatusCodes.Status201Created);
+                }
+                catch (IdempotencyConflictException)
+                {
+                    // The reference of the earlier submission is NOT in this answer: it goes only to an identical replay.
+                    return ApiErrors.Of(StatusCodes.Status409Conflict, "idempotency_conflict",
+                        "This Idempotency-Key was already used for a different submission. Use a new key for new answers.");
+                }
+                catch (FormVersionChangedException)
+                {
+                    return ApiErrors.Of(StatusCodes.Status409Conflict, "form_version_changed", "The form has changed. Fetch it again.");
+                }
             }
         });
     }

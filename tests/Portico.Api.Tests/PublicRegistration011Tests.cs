@@ -22,14 +22,15 @@ public sealed class PublicRegistration011Tests(PorticoFixture fx)
     private static string RandomKey() => Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))
         .TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    private static async Task<HttpResponseMessage> PostJsonAsync(HttpClient client, string name, string key, int version = 1, string? form = null,
-        Action<IDictionary<string, object>>? tweak = null)
+    private static IDictionary<string, object> Commercial_(string name) =>
+        PublicForms.ValidCommercial(name).ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+
+    private static async Task<HttpResponseMessage> PostJsonAsync(HttpClient client, IDictionary<string, object> data, string key,
+        int version = 1, string form = "commercial_registration")
     {
-        var data = PublicForms.ValidCommercial(name).ToDictionary(kv => kv.Key, kv => (object)kv.Value);
-        tweak?.Invoke(data);
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/public/submissions")
         {
-            Content = JsonContent.Create(new { form = form ?? "commercial_registration", version, data }),
+            Content = JsonContent.Create(new { form, version, data }),
         };
         request.Headers.Add("Idempotency-Key", key);
         return await client.SendAsync(request);
@@ -57,10 +58,10 @@ public sealed class PublicRegistration011Tests(PorticoFixture fx)
         // This is the Q9 pin of round 2, flipped by migration 011 as it said it must be.
         var client = await ClientAsync();
         var key = RandomKey();
-        var first = await PostJsonAsync(client, $"First Payload {Guid.NewGuid():N}", key);
+        var first = await PostJsonAsync(client, Commercial_($"First Payload {Guid.NewGuid():N}"), key);
         var firstBody = await first.Content.ReadAsStringAsync();
 
-        var second = await PostJsonAsync(client, $"Second Payload {Guid.NewGuid():N}", key);
+        var second = await PostJsonAsync(client, Commercial_($"Second Payload {Guid.NewGuid():N}"), key);
         var secondBody = await second.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
@@ -76,10 +77,10 @@ public sealed class PublicRegistration011Tests(PorticoFixture fx)
     {
         var client = await ClientAsync();
         var key = RandomKey();
-        var name = $"Identical Replay {Guid.NewGuid():N}";
+        var data = Commercial_($"Identical Replay {Guid.NewGuid():N}");   // built ONCE: ValidCommercial invents a new email per call
 
-        var first = await PostJsonAsync(client, name, key);
-        var second = await PostJsonAsync(client, name, key);
+        var first = await PostJsonAsync(client, data, key);
+        var second = await PostJsonAsync(client, data, key);
 
         Assert.Equal(HttpStatusCode.Created, second.StatusCode);
         Assert.Equal(await first.Content.ReadAsStringAsync(), await second.Content.ReadAsStringAsync());
@@ -91,13 +92,10 @@ public sealed class PublicRegistration011Tests(PorticoFixture fx)
     {
         var client = await ClientAsync();
         var key = RandomKey();
-        var name = $"Other Form {Guid.NewGuid():N}";
-        await PostJsonAsync(client, name, key);
+        await PostJsonAsync(client, Commercial_($"Other Form {Guid.NewGuid():N}"), key);
+        var home = PublicForms.ValidHomeOccupancy($"Other Form Home {Guid.NewGuid():N}").ToDictionary(kv => kv.Key, kv => (object)(kv.Key.StartsWith("cert_") ? true : kv.Value));
 
-        var second = await PostJsonAsync(client, name, key, form: "home_occupancy", version: 1, tweak: d =>
-        {
-            foreach (var k in new[] { "cert_no_employees", "cert_no_signage", "cert_no_customers", "cert_ordinance" }) d[k] = true;
-        });
+        var second = await PostJsonAsync(client, home, key, form: "home_occupancy");
 
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
         Assert.Contains("idempotency_conflict", await second.Content.ReadAsStringAsync());
@@ -110,7 +108,7 @@ public sealed class PublicRegistration011Tests(PorticoFixture fx)
         var key = RandomKey();
         var name = $"Hash Shape {Guid.NewGuid():N}";
 
-        await PostJsonAsync(client, name, key);
+        await PostJsonAsync(client, Commercial_(name), key);
         var (hash, formKey) = await StoredAsync(key);
 
         Assert.Matches("^[0-9a-f]{64}$", hash!);
@@ -128,7 +126,7 @@ public sealed class PublicRegistration011Tests(PorticoFixture fx)
 
         await page.PostAsync(client, Commercial, fields);
         var jsonKey = RandomKey();
-        await PostJsonAsync(client, name, jsonKey, tweak: d => { foreach (var (k, v) in fields) d[k] = v; });
+        await PostJsonAsync(client, fields.ToDictionary(kv => kv.Key, kv => (object)kv.Value), jsonKey);
 
         var (pageHash, _) = await StoredAsync(page.IdempotencyKey!);
         var (jsonHash, _) = await StoredAsync(jsonKey);

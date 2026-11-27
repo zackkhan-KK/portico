@@ -12,6 +12,15 @@ namespace Portico.Api.Features.Public;
 
 public sealed record ActiveForm(Guid Id, string Key, int Version, string Title, FormSchema Schema);
 
+/// <param name="WasCreated">False when the call was an idempotent replay of an earlier submission.</param>
+public sealed record SubmitResult(string Reference, bool WasCreated);
+
+/// <summary>The key was already used for a different submission (other answers, or another form). Answer 409.</summary>
+public sealed class IdempotencyConflictException() : Exception("idempotency_conflict");
+
+/// <summary>The form changed between the page and the write. Answer 409.</summary>
+public sealed class FormVersionChangedException() : Exception("form_version_changed");
+
 public enum FormLookupStatus { Found, NotFound, Unavailable }
 
 public sealed record FormLookup(FormLookupStatus Status, ActiveForm? Form)
@@ -77,12 +86,18 @@ public sealed class PublicFormService(RequestDb db, SessionContext session, ILog
     }
 
     /// <summary>
-    /// Creates the submission, or returns the one already created for this idempotency key. Two
-    /// requests with one key race on the unique index; the loser's insert fails with 23505, its work
-    /// is rolled back to the savepoint, and the retry finds the winner's committed row.
+    /// Creates the submission, or returns the one already created for this idempotency key.
+    ///
+    /// The database (migration 011) binds the key to what it was first used for. The application sends a SHA-256 over
+    /// (key, form, version, the validated answers, the files' checksums); the same key with a different hash, or against
+    /// another form, raises idempotency_conflict, and a stale form version raises form_version_changed. Both become
+    /// exceptions the callers answer with 409, after rolling back to the savepoint so the transaction stays usable.
+    ///
+    /// Two requests with one key race on the unique index; the loser's insert fails with 23505, its work is rolled back
+    /// to the savepoint, and the retry finds the winner's committed row (and reports was_created false).
     /// </summary>
-    public async Task<string> SubmitAsync(ActiveForm form, IReadOnlyDictionary<string, object> data, string idempotencyKey,
-        string? ip, CancellationToken ct)
+    public async Task<SubmitResult> SubmitAsync(ActiveForm form, IReadOnlyDictionary<string, object> data, string idempotencyKey,
+        string? ip, CancellationToken ct, string[]? storageKeys = null, IReadOnlyCollection<string>? fileChecksums = null)
     {
         var business = new Dictionary<string, string>();
         foreach (var field in form.Schema.Fields)
@@ -98,25 +113,53 @@ public sealed class PublicFormService(RequestDb db, SessionContext session, ILog
             form = form.Key,
             data = JsonSerializer.Serialize(data),
             business = JsonSerializer.Serialize(business),
+            keys = storageKeys,
             key = idempotencyKey,
             ip,
+            version = form.Version,
+            hash = PayloadHash.Compute(idempotencyKey, form.Key, form.Version, data, fileChecksums ?? []),
         };
         const string call = """
-            select reference from public_submit(@tenant, @form, @data::jsonb, @business::jsonb, null::text[], @key, @ip::inet)
+            select reference as "Reference", was_created as "WasCreated"
+            from public_submit(@tenant, @form, @data::jsonb, @business::jsonb, @keys::text[], @key, @ip::inet, @version, @hash)
             """;
 
         await db.ExecuteAsync("savepoint public_submit", null, ct);
         try
         {
-            var reference = await db.QuerySingleOrDefaultAsync<string>(call, args, ct);
+            var result = await db.QuerySingleOrDefaultAsync<SubmitResult>(call, args, ct);
             await db.ExecuteAsync("release savepoint public_submit", null, ct);
-            return reference ?? throw new InvalidOperationException("public_submit returned no reference.");
+            return result ?? throw new InvalidOperationException("public_submit returned no row.");
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
         {
             await db.ExecuteAsync("rollback to savepoint public_submit", null, ct);
-            var reference = await db.QuerySingleOrDefaultAsync<string>(call, args, ct);
-            return reference ?? throw new InvalidOperationException("public_submit returned no reference on replay.");
+            return await ReplayAsync(call, args, ct);
+        }
+        catch (PostgresException e) when (e.SqlState == "22023" && e.MessageText is "idempotency_conflict")
+        {
+            await db.ExecuteAsync("rollback to savepoint public_submit", null, ct);
+            throw new IdempotencyConflictException();
+        }
+        catch (PostgresException e) when (e.SqlState == "22023" && e.MessageText is "form_version_changed")
+        {
+            await db.ExecuteAsync("rollback to savepoint public_submit", null, ct);
+            throw new FormVersionChangedException();
+        }
+    }
+
+    // The retry after losing a race can itself meet a conflicting claim.
+    private async Task<SubmitResult> ReplayAsync(string call, object args, CancellationToken ct)
+    {
+        try
+        {
+            return await db.QuerySingleOrDefaultAsync<SubmitResult>(call, args, ct)
+                   ?? throw new InvalidOperationException("public_submit returned no row on replay.");
+        }
+        catch (PostgresException e) when (e.SqlState == "22023" && e.MessageText is "idempotency_conflict")
+        {
+            await db.ExecuteAsync("rollback to savepoint public_submit", null, ct);
+            throw new IdempotencyConflictException();
         }
     }
 
