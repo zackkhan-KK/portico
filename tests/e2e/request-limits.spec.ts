@@ -67,9 +67,12 @@ test.describe('public form: request limits on the served app', () => {
 
   test('a chunked 300 KB JSON post to the API is a 413 too: ONE limit for the form and for /api', async ({ baseURL }, testInfo) => {
     const { baseURL: base, insecure } = await run(testInfo, baseURL);
-    const piece = Buffer.from(JSON.stringify({ email: 'nobody@example.test', password: 'x'.repeat(100 * 1024) }));
+    // ONE valid JSON document of about 300 KB, sent as three chunks (a body that is not valid JSON would fail in the parser before the cap is reached, and prove nothing)
+    const whole = Buffer.from(JSON.stringify({ email: 'nobody@example.test', password: 'x'.repeat(300 * 1024) }));
+    const third = Math.ceil(whole.length / 3);
+    const pieces = [whole.subarray(0, third), whole.subarray(third, 2 * third), whole.subarray(2 * third)];
 
-    const res = await rawRequest(base, insecure, 'POST', '/api/auth/staff/login', { 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' }, (req) => writeInPieces(req, [piece, piece, piece]));
+    const res = await rawRequest(base, insecure, 'POST', '/api/auth/staff/login', { 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' }, (req) => writeInPieces(req, pieces));
 
     expect(res.status).toBe(413);
     expect(res.headers['content-type']).toContain('json');
