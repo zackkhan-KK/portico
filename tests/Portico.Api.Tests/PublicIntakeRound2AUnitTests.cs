@@ -70,16 +70,16 @@ public sealed class PublicIntakeRound2AUnitTests
 
     // ---- A19: bounds, lengths and characters say what to do ----------------------------------------------------------------
 
-    [Fact] public void A19_a_number_under_the_minimum_says_the_number_to_enter() => Assert.Equal("Enter a number of 2 or more", Message(FormSchema.Parse(Small), "seats", "1", [new("legal_name", "A")]));
-    [Fact] public void A19_a_number_over_the_maximum_says_the_number_to_enter() => Assert.Equal("Enter a number of 4 or less", Message(FormSchema.Parse(Small), "seats", "9", [new("legal_name", "A")]));
-    [Fact] public void A19_a_number_that_is_not_a_number_says_to_enter_a_number() => Assert.Equal("Enter seats as a number", Message(FormSchema.Parse(Small), "seats", "many", [new("legal_name", "A")]));
+    [Fact] public void A19_a_number_under_the_minimum_says_the_number_to_enter() => Assert.Equal("Seats: enter a number of 2 or more", Message(FormSchema.Parse(Small), "seats", "1", [new("legal_name", "A")]));
+    [Fact] public void A19_a_number_over_the_maximum_says_the_number_to_enter() => Assert.Equal("Seats: enter a number of 4 or less", Message(FormSchema.Parse(Small), "seats", "9", [new("legal_name", "A")]));
+    [Fact] public void A19_a_number_that_is_not_a_number_says_to_enter_a_number() => Assert.Equal("Seats: enter a number", Message(FormSchema.Parse(Small), "seats", "many", [new("legal_name", "A")]));
     [Fact] public void A19_text_over_the_limit_says_to_shorten_it() => Assert.Equal("Shorten Name to 5 characters or fewer", Message(FormSchema.Parse(Small), "legal_name", "Sixsix", []));
     [Fact] public void A19_a_special_character_says_to_remove_it() => Assert.Equal("Remove special characters from Legal business name", Message("legal_name", "a\u200Bb"));
 
     [Fact]
     public void A19_the_seeded_minimum_reads_as_an_instruction()
     {
-        Assert.Equal("Enter a number of 0 or more", Message("employees", "-3"));
+        Assert.Equal("Number of employees: enter a number of 0 or more", Message("employees", "-3"));
     }
 
     // ---- no message states only what is wrong ----------------------------------------------------------------
