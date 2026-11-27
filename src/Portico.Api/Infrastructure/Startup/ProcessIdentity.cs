@@ -64,6 +64,28 @@ public static class UnixOwner
     [DllImport(Libc, EntryPoint = "statx", SetLastError = true)]
     private static extern int StatxPath(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, byte[] buffer);
 
+    [DllImport(Libc, EntryPoint = "open", SetLastError = true)]
+    private static extern int OpenPath([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport(Libc, EntryPoint = "fsync", SetLastError = true)]
+    private static extern int Fsync(int fd);
+
+    [DllImport(Libc, EntryPoint = "close")]
+    private static extern int Close(int fd);
+
+    /// <summary>
+    /// Flushes a DIRECTORY to disk (fsync on its descriptor), so a rename inside it survives a power loss. .NET cannot open a directory as a file, hence libc.
+    /// A no-op on Windows. Throws IOException when the directory cannot be opened or flushed.
+    /// </summary>
+    public static void FsyncDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var fd = OpenPath(path, 0);   // O_RDONLY is 0 everywhere
+        if (fd < 0) throw new IOException($"Could not open the directory {path} to flush it (errno {Marshal.GetLastPInvokeError()}).");
+        try { if (Fsync(fd) != 0) throw new IOException($"Could not flush the directory {path} (errno {Marshal.GetLastPInvokeError()})."); }
+        finally { Close(fd); }
+    }
+
     /// <summary>The effective uid of this process, or null where there is none (Windows) or libc could not be called.</summary>
     public static uint? EffectiveUid()
     {

@@ -29,7 +29,11 @@ public static class ExportCsv
     ];
 
     /// <summary>The one list of manifest.csv columns: one row per data file, with its data-row count.</summary>
-    public static readonly string[] ManifestColumns = ["file", "rows", "made_at_utc"];
+    public static readonly string[] ManifestColumns = ["file", "rows", "made_at_utc", "note"];
+
+    /// <summary>The files are read in separate transactions (a page at a time, the lease renewed between pages), so on a tenant that is being written to while the export runs, a
+    /// submission may name a business that businesses.csv does not hold yet, and the counts are those of the moments each file was read. The manifest says so.</summary>
+    public const string ManifestNote = "Each file is read separately while the export runs; on a busy day the files may differ by the records added in between.";
 
     private static bool StartsAFormula(char c) => c is '=' or '+' or '-' or '@' or '\t' or '\r';
 

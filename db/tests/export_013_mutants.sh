@@ -23,8 +23,8 @@ mutants=(
   "execute-to-app^an EXECUTE on export_claim is granted to portico_app (the request path could claim jobs)^990_role_grants.sql^['portico_scanner', 'export_claim(uuid,integer)'],^['portico_scanner', 'export_claim(uuid,integer)'],\n    ['portico_app', 'export_claim(uuid,integer)'],^1^FAIL [E2]"
   "execute-pages-to-app^an EXECUTE on export_businesses_page is granted to portico_app (the request path could read a tenant's whole book)^990_role_grants.sql^['portico_scanner', 'export_businesses_page(uuid,uuid,integer,uuid,integer)'],^['portico_scanner', 'export_businesses_page(uuid,uuid,integer,uuid,integer)'],\n    ['portico_app', 'export_businesses_page(uuid,uuid,integer,uuid,integer)'],^1^FAIL [E2]"
   "scanner-only-removed-claim^export_claim no longer checks that the login is portico_scanner^013_export_worker.sql^if not pg_has_role(session_user, 'portico_scanner', 'member') then^if false then^2^FAIL [E10]"
-  "tenant-filter-pages^the tenant filter is dropped from the businesses page AND the definer's business policy admits every tenant (the second wall gone with the first)^013_export_worker.sql^where b.tenant_id = p_tenant and (p_after is null or b.id > p_after)@@\ncommit;^where (p_after is null or b.id > p_after)@@\nalter policy definer_select on business using (true);\n\ncommit;^1^FAIL [T1]"
-  "tenant-filter-pages-rls-only^the tenant filter is dropped from the businesses page but RLS (the second wall) still holds^013_export_worker.sql^where b.tenant_id = p_tenant and (p_after is null or b.id > p_after)^where (p_after is null or b.id > p_after)^1^EQUIVALENT(row-level security still scopes the read: no single wall of a doubly walled read can be seen from outside)"
+  "tenant-filter-pages^the tenant filter is dropped from the businesses page AND the definer's business policy admits every tenant (the second wall gone with the first)^013_export_worker.sql^where b.tenant_id = p_tenant and b.id > coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid)@@\ncommit;^where b.id > coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid)@@\nalter policy definer_select on business using (true);\n\ncommit;^1^FAIL [T1]"
+  "tenant-filter-pages-rls-only^the tenant filter is dropped from the businesses page but RLS (the second wall) still holds^013_export_worker.sql^where b.tenant_id = p_tenant and b.id > coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid)^where b.id > coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid)^1^EQUIVALENT(row-level security still scopes the read: no single wall of a doubly walled read can be seen from outside)"
   "tenant-check-claim^export_claim no longer asserts the session tenant^013_export_worker.sql^perform assert_session_tenant(p_tenant);\n\n  loop^loop^1^FAIL [C6]"
   "tenant-check-pages^export_businesses_page no longer asserts the session tenant^013_export_worker.sql^perform assert_session_tenant(p_tenant);^-- (removed)^3^FAIL [T5]"
   "lease-ignored^export_claim ignores the lease: a running job with a LIVE lease is claimable^013_export_worker.sql^and (j.status = 'queued' or (j.status = 'running' and coalesce(j.lease_until, j.created_at) < now()))\n    order by j.created_at, j.id^and j.status in ('queued', 'running')\n    order by j.created_at, j.id^1^FAIL [C5]"
@@ -39,6 +39,11 @@ mutants=(
   "fail-code-open^export_fail accepts any failure code, the database's own words included^013_export_worker.sql^if p_code is null or p_code not in ('storage_error', 'source_error', 'internal') then^if p_code is null then^1^FAIL [X2]"
   "definer-update-widened^the definer may UPDATE tenant_id of an export_job^013_export_worker.sql^grant update (storage_key, row_count, completed_at, lease_until, attempts) on export_job to portico_definer;^grant update (storage_key, row_count, completed_at, lease_until, attempts, tenant_id) on export_job to portico_definer;^1^FAIL [G3]"
   "policy-using-true^the definer's SELECT policy on export_job admits every tenant^013_export_worker.sql^create policy definer_select on export_job for select to portico_definer using (tenant_id = app_tenant());^create policy definer_select on export_job for select to portico_definer using (true);^1^FAIL [P1]"
+  "policy-any-actor^the definer's SELECT policy on export_job no longer requires the worker (no actor): a session with a business actor reads jobs through it^013_export_worker.sql^create policy definer_select on export_job for select to portico_definer using (tenant_id = app_tenant() and app_actor_type() = 'none');^create policy definer_select on export_job for select to portico_definer using (tenant_id = app_tenant());^1^FAIL [P7]"
+  "storage-key-check-removed^the table no longer binds a worker-run row's storage_key to exports/<tenant>/<id>.zip^013_export_worker.sql^check (storage_key is null or attempts = 0 or storage_key = 'exports/' || tenant_id::text || '/' || id::text || '.zip') not valid;^check (true) not valid;^1^FAIL [D17]"
+  "page-index-removed^business (tenant_id, id) is not created: every page sorts the tenant's whole book^013_export_worker.sql^create index if not exists business_tenant_id_idx on business (tenant_id, id);^select 1;^1^FAIL [N1]"
+  "isolation-check-removed^export_request accepts a repeatable-read transaction^012_export.sql^if current_setting('transaction_isolation') <> 'read committed' then^if false then^1^FAIL [I1]"
+  "cap-counts-system-failures^the cap counts exports that failed for the system's reasons again, so three storage errors lock a tenant out^012_export.sql^ and (j.failure_code is null or j.failure_code = 'legacy')^^all^FAIL [L2b]"
   "recount-removed^export_request no longer counts the cap again after its insert (the residual window of 012 header 7b reopens)^012_export.sql^    if v_inserted then\n      select count(*) into v_made^    if false then\n      select count(*) into v_made^1^CHECK:THE CAP OF 1 WAS EXCEEDED"
 )
 
@@ -50,7 +55,9 @@ for m in "${mutants[@]}"; do
   work="$(mktemp -d)"; cp db/migrations/*.sql "$work/"
   python3 -I - "$work/$file" "$old" "$new" "$which" <<'PY' || fail "$name: the text to mutate is not in $file (the mutant no longer applies)"
 import sys
-p, olds, news, which = sys.argv[1], sys.argv[2].split('@@'), sys.argv[3].split('@@'), int(sys.argv[4])
+p, olds, news, which = sys.argv[1], sys.argv[2].split('@@'), sys.argv[3].split('@@'), sys.argv[4]
+all_of_them = which == 'all'
+which = 1 if all_of_them else int(which)
 s = open(p).read()
 if len(olds) != len(news):
     sys.exit(1)
@@ -59,7 +66,7 @@ for old, new in zip(olds, news):
     parts = s.split(old)
     if len(parts) <= which:
         sys.exit(1)
-    s = old.join(parts[:which]) + new + old.join(parts[which:])
+    s = new.join(parts) if all_of_them else old.join(parts[:which]) + new + old.join(parts[which:])
 open(p, 'w').write(s)
 PY
   diff -u "db/migrations/$file" "$work/$file" > "$OUT/$(printf '%02d' "$n")-$name.patch" || true

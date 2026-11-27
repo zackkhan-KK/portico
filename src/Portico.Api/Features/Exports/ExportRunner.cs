@@ -105,7 +105,7 @@ public sealed class ExportRunner(ScannerDbFactory db, IExportStore store, IConfi
         {
             await StageAsync(ExportStage.Claimed, 0);
             long businesses, submissions;
-            await using (var writer = store.BeginWrite(tenant, claim.JobId))
+            await using (var writer = store.BeginWrite(tenant, claim.JobId, claim.Attempt))
             {
                 var page = 0;
                 using (var zip = new ZipArchive(writer.Stream, ZipArchiveMode.Create, leaveOpen: true))
@@ -172,8 +172,8 @@ public sealed class ExportRunner(ScannerDbFactory db, IExportStore store, IConfi
         using var stream = entry.Open();
         using var text = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
         text.Write(ExportCsv.Row(ExportCsv.ManifestColumns) + ExportCsv.LineEnd);
-        text.Write(ExportCsv.Row([ExportFiles.Businesses, businesses.ToString(), made]) + ExportCsv.LineEnd);
-        text.Write(ExportCsv.Row([ExportFiles.Submissions, submissions.ToString(), made]) + ExportCsv.LineEnd);
+        text.Write(ExportCsv.Row([ExportFiles.Businesses, businesses.ToString(), made, ExportCsv.ManifestNote]) + ExportCsv.LineEnd);
+        text.Write(ExportCsv.Row([ExportFiles.Submissions, submissions.ToString(), made, ExportCsv.ManifestNote]) + ExportCsv.LineEnd);
     }
 
     /// <summary>Renews the lease and reads one page in ONE transaction: a worker that is not the holder any more gets false/an error here, before it reads another row.</summary>

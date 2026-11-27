@@ -39,6 +39,10 @@ union all
 select 'pol|' || policyname || '|' || cmd || '|' || permissive || '|' || array_to_string(roles, ',') || '|' || coalesce(qual, '') || '|' || coalesce(with_check, '')
 from pg_policies where tablename = 'export_job' and schemaname = 'public'
 union all
+select 'idx|' || indexname || '|' || indexdef from pg_indexes where schemaname = 'public' and tablename in ('business', 'submission')
+union all
+select 'con|' || conname || '|' || pg_get_constraintdef(oid) from pg_constraint where conrelid = 'export_job'::regclass
+union all
 select 'fn|' || p.oid::regprocedure::text || '|owner=' || pg_get_userbyid(p.proowner) || '|scanner=' || has_function_privilege('portico_scanner', p.oid, 'execute')
        || '|app=' || has_function_privilege('portico_app', p.oid, 'execute')
 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'export\_%'

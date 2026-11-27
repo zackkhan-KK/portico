@@ -49,7 +49,20 @@
 -- requested_by, scope, format, status, storage_key, row_count, created_at, completed_at, lease_until, opens); UPDATE (status, failure_code, opens). This file adds:
 --     SELECT attempts, failure_code     UPDATE storage_key, row_count, completed_at, lease_until, attempts
 -- and two policies for portico_definer on export_job (the table's own staff_only policy needs a STAFF actor, and the worker has none): definer_select and
--- definer_update, both tenant_id = app_tenant(). The request path's rights on export_job are not touched.
+-- definer_update, both tenant_id = app_tenant() AND app_actor_type() = 'none': they are the WORKER's alone (the scanner connection sets no actor), so a
+-- session that carries a staff or business actor gets nothing from them. The request path's rights on export_job are not touched.
+--
+-- THE PAGE INDEXES. The page functions run  where tenant_id = $1 and id > $after order by id limit N  on business and submission, which had no index on
+-- (tenant_id, id): every page would sort the tenant's whole book. 013 creates business (tenant_id, id) and submission (tenant_id, id); the cursor is written
+-- id > coalesce($after, the zero uuid) so that even a generic (cached) plan is a plain index range condition. artifacts/w5/w5.2/explain-pages.sh seeds a
+-- multi-tenant dataset and commits the EXPLAIN (ANALYZE) showing an index scan per page.
+--
+-- THE KEY IS BOUND TO THE ROW. export_job_storage_key_check: a row a worker ran (attempts > 0) can hold no storage_key but exports/<its tenant>/<its id>.zip, the one
+-- key export_complete derives. NOT VALID (enforced for every new or changed row) and validated in a separate transaction at the end. Rows with attempts = 0 never ran
+-- in a worker: 012's own suite plants such rows with arbitrary keys to prove export_download_open's prefix check, so the check leaves them to it.
+--
+-- RE-RUNNING 012. 012 revokes everything the definer holds on export_job before it grants its own list: 013 must run AFTER any re-run of 012 (the migration runner applies
+-- the files in order, 013 after 012, so a normal migrate is safe; a hand re-apply of 012 alone drops 013's grants, policies' privileges and the worker stops until 013 is re-applied).
 --
 -- ROLLBACK: db/rollback/013_down.sql (newest first: 013_down, 012_down, 990_down, 011_down, 010_down), tested by db/tests/rollback_013_check.sh; the previous 990 is
 -- db/rollback/990_before_013.sql. Files already written by a worker are not in the database: delete the objects under the export store's exports/ prefix first.
@@ -64,14 +77,29 @@ grant update (storage_key, row_count, completed_at, lease_until, attempts) on ex
 do $r$
 begin
   if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'export_job' and policyname = 'definer_select') then
-    alter policy definer_select on export_job to portico_definer using (tenant_id = app_tenant());
+    alter policy definer_select on export_job to portico_definer using (tenant_id = app_tenant() and app_actor_type() = 'none');
   else
-    create policy definer_select on export_job for select to portico_definer using (tenant_id = app_tenant());
+    create policy definer_select on export_job for select to portico_definer using (tenant_id = app_tenant() and app_actor_type() = 'none');
   end if;
   if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'export_job' and policyname = 'definer_update') then
-    alter policy definer_update on export_job to portico_definer using (tenant_id = app_tenant()) with check (tenant_id = app_tenant());
+    alter policy definer_update on export_job to portico_definer
+      using (tenant_id = app_tenant() and app_actor_type() = 'none') with check (tenant_id = app_tenant() and app_actor_type() = 'none');
   else
-    create policy definer_update on export_job for update to portico_definer using (tenant_id = app_tenant()) with check (tenant_id = app_tenant());
+    create policy definer_update on export_job for update to portico_definer
+      using (tenant_id = app_tenant() and app_actor_type() = 'none') with check (tenant_id = app_tenant() and app_actor_type() = 'none');
+  end if;
+end $r$;
+
+-- The page cursor's index (see the header): a page is an index range scan.
+create index if not exists business_tenant_id_idx on business (tenant_id, id);
+create index if not exists submission_tenant_id_idx on submission (tenant_id, id);
+
+-- The key is bound to the row (see the header). NOT VALID here, validated in its own transaction at the end of the file.
+do $r$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'export_job'::regclass and conname = 'export_job_storage_key_check') then
+    alter table export_job add constraint export_job_storage_key_check
+      check (storage_key is null or attempts = 0 or storage_key = 'exports/' || tenant_id::text || '/' || id::text || '.zip') not valid;
   end if;
 end $r$;
 
@@ -188,7 +216,7 @@ begin
            b.address_line1, b.address_line2, b.city, b.state, b.postal_code, b.website, b.status, b.source,
            (b.account_id is not null), b.created_at, b.updated_at
     from business b
-    where b.tenant_id = p_tenant and (p_after is null or b.id > p_after)
+    where b.tenant_id = p_tenant and b.id > coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid)
     order by b.id
     limit least(greatest(coalesce(p_limit, 500), 1), 1000);
 end $fn$;
@@ -211,7 +239,7 @@ begin
     select s.id, s.business_id, f.key, s.form_version, s.status, s.submitter_email::text, s.submitted_at, s.reviewed_at, s.data::text
     from submission s
     join form_definition f on f.id = s.form_definition_id and f.tenant_id = p_tenant
-    where s.tenant_id = p_tenant and (p_after is null or s.id > p_after)
+    where s.tenant_id = p_tenant and s.id > coalesce(p_after, '00000000-0000-0000-0000-000000000000'::uuid)
     order by s.id
     limit least(greatest(coalesce(p_limit, 500), 1), 1000);
 end $fn$;
@@ -310,4 +338,12 @@ begin
   end loop;
 end $r$;
 
+commit;
+
+-- ---------------------------------------------------------------------------
+-- 8. Validate the key check, in a SEPARATE transaction (a validation must not hold the migration's locks). Rows a worker ran (attempts > 0) are the only ones it constrains,
+--    and none exists before 013, so it cannot fail on a first apply.
+-- ---------------------------------------------------------------------------
+begin;
+alter table export_job validate constraint export_job_storage_key_check;
 commit;

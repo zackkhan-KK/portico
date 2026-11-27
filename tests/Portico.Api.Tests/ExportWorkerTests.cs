@@ -453,6 +453,26 @@ public sealed class ExportWorkerTests(PorticoFixture fx)
     }
 
     [Fact]
+    public async Task The_temp_file_is_named_for_its_attempt_while_the_file_is_written()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root);
+        var client = Client(web);
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+        var id = await RequestAsync(client, cookie);
+        string[]? seen = null;
+
+        using var worker = Worker(root, pageSize: 2);
+        var runner = worker.Services.GetRequiredService<ExportRunner>();
+        runner.Hook = (stage, page) => { if (stage == ExportStage.PageWritten && page == 1) seen = Parts(root, fx.LakeForestId).Select(Path.GetFileName).ToArray()!; return Task.CompletedTask; };
+        await runner.RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal([$"{id}.1.zip.part"], seen);                 // <job>.<attempt>.zip.part, while it is being written
+        Assert.Empty(Parts(root, fx.LakeForestId));               // and gone once it is the .zip
+    }
+
+    [Fact]
     public async Task The_export_store_is_private_directories_0700_and_the_ZIP_0600()
     {
         if (OperatingSystem.IsWindows()) return;

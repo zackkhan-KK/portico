@@ -16,6 +16,10 @@ drop function if exists export_submissions_page(uuid, uuid, integer, uuid, integ
 drop function if exists export_complete(uuid, uuid, integer, text, bigint);
 drop function if exists export_fail(uuid, uuid, integer, text);
 
+-- The page cursor's indexes and the key check.
+drop index if exists business_tenant_id_idx;
+drop index if exists submission_tenant_id_idx;
+
 -- The pin: 990 recorded these signatures; leaving them would make the next guard check ask for functions that no longer exist.
 do $r$
 begin
@@ -30,6 +34,7 @@ end $r$;
 do $r$
 begin
   if to_regclass('public.export_job') is not null then
+    alter table export_job drop constraint if exists export_job_storage_key_check;
     drop policy if exists definer_select on export_job;
     drop policy if exists definer_update on export_job;
     revoke select (attempts, failure_code) on export_job from portico_definer;

@@ -2,11 +2,13 @@
 // and manifest.csv inside it, each UTF-8 with a byte-order mark (ExportRunner builds it; this class only stores bytes).
 //
 // WRITING (W5.2). The export worker, in the scanner process, writes through BeginWrite and the web process only reads, from the same directory (a volume both mount).
-//   - The bytes go to a temp file NEXT TO the final name, <job>.zip.part: a FIXED name, so a job claimed again after a crash overwrites its own temp file
-//     and never leaves a second one behind (FileMode.Create truncates it); FileShare.None keeps two writers of one job from mixing bytes.
-//   - CommitAsync flushes, fsyncs, closes, then RENAMES the temp file over the final name: the rename is atomic, so a reader (the download) sees the old complete
-//     file or the new complete file, never half of one, and a job finished twice (a re-claim after the file was already renamed) replaces it in place: one file, never two.
-//   - Disposing a writer that was not committed deletes its temp file. A process that is killed does not dispose: its temp file stays until the job is claimed again.
+//   - The bytes go to a temp file NEXT TO the final name, <job>.<attempt>.zip.part: one name per ATTEMPT (the attempt number is the database's fencing token), so a stale
+//     attempt and the one that replaced it never truncate, mix with or delete each other's file. A killed attempt leaves its own .part behind: removing those is retention
+//     (PILOT-READINESS gap 26), not the next attempt's business.
+//   - CommitAsync flushes, fsyncs, closes, RENAMES the temp file over the final name and fsyncs the parent directory: the rename is atomic, so a reader (the download) sees the
+//     old complete file or the new complete file, never half of one, and it survives a power loss; a job finished twice (a re-claim after the file was already renamed)
+//     replaces it in place: one .zip, never two.
+//   - Disposing a writer that was not committed deletes ITS OWN temp file and no other.
 //   - Directories are created 0700 and files 0600 (the export is personal data), and a link anywhere between the root and the file is refused, as on the read side.
 //
 // READING. The key arrives from export_download_open, which has already checked that it lies under exports/<this tenant>/. This class does not trust that
@@ -25,7 +27,7 @@ public interface IExportStore
     Stream? OpenRead(Guid tenant, string key);
 
     /// <summary>Begins writing a job's ZIP: a temp file next to the final name. Throws IOException or UnauthorizedAccessException when the store cannot be written.</summary>
-    IExportFileWriter BeginWrite(Guid tenant, Guid job);
+    IExportFileWriter BeginWrite(Guid tenant, Guid job, int attempt);
 }
 
 /// <summary>The job's ZIP being written: a temp file next to its final name, visible at its final key only after <see cref="CommitAsync"/> renames it.</summary>
@@ -72,14 +74,14 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
         return new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
     }
 
-    public IExportFileWriter BeginWrite(Guid tenant, Guid job)
+    public IExportFileWriter BeginWrite(Guid tenant, Guid job, int attempt)
     {
         var directory = Path.Combine(_root, "exports", tenant.ToString("D"));
         EnsurePrivateDirectory(_root);
         EnsurePrivateDirectory(Path.Combine(_root, "exports"));
         EnsurePrivateDirectory(directory);
         var final = Path.Combine(directory, job.ToString("D") + ".zip");
-        var part = final + ".part";
+        var part = Path.Combine(directory, $"{job:D}.{attempt}.zip.part");   // ONE temp name per ATTEMPT: a stale attempt and its replacement never share, truncate or delete each other's
         if (new FileInfo(part).LinkTarget is not null || new FileInfo(final).LinkTarget is not null)
             throw new IOException("An export file path is a link: refused.");
         var stream = new FileStream(part, new FileStreamOptions
@@ -91,7 +93,7 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
             Options = FileOptions.Asynchronous,
             UnixCreateMode = OperatingSystem.IsWindows() ? null : PrivateFile,
         });
-        return new Writer(stream, part, final, ExportFiles.KeyFor(tenant, job));
+        return new Writer(stream, part, final, directory, ExportFiles.KeyFor(tenant, job));
     }
 
     private void EnsurePrivateDirectory(string path)
@@ -100,7 +102,7 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
         if (path != _root && new DirectoryInfo(path).LinkTarget is not null) throw new IOException("An export directory is a link: refused.");   // the root itself may be one (/tmp on macOS)
     }
 
-    private sealed class Writer(FileStream stream, string part, string final, string key) : IExportFileWriter
+    private sealed class Writer(FileStream stream, string part, string final, string directory, string key) : IExportFileWriter
     {
         private bool _committed;
         public Stream Stream => stream;
@@ -113,6 +115,7 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
             await stream.DisposeAsync();
             File.Move(part, final, overwrite: true);    // atomic on one volume: a reader sees the old complete file or the new one
             _committed = true;
+            Startup.UnixOwner.FsyncDirectory(directory); // and the rename itself is on disk: a power loss does not bring back the old name
         }
 
         public async ValueTask DisposeAsync()

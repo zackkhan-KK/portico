@@ -22,6 +22,9 @@
 --   7b. BOTH CAPS ARE THE DATABASE'S AND ATOMIC (W5.1 rounds 2 and 3). export_request counts the tenant's export_job rows of the last 24 hours,
 --      after the abandon rule and in the insert's own transaction, against p_max_per_24h (default 3), and raises 22023
 --      export_rate_limited. A repeat of a job that is OPEN is not a new export and is never refused.
+--        - SYSTEM FAILURES DO NOT COUNT (W5.2 round 1): only jobs with failure_code null (made, open or finished) or 'legacy' are counted, so exports that failed for the
+--          system's reasons (storage_error, source_error, internal, attempts_exhausted, abandoned) never lock a tenant out of asking again.
+--        - READ COMMITTED ONLY: export_request raises 0A000 export_requires_read_committed in any other isolation level (its recount must see every committed row).
 --        - THE CEILINGS ARE THE DATABASE'S OWN: the caller's number is clamped to 1..20 (requests) and 1..50 (opens) INSIDE the functions
 --          (least(..., 20), least(..., 50)), so a caller that names a million still gets 20 and 50. The API clamps too, but is not trusted for it.
 --        - DETAIL (and HINT, which is what a .NET client can read) carries the seconds until the (made - cap + 1)th OLDEST counted job leaves the window: with 3 jobs made and a cap of 2, TWO
@@ -209,6 +212,11 @@ declare
   v_inserted boolean := false;
   v_try      int;
 begin
+  -- The cap recount below, and the wake-up of a request waiting on the unique index, need to see every COMMITTED row: a repeatable-read or serializable snapshot would
+  -- not (W5.2 round 1). Refused outright, not worked around.
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'export_requires_read_committed' using errcode = '0A000';
+  end if;
   perform assert_session_tenant(p_tenant);
 
   -- The requester is whoever the VERIFIED session says, never a parameter: a real, ACTIVE member of this tenant.
@@ -244,11 +252,11 @@ begin
     -- The cap on NEW exports, counted here, after the abandon rule and in the transaction that inserts: no second request can slip between
     -- the count and the insert (the unique index below also serialises two requests for one tenant).
     select count(*) into v_made from export_job j
-    where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours';
+    where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy');
     if v_made >= least(greatest(coalesce(p_max_per_24h, 3), 1), 20) then
       -- (made - cap + 1) jobs must leave the window before one more is allowed: the wait is until the (made - cap + 1)th oldest does.
       select j.created_at into v_oldest from export_job j
-      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours'
+      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy')
       order by j.created_at
       offset greatest(v_made - least(greatest(coalesce(p_max_per_24h, 3), 1), 20), 0) limit 1;
       v_wait := greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
@@ -284,10 +292,10 @@ begin
     -- (db/tests/export_worker_013_check.sh, part W: two requests at a cap of 1 with the first job completed between them).
     if v_inserted then
       select count(*) into v_made from export_job j
-      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours';
+      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy');
       if v_made > least(greatest(coalesce(p_max_per_24h, 3), 1), 20) then
         select j.created_at into v_oldest from export_job j
-        where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours'
+        where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy')
         order by j.created_at
         offset greatest(v_made - 1 - least(greatest(coalesce(p_max_per_24h, 3), 1), 20), 0) limit 1;
         v_wait := greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
