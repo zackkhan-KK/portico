@@ -17,13 +17,16 @@ using Npgsql;
 namespace Portico.Api.Infrastructure.Db;
 
 /// <summary>The portico_scanner data source. NOT configured is allowed only in Development and Testing (then there is no worker).</summary>
-public sealed class ScannerDataSource(NpgsqlDataSource? source)
+public sealed class ScannerDataSource(NpgsqlDataSource? source) : IAsyncDisposable
 {
     /// <summary>The pool size when the connection string does not choose one.</summary>
     public const int DefaultMaxPoolSize = 4;
 
     public NpgsqlDataSource? Source { get; } = source;
     public bool IsConfigured => Source is not null;
+
+    /// <summary>Closes the pool with the host (a wrapper that is not disposed would leave its connections open).</summary>
+    public ValueTask DisposeAsync() => Source?.DisposeAsync() ?? ValueTask.CompletedTask;
     public NpgsqlDataSource Required => Source ?? throw new InvalidOperationException("ConnectionStrings:Scanner is not configured.");
 
     /// <summary>Builds the data source from ConnectionStrings:Scanner; null when it is not set and the environment allows that.</summary>

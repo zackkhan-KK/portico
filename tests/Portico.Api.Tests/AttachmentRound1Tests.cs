@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Portico.Api.Features.Public;
 using Portico.Api.Features.Public.Attachments;
+using Portico.Api.Infrastructure.Db;
 using Portico.Api.Tests.Infrastructure;
 using Portico.Api.Web;
 
@@ -304,8 +305,11 @@ public sealed class AttachmentRound1Tests : IDisposable
         if (root is not null) builder.Configuration["Attachments:RootPath"] = root;
         if (ipSecret is not null) builder.Configuration["Attachments:IpHashKey"] = ipSecret;
         builder.Services.AddDataProtection();
-        // The hosted sweep needs a data source to be CONSTRUCTED; this one never connects (its first run is minutes away).
+        // The hosted worker needs data sources to be CONSTRUCTED; these never connect (the worker is off in these hosts, and its first pass is minutes away).
         builder.Services.AddSingleton(Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Database=none"));
+        builder.Configuration["ConnectionStrings:Scanner"] = "Host=127.0.0.1;Port=1;Database=none;Username=portico_scanner;Password=none";
+        builder.Configuration["Scanner:Worker:Enabled"] = "false";
+        builder.Services.AddPorticoScannerDataSource();
         builder.Services.AddPorticoWeb();
         return builder.Build();
     }
