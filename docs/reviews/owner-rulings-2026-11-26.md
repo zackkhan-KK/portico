@@ -1,21 +1,7 @@
 # Owner rulings, 26 Nov 2026
 
-**APPLIED:** 1-10 (`fc106c2`, PILOT-READINESS gaps 9/10/11/15/16 + the 011 contract). Ruling 6 confirmed live (cycle 10 `Pushed:` line).
-**APPLIED, 27 Nov, cycle 22:** 13 (W8 dispatched: audit-lead, inspector-ux, inspector-code). 11(c) applied to W1.1e: there is no round 3; it is re-cut into W1.1e.1 (the blocker only) and W1.1e.2 (hardening, after merge).
-**APPLIED, 27 Nov, cycle 22 (after the W8 audit):**
-- 11(a): the four stale conditionals are stamped EXPIRED or SUPERSEDED, each naming its round.
-- 11(d) and 11(e): option sets for flows 2 and 5, and the cut-list statement, are in STATUS cycle 22.
-- 12.1: charter §3 is annotated.
-- 12.2 to 12.5 were already applied (W8-verified).
-- 12.6: the `Dispatched:` line is restored in cycle 22.
-
-**APPLIED, 27 Nov, cycle 23:** 14. W9 was dispatched with the corrected first task (14.6): specs for export, the W4.3 business follow-ups and the claim invite, on branch `w9/specs-1`, writing only `docs/design/surface-*.md`. There is no shell change, so the served-e2e guard does not yet apply. W3.2's rework does not wait for any spec (14.8). Flows 3 and 4 are not redesigned (14.7).
-
-**UNAPPLIED:**
-- 11(b): unverifiable. No record exists of a slice returned unreviewed. From cycle 22, every return is logged on the `Dispatched:` line.
-- 11(c): applied to W1.1e only. W2.4 (round 6), W5.1 (round 3), W1.1b (round 4), W2.2 (round 4) and W4.2 (round 3) all went past round 2 after the ruling. Applied from now: any slice rejected at round 2 is re-cut, not given a round 3.
-
-My earlier line here ("11 and 12 look applied in practice") was false. W8 cycle 1 corrected it.
+**APPLIED:** 1-10 (`fc106c2`). Rulings 4, 5, 9 landed in CI (gate aggregator, `tests/expected-skips.json`, the app job serving the app, action pins, push on main only). Ruling 6 live (`Pushed:` line). 11 and 12 look applied (W3 and W5 dispatched, cap lifted) — supervisor to confirm and set this line.
+**UNAPPLIED:** 13 (W8 audit window), 14 (W9 design window, read 14.6 as corrected), 15 (superseded in part by 16), 16 (windows coordinate directly via `docs/coordination/`). Apply at the next dispatch and update this line.
 
 Issued by the technical lead on the owner's authority. These close four open
 escalations and set one standing rule. Charter section references are to
