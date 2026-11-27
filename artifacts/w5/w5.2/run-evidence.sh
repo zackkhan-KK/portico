@@ -40,6 +40,8 @@ for stage in "$@"; do
     dotnet-exports) run dotnet-exports dotnet test tests/Portico.Api.Tests -nologo --filter "FullyQualifiedName~Export" || rc=1 ;;
     suite)   DB=w52_suite run suite ./setup.sh || rc=1 ;;
     suite013)      TS="$(date +%s)"; (cd "${TREE:-.}" && run suite013 "$SELF/run-013-suite.sh" "w52_s013_$TS") || rc=1 ;;
+    suite-retention) TS="$(date +%s)"; (cd "${TREE:-.}" && run suite-retention "$SELF/run-013-suite.sh" "w53_ret_$TS" db/tests/export_retention_013_test.sql) || rc=1 ;;
+    dotnet-retention) run dotnet-retention dotnet test tests/Portico.Api.Tests -nologo --filter "FullyQualifiedName~ExportRetentionTests|FullyQualifiedName~ArchitectureTests" || rc=1 ;;
     explain)       TS="$(date +%s)"; run explain "$SELF/explain-pages.sh" "w52_ex_$TS" || rc=1 ;;
     mutants013)    TS="$(date +%s)"; run mutants013 db/tests/export_013_mutants.sh "w52_m13_$TS" "$OUT/mutants013-patches" || rc=1 ;;
     mutants012)    TS="$(date +%s)"; run mutants012 db/tests/export_012_mutants.sh "w52_m12_$TS" "$OUT/mutants012-patches" || rc=1 ;;
