@@ -80,6 +80,8 @@ export PORTICO_BASE_URL="https://lakeforest.localhost:$PORT"
 export PORTICO_TEST_ACCOUNTS="$WORK/accounts.json"
 export DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$DB"
 export PORTICO_STRICT_SURFACES=1
+# The app is served with a throwaway self-signed certificate: the harness (surface probes included) accepts it, on a loopback host only.
+export PORTICO_IGNORE_HTTPS_ERRORS=1
 if [[ -n "${E2E_COMMAND:-}" ]]; then
   # A command to run against the served app instead of Playwright. It gets its own shell, not eval in this one.
   bash -c "$E2E_COMMAND"

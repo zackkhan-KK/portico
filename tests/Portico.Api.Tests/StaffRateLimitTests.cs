@@ -63,6 +63,42 @@ public sealed class StaffRateLimitTests(PorticoFixture fx)
         Assert.Equal(auditedAfter, audited);   // a refused request floods nothing
     }
 
+    private static Task<HttpResponseMessage> GetWith(HttpClient client, string path, string cookie, params (string Name, string Value)[] headers)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Add("Cookie", cookie);
+        foreach (var (name, value) in headers) request.Headers.Add(name, value);
+        return client.SendAsync(request);
+    }
+
+    [Theory]
+    [InlineData("Sec-Fetch-Site", "cross-site")]
+    [InlineData("Sec-Fetch-Site", "same-site")]      // a sibling tenant's page: the cookie is sent, the request is not ours
+    [InlineData("Origin", "https://othercity.portico.test")]
+    public async Task A_read_that_does_not_come_from_this_origin_is_refused_and_never_counts_toward_the_ceiling(string header, string value)
+    {
+        using var client = ClientWithLimit(3, out var factory);
+        await using var _ = factory;
+        var me = await NewStaffAsync();
+        var cookie = await StaffLogin.SignInAsync(client, me);
+        await using var db = await fx.OpenPrivilegedAsync();
+        var audited = await db.ExecuteScalarAsync<int>("select count(*) from audit_event where actor_id = @a and action = 'submission.read'", new { a = me.Id });
+
+        // Ten of them: far above the ceiling of three. If they counted, the reads below would be 429.
+        for (var i = 0; i < 10; i++)
+        {
+            var refused = await GetWith(client, "/api/staff/submissions?limit=1", cookie, (header, value));
+            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+            Assert.Equal("cross_site_request", await StaffBusinessesTests.ErrorCode(refused));
+        }
+
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(HttpStatusCode.OK, (await GetWith(client, "/api/staff/submissions?limit=1", cookie, ("Sec-Fetch-Site", i == 0 ? "same-origin" : "none"))).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await GetWith(client, "/api/staff/submissions?limit=1", cookie)).StatusCode);
+        // and the refused ones read, and audited, nothing
+        Assert.Equal(audited + 3, await db.ExecuteScalarAsync<int>("select count(*) from audit_event where actor_id = @a and action = 'submission.read'", new { a = me.Id }));
+    }
+
     [Fact]
     public async Task The_ceiling_is_per_staff_member_not_shared()
     {

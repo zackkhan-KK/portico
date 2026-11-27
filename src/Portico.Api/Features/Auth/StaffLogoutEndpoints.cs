@@ -27,6 +27,9 @@ public sealed class StaffLogoutEndpoints : IEndpointModule
 
     private static async Task<IResult> LogoutAsync(HttpContext http, AuditWriter audit, SessionContext session, CancellationToken ct)
     {
+        // A page on a sibling tenant's host can make a browser send this cookie here. Signing a person out is a write,
+        // so it must say it came from this origin; the check is the origin half only, because the console's button sends no body.
+        if (SameOriginWrites.CheckOrigin(http.Request) is { } refused) return refused;
         await audit.WriteAuthEventAsync(AuthAuditAction.Logout, email: null, detail: new { staff_id = session.StaffId }, ct);
         await http.SignOutAsync(AuthSchemes.Staff);
         http.Response.Headers.CacheControl = "no-store";

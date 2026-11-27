@@ -554,7 +554,8 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
 
         var doc = Assert.Single(body.GetProperty("documents").EnumerateArray());
         Assert.Equal(docId, doc.GetProperty("id").GetGuid());
-        Assert.Equal("lease.pdf", doc.GetProperty("filename").GetString());
+        Assert.Equal("lease.pdf", doc.GetProperty("download_name").GetString());   // the cleaned name: the raw filename is not in the response at all
+        Assert.False(doc.TryGetProperty("filename", out _));
         Assert.Equal("application/pdf", doc.GetProperty("content_type").GetString());
         Assert.Equal(2048, doc.GetProperty("byte_size").GetInt64());
         Assert.Equal("pending", doc.GetProperty("scan_status").GetString());

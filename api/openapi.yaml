@@ -235,7 +235,12 @@ paths:
         application/json (else 415 unsupported_media_type) and, when the browser sends
         Sec-Fetch-Site it must be same-origin, and when it sends Origin it must be this
         origin (else 403 cross_site_request; same-site is not enough, because tenants
-        are sibling subdomains). A script that sends neither header is allowed.
+        are sibling subdomains). A script that sends neither header is allowed. Every
+        READ under /api/staff is checked the same way before anything is read, audited or
+        counted toward the per-staff ceiling: Sec-Fetch-Site must be same-origin or none,
+        and Origin, when sent, this origin, so a page on a sibling tenant's host cannot
+        spend a staff member's quota or fill the audit log with their reads (403
+        cross_site_request).
         Every 400 code this operation returns: invalid_body (not a JSON object, not
         valid JSON text such as a lone surrogate, a duplicate member, or over 16 KB),
         unknown_field, validation_failed (status missing or not one of the five,
@@ -287,8 +292,9 @@ paths:
         clean file is answered 503 downloads_unavailable (downloads stay off rather than guess a path).
         A refused download (409, or 503 for want of storage) writes one submission_document.download_refused audit
         row whose after.reason says why (pending, infected, skipped, no_source, or changed_during_request when the
-        scan result changed while the file was being opened), so an attempt to take an unscanned file is on the
-        record. The scan status is checked before storage is asked for the file and again before the first byte.
+        scan result changed while the file was being opened) and whose after.status is the file's scan status when it
+        was refused (for changed_during_request, the status it had by then), so an attempt to take an unscanned file
+        is on the record. The scan status is checked before storage is asked for the file and again before the first byte.
         The stored key is opaque and database-issued; a key that is empty, rooted, holds a backslash or control
         character, or has a "." or ".." segment is never passed to storage and reads as 404 document_missing.
         The saved name is the server's cleaned download_name (control, format, bidirectional and separator
@@ -389,13 +395,17 @@ paths:
         auth.logout event for the tenant. Responds 204. LIMIT: staff sessions are stateless cookies, so this ends
         the browser's session but cannot revoke a copy of the cookie someone already took; the cookie still expires
         at its absolute lifetime and stops working at once if the staff member is suspended. Server-side revocation
-        needs app_session wired into sign-in. Keep this operation LAST in paths: the authorisation matrix signs each
+        needs app_session wired into sign-in. A sign-out must come from this origin: Sec-Fetch-Site same-origin and
+        Origin this origin when the browser sends them (else 403 cross_site_request, and nothing is changed); it needs
+        no body and no Content-Type. Keep this operation LAST in paths: the authorisation matrix signs each
         role in once and reuses the session across operations, and a logout clears it.
       x-error-codes:
         "401": [unauthenticated]
+        "403": [cross_site_request]
       responses:
         "204": { description: Signed out. The session cookie is cleared. }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
 
 components:
   responses:

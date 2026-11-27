@@ -1063,4 +1063,197 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     expect(outline.style).not.toBe('none');                                                 // a focused heading shows it
     expect(parseFloat(outline.width)).toBeGreaterThanOrEqual(2);
   });
+
+  // ===== round 3 =====================================================================================
+
+  test('two quick announcements leave only the second in the live region: a stale message never comes back after it was cleared', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Stale words'), minutesAhead: 80 });
+    const clean = addDocument(fx.id, 'quick.pdf', 'clean');
+    // The refusal arrives at once: "Downloading quick.pdf..." is said, then cleared, well inside the 60 ms the
+    // live region waits before it speaks. The cleared region must stay clear.
+    await page.route(new RegExp(`/documents/${clean}/download$`), (route) =>
+      route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: { code: 'document_missing', message: 'x' } }) }));
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+
+    await detail.getByRole('link', { name: 'Download quick.pdf' }).click();
+    await expect(detail.getByRole('alert')).toBeVisible();
+    await page.waitForTimeout(400);                                                         // far longer than the 60 ms delay
+
+    await expect(page.locator('#announce')).toHaveText('');
+  });
+
+  test('declining Back with an unsent decision puts the address back without adding a history entry', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const a = createSubmission({ tenant: 'lakeforest', businessName: named('Hist A'), minutesAhead: 81 });
+    await page.goto(ROUTES.staffQueue);
+    await queueTable(page).getByRole('link', { name: a.businessName }).click();
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByLabel('Note (optional)').fill('Words I keep.');
+    const before = await page.evaluate(() => history.length);
+
+    page.once('dialog', (d) => { void d.dismiss(); });
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}/${a.id}`));
+    await page.waitForTimeout(200);
+
+    expect(await page.evaluate(() => history.length)).toBe(before);                         // nothing was added
+    expect(await page.evaluate(() => (window as any).navigation.canGoForward)).toBe(false);  // we are on the newest entry again, nothing cut off
+    await expect(detail.getByLabel('Note (optional)')).toHaveValue('Words I keep.');
+    // and nothing was overwritten: agreeing to leave NOW lands on the list, not on whatever was before it
+    page.once('dialog', (d) => { void d.accept(); });
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}(\\?.*)?$`));
+    await expect(detail.getByText('Select an application from the list to review it.')).toBeVisible();
+  });
+
+  test('a decision answered with 401 does not throw the note away: it is shown to copy, with a way back to sign-in', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Ended'), minutesAhead: 82 });
+    await page.route(DETAIL(fx.id), (route) =>
+      route.request().method() === 'PATCH'
+        ? route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'unauthenticated', message: 'Sign in to continue.' } }) })
+        : route.fallback());
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByLabel('Note (optional)').fill('Do not lose these words.');
+    await detail.getByRole('button', { name: 'Confirm decision' }).click();
+
+    await expect(page).toHaveURL(new RegExp(ROUTES.staffSubmission(fx.id)));              // not sent away mid-sentence
+    const alert = detail.getByRole('alert');
+    await expect(alert).toContainText('session ended');
+    await expect(alert).toContainText("wasn't saved");
+    await expect(alert).toBeFocused();
+    await expect(detail.getByLabel('Your unsent note')).toHaveValue('Do not lose these words.');
+    await expect(detail.getByLabel('Your unsent note')).toHaveJSProperty('readOnly', true);
+    await expect(detail.getByText(/Copy it now/)).toBeVisible();
+    await expect(detail.getByRole('link', { name: 'Sign in again' })).toHaveAttribute('href', /\/staff\/sign-in\?next=/);
+  });
+
+  test('a decision with no note answered with 401 goes straight to sign-in (nothing to keep)', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Ended bare'), minutesAhead: 83 });
+    await page.route(DETAIL(fx.id), (route) =>
+      route.request().method() === 'PATCH'
+        ? route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'unauthenticated', message: 'x' } }) })
+        : route.fallback());
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByRole('button', { name: 'Confirm decision' }).click();
+
+    await expect(page).toHaveURL(/\/staff\/sign-in\?next=/);
+  });
+
+  test('each action that would lose an unsent decision asks once, not twice', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const a = createSubmission({ tenant: 'lakeforest', businessName: named('Once A'), minutesAhead: 84 });
+    const b = createSubmission({ tenant: 'lakeforest', businessName: named('Once B'), minutesAhead: 85 });
+    const asked: string[] = [];
+    page.on('dialog', (d) => { asked.push(d.type() + ': ' + d.message().slice(0, 40)); void d.dismiss(); });
+    await page.goto(ROUTES.staffQueue);
+    await queueTable(page).getByRole('link', { name: a.businessName }).click();            // one history entry behind us, so Back is in-page
+    const detail = detailPane(page);
+    const open = async () => {
+      if (!(await detail.getByLabel('Note (optional)').count())) await detail.getByRole('button', { name: 'Decline' }).click();
+      await detail.getByLabel('Note (optional)').fill('Held words.');
+    };
+    const once = async (label: string, act: () => Promise<unknown>) => {
+      asked.length = 0;
+      await open();
+      await act();
+      await page.waitForTimeout(500);
+      expect(asked, label).toHaveLength(1);
+    };
+
+    await once('clicking another application', () => queueTable(page).getByRole('link', { name: b.businessName }).click());
+    await once('arrow key to another application', async () => {
+      await queueTable(page).getByRole('link', { name: a.businessName }).focus();
+      await page.keyboard.press('ArrowDown');
+    });
+    await once('Back', () => page.goBack());
+    await once('sign out', () => page.getByRole('button', { name: 'Sign out' }).click());
+    await once('Escape in the note', async () => { await detail.getByLabel('Note (optional)').press('Escape'); });
+    await once('Cancel', () => detail.getByRole('button', { name: 'Cancel' }).click());
+  });
+
+  test('after the reader agrees to leave, opening the row they moved to does not ask a second time', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const a = createSubmission({ tenant: 'lakeforest', businessName: named('Twice A'), minutesAhead: 96 });
+    const b = createSubmission({ tenant: 'lakeforest', businessName: named('Twice B'), minutesAhead: 95 });
+    let asked = 0;
+    page.on('dialog', (d) => { asked++; void d.accept(); });
+    await page.goto(ROUTES.staffSubmission(a.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByLabel('Note (optional)').fill('Held words.');
+    // B's detail is held, so the move to B is still "loading" when Enter is pressed on it.
+    const release = await hold(page, DETAIL(b.id));
+
+    await queueTable(page).getByRole('link', { name: a.businessName }).focus();
+    await page.keyboard.press('ArrowDown');                    // B is the next row down from A: asked once, and the reader agrees
+    await page.keyboard.press('Enter');                        // opened at once, inside the pause before the arrow's own load
+    release();
+
+    await expect(detail.getByRole('heading', { level: 2, name: b.businessName })).toBeVisible();
+    expect(asked).toBe(1);
+  });
+
+  test('a note error clears as soon as the note changes', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Note error'), minutesAhead: 86 });
+    await page.route(DETAIL(fx.id), (route) =>
+      route.request().method() === 'PATCH'
+        ? route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { code: 'validation_failed', message: 'x', fields: { note: 'bad' } } }) })
+        : route.fallback());
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    const note = detail.getByLabel('Note (optional)');
+    await note.fill('x');
+    await detail.getByRole('button', { name: 'Confirm decision' }).click();
+    await expect(note).toHaveAttribute('aria-invalid', 'true');
+    await expect(detail.getByText(/must be 1 to 2000 characters/)).toBeVisible();
+
+    await note.pressSequentially(' more');
+
+    await expect(note).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(detail.getByText(/must be 1 to 2000 characters/)).toHaveCount(0);
+  });
+
+  test('a failed forms fetch says so beside the filters with Try again, and never leaves an empty filter without a word', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    createSubmission({ tenant: 'lakeforest', form: 'home_occupancy', businessName: named('Forms down'), minutesAhead: 87 });
+    await page.route(/\/api\/staff\/forms$/, (route) => json(route, 500, serverError));
+    await page.goto(ROUTES.staffQueue);
+    await expect(queueTable(page)).toBeVisible();                                           // the list itself still works
+
+    const alert = page.locator('.filters').getByRole('alert');
+    await expect(alert).toContainText("couldn't load the list of forms");
+    await expect(page.getByLabel('Form')).toBeHidden();
+
+    await page.unroute(/\/api\/staff\/forms$/);
+    await alert.getByRole('button', { name: 'Try again' }).click();
+
+    await expect(page.locator('.filters').getByRole('alert')).toHaveCount(0);
+    await expect(page.getByLabel('Form')).toBeVisible();
+    await expect(page.getByLabel('Form').getByRole('option', { name: 'Home Occupancy Self-Certification' })).toHaveCount(1);
+  });
+
+  test('after sign-out the old cookie is refused: sign in, copy the cookie, log out, replay it', async ({ as, request }) => {
+    // LEDGERED SKIP. Staff sessions are signed cookies until W1.1b's server-side sessions merge: a logout cannot revoke one,
+    // so the replay still answers 200 today. W1 (the W1.1b merge) drops StaffLogoutEndpoints and removes this skip line;
+    // the body is the test it must then pass.
+    test.skip(true, 'waiting on API: api:staff-session-revocation - W1.1b server-side sessions');
+    const staff = await as('staff_viewer');
+    const cookies = (await staff.storageState()).cookies;
+    const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+    const out = await staff.post('/api/auth/staff/logout', { data: {} });
+    expect([200, 204]).toContain(out.status());
+    const replay = await request.get('/api/staff/submissions', { headers: { cookie: header } });
+    expect(replay.status()).toBe(401);
+  });
 });

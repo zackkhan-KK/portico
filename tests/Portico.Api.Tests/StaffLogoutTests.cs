@@ -40,6 +40,42 @@ public sealed class StaffLogoutTests(PorticoFixture fx)
         Assert.Equal(before + 1, await db.ExecuteScalarAsync<int>("select count(*) from audit_event where action = 'auth.logout' and tenant_id = @t", new { t = fx.LakeForestId }));
     }
 
+    [Theory]
+    [InlineData("Sec-Fetch-Site", "cross-site")]
+    [InlineData("Sec-Fetch-Site", "same-site")]
+    [InlineData("Origin", "https://evil.example")]
+    public async Task A_logout_that_does_not_come_from_this_origin_is_refused_and_the_session_stays(string header, string value)
+    {
+        var client = fx.ClientFor("lakeforest");
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+        await using var db = await fx.OpenPrivilegedAsync();
+        var before = await db.ExecuteScalarAsync<int>("select count(*) from audit_event where action = 'auth.logout' and tenant_id = @t", new { t = fx.LakeForestId });
+        var request = new HttpRequestMessage(HttpMethod.Post, Path);
+        request.Headers.Add("Cookie", cookie);
+        request.Headers.Add(header, value);
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("cross_site_request", await StaffBusinessesTests.ErrorCode(response));
+        Assert.False(response.Headers.TryGetValues("Set-Cookie", out _));            // the cookie was not cleared
+        Assert.Equal(before, await db.ExecuteScalarAsync<int>("select count(*) from audit_event where action = 'auth.logout' and tenant_id = @t", new { t = fx.LakeForestId }));
+        Assert.Equal(HttpStatusCode.OK, (await StaffLogin.GetAsync(client, "/api/staff/businesses", cookie)).StatusCode);   // still signed in
+    }
+
+    [Fact]
+    public async Task A_same_origin_logout_with_no_body_and_no_content_type_still_works()
+    {
+        var client = fx.ClientFor("lakeforest");
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+        var request = new HttpRequestMessage(HttpMethod.Post, Path);
+        request.Headers.Add("Cookie", cookie);
+        request.Headers.Add("Sec-Fetch-Site", "same-origin");
+        request.Headers.Add("Origin", "https://lakeforest.portico.test");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.SendAsync(request)).StatusCode);
+    }
+
     [Fact]
     public async Task With_no_session_it_is_401_and_records_nothing()
     {

@@ -182,7 +182,51 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         Assert.DoesNotContain("awaiting", text, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, await DownloadAuditCount(document));
         Assert.Equal(["changed_during_request"], await RefusedReasons(document));
+        // The audit row says what refused it: the status the file HAD by then, not only that it changed.
+        await using var priv = await fx.OpenPrivilegedAsync();
+        Assert.Equal("infected", await priv.ExecuteScalarAsync<string>(
+            "select after->>'status' from audit_event where action = 'submission_document.download_refused' and entity_id = @document", new { document }));
     }
+
+    [Fact]
+    public async Task A_refusal_at_the_gate_records_the_status_that_refused_it()
+    {
+        var (submission, document, _skippedKey) = await NewDocument(fx.LakeForestId, "skipped");
+        using var client = ClientWith(new FakeSource(), out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        await StaffLogin.GetAsync(client, Url(submission, document), cookie);
+
+        await using var db = await fx.OpenPrivilegedAsync();
+        var row = await db.QuerySingleAsync("select after->>'reason' as reason, after->>'status' as status from audit_event where action = 'submission_document.download_refused' and entity_id = @document", new { document });
+        Assert.Equal("skipped", (string)row.reason);
+        Assert.Equal("skipped", (string)row.status);
+    }
+
+    [Fact]
+    public async Task The_detail_names_a_file_only_by_its_cleaned_download_name_the_raw_filename_never_leaves_the_API()
+    {
+        const string hostile = "ev\u202Eil\u0007 name\r\n.pdf";
+        var (submission, document, _hostileKey) = await NewDocument(fx.LakeForestId, "clean", filename: hostile);
+        using var client = ClientWith(new FakeSource(), out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await StaffLogin.GetAsync(client, $"/api/staff/submissions/{submission}", cookie);
+        var text = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var doc = System.Text.Json.JsonDocument.Parse(text);
+        var file = doc.RootElement.GetProperty("documents").EnumerateArray().Single(d => d.GetProperty("id").GetGuid() == document);
+        Assert.False(file.TryGetProperty("filename", out var rawName));                                  // no raw name at all
+        var cleaned = file.GetProperty("download_name").GetString()!;
+        Assert.Equal(StaffDocumentsEndpointsSafeName(hostile), cleaned);
+        Assert.DoesNotContain(cleaned, c => char.IsControl(c) || c == '\u202E');
+        Assert.DoesNotContain("ev\\u202Eil", text);                                            // and not smuggled in under another key
+    }
+
+    private static string StaffDocumentsEndpointsSafeName(string raw) => Portico.Api.Features.Staff.StaffDocumentsEndpoints.SafeName(raw);
 
     [Fact]
     public async Task A_filename_that_could_break_the_header_is_neutralised()

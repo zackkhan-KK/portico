@@ -158,9 +158,12 @@
 
   /** A polite announcement that is read even when the same words were said before. */
   function announceIn(region, text) {
+    // One pending message per region. A newer call, even an empty one, cancels the older, so a stale message can
+    // never appear after it was cleared or after the words that replaced it.
+    clearTimeout(region._announceTimer);
     region.textContent = '';
     if (!text) return;
-    setTimeout(function () { region.textContent = text; }, 60);
+    region._announceTimer = setTimeout(function () { region.textContent = text; }, 60);
   }
 
   // ---- sign out (every console page) ---------------------------------------------------------
@@ -404,9 +407,22 @@
     }
 
     function loadForms() {
+      var filters = document.querySelector('.filters');
+      var old = $('forms-alert');
+      if (old) old.remove();
       return api('/api/staff/forms').then(function (r) {
         if (r.status === 401) { endSession(); return; }
-        if (r.status === 200 && r.data && Array.isArray(r.data.items)) forms = r.data.items;
+        if (r.status === 200 && r.data && Array.isArray(r.data.items)) {
+          forms = r.data.items;
+        } else {
+          // Not an empty filter: say the list of forms is missing, and offer to fetch it again. The list itself still works.
+          var retry = h('button', { class: 'button button--secondary', type: 'button' }, 'Try again');
+          retry.addEventListener('click', function () { loadForms(); });
+          var alert = h('div', { class: 'error-summary', id: 'forms-alert', role: 'alert' },
+            h('p', null, "We couldn't load the list of forms, so you can't filter by form yet."),
+            h('div', { class: 'actions' }, retry));
+          filters.insertBefore(alert, filters.firstChild);
+        }
         if (formFilter && !formByKey(formFilter) && forms.length) formFilter = '';   // a form this organisation does not have
         buildFilters();
       });
@@ -593,7 +609,7 @@
     }
 
     function syncUrl() {
-      history.replaceState(history.state, '', pathFor(selectedId));
+      history.replaceState({ id: selectedId, n: here }, '', pathFor(selectedId));
     }
 
     list.addEventListener('click', function (e) {
@@ -622,6 +638,7 @@
       // not one per row passed: each load is an audited read.
       var id = target.getAttribute('data-id');
       if (!confirmLeave('open another application')) return;
+      leaveApprovedFor = id;      // the reader agreed to leave for THIS row: opening it before the pause ends is not a second question
       setTabStop(target);
       target.focus();
       selectedId = id;
@@ -655,6 +672,21 @@
       return window.confirm('You have a decision you have not sent. Leave it and ' + action + '?');
     }
     leaveGuard = confirmLeave;
+    var leaveApprovedFor = '';   // the row an arrow key has already been confirmed to leave for
+
+    // History. Each entry the console makes carries its position n. When the reader presses Back or Forward and then declines
+    // to leave an unsent decision, the way back to where they were is history.go(-delta): the stack is left exactly as it was.
+    // (pushState would add an entry and cut the forward one off; replaceState would overwrite the entry they just left, so the
+    // NEXT Back would skip past the list.)
+    var issued = 0;      // the highest n handed out
+    var here = 0;        // the n of the entry the reader is on
+    var restoring = false;
+    history.replaceState({ id: selectedId, n: here }, '', location.pathname + location.search);
+
+    function go(push, id, url) {
+      if (push) { issued += 1; here = issued; history.pushState({ id: id, n: here }, '', url); }
+      else history.replaceState({ id: id, n: here }, '', url);
+    }
 
     window.addEventListener('beforeunload', function (e) {
       if (!leaving && draft && draft.note.trim()) { e.preventDefault(); e.returnValue = ''; }
@@ -676,7 +708,9 @@
 
     function select(id, opts) {
       clearTimeout(moveTimer);
-      if (id !== (current && current.id) && !opts.confirmed && !confirmLeave('open another application')) {
+      var approved = opts.confirmed || leaveApprovedFor === id;
+      leaveApprovedFor = '';
+      if (id !== (current && current.id) && !approved && !confirmLeave('open another application')) {
         selectedId = current ? current.id : selectedId;
         markCurrent();
         return;
@@ -685,7 +719,7 @@
       selectedId = id;
       markCurrent();
       var url = pathFor(id);
-      if (location.pathname + location.search !== url) (opts.push ? history.pushState : history.replaceState).call(history, { id: id }, '', url);
+      if (location.pathname + location.search !== url) go(opts.push, id, url);
       say('', false);
       return loadDetail(id, { focus: opts.explicit ? 'title' : null });
     }
@@ -708,7 +742,16 @@
     }
 
     window.addEventListener('popstate', function () {
-      if (!confirmLeave('go back')) { history.pushState(null, '', pathFor(selectedId)); return; }   // stay where you were
+      if (restoring) { restoring = false; return; }                       // our own go(): we are back where we were
+      var arrived = history.state && typeof history.state.n === 'number' ? history.state.n : -1;   // an entry from before the console
+      // Declined: stay where you were, by undoing the move. No entry is added, none is overwritten.
+      if (!confirmLeave('go back')) {
+        var delta = arrived - here;
+        if (delta !== 0) { restoring = true; history.go(-delta); }
+        else history.replaceState({ id: selectedId, n: here }, '', pathFor(selectedId));
+        return;
+      }
+      here = arrived;
       var id = idFromPath();
       params = new URLSearchParams(location.search);
       var wantedStatus = isStatus(params.get('status')) ? params.get('status') : '';
@@ -787,7 +830,7 @@
         e.preventDefault();
         if (!confirmLeave('go back to the list')) return;
         draft = null;
-        history.pushState({}, '', pathFor(''));
+        go(true, '', pathFor(''));
         showIdle({ focus: true });
       });
       focusTitle();
@@ -1043,7 +1086,10 @@
         if (text) payload.note = text;
         // The version is the ETag the server sent with the page the reader is looking at.
         api('/api/staff/submissions/' + encodeURIComponent(d.id), { method: 'PATCH', ifMatch: d.etag, body: payload }).then(function (r) {
-          if (r.status === 401) return endSession();
+          if (r.status === 401) {
+            if (!text) return endSession();      // nothing typed: nothing to keep
+            return sessionEndedWithNote(slot, text);
+          }
           if (r.status === 200) {
             draft = null;
             return loadDetail(d.id, { silent: true, focus: 'title' }).then(function (outcome) {
@@ -1066,6 +1112,22 @@
           cancel.disabled = false;
         });
       });
+    }
+
+    /**
+     * The session ended while a decision with a note was being sent. The page is NOT replaced: the words are shown to
+     * copy (they were not saved and cannot be sent now), and a link goes to sign-in and back to this application.
+     */
+    function sessionEndedWithNote(slot, text) {
+      draft = null;   // the note is on screen as text to copy, so leaving the page loses nothing the reader was not told about
+      say('', false);
+      var back = location.pathname.indexOf('/staff/') === 0 ? location.pathname : '/staff/submissions';
+      var link = h('a', { href: '/staff/sign-in?next=' + encodeURIComponent(back) + '&reason=ended' }, 'Sign in again');
+      var alert = h('div', { class: 'error-summary', role: 'alert', tabindex: '-1' },
+        h('p', null, "Your session ended, so your decision wasn't saved. Copy your note below if you still need it, then sign in again."),
+        h('div', { class: 'actions' }, link));
+      slot.replaceChildren(alert, unsentNote(text));
+      alert.focus();
     }
 
     function removeAlert(slot) {
@@ -1110,6 +1172,15 @@
         if (existing) existing.remove();
         controls.field.append(h('p', { class: 'field-error', id: errorId }, 'Your note must be 1 to 2000 characters of plain text. Your decision wasn\'t saved.'));
         controls.note.focus();
+        // The error describes the words that were sent. The moment they change it no longer describes them.
+        controls.note.addEventListener('input', function clear() {
+          controls.note.removeEventListener('input', clear);
+          controls.field.classList.remove('field--error');
+          controls.note.removeAttribute('aria-invalid');
+          controls.note.setAttribute('aria-describedby', 'decision-note-hint');
+          var stale = $(errorId);
+          if (stale) stale.remove();
+        });
         return;
       } else if (r.status === 429) {
         text = 'You are making requests faster than this console allows. Your decision wasn\'t saved. Wait a moment, then try again.';

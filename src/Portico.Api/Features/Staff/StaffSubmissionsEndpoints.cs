@@ -85,9 +85,13 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
 
     public sealed record Page(IReadOnlyList<SubmissionSummary> Items, string? NextCursor);
 
+    private sealed record ListRow(
+        Guid Id, string? Reference, string Status, string? StatusesJson, string FormKey, string? FormTitle, int FormVersion,
+        Guid? BusinessId, string? BusinessName, string? SubmitterEmail, DateTime SubmittedAt, DateTime? ReviewedAt);
+
     public sealed record DocumentMetadata(
-        Guid Id, string Filename, string ContentType, long ByteSize, string ScanStatus, DateTime UploadedAt, bool Downloadable,
-        string DownloadName);
+        Guid Id, [property: System.Text.Json.Serialization.JsonIgnore] string Filename, string ContentType, long ByteSize, string ScanStatus,
+        DateTime UploadedAt, bool Downloadable, string DownloadName);
 
     public sealed record SubmissionDetail(
         Guid Id, string? Reference, string Status, string StatusLabel, string FormKey, string FormTitle, int FormVersion,
@@ -161,12 +165,9 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
                 return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_form", "form is not a form this organisation has.");
         }
 
-        var rows = (await db.QueryAsync<SubmissionSummary>("""
+        var fetched = (await db.QueryAsync<ListRow>("""
             select s.id, s.reference, s.status,
-                   case when jsonb_typeof(f.schema->'statuses') = 'array' then
-                     (select nullif(trim(e->>'label'), '') from jsonb_array_elements(f.schema->'statuses') e
-                      where jsonb_typeof(e) = 'object' and e->>'key' = s.status and nullif(trim(e->>'label'), '') is not null limit 1)
-                   end as status_label,
+                   (f.schema->'statuses')::text as statuses_json,
                    f.key as form_key, f.title as form_title, s.form_version,
                    s.business_id, b.legal_name as business_name, s.submitter_email::text as submitter_email,
                    s.submitted_at, s.reviewed_at
@@ -181,10 +182,13 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
             """,
             new { status, form, afterAt, afterId, take = limit + 1 }, ct)).ToList();
 
-        var hasMore = rows.Count > limit;
-        if (hasMore) rows.RemoveAt(rows.Count - 1);
-        // A form that names no word for a status gets the plain default, so the console never shows a blank.
-        rows = rows.Select(r => r with { StatusLabel = r.StatusLabel ?? FormStatuses.DefaultLabel(r.Status) }).ToList();
+        var hasMore = fetched.Count > limit;
+        if (hasMore) fetched.RemoveAt(fetched.Count - 1);
+        // A form that names no word for a status gets the plain default, so the console never shows a blank. The label is
+        // decided in ONE place (FormStatuses), the same reader the detail and the forms list use: there is no SQL copy of it.
+        var rows = fetched.Select(r => new SubmissionSummary(
+            r.Id, r.Reference, r.Status, FormStatuses.LabelFromStatuses(r.StatusesJson, r.Status), r.FormKey, r.FormTitle, r.FormVersion,
+            r.BusinessId, r.BusinessName, r.SubmitterEmail, r.SubmittedAt, r.ReviewedAt)).ToList();
 
         await audit.WriteManyAsync("submission.read", "submission", rows.Select(r => r.Id).ToList(), ct);
 

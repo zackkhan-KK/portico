@@ -85,7 +85,7 @@ public sealed class StaffDocumentsEndpoints : IEndpointModule
         // The gate. Everything but 'clean' is refused before storage is touched, and the refusal is recorded.
         if (document.ScanStatus != "clean")
         {
-            await Refused(audit, document, document.ScanStatus, ct);
+            await Refused(audit, document, document.ScanStatus, document.ScanStatus, ct);
             return NotClean(document.ScanStatus);
         }
 
@@ -94,7 +94,7 @@ public sealed class StaffDocumentsEndpoints : IEndpointModule
         var source = http.RequestServices.GetService<IStaffDocumentSource>();
         if (source is null)
         {
-            await Refused(audit, document, "no_source", ct);
+            await Refused(audit, document, "no_source", document.ScanStatus, ct);
             return ApiErrors.Of(StatusCodes.Status503ServiceUnavailable, "downloads_unavailable",
                 "File downloads aren't switched on yet. Nothing was changed. Ask an administrator to switch them on.");
         }
@@ -121,7 +121,7 @@ public sealed class StaffDocumentsEndpoints : IEndpointModule
             if (current != "clean")
             {
                 await stream.DisposeAsync();
-                await Refused(audit, document, "changed_during_request", ct);
+                await Refused(audit, document, "changed_during_request", current, ct);
                 return NotClean(current);   // what the file IS now, not what it was
             }
 
@@ -142,8 +142,9 @@ public sealed class StaffDocumentsEndpoints : IEndpointModule
         return Results.Stream(stream, "application/octet-stream", fileDownloadName: SafeName(document.Filename));
     }
 
-    private static Task Refused(AuditWriter audit, DocumentRow document, string reason, CancellationToken ct) =>
-        audit.WriteAsync("submission_document.download_refused", "submission_document", document.Id, after: new { reason }, ct: ct);
+    /// <summary>The refusal row says why (reason) and what the file's scan status was when it refused (status): for a change during the request that is the status it HAD by then.</summary>
+    private static Task Refused(AuditWriter audit, DocumentRow document, string reason, string status, CancellationToken ct) =>
+        audit.WriteAsync("submission_document.download_refused", "submission_document", document.Id, after: new { reason, status }, ct: ct);
 
     private static IResult NotFound() =>
         ApiErrors.Of(StatusCodes.Status404NotFound, "not_found", "There is no such file on this application.");

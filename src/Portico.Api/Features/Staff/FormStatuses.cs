@@ -25,25 +25,40 @@ public static class FormStatuses
         Defaults.FirstOrDefault(d => d.Key == status)?.Label ?? status;
 
     /// <summary>All five statuses with the form's words where it has them, in work order. Never throws.</summary>
-    public static IReadOnlyList<StatusLabel> For(string? schemaJson)
-    {
-        var named = Named(schemaJson);
-        return Defaults.Select(d => named.TryGetValue(d.Key, out var label) ? new StatusLabel(d.Key, label) : d).ToList();
-    }
+    public static IReadOnlyList<StatusLabel> For(string? schemaJson) => With(NamedInSchema(schemaJson));
+
+    /// <summary>The same, from just the schema's `statuses` member (what the list reads, so it need not carry whole schemas).</summary>
+    public static IReadOnlyList<StatusLabel> ForStatuses(string? statusesJson) => With(NamedIn(statusesJson, wholeSchema: false));
 
     public static string LabelFor(string? schemaJson, string status) =>
         For(schemaJson).FirstOrDefault(s => s.Key == status)?.Label ?? DefaultLabel(status);
 
-    private static Dictionary<string, string> Named(string? schemaJson)
+    public static string LabelFromStatuses(string? statusesJson, string status) =>
+        ForStatuses(statusesJson).FirstOrDefault(s => s.Key == status)?.Label ?? DefaultLabel(status);
+
+    private static IReadOnlyList<StatusLabel> With(Dictionary<string, string> named) =>
+        Defaults.Select(d => named.TryGetValue(d.Key, out var label) ? new StatusLabel(d.Key, label) : d).ToList();
+
+    private static Dictionary<string, string> NamedInSchema(string? schemaJson) => NamedIn(schemaJson, wholeSchema: true);
+
+    /// <summary>
+    /// THE reader: the only code that decides what a form calls a status. A label counts only when it is text of 1 to 120
+    /// characters after trimming, on an entry that is an object with a `key` that is one of the five statuses; the first such
+    /// entry for a key wins. Anything else names nothing and the plain word applies.
+    /// </summary>
+    private static Dictionary<string, string> NamedIn(string? json, bool wholeSchema)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (string.IsNullOrWhiteSpace(schemaJson)) return result;
+        if (string.IsNullOrWhiteSpace(json)) return result;
         try
         {
-            using var doc = JsonDocument.Parse(schemaJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object
-                || !doc.RootElement.TryGetProperty("statuses", out var statuses)
-                || statuses.ValueKind != JsonValueKind.Array) return result;
+            using var doc = JsonDocument.Parse(json);
+            var statuses = doc.RootElement;
+            if (wholeSchema)
+            {
+                if (statuses.ValueKind != JsonValueKind.Object || !statuses.TryGetProperty("statuses", out statuses)) return result;
+            }
+            if (statuses.ValueKind != JsonValueKind.Array) return result;
             foreach (var entry in statuses.EnumerateArray())
             {
                 if (entry.ValueKind != JsonValueKind.Object) continue;

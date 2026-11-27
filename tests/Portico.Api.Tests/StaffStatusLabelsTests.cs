@@ -126,6 +126,81 @@ public sealed class StaffStatusLabelsTests(PorticoFixture fx)
         Assert.Equal(5, detail.GetProperty("form_statuses").GetArrayLength());
     }
 
+    // ONE source for a status's words (FormStatuses). Every shape of statuses a form can hold must give the SAME label in the list,
+    // in the detail and in the forms list, and it must be the one this table says. The shapes are the ones a hand-written reader of
+    // the JSON and a hand-written SQL expression would treat differently.
+    [Theory]
+    [InlineData("""[{"key":"accepted","label":"Certified"}]""", "Certified")]
+    [InlineData("""[{"key":"accepted","label":"  Certified  "}]""", "Certified")]                       // trimmed
+    [InlineData("""[{"key":"accepted","label":""},{"key":"accepted","label":"Second"}]""", "Second")]  // an empty one names nothing
+    [InlineData("""[{"key":"accepted","label":"First"},{"key":"accepted","label":"Second"}]""", "First")]   // first valid one wins
+    [InlineData("""[{"key":"accepted","label":5}]""", "Accepted")]                                      // not text
+    [InlineData("""[{"key":"accepted"}]""", "Accepted")]                                                // no label
+    [InlineData("""[{"label":"No key"}]""", "Accepted")]
+    [InlineData("""["accepted"]""", "Accepted")]                                                        // entries that are not objects
+    [InlineData("""[{"key":"archived","label":"Not a status"}]""", "Accepted")]
+    [InlineData("""{"accepted":"Certified"}""", "Accepted")]                                            // not an array
+    [InlineData("""null""", "Accepted")]
+    [InlineData("""[]""", "Accepted")]
+    public async Task The_list_the_detail_and_the_forms_list_cannot_disagree_about_a_status_label(string statusesJson, string expected)
+    {
+        var town = await TownAsync();
+        var key = "sync_" + Guid.NewGuid().ToString("N")[..10];
+        await using (var db = await fx.OpenPrivilegedAsync())
+        {
+            await db.ExecuteAsync("""
+                insert into form_definition (tenant_id, key, version, title, schema, is_active)
+                values (@tenant, @key, 1, 'Sync form', jsonb_build_object('statuses', @statuses::jsonb), true)
+                """, new { tenant = town.Id, key, statuses = statusesJson });
+        }
+        // a long label is a case of its own: more than 120 characters names nothing, in every reader alike
+        var submission = await NewSubmissionAsync(town.Id, key, "accepted");
+        var client = fx.ClientFor(Slug);
+        var cookie = await StaffLogin.SignInAsync(client, town.Reviewer);
+
+        var fromList = (await Json(await StaffLogin.GetAsync(client, $"/api/staff/submissions?limit=1&form={key}", cookie))).GetProperty("items")[0].GetProperty("status_label").GetString();
+        var detail = await Json(await StaffLogin.GetAsync(client, $"/api/staff/submissions/{submission}", cookie));
+        var fromForms = (await Json(await StaffLogin.GetAsync(client, "/api/staff/forms", cookie))).GetProperty("items").EnumerateArray()
+            .Single(f => f.GetProperty("key").GetString() == key).GetProperty("statuses").EnumerateArray()
+            .Single(s => s.GetProperty("key").GetString() == "accepted").GetProperty("label").GetString();
+
+        Assert.Equal(expected, fromList);
+        Assert.Equal(expected, detail.GetProperty("status_label").GetString());
+        Assert.Equal(expected, fromForms);
+    }
+
+    [Fact]
+    public async Task A_label_of_more_than_120_characters_names_nothing_in_the_list_the_detail_and_the_forms_list_alike()
+    {
+        var town = await TownAsync();
+        var key = "long_" + Guid.NewGuid().ToString("N")[..10];
+        var statuses = System.Text.Json.JsonSerializer.Serialize(new[] { new { key = "accepted", label = new string('x', 121) } });
+        await using (var db = await fx.OpenPrivilegedAsync())
+            await db.ExecuteAsync("""
+                insert into form_definition (tenant_id, key, version, title, schema, is_active)
+                values (@tenant, @key, 1, 'Long form', jsonb_build_object('statuses', @statuses::jsonb), true)
+                """, new { tenant = town.Id, key, statuses });
+        var submission = await NewSubmissionAsync(town.Id, key, "accepted");
+        var client = fx.ClientFor(Slug);
+        var cookie = await StaffLogin.SignInAsync(client, town.Reviewer);
+
+        var fromList = (await Json(await StaffLogin.GetAsync(client, $"/api/staff/submissions?limit=1&form={key}", cookie))).GetProperty("items")[0].GetProperty("status_label").GetString();
+        var fromDetail = (await Json(await StaffLogin.GetAsync(client, $"/api/staff/submissions/{submission}", cookie))).GetProperty("status_label").GetString();
+
+        Assert.Equal("Accepted", fromList);
+        Assert.Equal("Accepted", fromDetail);
+    }
+
+    private async Task<Guid> NewSubmissionAsync(Guid tenant, string form, string status)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<Guid>("""
+            insert into submission (tenant_id, form_definition_id, form_version, data, status)
+            select f.tenant_id, f.id, f.version, '{}'::jsonb, @status from form_definition f
+            where f.tenant_id = @tenant and f.key = @form and f.is_active returning id
+            """, new { tenant, form, status });
+    }
+
     [Fact]
     public async Task The_forms_the_tenant_has_are_listed_with_their_titles_and_status_words_active_ones_only()
     {

@@ -103,7 +103,7 @@ public sealed class StaffWriteGuardTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task A_same_origin_browser_write_a_scripted_write_and_a_read_are_unaffected()
+    public async Task A_same_origin_browser_write_a_scripted_write_and_a_same_origin_read_are_unaffected()
     {
         var client = fx.ClientFor("lakeforest");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
@@ -118,10 +118,14 @@ public sealed class StaffWriteGuardTests(PorticoFixture fx)
         var script = await Patch(client, cookie, b, etagB);   // no browser headers at all
         var read = new HttpRequestMessage(HttpMethod.Get, "/api/staff/submissions");
         read.Headers.Add("Cookie", cookie);
-        read.Headers.Add("Sec-Fetch-Site", "cross-site");
+        read.Headers.Add("Sec-Fetch-Site", "same-origin");
+        var navigation = new HttpRequestMessage(HttpMethod.Get, "/api/staff/submissions");   // a person following an address
+        navigation.Headers.Add("Cookie", cookie);
+        navigation.Headers.Add("Sec-Fetch-Site", "none");
 
         Assert.Equal(HttpStatusCode.OK, browser.StatusCode);
         Assert.Equal(HttpStatusCode.OK, script.StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(read)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(navigation)).StatusCode);
     }
 }
