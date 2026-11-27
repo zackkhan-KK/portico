@@ -1,0 +1,85 @@
+61d6e91c38a4d5459fa9839712e8b5c40786bdba
+$ ./setup.sh
+pgserver: 127.0.0.1:61649
+registration ok: every db suite, Playwright spec and .NET test project is wired into what CI runs
+==> creating database w52_base1
+==> migrations
+    db/migrations/001_schema.sql
+    db/migrations/002_rls.sql
+    db/migrations/003_fixes.sql
+    db/migrations/004_public_functions.sql
+    db/migrations/005_hardening.sql
+    db/migrations/006_auth_audit.sql
+    db/migrations/007_staff_login_result.sql
+    db/migrations/008_definer_hardening.sql
+    db/migrations/009_business_write_split.sql
+    db/migrations/010_sessions_tokens.sql
+    db/migrations/011_submit_v2.sql
+    db/migrations/012_export.sql
+    db/migrations/990_role_grants.sql
+==> seed
+    Lake Forest tenant and both form definitions loaded
+    portico_app may now log in (password from PORTICO_APP_PASSWORD)
+    portico_auth may now log in (password from PORTICO_AUTH_PASSWORD)
+    portico_scanner may now log in (password from PORTICO_SCANNER_PASSWORD)
+==> test suites (one database per suite, from migrations)
+---- definer_008: output (database w52_base1_t_definer_008 kept for inspection) ----
+psql:db/tests/definer_008_test.sql:59: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+psql:db/tests/definer_008_test.sql:124: ERROR:  FAIL [S1a] the security definer functions are exactly the forty-two expected (thirteen from 008, eleven from 010, nine from 011, two from 012, seven from 013); differences: export_businesses_page(uuid,uuid,integer,uuid,integer) is expected but not security definer, export_claim(uuid,integer) is expected but not security definer, export_complete(uuid,uuid,integer,text,bigint) is expected but not security definer, export_fail(uuid,uuid,integer,text) is expected but not security definer, export_renew_lease(uuid,uuid,integer,integer) is expected but not security definer, export_submissions_page(uuid,uuid,integer,uuid,integer) is expected but not security definer, export_tenants_with_work() is expected but not security definer : condition was f
+---- sessions_010: output (database w52_base1_t_sessions_010 kept for inspection) ----
+psql:db/tests/sessions_010_test.sql:156: NOTICE:  pass  [P1] portico_app may select app_session and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:163: NOTICE:  pass  [P2] portico_app may select auth_token and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:170: NOTICE:  pass  [P3] portico_app may select login_attempt and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:178: NOTICE:  pass  [P4] portico_app may select claim_token and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:185: NOTICE:  pass  [P5] portico_app may select business_account and may not insert, update or delete it (accounts exist only through register_business_account)
+psql:db/tests/sessions_010_test.sql:191: NOTICE:  pass  [E1] PUBLIC may execute no security definer function
+psql:db/tests/sessions_010_test.sql:209: NOTICE:  pass  [E2] portico_app may execute exactly its pinned definer functions (eleven from 010/011, two from 012)
+psql:db/tests/sessions_010_test.sql:223: NOTICE:  pass  [E3] portico_auth may execute exactly its pinned definer functions (fourteen)
+psql:db/tests/sessions_010_test.sql:236: ERROR:  FAIL [E3b] portico_scanner may execute exactly its pinned definer functions (fourteen): the scan and sweep set (seven) and the export worker set (seven), and nothing of the request path or of sign-in : condition was f
+---- export_worker_013: output (database w52_base1_t_export_worker_013 kept for inspection) ----
+psql:db/tests/export_worker_013_test.sql:98: NOTICE:  pass  [F1] fixture: five tenant A businesses
+psql:db/tests/export_worker_013_test.sql:99: NOTICE:  pass  [F2] fixture: three tenant A submissions
+psql:db/tests/export_worker_013_test.sql:100: NOTICE:  pass  [F3] fixture: tenant B has its own rows (three businesses, two submissions)
+psql:db/tests/export_worker_013_test.sql:109: ERROR:  FAIL [E1] portico_scanner can execute all seven worker functions : expected 7, got 0
+---- rollback_008: output (database w52_base1_t_rollback_008 kept for inspection) ----
+ROLLBACK CHECK FAILED: the suite is not green BEFORE the rollback: psql:db/tests/definer_008_test.sql:124: ERROR:  FAIL [S1a] the security definer functions are exactly the forty-two expected (thirteen from 008, eleven from 010, nine from 011, two from 012, seven from 013); differences: export_businesses_page(uuid,uuid,integer,uuid,integer) is expected but not security definer, export_claim(uuid,integer) is expected but not security definer, export_complete(uuid,uuid,integer,text,bigint) is expected but not security definer, export_fail(uuid,uuid,integer,text) is expected but not security definer, export_renew_lease(uuid,uuid,integer,integer) is expected but not security definer, export_submissions_page(uuid,uuid,integer,uuid,integer) is expected but not security definer, export_tenants_with_work() is expected but not security definer : condition was f
+---- rollback_011: output (database w52_base1_t_rollback_011 kept for inspection) ----
+psql: error: db/rollback/013_down.sql: No such file or directory
+---- rollback_010: output (database w52_base1_t_rollback_010 kept for inspection) ----
+ROLLBACK 010 CHECK FAILED: after applying 010 and 990 twice: the suite is not green: psql:db/tests/sessions_010_test.sql:236: ERROR:  FAIL [E3b] portico_scanner may execute exactly its pinned definer functions (fourteen): the scan and sweep set (seven) and the export worker set (seven), and nothing of the request path or of sign-in : condition was f
+---- grants_990: output (database w52_base1_t_grants_990 kept for inspection) ----
+GRANTS 990 SCANNER CHECK FAILED: the pin gives portico_scanner 7 functions, not its fourteen (seven scan and sweep functions of 011, seven export worker functions of 013)
+---- rollback_012: output (database w52_base1_t_rollback_012 kept for inspection) ----
+psql: error: db/migrations/013_*.sql: No such file or directory
+---- export_012: output (database w52_base1_t_export_012 kept for inspection) ----
+psql: error: db/migrations/013_export_worker.sql: No such file or directory
+---- rollback_013: output (database w52_base1_t_rollback_013 kept for inspection) ----
+sed: db/rollback/990_before_013.sql: No such file or directory
+ROLLBACK 013 CHECK FAILED: db/rollback/990_before_013.sql is not the current 990 minus the seven export worker pin lines: 1,147d0 < -- Portico 990: the ONLY place the per-role EXECUTE lists are pinned and applied. Runs last (lexical order), on every < -- migrate, and is idempotent. See docs/reviews/role-grants-contract.md. < -- < -- WHY A FILE OF ITS OWN. 010 used to pin the lists itself and raise if a named function did not exist. A later migration < -- that replaces a signature (or adds a function) would make a SECOND apply of the chain abort in 010, and the startup 
+---- export_013: output (database w52_base1_t_export_013 kept for inspection) ----
+EXPORT 013 CHECK FAILED: A: session 1 was never seen holding its transaction
+
+  isolation        10/10  ok
+  security_003     20/20  ok
+  hardening_005    12/12  ok
+  auth_audit_006   7/7  ok
+  staff_login_007  21/21  ok
+  definer_008      1/105  FAILED (psql exit 3)
+  sessions_010     8/189  FAILED (psql exit 3)
+  control_coverage 187/187  ok
+  write_split_009  77/77  ok
+  submit_v2_011    187/187  ok
+  export_job       122/122  ok
+  export_worker_013 3/97  FAILED (psql exit 3)
+  rollback_008     FAILED
+  rollback_009     down file ok, suite fails on [B1]
+  rollback_011     FAILED
+  rollback_010     FAILED
+  grants_990       FAILED
+  rollback_012     FAILED
+  export_012       FAILED
+  rollback_013     FAILED
+  export_013       FAILED
+
+TESTS FAILED: at least one suite did not pass with its exact expected count.
+exit: 1

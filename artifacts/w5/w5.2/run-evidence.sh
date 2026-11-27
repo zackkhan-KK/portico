@@ -41,7 +41,8 @@ for stage in "$@"; do
     suite)   DB=w52_suite run suite ./setup.sh || rc=1 ;;
     suite013)      TS="$(date +%s)"; (cd "${TREE:-.}" && run suite013 "$SELF/run-013-suite.sh" "w52_s013_$TS") || rc=1 ;;
     dotnet-worker) run dotnet-worker dotnet test tests/Portico.Api.Tests -nologo --filter "FullyQualifiedName~ExportWorkerTests|FullyQualifiedName~ExportCsvTests" || rc=1 ;;
-    checks013)     TS="$(date +%s)"; run checks013 bash -c "db/tests/export_worker_013_check.sh w52_c013_$TS && db/tests/rollback_013_check.sh w52_r013_$TS" || rc=1 ;;
+    checks013)     TS="$(date +%s)"
+                   run checks013 bash -c "psql -X -q -c 'create database w52_c013_$TS' postgres && db/tests/export_worker_013_check.sh w52_c013_$TS && psql -X -q -c 'create database w52_r013_$TS' postgres && db/tests/rollback_013_check.sh w52_r013_$TS" || rc=1 ;;
     *) echo "unknown stage: $stage" >&2; rc=2 ;;
   esac
 done
