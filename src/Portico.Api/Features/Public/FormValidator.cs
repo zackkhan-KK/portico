@@ -73,7 +73,8 @@ public static partial class FormValidator
         return new ValidationOutcome(data, Cap(errors), errors);
     }
 
-    private static IReadOnlyList<FieldError> Cap(List<FieldError> errors)
+    /// <summary>The same cap for every list a client is shown, validator and JSON reader alike.</summary>
+    public static IReadOnlyList<FieldError> Cap(IReadOnlyList<FieldError> errors)
     {
         if (errors.Count <= MaxReportedErrors) return errors;
         var shown = errors.Take(MaxReportedErrors).ToList();
