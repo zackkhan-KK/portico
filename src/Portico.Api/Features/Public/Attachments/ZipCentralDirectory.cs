@@ -1,49 +1,43 @@
-// Reads the ZIP end-of-central-directory record (EOCD) and nothing else, so the number of entries a file DECLARES is known
-// before System.IO.Compression is asked to open it. Opening a ZipArchive reads the whole central directory into memory;
-// a crafted file with hundreds of thousands of entries makes that expensive, and a count check made AFTER opening is too late.
+// Looks at a ZIP's central directory BEFORE System.IO.Compression is asked to open it. Opening a ZipArchive reads every central
+// directory header into memory; a crafted file with hundreds of thousands of them makes that expensive, and a count checked AFTER opening
+// is too late.
 //
-// Everything here is defensive: no exception for any input, and "not a zip I can vouch for" is a false return.
+// The entry count in the end-of-central-directory record (EOCD) is the sender's claim, so it is not trusted: the headers are WALKED here,
+// in a bounded loop, and what was walked must equal what was declared. The rules:
+//   1. The EOCD is the candidate NEAREST the end of the file (the one the framework's own reader takes). It is never skipped for a
+//      friendlier one earlier: if it does not hold, the file is not vouched for.
+//   2. It must end the file (its comment length is exact), and the directory it names must lie before it.
+//   3. The directory may not be larger than 2000 entries of 1 KB each, so no walk is long.
+//   4. Each header must carry the signature 0x02014B50 and advance by 46 + name + extra + comment; the walk stops one past the limit.
+//   5. Walked == declared, and the headers must exactly fill the directory.
+// zip64 (a declared count of 65535) is never accepted by this application.
+//
+// Everything is defensive: no exception for any input, and "not a zip I can vouch for" is a false return.
 using System.Buffers.Binary;
 
 namespace Portico.Api.Features.Public.Attachments;
 
 public static class ZipCentralDirectory
 {
+    public const int MaxEntries = 2000;
+    private const long MaxDirectoryBytes = MaxEntries * 1024L;
     private const int EocdMinSize = 22;
+    private const int HeaderFixedSize = 46;
     private const uint EocdSignature = 0x06054B50;
+    private const uint HeaderSignature = 0x02014B50;
     private const int MaxComment = 65535;
 
     /// <summary>
-    /// True when the bytes end in a plausible EOCD whose central directory lies inside the data. The count is what the
-    /// record declares (65535 when the archive needs zip64, which this application never accepts).
+    /// True when the bytes are a zip whose central directory was walked and matches its end record. <paramref name="count"/> is the number of
+    /// headers walked, which is at most <c>MaxEntries + 1</c>: a value above <c>MaxEntries</c> means "more than this application accepts".
     /// </summary>
-    public static bool TryReadEntryCount(ReadOnlySpan<byte> bytes, out int count) => TryRead(bytes, 0, out count);
-
-    // baseOffset is where `bytes` starts in the whole file, so the directory's absolute offset can be checked against it.
-    private static bool TryRead(ReadOnlySpan<byte> bytes, long baseOffset, out int count)
+    public static bool TryReadEntryCount(ReadOnlySpan<byte> bytes, out int count)
     {
-        count = 0;
-        if (bytes.Length < EocdMinSize) return false;
-
-        var searchStart = Math.Max(0, bytes.Length - EocdMinSize - MaxComment);
-        for (var i = bytes.Length - EocdMinSize; i >= searchStart; i--)
-        {
-            if (BinaryPrimitives.ReadUInt32LittleEndian(bytes[i..]) != EocdSignature) continue;
-
-            var total = BinaryPrimitives.ReadUInt16LittleEndian(bytes[(i + 10)..]);
-            var size = BinaryPrimitives.ReadUInt32LittleEndian(bytes[(i + 12)..]);
-            var offset = BinaryPrimitives.ReadUInt32LittleEndian(bytes[(i + 16)..]);
-            var comment = BinaryPrimitives.ReadUInt16LittleEndian(bytes[(i + 20)..]);
-
-            if (i + EocdMinSize + comment != bytes.Length) continue;                 // the record must END the file
-            if ((long)offset + size > baseOffset + i) continue;                      // the directory must lie before the record
-            count = total;
-            return true;
-        }
-        return false;
+        using var stream = new MemoryStream(bytes.ToArray(), writable: false);
+        return TryReadEntryCount(stream, out count);
     }
 
-    /// <summary>The same, reading only the tail of a seekable stream (at most 64 KB plus the record). Restores the position.</summary>
+    /// <summary>The same, for a seekable stream: reads the tail (at most 64 KB plus the record), then the directory (at most 2 MB). Restores the position.</summary>
     public static bool TryReadEntryCount(Stream s, out int count)
     {
         count = 0;
@@ -51,19 +45,84 @@ public static class ZipCentralDirectory
         var origin = s.Position;
         try
         {
-            var tail = (int)Math.Min(s.Length, EocdMinSize + MaxComment);
-            s.Position = s.Length - tail;
-            var buffer = new byte[tail];
-            var read = 0;
-            while (read < tail)
+            var length = s.Length;
+            if (length < EocdMinSize) return false;
+
+            var tailLength = (int)Math.Min(length, EocdMinSize + MaxComment);
+            var tail = new byte[tailLength];
+            s.Position = length - tailLength;
+            if (!ReadFully(s, tail)) return false;
+
+            // Rule 1: the nearest signature to the end. No other candidate is ever considered.
+            var i = -1;
+            for (var at = tailLength - EocdMinSize; at >= 0; at--)
+                if (BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(at)) == EocdSignature) { i = at; break; }
+            if (i < 0) return false;
+
+            var declared = BinaryPrimitives.ReadUInt16LittleEndian(tail.AsSpan(i + 10));
+            var size = BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(i + 12));
+            var offset = BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(i + 16));
+            var comment = BinaryPrimitives.ReadUInt16LittleEndian(tail.AsSpan(i + 20));
+            var recordAt = length - tailLength + i;
+
+            // Rule 2: it ends the file, the directory is before it, and this is not zip64.
+            if (i + EocdMinSize + comment != tailLength) return false;
+            if (declared == ushort.MaxValue || declared == 0) return false;
+            if ((long)offset + size > recordAt) return false;
+            // Rule 3: no directory larger than 2000 entries could be.
+            if (size > MaxDirectoryBytes || size < HeaderFixedSize) return false;
+
+            var directory = new byte[size];
+            s.Position = offset;
+            if (!ReadFully(s, directory)) return false;
+
+            // Rules 4 and 5.
+            var p = 0;
+            var walked = 0;
+            while (p < directory.Length && walked <= MaxEntries)
             {
-                var n = s.Read(buffer, read, tail - read);
-                if (n == 0) return false;
-                read += n;
+                if (directory.Length - p < HeaderFixedSize) return false;
+                if (BinaryPrimitives.ReadUInt32LittleEndian(directory.AsSpan(p)) != HeaderSignature) return false;
+                var n = BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 28));
+                var m = BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 30));
+                var k = BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 32));
+                var next = (long)p + HeaderFixedSize + n + m + k;
+                if (next > directory.Length) return false;
+                p = (int)next;
+                walked++;
             }
-            return TryRead(buffer, s.Length - tail, out count);
+
+            if (walked > MaxEntries)
+            {
+                // Too many: said so after at most 2001 headers. If the record DECLARED fewer than that, the claim is false (rule 5).
+                if (declared <= MaxEntries) return false;
+                count = walked;
+                return true;
+            }
+            if (p != directory.Length || walked != declared) return false;
+            count = walked;
+            return true;
         }
-        catch (IOException) { return false; }
-        finally { s.Position = origin; }
+        catch (Exception e) when (e is IOException or ArgumentException or NotSupportedException or OverflowException)
+        {
+            count = 0;
+            return false;
+        }
+        finally
+        {
+            try { s.Position = origin; } catch (Exception) { /* a stream that cannot seek back is not ours to repair */ }
+        }
+    }
+
+    private static bool ReadFully(Stream s, byte[] buffer)
+    {
+        var read = 0;
+        while (read < buffer.Length)
+        {
+            var n = s.Read(buffer, read, buffer.Length - read);
+            if (n == 0) return false;
+            read += n;
+        }
+        return true;
     }
 }

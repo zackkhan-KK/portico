@@ -46,7 +46,7 @@ public sealed class AttachmentRound1Tests : IDisposable
 
         Assert.Null(Sniff(many));
         Assert.True(ZipCentralDirectory.TryReadEntryCount(many, out var count));
-        Assert.Equal(2502, count);                                     // read from the end-of-central-directory record, no archive built
+        Assert.True(count > 2000);                                     // walked from the directory, no archive built; the walk stops one past the limit
     }
 
     [Fact]
