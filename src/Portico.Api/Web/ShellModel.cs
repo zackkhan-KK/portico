@@ -17,7 +17,8 @@ public sealed record ShellModel(
 public sealed record RailItem(string Label, string Href);
 
 /// <param name="Search">An optional search form, drawn as form[role=search] inside the bar. The bar itself is not a landmark role.</param>
-/// <param name="Account">Who is signed in, as text beside the controls.</param>
+/// <param name="Account">Who is signed in, as text beside the controls. Supply it ONLY when someone is signed in: the layout prefixes it
+/// with hidden text "Signed in as ", so a name on a signed-out page would be announced as a lie. Null, empty or whitespace: nothing is drawn.</param>
 /// <param name="Controls">Account controls and sign-out: a button when there is no Href, a link styled as a button when there is.</param>
 public sealed record CommandBarModel(CommandSearch? Search = null, string? Account = null, IReadOnlyList<CommandControl>? Controls = null);
 

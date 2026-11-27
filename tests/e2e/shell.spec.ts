@@ -6,7 +6,7 @@ import { ROUTES } from './routes.ts';
 /**
  * The shared shell, both variants, in a real browser with axe. The PUBLIC variant is the live registration page (no rail, no command bar).
  * The CONSOLE variant is a snapshot of the real _Layout rendering a ShellModel: tests/e2e/fixtures/console-shell.html, which
- * ShellPromotionTests keeps byte-identical to what the layout produces, so what axe audits here is what the layout emits. It is served from
+ * SharedShellComponentsTests.The_console_fixture_is_exactly_what_the_layout_renders (dotnet) keeps byte-identical to what the layout produces, so what axe audits here is what the layout emits. It is served from
  * the app's own origin, so the app's stylesheet and script load as they do for any page.
  */
 const SNAPSHOT = '/__console-shell-snapshot';
@@ -28,6 +28,9 @@ test.describe('shared shell', () => {
   test('public variant at 320 px: axe clean, no horizontal scroll, footer contact line present (W9 shell-1)', async ({ page, a11y }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     await page.goto(ROUTES.publicForm('commercial_registration'));
+    // TRANSITIONAL: this hardcodes the form's footer lead-in, which _Layout supplies by route until Register/Form.cshtml sets
+    // ViewData["FooterLeadIn"] itself. When it does, this line still holds (the words must not change) but the route clause in
+    // _Layout.cshtml, and SharedShellComponentsTests.The_public_form_keeps_its_footer_lead_in_word_for_word's reason, can go.
     await expect(page.getByRole('contentinfo')).toContainText('Questions about this form?');
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
     await a11y('public shell at 320 px');
@@ -70,6 +73,11 @@ test.describe('shared shell', () => {
       await page.setViewportSize({ width: 320, height: 800 });
       await expect(page.locator('.account-name')).toHaveText('Signed in as Pat Reviewer');   // hidden span + name: what a reader hears
       await expect(page.locator('.account-name .visually-hidden')).toHaveText('Signed in as');
+      // The accessibility tree, not the DOM text: what assistive technology is given for the account block.
+      await expect(page.locator('.command-bar .account')).toMatchAriaSnapshot(`
+        - paragraph: Signed in as Pat Reviewer
+        - button "Sign out"
+      `);
       await a11y('console shell at 320 px');
     });
 
