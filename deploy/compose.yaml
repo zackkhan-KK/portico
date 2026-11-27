@@ -77,6 +77,10 @@ services:
       migrate: { condition: service_completed_successfully }
       clamd: { condition: service_healthy }
     user: "10001:10001"
+    # A process that is PID 1 ignores signals it has no handler for, so when the app refuses to start (an unhandled exception, then abort()) dotnet as PID 1 never
+    # dies: it spins at 100% CPU and the container stays "running" while serving nothing (found by deploy/proof/prove.sh refuse, deploy/README.md). With an init
+    # process in front it exits (code 134), `restart` retries, and a bad configuration is visible instead of a hung container.
+    init: true
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777

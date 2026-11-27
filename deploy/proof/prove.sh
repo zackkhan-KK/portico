@@ -124,7 +124,8 @@ case "$step" in
         envname="${key//:/__}"
         grep -v "^$envname=" "$DIR/app.env" > "$DIR/app.minus.env"
         grep -q "^$envname=" "$DIR/app.env" || { echo "$key: not part of this tree's configuration (compose passes $envname; the tree ignores it)"; }
-        cid="$(docker run -d --network "${PROJECT}_internal" --env-file "$DIR/app.minus.env" --read-only --tmpfs /tmp:mode=1777 \
+        # --init: the same as `init: true` on the app service in compose.yaml. Without it the refusing app never exits (the red record t0-refuse-red-no-init.txt).
+        cid="$(docker run -d $([[ -z "${PROOF_NO_INIT:-}" ]] && echo --init) --network "${PROJECT}_internal" --env-file "$DIR/app.minus.env" --read-only --tmpfs /tmp:mode=1777 \
                -v "${PROJECT}_keys:/data/keys" -v "${PROJECT}_attachments:/data/attachments" -v "${PROJECT}_outbox:/data/outbox" "portico-app:$TAG")"
         for _ in $(seq 1 25); do [[ "$(docker inspect -f '{{.State.Running}}' "$cid")" == false ]] && break; sleep 2; done
         running="$(docker inspect -f '{{.State.Running}}' "$cid")"; code="$(docker inspect -f '{{.State.ExitCode}}' "$cid")"
