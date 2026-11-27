@@ -75,6 +75,12 @@ export const MATRIX: Record<string, MatrixRow> = {
   'POST /api/auth/staff/login': { body: { email: 'nobody@authz.example', password: 'wrong' }, expect: all(401) },
   'POST /api/auth/staff/mfa/verify': { body: { code: '000000' }, expect: all(401) },
 
+  // Logout is idempotent: 204 with a session of any audience, or none. (The matrix mints a fresh
+  // session per test, so revoking it here cannot starve another row.)
+  'POST /api/auth/business/logout': { expect: all(204), why: 'idempotent; revokes the caller\'s own session only' },
+  'POST /api/auth/staff/logout': { expect: all(204), why: 'idempotent; revokes the caller\'s own session only' },
+  'GET /api/staff/me': { expect: staff(200, 200, 200), why: 'a business session is a different audience: 401' },
+
   // ---- staff: min role per contract ----
   'GET /api/staff/submissions': { expect: staff(200, 200, 200) },
   'GET /api/staff/submissions/{id}': { params: { id: 'submissionId' }, expect: staff(200, 200, 200) },

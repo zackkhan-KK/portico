@@ -1,0 +1,247 @@
+
+Running 8 tests using 1 worker
+
+  ✘  1 [db] › db/sessions-010.spec.ts:59:1 › portico_app can read but not write the session, token and login-attempt tables (14ms)
+  ✘  2 [db] › db/sessions-010.spec.ts:73:1 › session_create issues a session for the context actor only, refuses a locked person, and audits (16ms)
+  ✘  3 [db] › db/sessions-010.spec.ts:91:1 › token_issue needs an active reviewer, binds the recipient, and one open token per business (11ms)
+  ✘  4 [db] › db/sessions-010.spec.ts:105:1 › a leaked link in another verified account's hands binds nothing; the invited account binds (12ms)
+  ✘  5 [db] › db/sessions-010.spec.ts:119:1 › changing the contact email burns the open claim tokens and kills the old link (15ms)
+  ✘  6 [db] › db/sessions-010.spec.ts:132:1 › session_validate honours a password change, and every definer function is owned by the definer role with a pinned search_path (12ms)
+  ✘  7 [db] › db/sessions-010.spec.ts:147:1 › the integrity constraints: hex hashes, expiry after creation, one open token per business (3ms)
+  ✘  8 [db] › db/sessions-010.spec.ts:160:1 › session_revoke_all takes the actor from the context, and a fresh sign-in replaces the presented session (35ms)
+
+
+  1) [db] › db/sessions-010.spec.ts:59:1 › portico_app can read but not write the session, token and login-attempt tables 
+
+    Error: expect(received).toMatch(expected)
+
+    Expected pattern: /permission denied/
+    Received string:  "(accepted)"
+
+      64 |   const msg = await refused(`insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
+      65 |     values ('${ta}', 'staff', '${st}', repeat('a', 64), now() + interval '1 hour')`);
+    > 66 |   expect(msg).toMatch(/permission denied/);
+         |               ^
+      67 |   expect(await refused(`update app_session set revoked_at = now()`)).toMatch(/permission denied/);
+      68 |   expect(await refused(`insert into login_attempt (tenant_id, actor_type, email, succeeded) values ('${ta}', 'staff', 'x@y.test', false)`)).toMatch(/permission denied/);
+      69 |   expect(await refused(`insert into auth_token (tenant_id, purpose, email, token_hash, expires_at)
+        at /private/tmp/w1.1b-run3/tests/db/sessions-010.spec.ts:66:15
+
+    Error Context: test-results/sessions-010-portico-app-c-7bc6c-en-and-login-attempt-tables-db/error-context.md
+
+    Error Context: test-results/sessions-010-portico-app-c-7bc6c-en-and-login-attempt-tables-db/error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/sessions-010-portico-app-c-7bc6c-en-and-login-attempt-tables-db/trace.zip
+    Usage:
+
+        npx playwright show-trace test-results/sessions-010-portico-app-c-7bc6c-en-and-login-attempt-tables-db/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  2) [db] › db/sessions-010.spec.ts:73:1 › session_create issues a session for the context actor only, refuses a locked person, and audits 
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 1
+    Received: 0
+
+      77 |   await db.exec('reset role');
+      78 |   expect((await one<{ n: number }>(`select count(*)::int n from app_session where staff_id = '${st}' and token_hash = ${hex('s1')}`)).n).toBe(1);
+    > 79 |   expect((await one<{ n: number }>(`select count(*)::int n from audit_event where action = 'auth.session_created' and after->>'staff_id' = '${st}'`)).n).toBe(1);
+         |                                                                                                                                                          ^
+      80 |
+      81 |   await asApp(ta, 'staff', stLocked);
+      82 |   expect(await refused(`select 1 from session_create('${ta}', ${hex('s2')}, null, null)`)).toMatch(/not_authenticated/);
+        at /private/tmp/w1.1b-run3/tests/db/sessions-010.spec.ts:79:154
+
+    Error Context: test-results/sessions-010-session-creat-61106--a-locked-person-and-audits-db/error-context.md
+
+    Error Context: test-results/sessions-010-session-creat-61106--a-locked-person-and-audits-db/error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/sessions-010-session-creat-61106--a-locked-person-and-audits-db/trace.zip
+    Usage:
+
+        npx playwright show-trace test-results/sessions-010-session-creat-61106--a-locked-person-and-audits-db/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  3) [db] › db/sessions-010.spec.ts:91:1 › token_issue needs an active reviewer, binds the recipient, and one open token per business 
+
+    Error: expect(received).toMatch(expected)
+
+    Expected pattern: /insufficient_role/
+    Received string:  "(accepted)"
+
+      91 | test('token_issue needs an active reviewer, binds the recipient, and one open token per business', async () => {
+      92 |   await asApp(ta, 'staff', stViewer);
+    > 93 |   expect(await refused(`select 1 from token_issue('${ta}', 'claim_invitation', ${hex('t1')}, '${bizA}', null)`)).toMatch(/insufficient_role/);
+         |                                                                                                                  ^
+      94 |   await asApp(ta, 'staff', st);
+      95 |   await db.exec(`select 1 from token_issue('${ta}', 'claim_invitation', ${hex('t1')}, '${bizA}', null)`);
+      96 |   await db.exec(`select 1 from token_issue('${ta}', 'claim_invitation', ${hex('t2')}, '${bizA}', null)`);
+        at /private/tmp/w1.1b-run3/tests/db/sessions-010.spec.ts:93:114
+
+    Error Context: test-results/sessions-010-token-issue-n-0fef3-one-open-token-per-business-db/error-context.md
+
+    Error Context: test-results/sessions-010-token-issue-n-0fef3-one-open-token-per-business-db/error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/sessions-010-token-issue-n-0fef3-one-open-token-per-business-db/trace.zip
+    Usage:
+
+        npx playwright show-trace test-results/sessions-010-token-issue-n-0fef3-one-open-token-per-business-db/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  4) [db] › db/sessions-010.spec.ts:105:1 › a leaked link in another verified account's hands binds nothing; the invited account binds 
+
+    TypeError: Cannot read properties of undefined (reading 'open')
+
+      108 |   await db.exec('reset role');
+      109 |   expect((await one<{ a: string | null }>(`select account_id::text a from business where id = '${bizA}'`)).a).toBeNull();
+    > 110 |   expect((await one<{ open: boolean }>(`select consumed_at is null open from claim_token where token_hash = ${hex('t2')}`)).open).toBe(true);
+          |                                                                                                                             ^
+      111 |
+      112 |   await asApp(ta, 'business', '', acct);
+      113 |   expect((await one<{ n: number }>(`select count(*)::int n from claim_business('${ta}', ${hex('t2')})`)).n).toBe(1);
+        at /private/tmp/w1.1b-run3/tests/db/sessions-010.spec.ts:110:125
+
+    Error Context: test-results/sessions-010-a-leaked-link-f0ec4-g-the-invited-account-binds-db/error-context.md
+
+    Error Context: test-results/sessions-010-a-leaked-link-f0ec4-g-the-invited-account-binds-db/error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/sessions-010-a-leaked-link-f0ec4-g-the-invited-account-binds-db/trace.zip
+    Usage:
+
+        npx playwright show-trace test-results/sessions-010-a-leaked-link-f0ec4-g-the-invited-account-binds-db/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  5) [db] › db/sessions-010.spec.ts:119:1 › changing the contact email burns the open claim tokens and kills the old link 
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: true
+    Received: false
+
+      125 |   await db.exec('reset role');
+      126 |   await db.exec(`select set_config('app.tenant_id', '${ta}', false); update business set contact_email = 'new@s.test' where id = '${biz}'`);
+    > 127 |   expect((await one<{ burned: boolean }>(`select consumed_at is not null burned from claim_token where token_hash = ${hex('t3')}`)).burned).toBe(true);
+          |                                                                                                                                             ^
+      128 |   await asApp(ta, '', '', '');
+      129 |   expect(await refused(`select 1 from token_consume('${ta}', 'claim_invitation', ${hex('t3')}, false)`)).toMatch(/token_invalid/);
+      130 | });
+        at /private/tmp/w1.1b-run3/tests/db/sessions-010.spec.ts:127:141
+
+    Error Context: test-results/sessions-010-changing-the--e8020-kens-and-kills-the-old-link-db/error-context.md
+
+    Error Context: test-results/sessions-010-changing-the--e8020-kens-and-kills-the-old-link-db/error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/sessions-010-changing-the--e8020-kens-and-kills-the-old-link-db/trace.zip
+    Usage:
+
+        npx playwright show-trace test-results/sessions-010-changing-the--e8020-kens-and-kills-the-old-link-db/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  6) [db] › db/sessions-010.spec.ts:132:1 › session_validate honours a password change, and every definer function is owned by the definer role with a pinned search_path 
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 1
+    Received: 0
+
+      133 |   await db.exec('reset role');
+      134 |   await asApp(ta, '', '', '');
+    > 135 |   expect((await one<{ n: number }>(`select count(*)::int n from session_validate('${ta}', ${hex('s1')})`)).n).toBe(1);
+          |                                                                                                               ^
+      136 |   await db.exec(`reset role; update staff_user set password_changed_at = now() + interval '1 second' where id = '${st}'`);
+      137 |   await asApp(ta, '', '', '');
+      138 |   expect((await one<{ n: number }>(`select count(*)::int n from session_validate('${ta}', ${hex('s1')})`)).n).toBe(0);
+        at /private/tmp/w1.1b-run3/tests/db/sessions-010.spec.ts:135:111
+
+    Error Context: test-results/sessions-010-session-valid-b95f5-e-with-a-pinned-search-path-db/error-context.md
+
+    Error Context: test-results/sessions-010-session-valid-b95f5-e-with-a-pinned-search-path-db/error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/sessions-010-session-valid-b95f5-e-with-a-pinned-search-path-db/trace.zip
+    Usage:
+
+        npx playwright show-trace test-results/sessions-010-session-valid-b95f5-e-with-a-pinned-search-path-db/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  7) [db] › db/sessions-010.spec.ts:147:1 › the integrity constraints: hex hashes, expiry after creation, one open token per business 
+
+    Error: expect(received).toMatch(expected)
+
+    Expected pattern: /hash_hex/
+    Received string:  "(accepted)"
+
+      148 |   await db.exec('reset role');
+      149 |   expect(await refused(`insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
+    > 150 |     values ('${ta}', 'staff', '${st}', 'NOT-HEX', now() + interval '1 hour')`)).toMatch(/hash_hex/);
+          |                                                                                 ^
+      151 |   expect(await refused(`insert into claim_token (tenant_id, business_id, token_hash, created_at, expires_at)
+      152 |     values ('${ta}', '${bizA}', repeat('c', 64), now(), now() - interval '1 hour')`)).toMatch(/expiry_after/);
+      153 |   await db.exec(`insert into business (tenant_id, legal_name, contact_email, source) values ('${ta}', 'Dup Co', 'dup@s.test', 'migration')`);
+        at /private/tmp/w1.1b-run3/tests/db/sessions-010.spec.ts:150:81
+
+    Error Context: test-results/sessions-010-the-integrity-61c04-one-open-token-per-business-db/error-context.md
+
+    Error Context: test-results/sessions-010-the-integrity-61c04-one-open-token-per-business-db/error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/sessions-010-the-integrity-61c04-one-open-token-per-business-db/trace.zip
+    Usage:
+
+        npx playwright show-trace test-results/sessions-010-the-integrity-61c04-one-open-token-per-business-db/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  8) [db] › db/sessions-010.spec.ts:160:1 › session_revoke_all takes the actor from the context, and a fresh sign-in replaces the presented session 
+
+    error: function session_create(unknown, text, unknown, unknown, text) does not exist
+        at pe.Oe (/Users/zackkhan/Downloads/portico-build/tests/node_modules/@electric-sql/pg-protocol/src/parser.ts:442:11)
+        at pe.tt (/Users/zackkhan/Downloads/portico-build/tests/node_modules/@electric-sql/pg-protocol/src/parser.ts:220:16)
+        at pe.parse (/Users/zackkhan/Downloads/portico-build/tests/node_modules/@electric-sql/pg-protocol/src/parser.ts:104:21)
+        at q.Pe (/Users/zackkhan/Downloads/portico-build/tests/node_modules/@electric-sql/pglite/src/pglite.ts:797:26)
+        at /Users/zackkhan/Downloads/portico-build/tests/node_modules/@electric-sql/pglite/src/pglite.ts:748:16
+        at null.<anonymous> (wasm://wasm/0241bbbe:1:5659532)
+        at null.<anonymous> (wasm://wasm/0241bbbe:1:2279901)
+        at null.<anonymous> (wasm://wasm/0241bbbe:1:2306903)
+        at null.<anonymous> (wasm://wasm/0241bbbe:1:2307468)
+        at null.<anonymous> (wasm://wasm/0241bbbe:1:5322661)
+        at null.<anonymous> (wasm://wasm/0241bbbe:1:3819850)
+        at q.execProtocolRawSync (/Users/zackkhan/Downloads/portico-build/tests/node_modules/@electric-sql/pglite/src/pglite.ts:1001:17)
+        at q.execProtocolRaw (/Users/zackkhan/Downloads/portico-build/tests/node_modules/@electric-sql/pglite/src/pglite.ts:1039:23)
+        at q.execProtocolStream (/Users/zackkhan/Downloads/portico-build/tests/node_modules/@electric-sql/pglite/src/pglite.ts:1128:16)
+        at q.u (/Users/zackkhan/Downloads/portico-build/tests/node_modules/@electric-sql/pglite/src/base.ts:169:32)
+        at /Users/zackkhan/Downloads/portico-build/tests/node_modules/@electric-sql/pglite/src/base.ts:350:25
+
+    Error Context: test-results/sessions-010-session-revok-5e9a3-laces-the-presented-session-db/error-context.md
+
+    Error Context: test-results/sessions-010-session-revok-5e9a3-laces-the-presented-session-db/error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/sessions-010-session-revok-5e9a3-laces-the-presented-session-db/trace.zip
+    Usage:
+
+        npx playwright show-trace test-results/sessions-010-session-revok-5e9a3-laces-the-presented-session-db/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  8 failed
+    [db] › db/sessions-010.spec.ts:59:1 › portico_app can read but not write the session, token and login-attempt tables 
+    [db] › db/sessions-010.spec.ts:73:1 › session_create issues a session for the context actor only, refuses a locked person, and audits 
+    [db] › db/sessions-010.spec.ts:91:1 › token_issue needs an active reviewer, binds the recipient, and one open token per business 
+    [db] › db/sessions-010.spec.ts:105:1 › a leaked link in another verified account's hands binds nothing; the invited account binds 
+    [db] › db/sessions-010.spec.ts:119:1 › changing the contact email burns the open claim tokens and kills the old link 
+    [db] › db/sessions-010.spec.ts:132:1 › session_validate honours a password change, and every definer function is owned by the definer role with a pinned search_path 
+    [db] › db/sessions-010.spec.ts:147:1 › the integrity constraints: hex hashes, expiry after creation, one open token per business 
+    [db] › db/sessions-010.spec.ts:160:1 › session_revoke_all takes the actor from the context, and a fresh sign-in replaces the presented session 

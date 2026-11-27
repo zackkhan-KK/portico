@@ -9,10 +9,12 @@
 // no code or package reference shared.
 using System.Net;
 using Dapper;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Auth;
@@ -23,6 +25,7 @@ namespace Portico.Api.Tests.Infrastructure;
 public sealed class PorticoFixture : IAsyncLifetime
 {
     public const string AppPassword = "portico_app_test_pw";
+    public const string AuthPassword = "portico_auth_test_pw";   // a DIFFERENT login from portico_app, as in production
     public const string StaffPassword = "correct horse battery staple 1";
 
     private readonly PostgreSqlContainer _pg = new PostgreSqlBuilder("postgres:16-alpine")
@@ -35,6 +38,13 @@ public sealed class PorticoFixture : IAsyncLifetime
     {
         Username = "portico_app",
         Password = AppPassword,
+    }.ConnectionString;
+
+    /// <summary>The sign-in login (portico_auth), same database. Sign-in and claim run on this connection.</summary>
+    public string AuthConnectionString => new NpgsqlConnectionStringBuilder(PrivilegedConnectionString)
+    {
+        Username = "portico_auth",
+        Password = AuthPassword,
     }.ConnectionString;
 
     public PorticoApiFactory Factory { get; private set; } = null!;
@@ -76,6 +86,7 @@ public sealed class PorticoFixture : IAsyncLifetime
                 await db.ExecuteAsync(await File.ReadAllTextAsync(file));
 
             await db.ExecuteAsync($"alter role portico_app login password '{AppPassword}'");
+            await db.ExecuteAsync($"alter role portico_auth login password '{AuthPassword}'");
             await db.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(root, "db", "seed", "000_test_fixture.sql")));
 
             // A third tenant with enough rows to exercise the server-side limit cap and cursor walk.
@@ -125,6 +136,64 @@ public sealed class PorticoFixture : IAsyncLifetime
         BulkViewer = await SeedStaffAsync(hasher, totp, BulkCityId, "viewer@bulkcity.test", "staff_viewer");
     }
 
+    public const string BusinessPassword = "correct horse battery staple 2";
+
+    /// <summary>A business account with an Argon2id password, seeded by the privileged role.</summary>
+    public async Task<BusinessSeed> SeedBusinessAccountAsync(
+        Guid tenantId, string email, string status = "active", bool verified = true, string? legalName = null)
+    {
+        var hasher = Factory.Services.GetRequiredService<IPasswordHasher>();
+        await using var db = await OpenPrivilegedAsync();
+        var id = await db.ExecuteScalarAsync<Guid>("""
+            insert into business_account (tenant_id, email, password_hash, status, email_verified_at)
+            values (@tenantId, @email, @hash, @status, case when @verified then now() end)
+            returning id
+            """, new { tenantId, email, hash = hasher.Hash(BusinessPassword), status, verified });
+        Guid? businessId = null;
+        if (legalName is not null)
+            businessId = await db.ExecuteScalarAsync<Guid>("""
+                insert into business (tenant_id, account_id, legal_name, contact_email, source)
+                values (@tenantId, @id, @legalName, @email, 'portal') returning id
+                """, new { tenantId, id, legalName, email });
+        return new BusinessSeed(id, tenantId, email, businessId);
+    }
+
+    /// <summary>A migrated, unclaimed business with a claim invitation. Returns the RAW token (only its hash is stored).</summary>
+    public async Task<ClaimSeed> SeedClaimAsync(Guid tenantId, string legalName, string contactEmail, TimeSpan? lifetime = null)
+    {
+        var token = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24))
+            .Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        await using var db = await OpenPrivilegedAsync();
+        var businessId = await db.ExecuteScalarAsync<Guid>("""
+            insert into business (tenant_id, legal_name, contact_email, source)
+            values (@tenantId, @legalName, @contactEmail, 'migration') returning id
+            """, new { tenantId, legalName, contactEmail });
+        // The invitation is bound to the address it was issued for (recipient_email), and an expired one is
+        // created in the past: the table requires expires_at > created_at.
+        var life = lifetime ?? TimeSpan.FromHours(24);
+        await db.ExecuteAsync("""
+            insert into claim_token (tenant_id, business_id, token_hash, recipient_email, created_at, expires_at)
+            values (@tenantId, @businessId, @hash, @contactEmail, least(now(), now() + @life - interval '1 minute'), now() + @life)
+            """, new { tenantId, businessId, hash = TokenHash.Of(token), contactEmail, life });
+        return new ClaimSeed(businessId, token, legalName, contactEmail);
+    }
+
+    /// <summary>
+    /// The active form definition of this key in this tenant, created if the seed gave the tenant none. Idempotent, and the
+    /// ONE helper for it (W4.2 uses it too): a test must never build a submission on a definition that is not there.
+    /// </summary>
+    public async Task<Guid> EnsureFormDefinitionAsync(Guid tenantId, string key)
+    {
+        await using var db = await OpenPrivilegedAsync();
+        await db.ExecuteAsync("""
+            insert into form_definition (tenant_id, key, version, title, schema, is_active)
+            select @tenantId, @key, 1, 'Test form', '{"fields":[]}'::jsonb, true
+            where not exists (select 1 from form_definition where tenant_id = @tenantId and key = @key and is_active)
+            """, new { tenantId, key });
+        return await db.ExecuteScalarAsync<Guid>(
+            "select id from form_definition where tenant_id = @tenantId and key = @key and is_active order by version desc limit 1", new { tenantId, key });
+    }
+
     public async Task DisposeAsync()
     {
         if (Factory is not null) await Factory.DisposeAsync();
@@ -168,16 +237,82 @@ public sealed class PorticoFixture : IAsyncLifetime
 }
 
 public sealed record StaffSeed(Guid Id, Guid TenantId, string Email, string TotpSecret);
+public sealed record BusinessSeed(Guid Id, Guid TenantId, string Email, Guid? BusinessId);
+public sealed record ClaimSeed(Guid BusinessId, string Token, string LegalName, string ContactEmail);
 
-public sealed class PorticoApiFactory(string appConnectionString) : WebApplicationFactory<Program>
+public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDictionary<string, string>? settings = null)
+    : WebApplicationFactory<Program>
 {
+    private readonly List<string> _logs = [];
+
+    /// <summary>Every log line the host wrote (category, level, message, exception), for tests about what must never be logged.</summary>
+    public IReadOnlyList<string> CapturedLogs() { lock (_logs) return [.. _logs]; }
+
+    private sealed class CapturingProvider(List<string> sink) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoryName) => new Capturing(categoryName, sink);
+        public void Dispose() { }
+
+        private sealed class Capturing(string category, List<string> sink) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel logLevel) => true;
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                lock (sink) sink.Add($"{category} {logLevel}: {formatter(state, exception)} {exception}");
+            }
+        }
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        // Capture EVERY level: a "the token is never logged" assertion means nothing if Debug and Trace lines were filtered
+        // out before the capture saw them (the host's own defaults drop them).
+        builder.ConfigureLogging(l =>
+        {
+            l.ClearProviders();
+            l.SetMinimumLevel(LogLevel.Trace);
+            l.AddFilter(null, LogLevel.Trace);
+            l.AddProvider(new CapturingProvider(_logs));
+        });
         builder.UseSetting("ConnectionStrings:App", appConnectionString);
+        // The sign-in login: same server and database as whatever app connection the test uses, as portico_auth.
+        // A test about the Auth connection overrides ConnectionStrings:Auth through `settings`.
+        builder.UseSetting("ConnectionStrings:Auth", string.IsNullOrWhiteSpace(appConnectionString)
+            ? ""
+            : new NpgsqlConnectionStringBuilder(appConnectionString) { Username = "portico_auth", Password = PorticoFixture.AuthPassword, Options = null }.ConnectionString);
+        // The sign-in rate limiter is OFF for the test host (the burst tests send 30 parallel attempts from
+        // one address); a test that is about the limiter turns it back on through `settings`. The switch is
+        // honoured only in Development and Testing: AuthRateLimiter refuses to start with it off elsewhere.
+        builder.UseSetting("RateLimit:Auth:Enabled", "false");
+        builder.UseSetting("RateLimit:Auth:AllowDisable", "true");        // needed IN ADDITION to the Testing environment
+        builder.UseSetting("DataProtection:AllowEphemeralKeys", "true");  // ditto: no key ring in a test host
+        foreach (var (key, value) in settings ?? new Dictionary<string, string>()) builder.UseSetting(key, value);
         builder.ConfigureTestServices(services =>
-            services.AddSingleton<IEndpointModule, ProbeEndpoints>());
+        {
+            services.AddSingleton<IEndpointModule, ProbeEndpoints>();
+            services.AddTransient<Microsoft.AspNetCore.Hosting.IStartupFilter, TestRemoteIpStartupFilter>();
+        });
     }
+}
+
+/// <summary>
+/// Lets a test choose the client address of a request (the in-memory server has none): the X-Test-Remote-Ip header
+/// becomes Connection.RemoteIpAddress, first thing in the pipeline. Only the TEST host registers this.
+/// </summary>
+internal sealed class TestRemoteIpStartupFilter : Microsoft.AspNetCore.Hosting.IStartupFilter
+{
+    public Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> Configure(Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (ctx, nxt) =>
+        {
+            if (ctx.Request.Headers.TryGetValue("X-Test-Remote-Ip", out var value) && System.Net.IPAddress.TryParse(value.ToString(), out var ip))
+                ctx.Connection.RemoteIpAddress = ip;
+            await nxt();
+        });
+        next(app);
+    };
 }
 
 [CollectionDefinition(Name)]

@@ -7,6 +7,11 @@
 // not committed is rolled back on dispose: an exception anywhere, including in
 // an audit insert, discards the whole request's writes.
 //
+// The transaction-local RLS settings (app.tenant_id, app.actor_type, ...) are remembered here, so a
+// handler that must END its transaction mid-request (to release an advisory lock before an expensive
+// Argon2 verification, or to continue after a statement failed and the transaction is aborted) can
+// start a fresh one with the SAME context: RestartAsync / RollbackAndRestartAsync.
+//
 // Not adapted from KynexOne. KynexOne commits the business change and writes
 // the audit row in a separate SaveChanges (see its AuditService comment on
 // "post-commit 500"), which is exactly what Portico must not do.
@@ -16,13 +21,22 @@ using Npgsql;
 
 namespace Portico.Api.Infrastructure.Db;
 
-public sealed class RequestDb : IAsyncDisposable
+/// <remarks>
+/// Not sealed for exactly one reason: <see cref="AuthDb"/>, the same transaction machinery on the portico_auth
+/// connection. Nothing else may derive from it.
+/// </remarks>
+public class RequestDb : IAsyncDisposable
 {
     private NpgsqlConnection? _connection;
     private NpgsqlTransaction? _transaction;
     private bool _completed;
+    private readonly Dictionary<string, string> _settings = new();
+    private readonly Dictionary<string, string> _promoted = new();
 
     public bool IsOpen => _transaction is not null && !_completed;
+
+    /// <summary>True only on the portico_auth connection (AuthDb). The audit writer uses it to pick the full or the narrow audit function.</summary>
+    internal virtual bool IsSignInConnection => false;
 
     private NpgsqlTransaction Tx => IsOpen
         ? _transaction!
@@ -49,17 +63,64 @@ public sealed class RequestDb : IAsyncDisposable
         Tx.Connection!.ExecuteAsync(new CommandDefinition(sql, args, Tx, cancellationToken: ct));
 
     /// <summary>
-    /// Makes this request transaction the staff actor (app.actor_type = 'staff'), exactly as the
-    /// session-context middleware does from a verified staff cookie.
-    ///
-    /// CALL ONLY AFTER the staff member has been verified in this request (password AND TOTP).
-    /// Calling it earlier is the bootstrap deadlock reopened: it would let an unauthenticated
-    /// request read and write staff-only rows. Transaction-local; it ends with the transaction.
+    /// Sets a transaction-local setting (app.*) AND remembers it, so a restarted transaction gets it again.
+    /// Internal on purpose: only the session-context middleware and the Promote* methods below call it,
+    /// and an architecture test fails if any other file names an app.* setting.
     /// </summary>
-    internal Task PromoteToVerifiedStaffAsync(Guid verifiedStaffId, CancellationToken ct = default)
+    internal async Task SetContextAsync(string name, string value, CancellationToken ct = default)
+    {
+        _settings[name] = value;
+        await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+    }
+
+    /// <summary>
+    /// The ANONYMOUS request context: this tenant, no actor type, no account, no staff member. The one way any caller (the
+    /// session-context middleware, and the public pages that run outside /api) establishes it, so no other file ever names an
+    /// app.* identity setting (ArchitectureTests pins the allow-list at exactly RequestDb and the middleware). Remembered, so a
+    /// restarted transaction gets it again. It also overwrites anything an earlier step set: an anonymous context never inherits
+    /// an identity.
+    /// </summary>
+    internal async Task EstablishAnonymousAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await SetContextAsync("app.tenant_id", tenantId.ToString(), ct);
+        await SetContextAsync("app.actor_type", "", ct);
+        await SetContextAsync("app.account_id", "", ct);
+        await SetContextAsync("app.staff_id", "", ct);
+    }
+
+    /// <summary>
+    /// A setting established by a verification made in THIS request (a password, a claim token), as opposed to
+    /// the baseline the middleware established from the validated session. It survives RestartAsync (a commit:
+    /// the verification stands) but NOT RollbackAndRestartAsync (the work that established it was rolled back,
+    /// so the identity must not outlive it).
+    /// </summary>
+    private async Task SetPromotedAsync(string name, string value, CancellationToken ct)
+    {
+        _promoted[name] = value;
+        await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+    }
+
+    /// <summary>
+    /// Makes this request transaction the staff actor, exactly as the session-context middleware does
+    /// from a verified session. CALL ONLY AFTER the staff member has been verified in this request
+    /// (password AND TOTP): it lets session_create issue a session for them. Transaction-local.
+    /// </summary>
+    internal async Task PromoteToVerifiedStaffAsync(Guid verifiedStaffId, CancellationToken ct = default)
     {
         if (verifiedStaffId == Guid.Empty) throw new ArgumentException("A verified staff id is required.", nameof(verifiedStaffId));
-        return ExecuteAsync("select set_config('app.actor_type', 'staff', true)", null, ct);
+        await SetPromotedAsync("app.actor_type", "staff", ct);
+        await SetPromotedAsync("app.staff_id", verifiedStaffId.ToString(), ct);
+    }
+
+    /// <summary>
+    /// The business twin: the password was verified, or a claim token proved control of the account's
+    /// mailbox, in THIS request. CALL ONLY AFTER that verification. Transaction-local.
+    /// </summary>
+    internal async Task PromoteToVerifiedBusinessAsync(Guid verifiedAccountId, CancellationToken ct = default)
+    {
+        if (verifiedAccountId == Guid.Empty) throw new ArgumentException("A verified account id is required.", nameof(verifiedAccountId));
+        await SetPromotedAsync("app.actor_type", "business", ct);
+        await SetPromotedAsync("app.account_id", verifiedAccountId.ToString(), ct);
     }
 
     public async Task CommitAsync(CancellationToken ct = default)
@@ -81,6 +142,42 @@ public sealed class RequestDb : IAsyncDisposable
         try { await _transaction!.RollbackAsync(ct); }
         catch (NpgsqlException) { /* connection already broken; dispose below discards it */ }
         _completed = true;
+    }
+
+    /// <summary>
+    /// Commits what has been done so far, releasing every lock it holds, and opens a fresh transaction
+    /// carrying the same RLS settings. Used to drop the per-account advisory lock before hashing a password.
+    /// </summary>
+    public async Task RestartAsync(CancellationToken ct = default)
+    {
+        await CommitAsync(ct);
+        await ReopenAsync(keepPromoted: true, ct);
+    }
+
+    /// <summary>
+    /// Discards the current (possibly aborted) transaction and opens a fresh one carrying the BASELINE settings
+    /// only (tenant, and whoever the validated session says the caller is). Any identity this request promoted
+    /// after a verification is dropped with the work that earned it, so the follow-up audit row (claim.failed)
+    /// is written as the anonymous caller it now is.
+    /// </summary>
+    public async Task RollbackAndRestartAsync(CancellationToken ct = default)
+    {
+        await RollbackAsync(ct);
+        _promoted.Clear();
+        await ReopenAsync(keepPromoted: false, ct);
+    }
+
+    private async Task ReopenAsync(bool keepPromoted, CancellationToken ct)
+    {
+        if (_connection is null) throw new InvalidOperationException("No connection to restart on.");
+        await _transaction!.DisposeAsync();
+        _transaction = await _connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        _completed = false;
+        foreach (var (name, value) in _settings)
+            await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+        if (keepPromoted)
+            foreach (var (name, value) in _promoted)
+                await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
     }
 
     public async ValueTask DisposeAsync()

@@ -31,9 +31,15 @@ public sealed class StaffBusinessesTests(PorticoFixture fx)
         var client = fx.ClientFor("lakeforest");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeViewer);
 
-        var names = await Names(await StaffLogin.GetAsync(client, Path, cookie));
+        // Other test classes add businesses to the shared tenants, so the list is compared with what the privileged role says
+        // tenant A owns, every page walked, never with a hard-coded set that only holds when this class happens to run first.
+        var names = await AllNamesAsync(client, cookie);
 
-        Assert.Equal(["Alpha Coffee LLC", "Beta Bakery LLC", "Gamma Consulting"], names.Order());
+        Assert.Equal(await TenantBusinessNamesAsync(fx.LakeForestId), names.Order().ToList());
+        Assert.Contains("Alpha Coffee LLC", names);
+        Assert.Contains("Beta Bakery LLC", names);
+        Assert.Contains("Gamma Consulting", names);
+        Assert.Empty(names.Intersect(await TenantBusinessNamesAsync(fx.OtherCityId)));
         Assert.DoesNotContain("Delta Logistics", names);
     }
 
@@ -43,9 +49,33 @@ public sealed class StaffBusinessesTests(PorticoFixture fx)
         var client = fx.ClientFor("othercity");
         var cookie = await StaffLogin.SignInAsync(client, fx.OtherViewer);
 
-        var names = await Names(await StaffLogin.GetAsync(client, Path, cookie));
+        var names = await AllNamesAsync(client, cookie);
 
-        Assert.Equal(["Delta Logistics"], names);
+        Assert.Equal(await TenantBusinessNamesAsync(fx.OtherCityId), names.Order().ToList());
+        Assert.Contains("Delta Logistics", names);
+        Assert.Empty(names.Intersect(await TenantBusinessNamesAsync(fx.LakeForestId)));
+    }
+
+    /// <summary>Every business name the API returns for this session, following next_cursor to the end.</summary>
+    private static async Task<List<string>> AllNamesAsync(HttpClient client, string cookie)
+    {
+        var all = new List<string>();
+        string? cursor = null;
+        do
+        {
+            var response = await StaffLogin.GetAsync(client, cursor is null ? $"{Path}?limit=100" : $"{Path}?limit=100&cursor={Uri.EscapeDataString(cursor)}", cookie);
+            var page = await Json(response);
+            all.AddRange(page.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("legal_name").GetString()!));
+            cursor = page.GetProperty("next_cursor").ValueKind == JsonValueKind.Null ? null : page.GetProperty("next_cursor").GetString();
+        } while (cursor is not null);
+        return all;
+    }
+
+    /// <summary>What the database says one tenant owns (privileged read, no RLS in the way), ordered the way the tests order.</summary>
+    private async Task<List<string>> TenantBusinessNamesAsync(Guid tenantId)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return (await db.QueryAsync<string>("select legal_name from business where tenant_id = @tenantId", new { tenantId })).Order().ToList();
     }
 
     [Fact]

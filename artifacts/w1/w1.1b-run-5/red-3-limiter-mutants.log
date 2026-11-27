@@ -1,0 +1,26 @@
+HEAD 9e29ae7
+== mutant 1: the per-email limit counts every check (successes included)
+   | 92c92
+   | <         !TryAcquire("email", EmailSubject(tenantId, email), PerEmailPerMinute, count: false, out retryAfterSeconds);
+   | ---
+   | >         !TryAcquire("email", EmailSubject(tenantId, email), PerEmailPerMinute, count: true, out retryAfterSeconds);
+   KILLED: The_email_limit_counts_failures_only_so_checking_and_succeeding_never_use_it_up;Checking_an_email_creates_no_key_only_recording_a_failure_does
+== mutant 2: IPv6 is keyed by the FULL address, not the /64
+   | 111c111
+   | <         Array.Clear(bytes, 8, 8);
+   | ---
+   | >         Array.Clear(bytes, 0, 0);
+   KILLED: An_IPv6_client_is_keyed_by_its_slash_64_and_an_IPv4_mapped_address_by_its_IPv4
+== mutant 3: one global overflow bucket instead of 64 shards
+   | 125c125
+   | <             key = $"overflow:{kind}:{(uint)StringComparer.Ordinal.GetHashCode(subject) % OverflowShards}";
+   | ---
+   | >             key = "overflow:" + kind;
+   KILLED: Past_the_key_cap_the_overflow_is_sharded_so_one_flood_does_not_lock_every_new_client_out
+== mutant 4: the 600 / 100 production caps are removed
+   | 62c62
+   | <         if (!(env.IsDevelopment() || env.IsEnvironment("Testing")) && (PerIpPerMinute > MaxPerIpPerMinute || PerEmailPerMinute > MaxPerEmailPerMinute))
+   | ---
+   | >         if (!(env.IsDevelopment() || env.IsEnvironment("Testing")) && (false))
+   KILLED: The_limits_are_capped_outside_development_and_testing(environment: "Staging", key: "PerIpPerMinute", value: "100000", refused: True);The_limits_are_capped_outside_development_and_testing(environment: "Production", key: "PerIpPerMinute", value: "601", refused: 
+RESULT: 4 of 4 limiter mutants killed

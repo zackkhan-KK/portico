@@ -56,6 +56,12 @@ begin
   raise notice 'pass  %', label;
 end $fn$;
 
+-- 010 requires token hashes on app_session, auth_token and claim_token to be 64 lowercase hex
+-- characters (the SHA-256 the application stores). Fixture hashes are derived from a readable seed.
+create or replace function cc_hex(seed text) returns text language sql immutable as $fn$
+  select md5(seed) || md5('x' || seed)
+$fn$;
+
 -- Set the session context exactly as the application does. Empty string = unset.
 create or replace function cc_ctx(p_tenant text, p_actor text, p_account text)
 returns void language plpgsql as $fn$
@@ -124,13 +130,13 @@ returns text language plpgsql as $fn$
 begin
   return case p_tbl
     when 'app_session' then format(
-      'insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at) values (current_setting(%L)::uuid, ''staff'', current_setting(''cc.sa'')::uuid, ''cc-ins-'' || gen_random_uuid(), now() + interval ''1 hour'')', p_tenant_key)
+      'insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at) values (current_setting(%L)::uuid, ''staff'', current_setting(''cc.sa'')::uuid, cc_hex(''cc-ins-'' || gen_random_uuid()), now() + interval ''1 hour'')', p_tenant_key)
     when 'auth_token' then format(
-      'insert into auth_token (tenant_id, purpose, email, token_hash, expires_at) values (current_setting(%L)::uuid, ''password_reset'', ''cc-ins@cc.test'', ''cc-ins-'' || gen_random_uuid(), now() + interval ''1 hour'')', p_tenant_key)
+      'insert into auth_token (tenant_id, purpose, email, token_hash, expires_at) values (current_setting(%L)::uuid, ''password_reset'', ''cc-ins@cc.test'', cc_hex(''cc-ins-'' || gen_random_uuid()), now() + interval ''1 hour'')', p_tenant_key)
     when 'login_attempt' then format(
       'insert into login_attempt (tenant_id, actor_type, email, succeeded) values (current_setting(%L)::uuid, ''staff'', ''cc-ins@cc.test'', false)', p_tenant_key)
     when 'claim_token' then format(
-      'insert into claim_token (tenant_id, business_id, token_hash, expires_at) values (current_setting(%L)::uuid, current_setting(''cc.b1'')::uuid, ''cc-ins-'' || gen_random_uuid(), now() + interval ''1 hour'')', p_tenant_key)
+      'insert into claim_token (tenant_id, business_id, token_hash, recipient_email, consumed_at, expires_at) values (current_setting(%L)::uuid, current_setting(''cc.b1'')::uuid, cc_hex(''cc-ins-'' || gen_random_uuid()), ''cc-ins@cc.test'', now(), now() + interval ''1 hour'')', p_tenant_key)
     when 'submission_document' then format(
       'insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum) values (current_setting(%L)::uuid, current_setting(%L)::uuid, ''f.pdf'', ''application/pdf'', 10, ''cc-ins-'' || gen_random_uuid(), repeat(''a'', 64))', p_tenant_key, p_sub_key)
     when 'upload_intent' then format(
@@ -172,7 +178,7 @@ returns text language sql as $fn$
     when 'app_session'         then 'user_agent = ''cc-marker'''
     when 'auth_token'          then 'email = ''cc-marker@cc.test'''
     when 'login_attempt'       then 'email = ''cc-marker@cc.test'''
-    when 'claim_token'         then 'token_hash = ''cc-marker-'' || id::text'
+    when 'claim_token'         then 'token_hash = cc_hex(''cc-marker-'' || id::text)'
     when 'submission_document' then 'scan_status = ''skipped'''
     when 'upload_intent'       then 'declared_type = ''cc/marker'''
   end
@@ -190,7 +196,7 @@ begin
          when 'app_session'         then 'user_agent = ''cc-marker'''
          when 'auth_token'          then 'email = ''cc-marker@cc.test'''
          when 'login_attempt'       then 'email = ''cc-marker@cc.test'''
-         when 'claim_token'         then 'token_hash like ''cc-marker-%'''
+         when 'claim_token'         then 'token_hash = cc_hex(''cc-marker-'' || id::text)'
          when 'submission_document' then 'scan_status = ''skipped'''
          when 'upload_intent'       then 'declared_type = ''cc/marker'''
        end
@@ -258,21 +264,21 @@ select (select id::text from staff_user where email = 'sa@cc.test')             
 -- Two rows in tenant A and one in tenant B per table. The tenant-A rows carry both a
 -- staff-side and a business-side identity, so a business-actor "sees none" is not vacuous.
 insert into app_session (tenant_id, actor_type, staff_id, account_id, token_hash, expires_at) values
-  (:'ta'::uuid, 'staff',    :'sa'::uuid, null,          :'slug' || '-as-a1', now() + interval '1 day'),
-  (:'ta'::uuid, 'business', null,        :'acct1'::uuid, :'slug' || '-as-a2', now() + interval '1 day'),
-  (:'tb'::uuid, 'staff',    :'sb'::uuid, null,          :'slug' || '-as-b1', now() + interval '1 day');
+  (:'ta'::uuid, 'staff',    :'sa'::uuid, null,          cc_hex(:'slug' || '-as-a1'), now() + interval '1 day'),
+  (:'ta'::uuid, 'business', null,        :'acct1'::uuid, cc_hex(:'slug' || '-as-a2'), now() + interval '1 day'),
+  (:'tb'::uuid, 'staff',    :'sb'::uuid, null,          cc_hex(:'slug' || '-as-b1'), now() + interval '1 day');
 insert into auth_token (tenant_id, purpose, staff_id, account_id, email, token_hash, expires_at) values
-  (:'ta'::uuid, 'password_reset',     :'sa'::uuid, null,           'sa@cc.test',    :'slug' || '-at-a1', now() + interval '1 day'),
-  (:'ta'::uuid, 'email_verification', null,        :'acct1'::uuid, 'acct1@cc.test', :'slug' || '-at-a2', now() + interval '1 day'),
-  (:'tb'::uuid, 'password_reset',     :'sb'::uuid, null,           'sb@cc.test',    :'slug' || '-at-b1', now() + interval '1 day');
+  (:'ta'::uuid, 'password_reset',     :'sa'::uuid, null,           'sa@cc.test',    cc_hex(:'slug' || '-at-a1'), now() + interval '1 day'),
+  (:'ta'::uuid, 'email_verification', null,        :'acct1'::uuid, 'acct1@cc.test', cc_hex(:'slug' || '-at-a2'), now() + interval '1 day'),
+  (:'tb'::uuid, 'password_reset',     :'sb'::uuid, null,           'sb@cc.test',    cc_hex(:'slug' || '-at-b1'), now() + interval '1 day');
 insert into login_attempt (tenant_id, actor_type, email, succeeded) values
   (:'ta'::uuid, 'staff',    'cc-la-a1@cc.test', false),
   (:'ta'::uuid, 'business', 'cc-la-a2@cc.test', false),
   (:'tb'::uuid, 'staff',    'cc-la-b1@cc.test', false);
 insert into claim_token (tenant_id, business_id, token_hash, expires_at) values
-  (:'ta'::uuid, :'b1'::uuid, :'slug' || '-ct-a1', now() + interval '1 day'),
-  (:'ta'::uuid, :'b2'::uuid, :'slug' || '-ct-a2', now() + interval '1 day'),
-  (:'tb'::uuid, :'bb'::uuid, :'slug' || '-ct-b1', now() + interval '1 day');
+  (:'ta'::uuid, :'b1'::uuid, cc_hex(:'slug' || '-ct-a1'), now() + interval '1 day'),
+  (:'ta'::uuid, :'b2'::uuid, cc_hex(:'slug' || '-ct-a2'), now() + interval '1 day'),
+  (:'tb'::uuid, :'bb'::uuid, cc_hex(:'slug' || '-ct-b1'), now() + interval '1 day');
 insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum) values
   (:'ta'::uuid, :'s1'::uuid,  'own.pdf',   'application/pdf', 10, :'slug' || '-sd-a1', repeat('a', 64)),
   (:'ta'::uuid, :'s2'::uuid,  'other.pdf', 'application/pdf', 10, :'slug' || '-sd-a2', repeat('a', 64)),
@@ -290,18 +296,18 @@ select set_config('cc.ta', :'ta', false), set_config('cc.tb', :'tb', false),
        set_config('cc.s1', :'s1', false), set_config('cc.s2', :'s2', false),
        set_config('cc.acct1', :'acct1', false), set_config('cc.acct2', :'acct2', false);
 
-select set_config('cc.app_session.a',        (select string_agg(id::text, ',') from app_session where token_hash like :'slug' || '-as-a%'), false),
-       set_config('cc.app_session.a_hidden', (select string_agg(id::text, ',') from app_session where token_hash like :'slug' || '-as-a%'), false),
-       set_config('cc.app_session.b',        (select string_agg(id::text, ',') from app_session where token_hash like :'slug' || '-as-b%'), false),
-       set_config('cc.auth_token.a',         (select string_agg(id::text, ',') from auth_token where token_hash like :'slug' || '-at-a%'), false),
-       set_config('cc.auth_token.a_hidden',  (select string_agg(id::text, ',') from auth_token where token_hash like :'slug' || '-at-a%'), false),
-       set_config('cc.auth_token.b',         (select string_agg(id::text, ',') from auth_token where token_hash like :'slug' || '-at-b%'), false),
+select set_config('cc.app_session.a',        (select string_agg(id::text, ',') from app_session where token_hash in (cc_hex(:'slug' || '-as-a1'), cc_hex(:'slug' || '-as-a2'))), false),
+       set_config('cc.app_session.a_hidden', (select string_agg(id::text, ',') from app_session where token_hash in (cc_hex(:'slug' || '-as-a1'), cc_hex(:'slug' || '-as-a2'))), false),
+       set_config('cc.app_session.b',        (select string_agg(id::text, ',') from app_session where token_hash = cc_hex(:'slug' || '-as-b1')), false),
+       set_config('cc.auth_token.a',         (select string_agg(id::text, ',') from auth_token where token_hash in (cc_hex(:'slug' || '-at-a1'), cc_hex(:'slug' || '-at-a2'))), false),
+       set_config('cc.auth_token.a_hidden',  (select string_agg(id::text, ',') from auth_token where token_hash in (cc_hex(:'slug' || '-at-a1'), cc_hex(:'slug' || '-at-a2'))), false),
+       set_config('cc.auth_token.b',         (select string_agg(id::text, ',') from auth_token where token_hash = cc_hex(:'slug' || '-at-b1')), false),
        set_config('cc.login_attempt.a',        (select string_agg(id::text, ',') from login_attempt where email in ('cc-la-a1@cc.test','cc-la-a2@cc.test')), false),
        set_config('cc.login_attempt.a_hidden', (select string_agg(id::text, ',') from login_attempt where email in ('cc-la-a1@cc.test','cc-la-a2@cc.test')), false),
        set_config('cc.login_attempt.b',        (select string_agg(id::text, ',') from login_attempt where email = 'cc-la-b1@cc.test'), false),
-       set_config('cc.claim_token.a',        (select string_agg(id::text, ',') from claim_token where token_hash like :'slug' || '-ct-a%'), false),
-       set_config('cc.claim_token.a_hidden', (select string_agg(id::text, ',') from claim_token where token_hash like :'slug' || '-ct-a%'), false),
-       set_config('cc.claim_token.b',        (select string_agg(id::text, ',') from claim_token where token_hash like :'slug' || '-ct-b%'), false),
+       set_config('cc.claim_token.a',        (select string_agg(id::text, ',') from claim_token where token_hash in (cc_hex(:'slug' || '-ct-a1'), cc_hex(:'slug' || '-ct-a2'))), false),
+       set_config('cc.claim_token.a_hidden', (select string_agg(id::text, ',') from claim_token where token_hash in (cc_hex(:'slug' || '-ct-a1'), cc_hex(:'slug' || '-ct-a2'))), false),
+       set_config('cc.claim_token.b',        (select string_agg(id::text, ',') from claim_token where token_hash = cc_hex(:'slug' || '-ct-b1')), false),
        set_config('cc.submission_document.a',        (select string_agg(id::text, ',') from submission_document where storage_key like :'slug' || '-sd-a%'), false),
        set_config('cc.submission_document.a_hidden', (select string_agg(id::text, ',') from submission_document where storage_key = :'slug' || '-sd-a2'), false),
        set_config('cc.submission_document.b',        (select string_agg(id::text, ',') from submission_document where storage_key like :'slug' || '-sd-b%'), false),
@@ -380,37 +386,51 @@ do $t$
 declare
   tbl text;
   del_exp bigint;
+  wd boolean;            -- write-denied: portico_app holds no INSERT/UPDATE on this table at all
+  insert_msg text;
 begin
   foreach tbl in array array['app_session','auth_token','login_attempt','claim_token','submission_document','upload_intent'] loop
+    -- 010 revoked INSERT and UPDATE on app_session, auth_token and login_attempt from portico_app: every
+    -- write to them goes through a definer function. For these three the write refusals below are
+    -- "permission denied" (raised before any policy is consulted); the READ assertions above are unchanged
+    -- and are what keep the staff_only policy and the RLS switch on these tables observable.
+    wd := tbl in ('app_session','auth_token','login_attempt','claim_token');
+    insert_msg := case when wd then 'permission denied%' else '%row-level security%' end;
+
     -- INSERT
     perform cc_ctx(current_setting('cc.ta'), 'staff', '');
-    perform cc_assert_eq(cc_rows(cc_ins(tbl, 'cc.ta')), 1, format('[W1 %s] staff of tenant A can insert a row in its tenant', tbl));
-    perform cc_expect_refused(cc_ins(tbl, 'cc.tb'), format('[W2 %s] staff of tenant A cannot insert a row for tenant B', tbl));
+    if wd then
+      perform cc_expect_refused(cc_ins(tbl, 'cc.ta'), format('[W1 %s] staff of tenant A cannot insert a row at all (no INSERT grant: written only by definer functions)', tbl), insert_msg);
+    else
+      perform cc_assert_eq(cc_rows(cc_ins(tbl, 'cc.ta')), 1, format('[W1 %s] staff of tenant A can insert a row in its tenant', tbl));
+    end if;
+    perform cc_expect_refused(cc_ins(tbl, 'cc.tb'), format('[W2 %s] staff of tenant A cannot insert a row for tenant B', tbl), insert_msg);
 
     perform cc_ctx(current_setting('cc.tb'), 'staff', '');
-    perform cc_expect_refused(cc_ins(tbl, 'cc.ta'), format('[W3 %s] staff of tenant B cannot insert a row for tenant A', tbl));
+    perform cc_expect_refused(cc_ins(tbl, 'cc.ta'), format('[W3 %s] staff of tenant B cannot insert a row for tenant A', tbl), insert_msg);
 
     perform cc_ctx(current_setting('cc.ta'), 'business', current_setting('cc.acct1'));
     -- For documents the target is the OTHER account's submission, which a business must not write to.
-    perform cc_expect_refused(cc_ins(tbl, 'cc.ta', 'cc.s2'), format('[W4 %s] a business actor cannot insert a row it does not own', tbl));
+    perform cc_expect_refused(cc_ins(tbl, 'cc.ta', 'cc.s2'), format('[W4 %s] a business actor cannot insert a row it does not own', tbl), insert_msg);
 
     perform cc_ctx(current_setting('cc.ta'), 'none', '');
-    perform cc_expect_refused(cc_ins(tbl, 'cc.ta'), format('[W5 %s] an anonymous actor cannot insert', tbl));
+    perform cc_expect_refused(cc_ins(tbl, 'cc.ta'), format('[W5 %s] an anonymous actor cannot insert', tbl), insert_msg);
 
     -- UPDATE
     perform cc_ctx(current_setting('cc.ta'), 'staff', '');
-    if tbl = 'submission_document' then
-      -- 009 revoked every UPDATE on submission_document (no scanner yet; deny by default), so there is
-      -- no positive update control here, and the refusal is the control instead.
-      perform cc_expect_refused(cc_upd(tbl, 'a'), '[W6 submission_document] staff of tenant A cannot update a document (no UPDATE grant)',
+    if tbl = 'submission_document' or wd then
+      -- 009 revoked every UPDATE on submission_document (no scanner yet; deny by default) and 010 did the
+      -- same for app_session, auth_token and login_attempt, so there is no positive update control here,
+      -- and the refusal is the control instead.
+      perform cc_expect_refused(cc_upd(tbl, 'a'), format('[W6 %s] staff of tenant A cannot update a row (no UPDATE grant)', tbl),
                                 'permission denied%');
     else
       perform cc_assert_eq(cc_rows(cc_upd(tbl, 'a')), 2, format('[W6 %s] staff of tenant A can update both tenant A rows', tbl));
     end if;
-    -- submission_document: 009 revoked UPDATE on tenant_id (column grant), so the refusal is
+    -- submission_document and the three session/token tables: no UPDATE grant on tenant_id, so the refusal is
     -- "permission denied" there, before row-level security is reached; elsewhere it is the policy.
     perform cc_expect_refused(cc_move(tbl, 'a'), format('[W7 %s] staff of tenant A cannot re-home a row to tenant B', tbl),
-      case when tbl = 'submission_document' then 'permission denied%' else '%row-level security%' end);
+      case when tbl = 'submission_document' or wd then 'permission denied%' else '%row-level security%' end);
 
     -- W8-W10 run an UNCONDITIONED marker UPDATE and then ask, as the privileged observer, whether
     -- any tenant A row carries the marker. A statement with a WHERE clause is also gated by the
@@ -422,8 +442,10 @@ begin
     -- Positive control: the same statement DID land on tenant B's own row, so a zero above is the
     -- policies at work and not a marker that can never stick. (submission_document: no UPDATE grant
     -- at all since 009, so the marker cannot land there and its control is 0.)
-    perform cc_assert_eq(cc_marked(tbl, 'b'), case when tbl = 'submission_document' then 0 else 1 end,
-      format('[W8b %s] the marker update does land on tenant B staff''s own row', tbl));
+    perform cc_assert_eq(cc_marked(tbl, 'b'), case when tbl = 'submission_document' or wd then 0 else 1 end,
+      format('[W8b %s] %s', tbl, case when tbl = 'submission_document' or wd
+        then 'the marker cannot land on tenant B staff''s own row either (no UPDATE grant)'
+        else 'the marker update does land on tenant B staff''s own row' end));
 
     perform cc_ctx(current_setting('cc.ta'), 'business', current_setting('cc.acct1'));
     perform cc_delete_outcome(cc_mark(tbl));
@@ -437,7 +459,7 @@ begin
     -- table (42501 "permission denied", raised before any policy is consulted). 0 = it does, and
     -- row-level security leaves no row visible to delete. The only table here with a DELETE grant
     -- is claim_token; 009 revoked it on submission_document.
-    del_exp := case when tbl = 'claim_token' then 0 else -1 end;
+    del_exp := -1;   -- 010 also revoked DELETE on claim_token: no table here carries a DELETE grant any more
     perform cc_ctx(current_setting('cc.tb'), 'staff', '');
     perform cc_assert_eq(cc_delete_outcome(cc_del(tbl, 'a')), del_exp, format('[W11 %s] staff of tenant B deletes none of tenant A''s rows (%s)', tbl, del_exp));
 
@@ -463,14 +485,8 @@ begin
     -- inserted in W1. Where it does not, staff cannot either: the revoke binds the strongest actor
     -- (submission_document: documents are evidence and are never removed through an app session).
     perform cc_ctx(current_setting('cc.ta'), 'staff', '');
-    if tbl = 'claim_token' then
-      perform cc_assert_eq(
-        cc_rows('delete from claim_token where token_hash like ''cc-ins-%'' and tenant_id = current_setting(''cc.ta'')::uuid'),
-        1, '[W14 claim_token] staff of tenant A can delete the row it inserted');
-    else
-      perform cc_assert_eq(cc_delete_outcome(cc_del(tbl, 'a')), -1,
-        format('[W14 %s] staff of tenant A holds no DELETE grant either', tbl));
-    end if;
+    perform cc_assert_eq(cc_delete_outcome(cc_del(tbl, 'a')), -1,
+      format('[W14 %s] staff of tenant A holds no DELETE grant either', tbl));
   end loop;
 end $t$;
 
@@ -486,11 +502,43 @@ begin
     perform cc_assert_eq(n, 2, format('[I1 %s] both tenant A rows are still there, still in tenant A', tbl));
     execute format('select count(*) from %I where tenant_id = current_setting(''cc.tb'')::uuid and id::text = any (string_to_array(current_setting(%L), '',''))',
                    tbl, 'cc.' || tbl || '.b') into n;
-    perform cc_assert_eq(n, case when tbl = 'claim_token' then 0 else 1 end,
-      format('[I2 %s] the tenant B row is %s', tbl,
-             case when tbl = 'claim_token' then 'gone: tenant B staff removed its own (W15)' else 'still there, still in tenant B' end));
+    perform cc_assert_eq(n, 1, format('[I2 %s] the tenant B row is still there, still in tenant B', tbl));
   end loop;
 end $t$;
+
+-- [SU] staff_user is write-denied to portico_app like the session and token tables: every write is "permission denied"
+-- (raised before any policy is consulted), for the strongest actor there is, staff of the row's own tenant.
+set role portico_app;
+select cc_ctx(current_setting('cc.ta'), 'staff', '');
+select cc_expect_refused('update staff_user set role = ''staff_admin'' where tenant_id = current_setting(''cc.ta'')::uuid',
+  '[SU1] staff of tenant A cannot update a staff_user row (no UPDATE grant)', 'permission denied%');
+select cc_expect_refused('insert into staff_user (tenant_id, email, password_hash, display_name, role) values (current_setting(''cc.ta'')::uuid, ''cc-su@cc.test'', ''H'', ''x'', ''staff_admin'')',
+  '[SU2] staff of tenant A cannot insert a staff_user row (no INSERT grant)', 'permission denied%');
+select cc_expect_refused('delete from staff_user where tenant_id = current_setting(''cc.ta'')::uuid',
+  '[SU3] staff of tenant A cannot remove a staff_user row (no DELETE grant)', 'permission denied%');
+reset role;
+
+-- [PL] The write-denied tables are protected by TWO things, and the behavioural assertions above only see the
+-- first through reads: portico_app has no write grant (privileges), and the staff_only policy still gates every
+-- read. They also depend on the definer policies that let the functions write. List them, so a dropped or
+-- renamed policy is a visible failure and not only a mutant that happens to be killed.
+select cc_assert_true(
+  (select count(*) = 4 from pg_policies where schemaname = 'public' and policyname = 'staff_only'
+     and tablename in ('app_session', 'auth_token', 'login_attempt', 'claim_token') and permissive = 'PERMISSIVE'),
+  '[PL1] staff_only is still a policy on app_session, auth_token, login_attempt and claim_token');
+select cc_assert_true(
+  (select array_agg(tablename || '.' || policyname order by tablename, policyname) from pg_policies
+   where schemaname = 'public' and policyname like 'definer\_%'
+     and tablename in ('app_session', 'auth_token', 'claim_token', 'business_account'))
+  = array['app_session.definer_insert', 'app_session.definer_select', 'app_session.definer_update',
+          'auth_token.definer_insert', 'auth_token.definer_select', 'auth_token.definer_update',
+          'business_account.definer_insert', 'business_account.definer_select', 'business_account.definer_update',
+          'claim_token.definer_insert', 'claim_token.definer_select', 'claim_token.definer_update'],
+  '[PL2] the twelve definer policies (008 and 010) on the session, token and account tables are all present, and no others');
+select cc_assert_true(
+  (select count(*) = 2 from pg_policies where schemaname = 'public' and tablename = 'audit_event'
+     and policyname in ('audit_append', 'definer_insert_actor_type')),
+  '[PL3] the audit attribution policies (audit_append, definer_insert_actor_type) are both present');
 
 -- Cleanup (superuser): tenants cascade to every fixture row.
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');
@@ -508,3 +556,4 @@ drop function cc_seen(text, text);
 drop function cc_ctx(text, text, text);
 drop function cc_assert_true(boolean, text);
 drop function cc_assert_eq(bigint, bigint, text);
+drop function cc_hex(text);

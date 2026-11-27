@@ -830,6 +830,9 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
 
     private async Task<Guid> NewSubmission(Guid tenantId, string formKey, string status = "submitted", string data = "{}")
     {
+        // The shared fixture defines forms for one tenant only. Without a definition the insert below selects no row and,
+        // unchecked, every cross-tenant test would be asserting about Guid.Empty: the one idempotent fixture helper makes sure it is there.
+        await fx.EnsureFormDefinitionAsync(tenantId, formKey);
         await using var db = await fx.OpenPrivilegedAsync();
         // The shared fixture gives only lakeforest a form. Give any other tenant the same one, once, so a
         // cross-tenant id is a real row and not an empty insert.
@@ -838,14 +841,13 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
             values (@tenantId, @formKey, 1, @formKey, '{"fields":[]}', true)
             on conflict do nothing
             """, new { tenantId, formKey });
-        var id = await db.ExecuteScalarAsync<Guid>("""
+        var id = await db.ExecuteScalarAsync<Guid?>("""
             insert into submission (tenant_id, form_definition_id, form_version, data, status, submitter_email)
             select f.tenant_id, f.id, f.version, @data::jsonb, @status, 'submitter@example.test'
             from form_definition f where f.tenant_id = @tenantId and f.key = @formKey and f.is_active
             returning id
             """, new { tenantId, formKey, status, data });
-        Assert.NotEqual(Guid.Empty, id);
-        return id;
+        return id ?? throw new InvalidOperationException($"No submission was created for tenant {tenantId}, form {formKey}.");
     }
 
     private async Task<Guid> NewDocument(Guid tenantId, Guid submissionId, string filename)

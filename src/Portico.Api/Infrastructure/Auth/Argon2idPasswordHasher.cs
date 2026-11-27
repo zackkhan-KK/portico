@@ -43,8 +43,11 @@ public sealed class Argon2idPasswordHasher : IPasswordHasher
     public bool Verify(string password, string storedHash)
     {
         if (!TryParse(storedHash, out var m, out var t, out var p, out var salt, out var expected)) return false;
-        var actual = Derive(password, salt, m, t, p, expected.Length);
-        return CryptographicOperations.FixedTimeEquals(actual, expected);
+        // Argon2 refuses an empty password. An empty sign-in password must be an ordinary rejection (the same
+        // 401 and the same cost as any other), never a 500, so derive from a placeholder and say no.
+        var empty = password.Length == 0;
+        var actual = Derive(empty ? "\0" : password, salt, m, t, p, expected.Length);
+        return CryptographicOperations.FixedTimeEquals(actual, expected) && !empty;
     }
 
     private static bool TryParse(string encoded, out int m, out int t, out int p, out byte[] salt, out byte[] hash)

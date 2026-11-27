@@ -6,11 +6,14 @@
 -- them is a superuser and so bypasses FORCE ROW LEVEL SECURITY. Changing the owner
 -- subjects them to RLS. A function that then silently returns zero rows, or updates
 -- zero rows, does not raise: login simply fails closed while every structural check
--- stays green. So the F section calls each re-owned function as portico_app against
--- real fixture rows and asserts the EFFECT (rows returned, rows written, audit rows
--- present), not merely that the call did not error. The A section then acts as
--- portico_definer itself, with tenant A in the session, and proves it reads, inserts
--- and updates nothing that belongs to tenant B, and cannot write a 'staff' audit row.
+-- stays green. So the F section calls each re-owned function against real fixture rows,
+-- as the login role that may execute it since 010 (portico_app for the request path,
+-- portico_auth for sign-in and claim; resolve_session, which neither may execute, as the
+-- definer), and asserts the EFFECT (rows returned, rows written, audit rows present), not
+-- merely that the call did not error. The A section then acts as portico_definer itself,
+-- with tenant A in the session, and proves it reads, inserts and updates nothing that
+-- belongs to tenant B, and writes a 'staff' audit row only as the staff actor the
+-- context names (010 relaxed 008's blanket refusal to exactly that).
 --
 -- Self-seeding: its own tenants under a unique slug (stale ones from an aborted run are
 -- removed first), ids captured as the privileged role before `set role`. The helpers
@@ -46,7 +49,16 @@ delete from tenant where slug like 's008-%';
 -- Structure (privileged role)
 -- ===========================================================================
 
--- [S1] The security-definer functions in the public schema are EXACTLY these seventeen (thirteen from 008, and four from 011):
+-- [S1b] Every one of them is owned by portico_definer.
+select pg_temp.s008_assert_true(
+  not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'),
+  '[S1b] every security definer function is owned by portico_definer; not yet: '
+  || coalesce((select string_agg(p.proname || ' (' || pg_get_userbyid(p.proowner) || ')', ', ' order by p.proname)
+               from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+               where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'), 'none'));
+
+-- [S1] The security-definer functions in the public schema are EXACTLY these thirty (thirteen from 008, eleven from 010, six from 011):
 -- a set equality, so a new definer function fails here until it is listed (and then
 -- exercised below), and a listed one that disappears fails too.
 with expected(fn) as (
@@ -69,7 +81,19 @@ with expected(fn) as (
     'list_unconsumed_upload_keys(uuid,interval)',
     'delete_unconsumed_upload_keys(uuid,text[],interval)',
     'known_storage_keys(uuid,text[])',
-    'set_document_scan_status(uuid,text,text)'])
+    'set_document_scan_status(uuid,text,text)',
+    -- 010 (exercised in db/tests/sessions_010_test.sql)
+    'session_create(uuid,text,inet,text,text)',
+    'session_validate(uuid,text)',
+    'session_revoke(uuid,text)',
+    'session_revoke_all(uuid,text)',
+    'invalidate_claim_tokens_on_email_change()',
+    'begin_business_login(uuid,citext)',
+    'record_business_login_failure(uuid,uuid)',
+    'token_issue(uuid,text,text,uuid,citext)',
+    'token_consume(uuid,text,text,boolean)',
+    'register_business_account(uuid,text,text)',
+    'record_app_auth_event(uuid,text,citext,inet,jsonb)'])
 ), actual(fn) as (
   select p.oid::regprocedure::text
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -82,7 +106,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the seventeen expected; differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the thirty expected (thirteen from 008, eleven from 010, six from 011); differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.
@@ -90,15 +114,6 @@ select pg_temp.s008_assert_true(
   to_regprocedure('claim_business(uuid,text,uuid)') is null
   and to_regprocedure('claim_business(uuid,text)') is not null,
   '[S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains');
-
--- [S1b] Every one of them is owned by portico_definer.
-select pg_temp.s008_assert_true(
-  not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'),
-  '[S1b] every security definer function is owned by portico_definer; not yet: '
-  || coalesce((select string_agg(p.proname || ' (' || pg_get_userbyid(p.proowner) || ')', ', ' order by p.proname)
-               from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-               where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) <> 'portico_definer'), 'none'));
 
 -- [S2] The role exists, cannot log in, is not a superuser and does not bypass RLS.
 select pg_temp.s008_assert_true(
@@ -157,7 +172,7 @@ from (
      'upload_intent.definer_update UPDATE PERMISSIVE', 'app_session.definer_select SELECT PERMISSIVE', 'login_attempt.definer_select SELECT PERMISSIVE',
      'login_attempt.definer_insert INSERT PERMISSIVE', 'audit_event.definer_insert INSERT PERMISSIVE',
      'audit_event.definer_insert_actor_type INSERT RESTRICTIVE', 'business.definer_insert_account_in_tenant INSERT RESTRICTIVE',
-     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE']) as e)
+     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE', 'app_session.definer_insert INSERT PERMISSIVE', 'app_session.definer_update UPDATE PERMISSIVE', 'business_account.definer_insert INSERT PERMISSIVE', 'business_account.definer_update UPDATE PERMISSIVE', 'claim_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_select SELECT PERMISSIVE', 'auth_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_update UPDATE PERMISSIVE']) as e)
   union all
   (select 'MISSING ' || e from unnest(array[
      'tenant.definer_select SELECT PERMISSIVE', 'staff_user.definer_select SELECT PERMISSIVE', 'staff_user.definer_update UPDATE PERMISSIVE',
@@ -168,7 +183,7 @@ from (
      'upload_intent.definer_update UPDATE PERMISSIVE', 'app_session.definer_select SELECT PERMISSIVE', 'login_attempt.definer_select SELECT PERMISSIVE',
      'login_attempt.definer_insert INSERT PERMISSIVE', 'audit_event.definer_insert INSERT PERMISSIVE',
      'audit_event.definer_insert_actor_type INSERT RESTRICTIVE', 'business.definer_insert_account_in_tenant INSERT RESTRICTIVE',
-     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE']) as e
+     'business.definer_update_account_in_tenant UPDATE RESTRICTIVE', 'app_session.definer_insert INSERT PERMISSIVE', 'app_session.definer_update UPDATE PERMISSIVE', 'business_account.definer_insert INSERT PERMISSIVE', 'business_account.definer_update UPDATE PERMISSIVE', 'claim_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_select SELECT PERMISSIVE', 'auth_token.definer_insert INSERT PERMISSIVE', 'auth_token.definer_update UPDATE PERMISSIVE']) as e
    where e not in (
      select format('%s.%s %s %s', c.relname, pol.polname,
                  case pol.polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' else '*' end,
@@ -177,7 +192,7 @@ from (
      where n.nspname = 'public' and pol.polroles = array[(select oid from pg_roles where rolname = 'portico_definer')]::oid[]))
 ) x \gset
 select pg_temp.s008_assert_true(:'s4c_diff' = 'none',
-  '[S4c] the definer policies are exactly the 26 expected (table, name, command, kind); differences: ' || :'s4c_diff');
+  '[S4c] the definer policies are exactly the 34 expected (table, name, command, kind); differences: ' || :'s4c_diff');
 
 -- [S5] The definer role's privileges are EXACTLY the intended matrix. Table level
 -- first (select, insert), over every table in public so a new table with an
@@ -190,14 +205,15 @@ from (select c.relname,
       where n.nspname = 'public' and c.relkind = 'r') have
 left join (values
     ('staff_user',          true,  false),
-    ('business_account',    true,  false),
+    ('business_account',    true,  true),
     ('business',            true,  true),
-    ('claim_token',         true,  false),
+    ('claim_token',         true,  true),
     ('form_definition',     true,  false),
     ('submission',          true,  true),
     ('submission_document', true,  true),
     ('upload_intent',       true,  true),
-    ('app_session',         true,  false),
+    ('app_session',         true,  true),
+    ('auth_token',          true,  true),
     ('login_attempt',       true,  true),
     ('audit_event',         false, true)
   ) as want(relname, sel, ins) on want.relname = have.relname
@@ -224,8 +240,8 @@ from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on
 where n.nspname = 'public' and c.relkind = 'r' and a.attnum > 0 and not a.attisdropped
   and has_column_privilege('portico_definer', c.oid, a.attnum, 'update') \gset s5c_
 select pg_temp.s008_assert_true(
-  :'s5c_s5_upd' = 'business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, submission_document.scan_status, upload_intent.consumed_at',
-  '[S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, submission_document.scan_status, upload_intent.consumed_at; got: ' || :'s5c_s5_upd');
+  :'s5c_s5_upd' = 'app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.status, claim_token.consumed_at, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, submission_document.scan_status, upload_intent.consumed_at',
+  '[S5] column-level UPDATE is exactly the fifteen columns listed in the check above (five from 008, nine from 010, one from 011); got: ' || :'s5c_s5_upd');
 
 -- SELECT on tenant is column level: id, slug, name, branding and nothing else.
 select coalesce(string_agg(a.attname, ', ' order by a.attname), 'none') as s5_ten
@@ -272,12 +288,13 @@ select pg_temp.s008_assert_true(
 select pg_temp.s008_assert_eq(
   (select count(*) from unnest(array[
      'app_tenant()', 'app_actor_type()', 'app_account()', 'assert_session_tenant(uuid)',
-     'next_reference(uuid)', 'digest(text,text)']) as f
+     'next_reference(uuid)', 'digest(text,text)', 'app_staff()']) as f
    where exists (select 1 from pg_proc p cross join lateral aclexplode(p.proacl) a
-                 where p.oid = f::regprocedure
+                 where p.oid = to_regprocedure(f)
                    and a.grantee = (select oid from pg_roles where rolname = 'portico_definer')
-                   and a.privilege_type = 'EXECUTE')), 6,
-  '[S10] portico_definer has an explicit EXECUTE grant on all six helper functions');
+                   and a.privilege_type = 'EXECUTE')),
+  6 + (case when to_regprocedure('app_staff()') is not null then 1 else 0 end),
+  '[S10] portico_definer has an explicit EXECUTE grant on every helper function (six from 008, app_staff from 010)');
 
 -- ===========================================================================
 -- Fixture (privileged role). Two tenants. Every lookup is scoped to a tenant created
@@ -305,9 +322,12 @@ insert into form_definition (tenant_id, key, version, title, schema, is_active)
 values (:'ta'::uuid, 'reg008',  1, 'S008 Registration A', '{"fields":[]}'::jsonb, true),
        (:'tb'::uuid, 'regb008', 1, 'S008 Registration B', '{"fields":[]}'::jsonb, true);
 
-insert into business (tenant_id, legal_name, source)
-values (:'ta'::uuid, 'Claimable 008',   'migration'),
-       (:'tb'::uuid, 'Victim Biz 008',  'migration');
+insert into business (tenant_id, legal_name, contact_email, source)
+values (:'ta'::uuid, 'Claimable 008',    'acct@s008.test',     'migration'),
+       (:'tb'::uuid, 'Victim Biz 008',   'victimb@s008.test',  'migration'),
+       -- Its contact email is acct2's address ON PURPOSE: the orphan-token case below (tenant A's token pointing at this
+       -- tenant B business, recipient acct2) must be refusable ONLY by the tenant guard, never by an address mismatch.
+       (:'tb'::uuid, 'Victim Biz 2 008', 'acct2@s008.test', 'migration');
 
 select (select id::text from staff_user      where tenant_id = :'ta'::uuid and email = 'login@s008.test')   as login_id,
        (select id::text from staff_user      where tenant_id = :'ta'::uuid and email = 'lock@s008.test')    as lock_id,
@@ -324,12 +344,18 @@ select (select id::text from staff_user      where tenant_id = :'ta'::uuid and e
        (select id::text from form_definition  where tenant_id = :'tb'::uuid and key = 'regb008')  as fdb_id \gset
 
 insert into claim_token (tenant_id, business_id, token_hash, expires_at)
-values (:'ta'::uuid, :'claim_biz_id'::uuid, 'tok-a-' || :'slug', now() + interval '1 day'),
-       (:'tb'::uuid, :'bizb_id'::uuid,      'tok-b-' || :'slug', now() + interval '1 day');
+values (:'ta'::uuid, :'claim_biz_id'::uuid, (md5('tok-a-' || :'slug') || md5('xtok-a-' || :'slug')), now() + interval '1 day'),
+       (:'tb'::uuid, :'bizb_id'::uuid,      (md5('tok-b-' || :'slug') || md5('xtok-b-' || :'slug')), now() + interval '1 day');
+
+-- 010 binds a claim token to the email it was issued for: record the recipient (the business's contact email) on
+-- the fixture tokens. This suite runs against ALL migrations (S1a below counts the twenty-three functions, ten of
+-- them 010's), so the column always exists; there is no 008-only variant of it any more.
+update claim_token set recipient_email = (select b.contact_email from business b where b.id = claim_token.business_id)
+where recipient_email is null;
 
 insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
-values (:'ta'::uuid, 'staff', :'login_id'::uuid,  'sess-'   || :'slug', now() + interval '1 hour'),
-       (:'tb'::uuid, 'staff', :'victim_id'::uuid, 'sess-b-' || :'slug', now() + interval '1 hour');
+values (:'ta'::uuid, 'staff', :'login_id'::uuid,  (md5('sess-' || :'slug') || md5('xsess-' || :'slug')), now() + interval '1 hour'),
+       (:'tb'::uuid, 'staff', :'victim_id'::uuid, (md5('sess-b-' || :'slug') || md5('xsess-b-' || :'slug')), now() + interval '1 hour');
 
 -- Tenant B rows in every table the definer role can read, so "reads zero of B" is not vacuous.
 insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, expires_at)
@@ -365,19 +391,19 @@ do $t$ begin
     insert into auth_token (tenant_id, purpose, staff_id, account_id, token_hash, expires_at)
     values (current_setting('t008.ta')::uuid, 'password_reset',
             current_setting('t008.login_id')::uuid, current_setting('t008.acct_id')::uuid,
-            'both-' || current_setting('t008.slug'), now() + interval '1 hour');
+            (md5('both-' || current_setting('t008.slug')) || md5('xboth-' || current_setting('t008.slug'))), now() + interval '1 hour');
     raise exception 'FAIL [S9] a token with both staff_id and account_id was accepted';
   exception when check_violation then raise notice 'pass  [S9] a token with both actors is refused';
   end;
   insert into auth_token (tenant_id, purpose, staff_id, token_hash, expires_at)
   values (current_setting('t008.ta')::uuid, 'password_reset', current_setting('t008.login_id')::uuid,
-          'staff-' || current_setting('t008.slug'), now() + interval '1 hour');
+          (md5('staff-' || current_setting('t008.slug')) || md5('xstaff-' || current_setting('t008.slug'))), now() + interval '1 hour');
   insert into auth_token (tenant_id, purpose, account_id, token_hash, expires_at)
   values (current_setting('t008.ta')::uuid, 'password_reset', current_setting('t008.acct_id')::uuid,
-          'acct-' || current_setting('t008.slug'), now() + interval '1 hour');
+          (md5('acct-' || current_setting('t008.slug')) || md5('xacct-' || current_setting('t008.slug'))), now() + interval '1 hour');
   insert into auth_token (tenant_id, purpose, email, token_hash, expires_at)
   values (current_setting('t008.ta')::uuid, 'staff_invitation', 'invitee@s008.test',
-          'none-' || current_setting('t008.slug'), now() + interval '1 hour');
+          (md5('none-' || current_setting('t008.slug')) || md5('xnone-' || current_setting('t008.slug'))), now() + interval '1 hour');
   raise notice 'pass  [S9] a token with one actor, or none, is accepted';
 end $t$;
 
@@ -418,11 +444,15 @@ select pg_temp.s008_assert_eq(:'ctl_tenant_n'::bigint, 1,
 
 -- [F2] resolve_staff_login: the row for this tenant's email, nothing for another
 -- tenant's, and a foreign tenant argument is refused with tenant_mismatch.
-set role portico_app;
+set role portico_auth;
 select count(*) as n, coalesce(max(id::text), '') as rid, coalesce(max(password_hash), '') as ph
 from resolve_staff_login(:'ta'::uuid, 'login@s008.test') \gset rs_
 select count(*) as n from resolve_staff_login(:'ta'::uuid, 'victim@s008.test') \gset rsx_
+reset role;
+set role portico_app;
 select count(*) as n from staff_user \gset direct_staff_
+reset role;
+set role portico_auth;
 do $t$ declare msg text; begin
   begin perform resolve_staff_login(gen_random_uuid(), 'login@s008.test');
   exception when sqlstate '42501' then msg := sqlerrm; end;
@@ -439,10 +469,14 @@ select pg_temp.s008_assert_true(:'direct_staff_n' = '0' and :'ctl_staff_n' = '3'
   '[F2] portico_app with no actor cannot read staff_user directly (a staff actor sees its 3)');
 
 -- [F3] resolve_business_login and resolve_session, re-owned alongside the rest.
-set role portico_app;
+set role portico_auth;
 select count(*) as n, coalesce(max(id::text), '') as rid from resolve_business_login(:'ta'::uuid, 'acct@s008.test') \gset rb_
+reset role;
+-- resolve_session (005) is executable by no login role since 010 (sessions are validated by session_validate);
+-- it is still owned and hardened by the definer, so it is exercised as the definer.
+set role portico_definer;
 select count(*) as n, coalesce(max(staff_id::text), '') as sid, coalesce(max(staff_role), '') as srole
-from resolve_session(:'ta'::uuid, 'sess-' || :'slug') \gset rn_
+from resolve_session(:'ta'::uuid, (md5('sess-' || :'slug') || md5('xsess-' || :'slug'))) \gset rn_
 reset role;
 select pg_temp.s008_assert_true(:'rb_n' = '1' and :'rb_rid' = :'acct_id',
   '[F3] resolve_business_login returns the account');
@@ -451,9 +485,13 @@ select pg_temp.s008_assert_true(:'rn_n' = '1' and :'rn_sid' = :'login_id' and :'
 
 -- [F3x] Cross-tenant negatives, as portico_app in tenant A, each for a row that EXISTS in
 -- tenant B. The definer functions must return nothing (or raise), not another tenant's data.
-set role portico_app;
-select count(*) as n from resolve_session(:'ta'::uuid, 'sess-b-' || :'slug') \gset x1_
+set role portico_definer;
+select count(*) as n from resolve_session(:'ta'::uuid, (md5('sess-b-' || :'slug') || md5('xsess-b-' || :'slug'))) \gset x1_
+reset role;
+set role portico_auth;
 select count(*) as n from resolve_business_login(:'ta'::uuid, 'acctb@s008.test') \gset x2_
+reset role;
+set role portico_app;
 select count(*) as n from get_active_form(:'ta'::uuid, 'regb008') \gset x3_
 select count(*) as n from list_active_forms(:'ta'::uuid) where key = 'regb008' \gset x4_
 do $t$ declare msg text; begin
@@ -475,7 +513,7 @@ select pg_temp.s008_assert_eq((select count(*) from business where tenant_id = :
   '[F3x] the refused cross-tenant submission created nothing');
 
 -- [F4] record_login_attempt writes the row (incl. its sequence) and counts failures.
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'login@s008.test', false, null) as c1 \gset
 select record_login_attempt(:'ta'::uuid, 'staff', 'login@s008.test', false, '10.8.0.1') as c2 \gset
 reset role;
@@ -487,7 +525,7 @@ select pg_temp.s008_assert_eq((select count(*) from login_attempt
 
 -- [F5] record_auth_event writes a system audit row with a hashed email, and refuses
 -- an action outside its closed list.
-set role portico_app;
+set role portico_auth;
 select record_auth_event(:'ta'::uuid, 'auth.login_failed', 'Login@S008.test', '10.8.0.2', '{"reason":"bad_password"}');
 do $t$ declare msg text; begin
   begin perform record_auth_event(current_setting('t008.ta')::uuid, 'auth.not_on_the_list', null, null, null);
@@ -509,7 +547,7 @@ select pg_temp.s008_assert_true(
 
 -- [F6] record_staff_login_failure persists a lock: failed_logins 9, ten failures in the window.
 update staff_user set failed_logins = 9 where id = :'lock_id'::uuid;
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'lock@s008.test', false, null) from generate_series(1, 10);
 select record_staff_login_failure(:'ta'::uuid, :'lock_id'::uuid) as lock_result \gset
 reset role;
@@ -523,7 +561,7 @@ select pg_temp.s008_assert_true(
 -- consecutive-failure condition is met; only the window count decides. With 9
 -- failures in the window it must NOT lock, even though failed_logins reaches 11.
 update staff_user set failed_logins = 10 where id = :'nine_id'::uuid;
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'nine@s008.test', false, null) from generate_series(1, 9);
 select coalesce(record_staff_login_failure(:'ta'::uuid, :'nine_id'::uuid)::text, 'none') as nine_result \gset
 reset role;
@@ -531,7 +569,7 @@ select pg_temp.s008_assert_true(
   :'nine_result' = 'none'
   and (select locked_until is null and failed_logins = 11 from staff_user where id = :'nine_id'::uuid),
   '[F7] failed_logins 10 with only 9 window failures does not lock');
-set role portico_app;
+set role portico_auth;
 select record_login_attempt(:'ta'::uuid, 'staff', 'nine@s008.test', false, null);
 select record_staff_login_failure(:'ta'::uuid, :'nine_id'::uuid);
 reset role;
@@ -541,7 +579,7 @@ select pg_temp.s008_assert_true(
   '[F7] the tenth window failure, with failed_logins past 10, locks');
 
 -- [F7b] A staff id from another tenant does nothing.
-set role portico_app;
+set role portico_auth;
 select coalesce(record_staff_login_failure(:'ta'::uuid, :'victim_id'::uuid)::text, 'none') as victim_result \gset
 reset role;
 select pg_temp.s008_assert_true(
@@ -551,7 +589,7 @@ select pg_temp.s008_assert_true(
 
 -- [F8] begin_staff_login holds an advisory lock until the transaction ends, and
 -- refuses a foreign tenant.
-set role portico_app;
+set role portico_auth;
 do $t$ declare msg text; begin
   begin perform begin_staff_login(gen_random_uuid(), 'login@s008.test');
   exception when sqlstate '42501' then msg := sqlerrm; end;
@@ -637,13 +675,13 @@ select set_config('t008.ps1_sid', :'ps1_sid', false), set_config('t008.ps1_bid',
 -- business must not be bound to B, and no audit row may carry B as its actor.
 select set_config('app.actor_type', 'business', false);
 select set_config('app.account_id', :'acct_id', false);
-set role portico_app;
+set role portico_auth;
 do $t$
 declare r text := 'accepted';
 begin
   begin
     execute format('select claim_business(%L::uuid, %L, %L::uuid)',
-                   current_setting('t008.ta'), 'tok-a-' || current_setting('t008.slug'), current_setting('t008.acct2_id'));
+                   current_setting('t008.ta'), (md5('tok-a-' || current_setting('t008.slug')) || md5('xtok-a-' || current_setting('t008.slug'))), current_setting('t008.acct2_id'));
   exception when undefined_function then r := 'undefined_function';
             when others then r := 'refused: ' || sqlerrm;
   end;
@@ -661,7 +699,7 @@ select pg_temp.s008_assert_eq(
   '[X1] no audit row names the passed account as its actor');
 
 -- [F11] Every refusal, by exact message; none consumes the token, claims the business or audits.
-set role portico_app;
+set role portico_auth;
 do $t$
 declare c record; msg text;
 begin
@@ -679,7 +717,7 @@ begin
     perform set_config('app.account_id', c.app_acct, false);
     msg := null;
     begin
-      perform claim_business(current_setting('t008.ta')::uuid, 'tok-a-' || current_setting('t008.slug'));
+      perform claim_business(current_setting('t008.ta')::uuid, (md5('tok-a-' || current_setting('t008.slug')) || md5('xtok-a-' || current_setting('t008.slug'))));
     exception when others then msg := sqlerrm;
     end;
     if msg is distinct from c.expected then
@@ -692,7 +730,7 @@ begin
   perform set_config('app.actor_type', 'business', false);
   perform set_config('app.account_id', current_setting('t008.acct_id'), false);
   msg := null;
-  begin perform claim_business(gen_random_uuid(), 'tok-a-' || current_setting('t008.slug'));
+  begin perform claim_business(gen_random_uuid(), (md5('tok-a-' || current_setting('t008.slug')) || md5('xtok-a-' || current_setting('t008.slug'))));
   exception when others then msg := sqlerrm; end;
   if msg is distinct from 'tenant_mismatch' then
     raise exception 'FAIL [F11] a foreign tenant: expected tenant_mismatch, got %', coalesce(msg, '(accepted)');
@@ -703,7 +741,7 @@ begin
 end $t$;
 reset role;
 select pg_temp.s008_assert_true(
-  (select consumed_at is null from claim_token where token_hash = 'tok-a-' || :'slug')
+  (select consumed_at is null from claim_token where token_hash = (md5('tok-a-' || :'slug') || md5('xtok-a-' || :'slug')))
   and (select account_id is null from business where id = :'claim_biz_id'::uuid)
   and not exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'claim.consumed'),
   '[F11] none of the refusals consumed the token, claimed the business, or wrote an audit row');
@@ -735,14 +773,14 @@ update business set account_id = null where id = :'claim_biz_id'::uuid;
 -- Happy path: a business actor claims, and the account bound and audited is the session's.
 select set_config('app.actor_type', 'business', false);
 select set_config('app.account_id', :'acct_id', false);
-set role portico_app;
+set role portico_auth;
 select count(*) as n, coalesce(max(business_id::text), '') as bid
-from claim_business(:'ta'::uuid, 'tok-a-' || :'slug') \gset cb_
+from claim_business(:'ta'::uuid, (md5('tok-a-' || :'slug') || md5('xtok-a-' || :'slug'))) \gset cb_
 reset role;
 select pg_temp.s008_assert_true(
   :'cb_n' = '1' and :'cb_bid' = :'claim_biz_id'
   and (select account_id = :'acct_id'::uuid from business where id = :'claim_biz_id'::uuid)
-  and (select consumed_at is not null from claim_token where token_hash = 'tok-a-' || :'slug'),
+  and (select consumed_at is not null from claim_token where token_hash = (md5('tok-a-' || :'slug') || md5('xtok-a-' || :'slug'))),
   '[F11] claim_business bound the session''s own account and consumed the token');
 select pg_temp.s008_assert_true(
   (select count(*) = 1 and bool_and(actor_type = 'business') and bool_and(actor_id = :'acct_id'::uuid)
@@ -751,19 +789,25 @@ select pg_temp.s008_assert_true(
 
 -- A second token for the now-claimed business, a consumed token, another tenant's token.
 insert into claim_token (tenant_id, business_id, token_hash, expires_at)
-values (:'ta'::uuid, :'claim_biz_id'::uuid, 'tok-a2-' || :'slug', now() + interval '1 day'),
+values (:'ta'::uuid, :'claim_biz_id'::uuid, (md5('tok-a2-' || :'slug') || md5('xtok-a2-' || :'slug')), now() + interval '1 day'),
        -- tenant A's token pointing at tenant B's business: the business is not in this tenant
-       (:'ta'::uuid, :'bizb_id'::uuid,      'tok-orphan-' || :'slug', now() + interval '1 day');
+       (:'ta'::uuid, (select id from business where tenant_id = :'tb'::uuid and legal_name = 'Victim Biz 2 008'), (md5('tok-orphan-' || :'slug') || md5('xtok-orphan-' || :'slug')), now() + interval '1 day');
+update claim_token set recipient_email = (select b.contact_email from business b where b.id = claim_token.business_id)
+where recipient_email is null;
+-- The orphan token's recipient is the SESSION account's address (acct2), exactly the foreign business's
+-- contact_email, so the email binding cannot be what refuses it: only the tenant guard can.
+update claim_token set recipient_email = 'acct2@s008.test'
+where token_hash = md5('tok-orphan-' || :'slug') || md5('xtok-orphan-' || :'slug');
 select set_config('app.account_id', :'acct2_id', false);
-set role portico_app;
+set role portico_auth;
 do $t$
 declare c record; msg text;
 begin
   for c in select * from (values
-    ('a business that is already claimed',        'tok-a2-' || current_setting('t008.slug'), 'business_already_claimed'),
-    ('a consumed claim token',                    'tok-a-'  || current_setting('t008.slug'), 'claim_token_invalid'),
-    ('another tenant''s claim token',             'tok-b-'  || current_setting('t008.slug'), 'claim_token_invalid'),
-    ('a token whose business is not in the tenant', 'tok-orphan-' || current_setting('t008.slug'), 'claim_token_invalid')
+    ('a business that is already claimed',        (md5('tok-a2-' || current_setting('t008.slug')) || md5('xtok-a2-' || current_setting('t008.slug'))), 'business_already_claimed'),
+    ('a consumed claim token',                    (md5('tok-a-' || current_setting('t008.slug')) || md5('xtok-a-' || current_setting('t008.slug'))), 'claim_token_invalid'),
+    ('another tenant''s claim token',             (md5('tok-b-' || current_setting('t008.slug')) || md5('xtok-b-' || current_setting('t008.slug'))), 'claim_token_invalid'),
+    ('a token whose business is not in the tenant', (md5('tok-orphan-' || current_setting('t008.slug')) || md5('xtok-orphan-' || current_setting('t008.slug'))), 'claim_token_invalid')
   ) as v(label, token, expected)
   loop
     msg := null;

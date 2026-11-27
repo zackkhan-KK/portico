@@ -25,7 +25,7 @@ select (select id::text from resolve_tenant('h005-fixture')) as tid,
 \gset
 
 select set_config('app.tenant_id', :'tid', false);
-set role portico_app;
+set role portico_auth;
 
 -- H1: login must work with no authenticated actor yet
 select set_config('app.actor_type','none',false);
@@ -33,9 +33,16 @@ select assert_eq(count(*),1,'[H1] staff login resolves the account before auth')
 from resolve_staff_login(:'tid'::uuid,'adrian@lf.test');
 select assert_eq(count(*),1,'[H1] business login resolves before auth')
 from resolve_business_login(:'tid'::uuid,'biz@lf.test');
-select assert_eq(count(*),0,'[H1] staff_user itself is still unreadable') from staff_user;
+-- (portico_auth, the role that serves sign-in since 010, has no table privilege at all; the unreadability
+-- of staff_user for a login with no actor is shown for portico_app in staff_login_007 and definer_008.)
+select assert_eq(case when has_table_privilege('portico_auth', 'staff_user', 'select') then 1 else 0 end, 0,
+                 '[H1] staff_user itself is unreadable by the sign-in role');
 select assert_eq((select count(*) from record_login_attempt(:'tid'::uuid,'staff','adrian@lf.test',false,null)),
                  1,'[H1] login attempts recordable before auth');
+
+-- H2 and H3 are about what the request-path role can write
+reset role;
+set role portico_app;
 
 -- H2: a business cannot forge an audit row
 select set_config('app.actor_type','business',false);
@@ -86,6 +93,8 @@ do $$ begin
   raise exception 'FAIL [H4] public_submit accepted a foreign tenant';
 exception when sqlstate '42501' then raise notice 'pass  [H4] public_submit refuses a foreign tenant';
 end $$;
+reset role;
+set role portico_auth;
 do $$ begin
   perform resolve_staff_login(gen_random_uuid(),'adrian@lf.test');
   raise exception 'FAIL [H4] resolve_staff_login accepted a foreign tenant';

@@ -1,9 +1,15 @@
-// Refuses to start the API on a connection that could bypass row-level security.
+// Refuses to start the API on a connection, or a database, that could bypass row-level security.
 //
-// Tenant isolation lives in Postgres (002_rls.sql). It only holds if the app
-// connects as a role without SUPERUSER or BYPASSRLS, directly or through role
-// membership. A misconfigured connection string would otherwise disable every
-// policy silently, so this fails the boot instead.
+// Tenant isolation lives in Postgres (002_rls.sql). It only holds if the app connects as a role
+// without SUPERUSER or BYPASSRLS, directly or through role membership. A misconfigured connection
+// string would otherwise disable every policy silently, so this fails the boot instead.
+//
+// Since migration 008 the same applies to the security-definer functions that sign people in: they
+// must be owned by the NOLOGIN portico_definer role (not a superuser), pin their search_path, and not
+// be executable by PUBLIC. Whether 008 is applied is decided PER DATABASE, by whether any definer
+// function in `public` is owned by portico_definer (a role is cluster-wide, so its mere existence says
+// nothing about THIS database). A database without 008 is a refusal to start EVERYWHERE, unless
+// Database:AllowMissingDefinerRole=true is set AND the environment is Development or Testing (both, never one).
 //
 // Adapted from KynexOne: backend-dotnet/Zayra.Api/Infrastructure/Boot/
 // TenantOwnershipBootAssertion.cs took the idea of a boot-time assertion that
@@ -13,8 +19,17 @@ using Npgsql;
 
 namespace Portico.Api.Infrastructure.Db;
 
-public sealed class DbRoleGuard(NpgsqlDataSource dataSource, ILogger<DbRoleGuard> log) : IHostedService
+public sealed class DbRoleGuard(
+    NpgsqlDataSource dataSource, [FromKeyedServices(AuthDataSource.Key)] NpgsqlDataSource authSource,
+    ILogger<DbRoleGuard> log, IConfiguration config, IHostEnvironment env) : IHostedService
 {
+    // The EXACT definer functions each login role may execute are NOT listed here: the single list is the pin that
+    // db/migrations/990_role_grants.sql records in role_execute_pin (the same list sessions_010 [E2]/[E3] compare
+    // against). Any drift, in either direction, between a role's real EXECUTE and the pin stops the host.
+
+    /// <summary>Tables the request-path role may only read (every write is a definer function, executed by portico_auth).</summary>
+    internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account", "staff_user"];
+
     public async Task StartAsync(CancellationToken ct)
     {
         await using var conn = await dataSource.OpenConnectionAsync(ct);
@@ -35,8 +50,8 @@ public sealed class DbRoleGuard(NpgsqlDataSource dataSource, ILogger<DbRoleGuard
                 "Connect as portico_app. Migrations run separately over a privileged connection (setup.sh, PG* env).");
         }
 
-        // Migration 008. Only checked once portico_definer exists, so a database not yet at 008 boots.
-        if (await conn.ExecuteScalarAsync<bool>("select exists (select 1 from pg_roles where rolname = 'portico_definer')"))
+        var roleExists = await conn.ExecuteScalarAsync<bool>("select exists (select 1 from pg_roles where rolname = 'portico_definer')");
+        if (roleExists)
         {
             // Membership of portico_definer would let this connection SET ROLE into the owner of every
             // security-definer function. Both the role in effect and the role that logged in count: a
@@ -49,27 +64,190 @@ public sealed class DbRoleGuard(NpgsqlDataSource dataSource, ILogger<DbRoleGuard
                     $"Refusing to start: the ConnectionStrings:App role '{role}' (or the role it logged in as) is a member of " +
                     "portico_definer, the NOLOGIN owner of the security-definer functions. Connect as portico_app, which is not.");
             }
+        }
 
-            // Every security-definer function must be owned by that role and carry the pinned search_path.
-            // A function left under a superuser, or with a search_path an attacker can shadow, is exactly
-            // what 008 removed; a later migration that forgets the rule must stop the host, not ship.
-            var drifted = (await conn.QueryAsync<string>("""
-                select p.oid::regprocedure::text
-                from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-                where n.nspname = 'public' and p.prosecdef
-                  and (pg_get_userbyid(p.proowner) <> 'portico_definer'
-                       or not coalesce('search_path=pg_catalog, public, pg_temp' = any (p.proconfig), false))
-                order by 1
-                """)).ToList();
-            if (drifted.Count > 0)
-            {
+        // Is migration 008 applied in THIS database? By function ownership, not by the cluster-wide role.
+        var deployed = await conn.ExecuteScalarAsync<bool>("""
+            select exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                           where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) = 'portico_definer')
+            """);
+        // Required everywhere. A database without 008 is allowed only with Database:AllowMissingDefinerRole=true AND a
+        // Development or Testing environment: the flag alone, or the environment name alone, relaxes nothing.
+        var required = !(config.GetValue("Database:AllowMissingDefinerRole", false) && (env.IsDevelopment() || env.IsEnvironment("Testing")));
+
+        if (!deployed)
+        {
+            if (required)
                 throw new InvalidOperationException(
-                    "Refusing to start: security-definer functions that are not owned by portico_definer or lack " +
-                    $"search_path = pg_catalog, public, pg_temp: {string.Join(", ", drifted)}. See migration 008.");
+                    "Refusing to start: migration 008 is not applied in this database (no security-definer function is owned by " +
+                    "portico_definer), so the sign-in functions still run as whoever owns them, usually a superuser. " +
+                    "Apply db/migrations through 008, or set Database:AllowMissingDefinerRole=true in Development or Testing for a throwaway database.");
+            log.LogWarning("Migration 008 is not applied in this database; the security-definer functions are not hardened. Allowed in {Environment}.", env.EnvironmentName);
+        }
+        else
+        {
+            await AssertDefinerHardenedAsync(conn);
+
+            // Migration 010: the login-only role. Sign-in runs on ConnectionStrings:Auth, so a database without 010 cannot
+            // serve a single login. Refused everywhere unless the same explicit Development/Testing opt-in is set.
+            var has010 = await conn.ExecuteScalarAsync<bool>(
+                "select to_regprocedure('session_create(uuid,text,inet,text,text)') is not null");
+            if (!has010)
+            {
+                if (required)
+                    throw new InvalidOperationException(
+                        "Refusing to start: migration 010 is not applied in this database (no session_create), so nobody can sign in " +
+                        "and the portico_auth role does not exist. Apply db/migrations through 010.");
+                log.LogWarning("Migration 010 is not applied; sign-in is unavailable. Allowed in {Environment}.", env.EnvironmentName);
+            }
+            else
+            {
+                await using var authConn = await authSource.OpenConnectionAsync(ct);
+                await AssertRoleSplitAsync(conn, authConn);
             }
         }
 
         log.LogInformation("Database role check passed: connected as {Role}", role);
+    }
+
+    /// <summary>
+    /// The two-login contract of migration 010, checked on the two live connections: the Auth connection IS portico_auth
+    /// and has no table privilege, the App connection is NOT portico_auth, each executes exactly its pinned definer
+    /// functions, and the request path cannot write the session, token or account tables.
+    /// </summary>
+    private static async Task AssertRoleSplitAsync(NpgsqlConnection app, NpgsqlConnection auth)
+    {
+        var authUser = await auth.ExecuteScalarAsync<string>("select current_user");
+        var authLogin = await auth.ExecuteScalarAsync<string>("select session_user");
+        if (authUser != "portico_auth" || authLogin != "portico_auth")
+            throw new InvalidOperationException(
+                $"Refusing to start: ConnectionStrings:Auth must log in as portico_auth (it is '{authLogin}', running as '{authUser}'). " +
+                "Sign-in and claim are the only code that may mint sessions and claim links.");
+
+        var appUser = await app.ExecuteScalarAsync<string>("select current_user");
+        if (appUser == "portico_auth")
+            throw new InvalidOperationException(
+                "Refusing to start: ConnectionStrings:App connects as portico_auth. The request path must use portico_app, " +
+                "or it can mint sessions.");
+
+        foreach (var (conn, label) in new[] { (auth, "Auth"), (app, "App") })
+        {
+            // Not just "not a superuser": membership of anything privileged, or of the definer, defeats the split.
+            var bad = (await conn.QueryAsync<string>("""
+                select r.rolname from pg_roles r
+                where (r.rolsuper or r.rolbypassrls or r.rolname = 'portico_definer')
+                  and (pg_has_role(current_user, r.oid, 'MEMBER') or pg_has_role(session_user, r.oid, 'MEMBER'))
+                order by 1
+                """)).ToList();
+            if (bad.Count > 0)
+                throw new InvalidOperationException(
+                    $"Refusing to start: the ConnectionStrings:{label} role is SUPERUSER, BYPASSRLS or a member of such a role or of " +
+                    $"portico_definer ({string.Join(", ", bad)}). See migration 010.");
+        }
+
+        // portico_auth reaches data only through functions: no table, view, column or SEQUENCE privilege of any kind
+        // (a sequence privilege would let it advance or read the audit log's id counter).
+        var withPrivilege = (await auth.QueryAsync<string>("""
+            select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public'
+              and case when c.relkind = 'S'
+                       then has_sequence_privilege(current_user, c.oid, 'usage, select, update')
+                       when c.relkind in ('r', 'v', 'm', 'p', 'f')
+                       then has_table_privilege(current_user, c.oid, 'select, insert, update, delete, truncate, references, trigger')
+                            or has_any_column_privilege(current_user, c.oid, 'select, insert, update, references')
+                       else false end
+            order by 1
+            """)).ToList();
+        if (withPrivilege.Count > 0)
+            throw new InvalidOperationException(
+                $"Refusing to start: portico_auth holds table or sequence privileges ({string.Join(", ", withPrivilege)}). It must hold none (migration 010).");
+
+        // The request path may not write the tables the sign-in functions own.
+        var writable = (await app.QueryAsync<string>("""
+            select t from unnest(@tables::text[]) as t
+            where has_table_privilege(current_user, 'public.' || t, 'insert, update, delete, truncate')
+               or has_any_column_privilege(current_user, 'public.' || t, 'insert, update')
+            order by 1
+            """, new { tables = WriteRevokedFromApp })).ToList();
+        if (writable.Count > 0)
+            throw new InvalidOperationException(
+                $"Refusing to start: the ConnectionStrings:App role can write {string.Join(", ", writable)}. Those tables are written only by " +
+                "definer functions executed by portico_auth (migration 010).");
+
+        // business.account_id IS the claim: only claim_business (definer) may write it. The rest of business is column-granted
+        // (W3's allow-list), so the table is not in the list above; this one column is checked on its own.
+        if (await app.ExecuteScalarAsync<bool>(
+                "select has_column_privilege(current_user, 'public.business', 'account_id', 'insert, update')"))
+            throw new InvalidOperationException(
+                "Refusing to start: the ConnectionStrings:App role can write business.account_id, the claim itself. Only claim_business " +
+                "(a definer function executed by portico_auth) may write it (migration 010).");
+
+        // The pin is read over the App connection (portico_auth holds no table privilege, not even this one).
+        if (!await app.ExecuteScalarAsync<bool>("select to_regclass('public.role_execute_pin') is not null"))
+            throw new InvalidOperationException(
+                "Refusing to start: the EXECUTE pin (role_execute_pin) does not exist. Migration 990_role_grants.sql, the last migration, is not applied.");
+        var pinned = (await app.QueryAsync<(string Role, string Signature)>("select role_name, signature from role_execute_pin")).ToList();
+        await AssertExecuteSetAsync(app, "App", pinned.Where(p => p.Role == "portico_app").Select(p => p.Signature).ToArray());
+        await AssertExecuteSetAsync(auth, "Auth", pinned.Where(p => p.Role == "portico_auth").Select(p => p.Signature).ToArray());
+    }
+
+    private static async Task AssertExecuteSetAsync(NpgsqlConnection conn, string label, string[] expected)
+    {
+        if (expected.Length == 0)
+            throw new InvalidOperationException(
+                $"Refusing to start: no EXECUTE pin for the ConnectionStrings:{label} role. Migration 990_role_grants.sql (the last migration) is not applied.");
+        var actual = (await conn.QueryAsync<string>("""
+            select p.oid::regprocedure::text
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.prosecdef and has_function_privilege(current_user, p.oid, 'execute')
+            """)).ToHashSet();
+        var extra = actual.Except(expected).Order().ToList();
+        var missing = expected.Except(actual).Order().ToList();
+        if (extra.Count > 0 || missing.Count > 0)
+            throw new InvalidOperationException(
+                $"Refusing to start: the ConnectionStrings:{label} role's EXECUTE on definer functions is not the pinned set (migration 010). " +
+                $"Extra: [{string.Join(", ", extra)}]. Missing: [{string.Join(", ", missing)}]. " +
+                "session_create and token_issue are executable by portico_auth only.");
+    }
+
+    private static async Task AssertDefinerHardenedAsync(NpgsqlConnection conn)
+    {
+        // The role itself: no way to log in, nothing that bypasses row-level security.
+        var attrs = await conn.QuerySingleOrDefaultAsync<(bool Super, bool BypassRls, bool CanLogin)>(
+            "select rolsuper, rolbypassrls, rolcanlogin from pg_roles where rolname = 'portico_definer'");
+        if (attrs.Super || attrs.BypassRls || attrs.CanLogin)
+            throw new InvalidOperationException(
+                "Refusing to start: portico_definer must be NOSUPERUSER, NOBYPASSRLS and NOLOGIN " +
+                $"(superuser={attrs.Super}, bypassrls={attrs.BypassRls}, login={attrs.CanLogin}). See migration 008.");
+
+        // Every security-definer function must be owned by that role and carry the pinned search_path.
+        // A function left under a superuser, or with a search_path an attacker can shadow, is exactly
+        // what 008 removed; a later migration that forgets the rule must stop the host, not ship.
+        var drifted = (await conn.QueryAsync<string>("""
+            select p.oid::regprocedure::text
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.prosecdef
+              and (pg_get_userbyid(p.proowner) <> 'portico_definer'
+                   or not coalesce('search_path=pg_catalog, public, pg_temp' = any (p.proconfig), false))
+            order by 1
+            """)).ToList();
+        if (drifted.Count > 0)
+            throw new InvalidOperationException(
+                "Refusing to start: security-definer functions that are not owned by portico_definer or lack " +
+                $"search_path = pg_catalog, public, pg_temp: {string.Join(", ", drifted)}. See migration 008.");
+
+        // And none of them may be executable by PUBLIC: a definer function is a privilege the application
+        // role was GRANTED, not one everybody holds (a missing REVOKE leaves PUBLIC with the default EXECUTE).
+        var open = (await conn.QueryAsync<string>("""
+            select p.oid::regprocedure::text
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.prosecdef and has_function_privilege('public', p.oid, 'execute')
+            order by 1
+            """)).ToList();
+        if (open.Count > 0)
+            throw new InvalidOperationException(
+                $"Refusing to start: security-definer functions executable by PUBLIC: {string.Join(", ", open)}. " +
+                "Revoke EXECUTE from PUBLIC and grant it to portico_app (see migrations 004-010).");
     }
 
     public Task StopAsync(CancellationToken ct) => Task.CompletedTask;

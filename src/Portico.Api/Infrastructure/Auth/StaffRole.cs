@@ -18,20 +18,26 @@ public static class StaffRoles
         "staff_admin" => StaffRole.Admin,
         _ => null,
     };
+
+    public static string ToDbValue(StaffRole role) => role switch
+    {
+        StaffRole.Viewer => "staff_viewer",
+        StaffRole.Reviewer => "staff_reviewer",
+        StaffRole.Admin => "staff_admin",
+        _ => throw new ArgumentOutOfRangeException(nameof(role), role, null),
+    };
 }
 
 public static class AuthSchemes
 {
-    /// <summary>Established staff session (after password AND TOTP).</summary>
-    public const string Staff = "portico.staff";
+    // Established sessions (staff and business) are NOT an authentication scheme: they are rows in
+    // app_session, looked up by SessionContextMiddleware from the __Host-portico-session cookie
+    // (Infrastructure/Session/SessionCookie.cs). Only the short-lived MFA-pending credential below
+    // is a data-protected cookie.
 
     /// <summary>Password verified, TOTP outstanding. Grants nothing except the verify call.</summary>
     public const string StaffMfaPending = "portico.staff.mfa";
 
     public const string StaffIdClaim = "portico:staff_id";
     public const string TenantIdClaim = "portico:tenant_id";
-    public const string AuthTimeClaim = "portico:auth_time";
-
-    /// <summary>Absolute lifetime of a staff session regardless of activity.</summary>
-    public static readonly TimeSpan StaffAbsoluteLifetime = TimeSpan.FromHours(8);
 }

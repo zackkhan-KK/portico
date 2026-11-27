@@ -50,9 +50,14 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
     public void Map(IEndpointRouteBuilder app)
     {
-        var group = app.MapApiGroup("/api/auth/staff");
-        group.MapPost("/login", LoginAsync);
-        group.MapPost("/mfa/verify", VerifyAsync);
+        // Sign-in runs on the portico_auth connection (AuthDb): password, TOTP, lockout counters, audit and
+        // session_create in one transaction. Logout and "me" are the request path (portico_app).
+        var auth = app.MapAuthApiGroup("/api/auth/staff");
+        auth.MapPost("/login", LoginAsync);
+        auth.MapPost("/mfa/verify", VerifyAsync);
+        app.MapApiGroup("/api/auth/staff").MapPost("/logout", LogoutAsync);
+
+        app.MapApiGroup("/api/staff/me").MapGet("", MeAsync).RequireStaff(StaffRole.Viewer);
     }
 
     private sealed record StaffAuthRow(
@@ -68,7 +73,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     /// Serialises attempts on one account until this request's transaction ends (begin_staff_login, 007).
     /// Must be the first database statement of the endpoint, before any read of the account's state.
     /// </summary>
-    private static Task BeginAttemptAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct) =>
+    private static Task BeginAttemptAsync(AuthDb db, Guid tenantId, string email, CancellationToken ct) =>
         db.ExecuteAsync("select begin_staff_login(@tenantId, @email::citext)", new { tenantId, email }, ct);
 
     /// <summary>
@@ -78,7 +83,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     /// so it is rolled back here, explicitly, and nothing is continued on it or committed.
     /// Returns false when the wait timed out.
     /// </summary>
-    private static async Task<bool> TryBeginAttemptAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct)
+    private static async Task<bool> TryBeginAttemptAsync(AuthDb db, Guid tenantId, string email, CancellationToken ct)
     {
         try
         {
@@ -95,16 +100,17 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
     // Sign-in runs before any actor exists, so staff_user is read only through the
     // resolve_staff_login definer function (migration 005); a direct SELECT sees nothing.
-    private static Task<StaffAuthRow?> ResolveAsync(RequestDb db, Guid tenantId, string email, CancellationToken ct) =>
+    private static Task<StaffAuthRow?> ResolveAsync(AuthDb db, Guid tenantId, string email, CancellationToken ct) =>
         db.QuerySingleOrDefaultAsync<StaffAuthRow>("""
             select id, password_hash, status, locked_until, mfa_secret, mfa_enrolled_at
             from resolve_staff_login(@tenantId, @email::citext)
             """, new { tenantId, email }, ct);
 
     private static async Task<IResult> LoginAsync(
-        LoginRequest body, HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session,
-        IPasswordHasher hasher, DummyPasswordHash dummy, CancellationToken ct)
+        LoginRequest body, HttpContext ctx, AuthDb db, SessionContext session,
+        IPasswordHasher hasher, DummyPasswordHash dummy, AuthRateLimiter limiter, CancellationToken ct)
     {
+        var audit = db.Audit;
         var email = body.Email?.Trim() ?? "";
         var password = body.Password ?? "";
         if (email.Length is 0 or > MaxEmailLength || password.Length is 0 or > MaxPasswordLength)
@@ -112,11 +118,16 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             hasher.Verify(password.Length <= MaxPasswordLength ? password : "", dummy.Value);
             return InvalidCredentials();
         }
+        // The per-email limit counts FAILED sign-ins only (a victim's correct password is never refused because of
+        // someone else's bad ones); every rejection below goes through Rejected(), which counts one.
+        if (limiter.IsEmailThrottled(session.TenantId, email, out var retryAfter))
+            return new RateLimitedResult(retryAfter);
+        IResult Rejected() { limiter.RecordEmailFailure(session.TenantId, email); return InvalidCredentials(); }
 
         if (!await TryBeginAttemptAsync(db, session.TenantId, email, ct))
         {
             hasher.Verify(password, dummy.Value);   // same cost as every other rejection
-            return InvalidCredentials();
+            return Rejected();
         }
 
         // The definer function is scoped to the host's tenant; credentials from another tenant are simply not found.
@@ -126,27 +137,27 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         {
             hasher.Verify(password, dummy.Value);
             await RecordFailureAsync(ctx, db, audit, session.TenantId, email, null, AuthAuditAction.LoginFailed, "unknown_account", ct);
-            return InvalidCredentials();
+            return Rejected();
         }
 
         var passwordOk = hasher.Verify(password, user.PasswordHash);
 
         if (user.LockedUntil > DateTime.UtcNow)
         {
-            await RecordWhileLockedAsync(ctx, db, audit, session.TenantId, email, AuthAuditAction.LoginFailed, ct);
-            return InvalidCredentials();
+            await RecordWhileLockedAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.LoginFailed, ct);
+            return Rejected();
         }
 
         if (!passwordOk)
         {
             await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.LoginFailed, "wrong_password", ct);
-            return InvalidCredentials();
+            return Rejected();
         }
 
         if (user.Status != "active")
         {
             await audit.WriteAuthEventAsync(AuthAuditAction.LoginFailed, email, new { reason = "suspended" }, ct);
-            return InvalidCredentials();
+            return Rejected();
         }
 
         // Only reachable with the correct password, so this does not reveal whether an email exists.
@@ -168,9 +179,10 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     }
 
     private static async Task<IResult> VerifyAsync(
-        VerifyRequest body, HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session,
+        VerifyRequest body, HttpContext ctx, AuthDb db, SessionContext session,
         TotpService totp, CancellationToken ct)
     {
+        var audit = db.Audit;
         var pending = await ctx.AuthenticateAsync(AuthSchemes.StaffMfaPending);
         var email = pending.Principal?.FindFirstValue(ClaimTypes.Email);
         if (!pending.Succeeded
@@ -203,7 +215,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         if (rejection is not null)
         {
             if (rejection == "locked")
-                await RecordWhileLockedAsync(ctx, db, audit, session.TenantId, email, AuthAuditAction.MfaFailed, ct);
+                await RecordWhileLockedAsync(ctx, db, audit, session.TenantId, email, user!.Id, AuthAuditAction.MfaFailed, ct);
             else
                 await audit.WriteAuthEventAsync(AuthAuditAction.MfaFailed, email, new { reason = rejection }, ct);
             return InvalidCode();
@@ -215,42 +227,72 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             return InvalidCode();
         }
 
-        // Password and TOTP are both verified. Only now does this request become the staff actor,
-        // so the sign-in is audited under the staff policy with a real actor_id and the counters
-        // are reset by a plain UPDATE. Never move this above the verification.
+        // Password and TOTP are both verified. Only now does this request become the staff actor, which is
+        // what lets session_create issue a server-side session for exactly this person (the identity comes
+        // from these settings, never from a parameter) and reset the sign-in counters. Never move this
+        // above the verification.
         await RecordAttemptAsync(ctx, db, session.TenantId, email, succeeded: true, ct);
         await db.PromoteToVerifiedStaffAsync(user.Id, ct);
-        await db.ExecuteAsync("""
-            update staff_user set failed_logins = 0, locked_until = null, last_login_at = now()
-            where id = @id and tenant_id = @tenantId
-            """, new { id = user.Id, tenantId = session.TenantId }, ct);
-        await audit.WriteAsync("auth.login_succeeded", "staff_user", user.Id,
-            actor: AuditWriter.Actor.Staff(user.Id), ct: ct);
+        // auth.login_succeeded is written by session_create itself, as this staff member, in this transaction.
+
+        var token = SessionCookie.NewToken();
+        await db.ExecuteScalarAsync<Guid>(
+            "select session_id from session_create(@tenantId, @hash, @ip::inet, @userAgent, @replace::text)",
+            new
+            {
+                tenantId = session.TenantId,
+                hash = SessionCookie.Hash(token),
+                ip = ctx.Connection.RemoteIpAddress?.ToString(),
+                userAgent = ctx.Request.Headers.UserAgent.ToString(),
+                replace = SessionCookie.Read(ctx.Request) is { } presented ? SessionCookie.Hash(presented) : null,   // a fresh sign-in ends the session the browser presented
+            }, ct);
 
         await ctx.SignOutAsync(AuthSchemes.StaffMfaPending);
-        var staffPrincipal = Principal(AuthSchemes.Staff, user.Id, session.TenantId);
-        ((ClaimsIdentity)staffPrincipal.Identity!).AddClaim(new Claim(AuthSchemes.AuthTimeClaim,
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)));
-        await ctx.SignInAsync(AuthSchemes.Staff, staffPrincipal, new AuthenticationProperties { IsPersistent = false });
+        SessionCookie.Append(ctx.Response, token);
+        return Results.NoContent();
+    }
 
+    public sealed record StaffMe(Guid Id, string DisplayName, string Role, string Tenant);
+
+    private static IResult MeAsync(SessionContext session) =>
+        Results.Ok(new StaffMe(session.StaffId!.Value, session.StaffDisplayName ?? "", StaffRoles.ToDbValue(session.StaffRole!.Value), session.TenantSlug));
+
+    /// <summary>
+    /// Revokes the caller's own session. Idempotent and open to everyone: with no session, or a dead one,
+    /// it is still 204 (and the cookie is cleared). It can revoke only the session the cookie names.
+    /// </summary>
+    internal static async Task<IResult> LogoutAsync(HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session, CancellationToken ct)
+    {
+        var token = SessionCookie.Read(ctx.Request);
+        if (token is not null)
+        {
+            var revoked = await db.ExecuteScalarAsync<bool>(
+                "select session_revoke(@tenantId, @hash)", new { tenantId = session.TenantId, hash = SessionCookie.Hash(token) }, ct);
+            if (revoked) await audit.WriteAuthEventAsync(AuthAuditAction.Logout, null, new { actor = session.IsStaff ? "staff" : "business" }, ct);
+        }
+        SessionCookie.Clear(ctx.Response);
         return Results.NoContent();
     }
 
     /// <summary>Records one attempt in login_attempt through record_login_attempt (005).</summary>
-    private static Task RecordAttemptAsync(HttpContext ctx, RequestDb db, Guid tenantId, string email, bool succeeded, CancellationToken ct) =>
+    private static Task RecordAttemptAsync(HttpContext ctx, AuthDb db, Guid tenantId, string email, bool succeeded, CancellationToken ct) =>
         db.ExecuteScalarAsync<long>("""
             select record_login_attempt(@tenantId, 'staff', @email::citext, @succeeded, @ip::inet)
             """, new { tenantId, email, succeeded, ip = ctx.Connection.RemoteIpAddress?.ToString() }, ct);
 
     /// <summary>
     /// An attempt made while the account is locked: recorded and audited as a failure with reason
-    /// 'locked'. It is not counted towards a new lock and never writes auth.locked.
+    /// 'locked'. It makes the SAME database calls as every other rejection (record_login_attempt, the audit row,
+    /// record_staff_login_failure), so a locked account does not answer measurably faster than an unlocked one;
+    /// the function leaves an active lock exactly as it was (migration 010), so it neither extends it nor writes
+    /// auth.locked. This REDUCES the timing difference between the paths; it does not close it.
     /// </summary>
     private static async Task RecordWhileLockedAsync(HttpContext ctx,
-        RequestDb db, AuditWriter audit, Guid tenantId, string email, AuthAuditAction action, CancellationToken ct)
+        AuthDb db, AuditWriter audit, Guid tenantId, string email, Guid staffId, AuthAuditAction action, CancellationToken ct)
     {
         await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
         await audit.WriteAuthEventAsync(action, email, new { reason = "locked" }, ct);
+        await db.ExecuteScalarAsync<DateTime?>("select record_staff_login_failure(@tenantId, @staffId)", new { tenantId, staffId }, ct);
     }
 
     /// <summary>
@@ -261,17 +303,15 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     /// future after the call can only be one this very call just set.
     /// </summary>
     private static async Task RecordFailureAsync(HttpContext ctx,
-        RequestDb db, AuditWriter audit, Guid tenantId, string email, Guid? staffId, AuthAuditAction action, string reason, CancellationToken ct)
+        AuthDb db, AuditWriter audit, Guid tenantId, string email, Guid? staffId, AuthAuditAction action, string reason, CancellationToken ct)
     {
         await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
         await audit.WriteAuthEventAsync(action, email, new { reason }, ct);
 
-        if (staffId is null) return;
-        var lockedUntil = await db.ExecuteScalarAsync<DateTime?>(
-            "select record_staff_login_failure(@tenantId, @staffId)", new { tenantId, staffId }, ct);
-        if (lockedUntil > DateTime.UtcNow)
-            await audit.WriteAuthEventAsync(AuthAuditAction.Locked, email,
-                new { minutes = Math.Round((lockedUntil.Value - DateTime.UtcNow).TotalMinutes) }, ct);
+        // An unknown email makes the same database call, against a random id that matches nothing.
+        // The function audits auth.locked itself when it newly sets a lock (migration 010).
+        await db.ExecuteScalarAsync<DateTime?>(
+            "select record_staff_login_failure(@tenantId, @staffId)", new { tenantId, staffId = staffId ?? Guid.NewGuid() }, ct);
     }
 
     private static ClaimsPrincipal Principal(string scheme, Guid staffId, Guid tenantId) =>

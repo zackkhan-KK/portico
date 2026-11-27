@@ -54,6 +54,39 @@ public static class ApiRouting
         return group;
     }
 
+    /// <summary>
+    /// A group whose endpoints run on the portico_auth connection (AuthDb) and resolve ONLY that: the connection
+    /// is opened before the handler (tenant, then actor from session_validate on that connection) and committed
+    /// after it returns and before the result is written, once. The app connection's own transaction, opened
+    /// by the middleware, is committed empty by MapApiGroup's filter; nothing is ever shared between the two.
+    /// </summary>
+    public static RouteGroupBuilder MapAuthApiGroup(this IEndpointRouteBuilder app, string prefix)
+    {
+        var group = app.MapApiGroup(prefix);
+        group.AddEndpointFilter(async (ctx, next) =>
+        {
+            // Sign-in sets cookies, and a claim link is a bearer credential (possession is mailbox control): none of
+            // these responses may be stored, and none may leak the URL through a Referer header.
+            var headers = ctx.HttpContext.Response.Headers;
+            headers.CacheControl = "no-store";
+            headers["Referrer-Policy"] = "no-referrer";
+
+            // The middleware's own transaction (portico_app) has done its job: it resolved the tenant and validated the
+            // cookie, and session_validate may have touched app_session.last_seen_at, a ROW LOCK held until commit.
+            // AuthDb validates the same cookie on its own connection and would wait on that lock for the whole
+            // command timeout. So the app transaction ends here, before AuthDb begins, and an auth endpoint never
+            // uses it again (ArchitectureTests: it resolves only AuthDb).
+            await ctx.HttpContext.RequestServices.GetRequiredService<RequestDb>().CommitAsync(ctx.HttpContext.RequestAborted);
+
+            var db = ctx.HttpContext.RequestServices.GetRequiredService<AuthDb>();
+            await db.OpenAsync(ctx.HttpContext, ctx.HttpContext.RequestAborted);
+            var result = await next(ctx);
+            await db.CommitAsync(ctx.HttpContext.RequestAborted);
+            return result;
+        });
+        return group;
+    }
+
     public static TBuilder RequireStaff<TBuilder>(this TBuilder builder, StaffRole minimum)
         where TBuilder : IEndpointConventionBuilder
     {

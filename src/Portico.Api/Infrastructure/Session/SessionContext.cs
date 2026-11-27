@@ -9,8 +9,7 @@ public enum ActorType
     /// <summary>No authenticated actor. app.actor_type is empty, so app_actor_type() = 'none'.</summary>
     None,
     Staff,
-    // Business actors arrive with the business-portal workstream. The middleware
-    // already sets app.account_id; only the session source is missing.
+    Business,
 }
 
 public sealed class SessionContext
@@ -21,15 +20,26 @@ public sealed class SessionContext
     public ActorType Actor { get; private set; }
     public Guid? StaffId { get; private set; }
     public StaffRole? StaffRole { get; private set; }
+    public string? StaffDisplayName { get; private set; }
+    public Guid? AccountId { get; private set; }
+
+    /// <summary>The hash of the session cookie that established this actor (null for anonymous).</summary>
+    public string? SessionTokenHash { get; private set; }
 
     public bool IsStaff => Actor == ActorType.Staff;
+    public bool IsBusiness => Actor == ActorType.Business;
 
-    internal void SetAnonymous(Guid tenantId, string slug) => Set(tenantId, slug, ActorType.None, null, null);
+    internal void SetAnonymous(Guid tenantId, string slug) =>
+        Set(tenantId, slug, ActorType.None, null, null, null, null, null);
 
-    internal void SetStaff(Guid tenantId, string slug, Guid staffId, StaffRole role) =>
-        Set(tenantId, slug, ActorType.Staff, staffId, role);
+    internal void SetStaff(Guid tenantId, string slug, Guid staffId, StaffRole role, string displayName, string tokenHash) =>
+        Set(tenantId, slug, ActorType.Staff, staffId, role, displayName, null, tokenHash);
 
-    private void Set(Guid tenantId, string slug, ActorType actor, Guid? staffId, StaffRole? role)
+    internal void SetBusiness(Guid tenantId, string slug, Guid accountId, string tokenHash) =>
+        Set(tenantId, slug, ActorType.Business, null, null, null, accountId, tokenHash);
+
+    private void Set(Guid tenantId, string slug, ActorType actor, Guid? staffId, StaffRole? role,
+                     string? displayName, Guid? accountId, string? tokenHash)
     {
         if (IsEstablished) throw new InvalidOperationException("Session context is set once per request.");
         TenantId = tenantId;
@@ -37,6 +47,9 @@ public sealed class SessionContext
         Actor = actor;
         StaffId = staffId;
         StaffRole = role;
+        StaffDisplayName = displayName;
+        AccountId = accountId;
+        SessionTokenHash = tokenHash;
         IsEstablished = true;
     }
 }

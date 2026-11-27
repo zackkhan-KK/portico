@@ -99,8 +99,11 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
     /// NOTHING (rolled back). Every attempt that WAS recorded after the tenth is a 'locked' rejection, so the
     /// count is between 1 and 20; what must stay exact is the ten guesses and the single lock, asserted by the caller.
     /// </summary>
-    private static void AssertQueuedAttemptsWereLockedOrTimedOut(long lockedRows) =>
-        Assert.InRange(lockedRows, 1, Burst - LockThreshold);
+    private static void AssertQueuedAttemptsWereLockedOrTimedOut(long lockedRows, int slow) =>
+        Assert.InRange(lockedRows, Math.Max(0, (Burst - LockThreshold) - slow), Burst - LockThreshold);
+
+    /// <summary>An attempt that took this long waited out begin_staff_login's 3 s lock_timeout (with margin for the response): it timed out and recorded nothing.</summary>
+    private static readonly TimeSpan SlowAttempt = TimeSpan.FromSeconds(2.9);
 
     [Fact]
     public async Task Parallel_wrong_passwords_get_exactly_ten_guesses_then_the_account_is_locked()
@@ -110,9 +113,11 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var responses = await Task.WhenAll(Enumerable.Range(0, Burst).Select(async i =>
         {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             var (response, cookie) = await StaffLogin.PasswordStepAsync(client, fx.LakeBurstLogin.Email, $"wrong {i}");
-            return (response.StatusCode, cookie);
+            return (response.StatusCode, cookie, Slow: clock.Elapsed >= SlowAttempt);
         }));
+        var slow = responses.Count(r => r.Slow);
         Assert.All(responses, r => { Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode); Assert.Null(r.cookie); });
 
         var state = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeBurstLogin.Id);
@@ -121,8 +126,8 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var email = fx.LakeBurstLogin.Email;
         Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "wrong_password"));
-        AssertQueuedAttemptsWereLockedOrTimedOut(await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "locked"));
-        Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.locked", email));
+        AssertQueuedAttemptsWereLockedOrTimedOut(await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "locked"), slow);
+        Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, fx.LakeBurstLogin.Id));
 
         // Locked means locked, even for the correct password, and it says nothing different.
         var (locked, cookie2) = await StaffLogin.PasswordStepAsync(client, email, PorticoFixture.StaffPassword);
@@ -147,9 +152,14 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
             .ToHashSet();
         var wrong = Enumerable.Range(0, 1_000_000).Select(n => n.ToString("D6")).Where(c => !valid.Contains(c)).Take(Burst).ToList();
 
-        var statuses = await Task.WhenAll(wrong.Select(async code =>
-            (await StaffLogin.VerifyStepAsync(client, pending!, code)).StatusCode));
-        Assert.All(statuses, s => Assert.Equal(HttpStatusCode.Unauthorized, s));
+        var results = await Task.WhenAll(wrong.Select(async code =>
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var status = (await StaffLogin.VerifyStepAsync(client, pending!, code)).StatusCode;
+            return (Status: status, Slow: clock.Elapsed >= SlowAttempt);
+        }));
+        var slow = results.Count(r => r.Slow);
+        Assert.All(results, r => Assert.Equal(HttpStatusCode.Unauthorized, r.Status));
 
         var state = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeBurstVerify.Id);
         Assert.NotNull(state.LockedUntil);
@@ -157,8 +167,8 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var email = fx.LakeBurstVerify.Email;
         Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "wrong_code"));
-        AssertQueuedAttemptsWereLockedOrTimedOut(await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "locked"));
-        Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.locked", email));
+        AssertQueuedAttemptsWereLockedOrTimedOut(await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "locked"), slow);
+        Assert.Equal(1, await AuthAuditQueries.StaffLockedCountAsync(fx, fx.LakeBurstVerify.Id));
 
         // The right code on the same pending cookie no longer signs in.
         var correct = await StaffLogin.VerifyStepAsync(client, pending!, StaffLogin.CurrentCode(fx.LakeBurstVerify));

@@ -21,6 +21,20 @@ if [[ -n "${PORTICO_TESTS_DIR_FOR_SELFTEST:-}" ]]; then
 fi
 PSQL="psql -v ON_ERROR_STOP=1 -q"
 
+# The two login passwords. They must DIFFER (a leak of one connection string must not be a leak of the other, or the
+# portico_auth / portico_app split is decoration), and neither ever goes on a command line: psql reads each from the
+# environment with \getenv, so it is not in argv (which every user of the host can read with ps).
+# `./setup.sh --check-env` validates this and exits without touching any database (db/tests/setup_env_check.sh).
+if [[ -n "${PORTICO_APP_PASSWORD:-}" && -n "${PORTICO_AUTH_PASSWORD:-}" && "$PORTICO_APP_PASSWORD" == "$PORTICO_AUTH_PASSWORD" ]]; then
+  echo "REFUSING: PORTICO_AUTH_PASSWORD equals PORTICO_APP_PASSWORD. The two logins must use different passwords, held by different secrets." >&2
+  exit 2
+fi
+if [[ -z "${PORTICO_AUTH_PASSWORD:-}" ]]; then
+  echo "WARNING: PORTICO_AUTH_PASSWORD is not set. portico_auth stays NOLOGIN, so sign-in cannot work: the API refuses to start without ConnectionStrings:Auth." >&2
+fi
+export PORTICO_APP_PASSWORD PORTICO_AUTH_PASSWORD 2>/dev/null || true
+if [[ "${1:-}" == "--check-env" ]]; then echo "environment ok"; exit 0; fi
+
 # Migrations and database housekeeping run at WARNING so "does not exist, skipping"
 # notices do not bury real output. The test runs below keep NOTICE: the suites report
 # their passes through it.
@@ -41,7 +55,8 @@ SUITES=(
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
   "definer_008|definer_008_test.sql|105|"
-  "control_coverage|control_coverage_test.sql|181|"
+  "sessions_010|sessions_010_test.sql|184|"
+  "control_coverage|control_coverage_test.sql|187|"
   "write_split_009|write_split_009_test.sql|77|"
   "submit_v2_011|submit_v2_011_test.sql|123|"
 )
@@ -80,8 +95,15 @@ echo "    Lake Forest tenant and both form definitions loaded"
 
 if [[ -n "${PORTICO_APP_PASSWORD:-}" ]]; then
   # Environment provisioning, not schema: 002_rls.sql creates portico_app as NOLOGIN.
-  echo "alter role portico_app login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -v pw="$PORTICO_APP_PASSWORD" -d "$DB"
+  printf '%s\n' '\getenv pw PORTICO_APP_PASSWORD' "alter role portico_app login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -d "$DB"
   echo "    portico_app may now log in (password from PORTICO_APP_PASSWORD)"
+fi
+if [[ -n "${PORTICO_AUTH_PASSWORD:-}" ]]; then
+  # 010 creates portico_auth as NOLOGIN. It is the login-only role behind ConnectionStrings:Auth: no table
+  # privileges, and the only role that may execute session_create and token_issue. Use a DIFFERENT password
+  # from portico_app's, held by a different secret, so a leak of one connection string does not mint sessions.
+  printf '%s\n' '\getenv pw PORTICO_AUTH_PASSWORD' "alter role portico_auth login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -d "$DB"
+  echo "    portico_auth may now log in (password from PORTICO_AUTH_PASSWORD)"
 fi
 
 echo "==> test suites (one database per suite, from migrations)"
@@ -107,6 +129,19 @@ for entry in "${SUITES[@]}"; do
   else
     failed=1
     summary+=("$(printf '  %-16s %s/%s  FAILED (psql exit %s)' "$name" "$passes" "$expected" "$status")")
+    # A suite that dies midway leaves its cc_* helper functions behind, and some of them can write past
+    # row-level security (control_coverage_test.sql says so). The database is kept for inspection, so it must
+    # not keep them: remove every cc_* function from it before leaving it around.
+    psql -q -d "$tdb" -v ON_ERROR_STOP=0 <<'SQL' || true
+do $cleanup$
+declare f regprocedure;
+begin
+  for f in select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.proname like 'cc\_%' loop
+    execute format('drop function if exists %s', f);
+  end loop;
+end $cleanup$;
+SQL
     echo "---- $name: output (database $tdb kept for inspection) ----" >&2
     grep -E "FAIL|ERROR|pass  " <<< "$output" >&2 || true
   fi
@@ -161,6 +196,24 @@ else
   summary+=("$(printf '  %-16s %s' rollback_011 'FAILED')")
   echo "---- rollback_011: output (database $rdb11 kept for inspection) ----" >&2
   echo "$rollback11_out" >&2
+fi
+
+# The rollback of 010 (with 990) is part of the tool: migrate to 009 and snapshot, apply the rest of the chain TWICE
+# (suite green), run 990_down and 010_down twice, require the snapshot to be IDENTICAL (grants, EXECUTE lists, audit
+# policies) and portico_auth to hold nothing, then re-apply and require the suite green again. Own database, fresh.
+rdb10="${DB}_t_rollback_010"
+recreate "$rdb10"
+set +e
+rollback10_out="$(db/tests/rollback_010_check.sh "$rdb10" 2>&1)"
+rollback10_status=$?
+set -e
+if [[ $rollback10_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' rollback_010 'restores the pre-010 state exactly; chain applies twice')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' rollback_010 'FAILED')")
+  echo "---- rollback_010: output (database $rdb10 kept for inspection) ----" >&2
+  echo "$rollback10_out" >&2
 fi
 
 echo
