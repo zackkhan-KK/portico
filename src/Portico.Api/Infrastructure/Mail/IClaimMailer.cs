@@ -12,8 +12,14 @@ namespace Portico.Api.Infrastructure.Mail;
 public sealed record ClaimInvitationMessage(
     string TenantSlug, Guid BusinessId, string To, string LegalName, string Link, DateTimeOffset ExpiresAt);
 
+/// <summary>What a mailer does with a message, in words a page may use: it never says an email went out unless a mailer that sends one is registered.</summary>
+public enum ClaimDelivery { Unknown, Outbox, Email }
+
 public interface IClaimMailer
 {
+    /// <summary>How this mailer delivers. Unknown unless it says (so a page claims nothing it cannot know).</summary>
+    ClaimDelivery Delivery => ClaimDelivery.Unknown;
+
     /// <summary>Delivers the message or throws. A throw fails the request, so no invitation is reported as sent that was not queued.</summary>
     Task SendAsync(ClaimInvitationMessage message, CancellationToken ct);
 }
