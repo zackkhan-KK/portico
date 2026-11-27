@@ -50,24 +50,17 @@ export function writeInPieces(req: http.ClientRequest, buffers: Buffer[]): void 
   pump();
 }
 
-export async function rawRequest(
-  baseURL: string,
-  ignoreHTTPSErrors: boolean,
-  method: string,
-  path: string,
-  headers: Record<string, string | number>,
-  writeBody?: (req: http.ClientRequest) => void,
-): Promise<RawAnswer> {
-  for (let attempt = 1; ; attempt++) {
-    try { return await once(baseURL, ignoreHTTPSErrors, method, path, headers, writeBody); }
-    catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      if (attempt >= 3 || (code !== 'ECONNRESET' && code !== 'EPIPE')) throw e;
-    }
-  }
-}
-
-function once(
+/**
+ * One request, ONE attempt. There is deliberately no retry (it used to retry a reset three times, which turned a lost answer into a pass most of the time and a failure some of the time).
+ *
+ * What a reset means here, and why this function does not hide it: a server that answers 413 on a body it will not read and then closes, while bytes the client has already sent
+ * sit unread in its receive buffer, makes the kernel send RST, and the RST can overtake the 413 on its way to the client (measured: ECONNRESET/EPIPE with ZERO response bytes read,
+ * so no handler order can recover the answer). The handler is attached with the request, before any write, and an error on the WRITE side after the answer has been received is
+ * ignored (the server closing on an unread body), but a reset BEFORE any answer is a failure, and so is an answer that breaks off. The tests avoid the race by construction instead:
+ * a body the server refuses on its headers is sent only after `100 Continue` (writeInPieces), and a body the server can only refuse by reading (no declared length) is sent as the
+ * smallest amount that is over the cap, then the client waits for the answer (writeOverTheCap).
+ */
+export function rawRequest(
   baseURL: string,
   ignoreHTTPSErrors: boolean,
   method: string,
@@ -84,11 +77,24 @@ function once(
       answered = true;
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString('utf8'), ms: Date.now() - started }));
+      res.on('error', reject);                                                       // an answer that breaks off is a failure
+      res.on('end', () => {
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString('utf8'), ms: Date.now() - started });
+        req.destroy();                                                               // a request the client left open (see writeOverTheCap) is over now
+      });
     });
-    req.on('error', (e) => { if (!answered) reject(e); });   // after the answer, a reset is only the server closing on an unread body
+    req.on('error', (e) => { if (!answered) reject(e); });   // after the answer, a reset on the write side is only the server closing on an unread body
     writeBody ? writeBody(req) : req.end();
   });
+}
+
+/**
+ * For a body the server can refuse only by READING it (no declared length: a chunked post over a cap): sends `bytes` of body in ONE chunk, which must be just over the cap, and does
+ * NOT end the request. The server counts, refuses and answers having consumed what was sent, so nothing of ours is left unread to turn its close into a reset; rawRequest ends the
+ * request once the answer is in. (Sending megabytes the server will never read is what raced the close.)
+ */
+export function writeOverTheCap(req: http.ClientRequest, body: Buffer): void {
+  req.write(body);
 }
 
 /** Sends a declared-length body one byte per second and reports how the server ended it. Resolves with the seconds it took. */

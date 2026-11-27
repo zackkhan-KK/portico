@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/test.ts';
 import { ROUTES } from './routes.ts';
 import { liveForm, syntheticValues } from './helpers.ts';
-import { counts, rawRequest, slowBody, writeInPieces } from '../lib/raw-http.ts';
+import { counts, rawRequest, slowBody, writeInPieces, writeOverTheCap } from '../lib/raw-http.ts';
 
 /**
  * The public form's size and speed limits against the SERVED app (W2.2 review round 1, security 1 and 3). TestServer enforces no request
@@ -84,7 +84,9 @@ test.describe('public form: request limits on the served app', () => {
     const before = counts();
     const body = 'f.legal_name=' + 'x'.repeat(5 * MB);
 
-    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) }, (req) => writeInPieces(req, [Buffer.from(body)]));
+    // Expect: 100-continue, as for the 57 MB post below: the declared length is over the cap, so the server answers on the headers alone and not one body byte is on the wire for its
+    // close to race (a 5 MB body written at once leaves megabytes unread at the server's close, and the RST can overtake the 413: W2.8.1).
+    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body), Expect: '100-continue' }, (req) => writeInPieces(req, [Buffer.from(body)]));
 
     expect(res.status).toBe(413);
     expect(res.headers['content-type']).toContain('text/html');
@@ -92,13 +94,15 @@ test.describe('public form: request limits on the served app', () => {
     await expectNothingStored(before);
   });
 
-  test('a CHUNKED 5 MB urlencoded post to the form is a 413 (the 256 KB cap for non-multipart bodies holds with no declared length)', async ({ baseURL }, testInfo) => {
+  test('a CHUNKED urlencoded post to the form that goes just over 256 KB is a 413 (the cap for non-multipart bodies holds with no declared length)', async ({ baseURL }, testInfo) => {
     const { baseURL: base, insecure } = await run(testInfo, baseURL);
     const before = counts();
-    // Many ordinary-sized values (50 KB each), not one giant one: the point is the BODY cap, not the per-value limit.
-    const piece = (n: number) => Buffer.from((n ? '&' : '') + `f.v${n}=` + 'x'.repeat(50_000));
+    // Many ordinary-sized values (50 KB each), not one giant one: the point is the BODY cap, not the per-value limit. Six of them are 300 KB: over the 256 KB cap, and no more than
+    // that. The server can only refuse this by reading it, and it answers having read what was sent; megabytes more (the first version sent 5 MB) are never read, stay in its
+    // receive buffer, and turn its close into a reset that can overtake the 413 (W2.8.1). The client sends this much and WAITS for the answer (writeOverTheCap).
+    const body = Buffer.from(Array.from({ length: 6 }, (_, n) => (n ? '&' : '') + `f.v${n}=` + 'x'.repeat(50_000)).join(''));
 
-    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': 'application/x-www-form-urlencoded', 'Transfer-Encoding': 'chunked' }, (req) => writeInPieces(req, Array.from({ length: 105 }, (_, n) => piece(n))));
+    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': 'application/x-www-form-urlencoded', 'Transfer-Encoding': 'chunked' }, (req) => writeOverTheCap(req, body));
 
     expect(res.status).toBe(413);
     expect(res.headers['content-type']).toContain('text/html');

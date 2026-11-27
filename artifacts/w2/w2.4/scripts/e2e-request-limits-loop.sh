@@ -2,6 +2,9 @@
 # W2.8.1: runs request-limits.spec.ts (or a subset) against the SERVED app many times in one go, optionally with the machine's CPUs busy, so a race in a raw-socket test shows up on
 # demand instead of once a day.
 #   artifacts/w2/w2.4/scripts/e2e-request-limits-loop.sh <repeats> <busy cpu burners> [playwright grep args, e.g. -g "5 MB urlencoded"]
+# Pass the spec file name FIRST when you add Playwright arguments (request-limits.spec.ts --grep-invert "..."): any argument replaces the default spec list, so a bare --grep-invert runs
+# the WHOLE suite. Two tests do not repeat on one served app, for reasons that are not races: "five files of exactly 10 MB" is 50 MB a go and meets the per-source upload quota
+# (429) from the fifth repeat, and the two drip tests last a minute and more each; exclude them from a loop (--grep-invert "five files|dripped|a byte at a time") and run them once.
 # It serves the app once (artifacts/w2/w2.2/round3/scripts/run.sh does that), then Playwright runs the selected tests <repeats> times (--repeat-each). The burners are `yes`
 # processes THIS script starts; it stops exactly those pids when it ends. Exit status is Playwright's: 0 only when every repeat passed.
 # env: PGHOST PGPORT PGUSER PGPASSWORD (a superuser on a throwaway server), as run.sh needs.

@@ -73,7 +73,7 @@ SPECS=("$@")
 [ "${#SPECS[@]}" -eq 0 ] && SPECS=(request-limits.spec.ts public-attachments.spec.ts)
 cd tests || exit 1
 PORTICO_BASE_URL="https://lakeforest.localhost:$PORT" PORTICO_STRICT_SURFACES=1 PORTICO_IGNORE_HTTPS_ERRORS=1 \
-  timeout 500 npx playwright test -c ../artifacts/w2/w2.2/round1-review/e2e/playwright.local.config.ts --project=e2e \
+  timeout "${PW_TIMEOUT:-500}" npx playwright test -c ../artifacts/w2/w2.2/round1-review/e2e/playwright.local.config.ts --project=e2e \
   --output "$PW_OUTPUT" "${SPECS[@]}" --reporter=list
 status=$?
 echo "scan passes in the SCANNER process's log: $(grep -cE "Scan pass|scan pass" "$SCANNER_LOG"); the web process's log mentions the scanner login: $(grep -ciE "scanner_run_pw|portico_scanner" "$LOG") time(s)"
