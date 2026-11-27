@@ -135,7 +135,7 @@ public sealed class StaffExportsEndpoints : IEndpointModule
         // The open (and its audit row) is made durable BEFORE a byte is streamed: a commit that fails means there is no download.
         await db.CommitAndReleaseAsync(ct);
 
-        var stream = store.OpenRead(opened!.StorageKey);
+        var stream = store.OpenRead(session.TenantId, opened!.StorageKey);
         return stream is null
             ? NotFound()   // the row says complete but the object is gone: an operational fault, not something to describe to the caller
             : Results.File(stream, "text/csv", $"portico-export-{jobId}.csv");

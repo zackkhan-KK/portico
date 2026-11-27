@@ -10,14 +10,16 @@ namespace Portico.Api.Infrastructure.Export;
 public interface IExportStore
 {
     /// <summary>The file for <paramref name="key"/> opened for reading, or null if the key is malformed or the file is not there.</summary>
-    Stream? OpenRead(string key);
+    Stream? OpenRead(Guid tenant, string key);
 }
 
 public sealed partial class LocalExportStore(IConfiguration config, IHostEnvironment env) : IExportStore
 {
     private readonly string _root = Path.GetFullPath(config["Export:StoragePath"] is { Length: > 0 } p ? p : Path.Combine(env.ContentRootPath, "export-store"));
 
-    public Stream? OpenRead(string key)
+    public Stream? OpenRead(Guid tenant, string key) => OpenRead(key);   // RED STUB: ignores the tenant
+
+    private Stream? OpenRead(string key)
     {
         if (!KeyPattern().IsMatch(key)) return null;
         var path = Path.GetFullPath(Path.Combine(_root, key.Replace('/', Path.DirectorySeparatorChar)));
