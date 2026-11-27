@@ -53,11 +53,46 @@ public sealed class StaffAuthRejectionTests(PorticoFixture fx)
 
         var response = await StaffLogin.VerifyStepAsync(client, pending!, StaffLogin.CurrentCode(fx.LakeLockedVerify));
 
-        // The same answer as having no pending credential at all, and no session.
-        var none = await client.PostAsJsonAsync(StaffLogin.VerifyPath, new { code = "000000" });
+        // The same answer, byte for byte and header for header, as a plain wrong code, so someone who
+        // holds the password cannot tell "locked" from "wrong code" (or from a lock-wait timeout).
+        // The reference is taken on a DIFFERENT account's pending cookie so it cannot touch this one.
+        var (otherStep1, otherPending) = await StaffLogin.PasswordStepAsync(client, fx.LakeWrongCode.Email, PorticoFixture.StaffPassword);
+        Assert.Equal(HttpStatusCode.OK, otherStep1.StatusCode);
+        var wrong = StaffLogin.CurrentCode(fx.LakeWrongCode) == "000000" ? "111111" : "000000";
+        var reference = await StaffLogin.VerifyStepAsync(client, otherPending!, wrong);
+
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-        Assert.Equal(await none.Content.ReadAsStringAsync(), await response.Content.ReadAsStringAsync());
-        Assert.Null(StaffLogin.CookieHeader(response));
+        Assert.Equal("invalid_code", await StaffBusinessesTests.ErrorCode(response));
+        Assert.Equal(await reference.Content.ReadAsStringAsync(), await response.Content.ReadAsStringAsync());
+        AssertNoCookieHeaders(response);          // the pending cookie is neither cleared nor reissued
+        AssertNoCookieHeaders(reference);
         Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", fx.LakeLockedVerify.Email, "locked"));
+    }
+
+    [Fact]
+    public async Task Mfa_verify_for_a_suspended_account_is_the_same_invalid_code_and_is_audited_as_suspended()
+    {
+        var client = fx.ClientFor("lakeforest");
+        var (step1, pending) = await StaffLogin.PasswordStepAsync(client, fx.LakeSuspendedVerify.Email, PorticoFixture.StaffPassword);
+        Assert.Equal(HttpStatusCode.OK, step1.StatusCode);
+        await using (var db = await fx.OpenPrivilegedAsync())
+            await db.ExecuteAsync("update staff_user set status = 'suspended' where id = @id", new { id = fx.LakeSuspendedVerify.Id });
+
+        var response = await StaffLogin.VerifyStepAsync(client, pending!, StaffLogin.CurrentCode(fx.LakeSuspendedVerify));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("invalid_code", await StaffBusinessesTests.ErrorCode(response));
+        AssertNoCookieHeaders(response);
+        Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", fx.LakeSuspendedVerify.Email, "suspended"));
+    }
+
+    /// <summary>
+    /// The RAW response, not StaffLogin.CookieHeader: that helper drops Set-Cookie values ending in '=',
+    /// which is exactly how a CLEARED cookie looks, so it cannot tell "kept" from "cleared".
+    /// </summary>
+    internal static void AssertNoCookieHeaders(HttpResponseMessage response)
+    {
+        Assert.False(response.Headers.Contains("Set-Cookie"),
+            "the response set or cleared a cookie: " + string.Join(" | ", response.Headers.TryGetValues("Set-Cookie", out var v) ? v : []));
     }
 }

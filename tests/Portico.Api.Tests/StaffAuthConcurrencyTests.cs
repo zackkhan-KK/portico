@@ -92,6 +92,16 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
     // ---- Burst: exactly the permitted guesses, then locked -----------------------------------
 
+    /// <summary>
+    /// The 20 attempts after the tenth are queued behind the account lock, and the lock is held for the whole
+    /// request (including one Argon2id verification). begin_staff_login now waits at most 3 s (migration 008),
+    /// so on a slow host the tail of a 30-deep burst times out: it gets the same 401 and is recorded as
+    /// NOTHING (rolled back). Every attempt that WAS recorded after the tenth is a 'locked' rejection, so the
+    /// count is between 1 and 20; what must stay exact is the ten guesses and the single lock, asserted by the caller.
+    /// </summary>
+    private static void AssertQueuedAttemptsWereLockedOrTimedOut(long lockedRows) =>
+        Assert.InRange(lockedRows, 1, Burst - LockThreshold);
+
     [Fact]
     public async Task Parallel_wrong_passwords_get_exactly_ten_guesses_then_the_account_is_locked()
     {
@@ -111,7 +121,7 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var email = fx.LakeBurstLogin.Email;
         Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "wrong_password"));
-        Assert.Equal(Burst - LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "locked"));
+        AssertQueuedAttemptsWereLockedOrTimedOut(await AuthAuditQueries.CountAsync(fx, "auth.login_failed", email, "locked"));
         Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.locked", email));
 
         // Locked means locked, even for the correct password, and it says nothing different.
@@ -147,7 +157,7 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var email = fx.LakeBurstVerify.Email;
         Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "wrong_code"));
-        Assert.Equal(Burst - LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "locked"));
+        AssertQueuedAttemptsWereLockedOrTimedOut(await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", email, "locked"));
         Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.locked", email));
 
         // The right code on the same pending cookie no longer signs in.

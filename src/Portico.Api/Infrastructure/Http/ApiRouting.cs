@@ -31,6 +31,19 @@ public static class ApiRouting
             throw new ArgumentException("API groups live under /api so the session-context middleware covers them.", nameof(prefix));
 
         var group = app.MapGroup(prefix);
+        if (prefix.StartsWith("/api/staff/", StringComparison.Ordinal))
+        {
+            // Staff responses carry submitter PII and are per-session: never stored by a browser or a
+            // shared proxy, and any cache that does see them must key on the cookie. Set before the
+            // handler runs so 401, 403 and error bodies carry it too.
+            group.AddEndpointFilter(async (ctx, next) =>
+            {
+                var headers = ctx.HttpContext.Response.Headers;
+                headers.CacheControl = "no-store";
+                headers.Vary = "Cookie";
+                return await next(ctx);
+            });
+        }
         group.AddEndpointFilter(async (ctx, next) =>
         {
             var result = await next(ctx);

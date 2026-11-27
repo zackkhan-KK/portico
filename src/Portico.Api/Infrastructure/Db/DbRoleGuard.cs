@@ -35,6 +35,40 @@ public sealed class DbRoleGuard(NpgsqlDataSource dataSource, ILogger<DbRoleGuard
                 "Connect as portico_app. Migrations run separately over a privileged connection (setup.sh, PG* env).");
         }
 
+        // Migration 008. Only checked once portico_definer exists, so a database not yet at 008 boots.
+        if (await conn.ExecuteScalarAsync<bool>("select exists (select 1 from pg_roles where rolname = 'portico_definer')"))
+        {
+            // Membership of portico_definer would let this connection SET ROLE into the owner of every
+            // security-definer function. Both the role in effect and the role that logged in count: a
+            // connection that logs in as a member and then runs as portico_app can SET ROLE back.
+            var definerMember = await conn.ExecuteScalarAsync<bool>(
+                "select pg_has_role(current_user, 'portico_definer', 'MEMBER') or pg_has_role(session_user, 'portico_definer', 'MEMBER')");
+            if (definerMember)
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to start: the ConnectionStrings:App role '{role}' (or the role it logged in as) is a member of " +
+                    "portico_definer, the NOLOGIN owner of the security-definer functions. Connect as portico_app, which is not.");
+            }
+
+            // Every security-definer function must be owned by that role and carry the pinned search_path.
+            // A function left under a superuser, or with a search_path an attacker can shadow, is exactly
+            // what 008 removed; a later migration that forgets the rule must stop the host, not ship.
+            var drifted = (await conn.QueryAsync<string>("""
+                select p.oid::regprocedure::text
+                from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                where n.nspname = 'public' and p.prosecdef
+                  and (pg_get_userbyid(p.proowner) <> 'portico_definer'
+                       or not coalesce('search_path=pg_catalog, public, pg_temp' = any (p.proconfig), false))
+                order by 1
+                """)).ToList();
+            if (drifted.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    "Refusing to start: security-definer functions that are not owned by portico_definer or lack " +
+                    $"search_path = pg_catalog, public, pg_temp: {string.Join(", ", drifted)}. See migration 008.");
+            }
+        }
+
         log.LogInformation("Database role check passed: connected as {Role}", role);
     }
 
