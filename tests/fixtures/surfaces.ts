@@ -71,27 +71,54 @@ const fileControl = (path: string): Surface['probe'] => async ({ request }) => {
  * second body is answered as a replay (201). The probe makes that observation itself: it registers one synthetic business under a fresh key, then
  * sends a different body under the same key. It leaves that one registration behind (a unique legal name).
  */
-const idempotencyConflict = (): Surface['probe'] => async ({ request }) => {
+/**
+ * FAIL LOUDLY, never skip silently (followup-1 round 2, blocker 2). A probe that says "absent" makes the test SKIP, so "absent" must mean exactly one thing: the
+ * surface is not there. That is: the app cannot be reached, the form route is 404, 405 or 501, or a different body under a used key was answered as a replay
+ * (200 or 201). EVERYTHING else is "present", so the test runs and fails with the real status: a first registration that is not 201 (400, 429, 5xx, ...), a conflicting
+ * body that is not 409 and not a replay, a form that is not 200, a body that is not JSON, a schema of a shape this probe does not know (a TypeError is not an absence).
+ */
+const NETWORK_ERROR = /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ETIMEDOUT|socket hang up|net::ERR|Timeout \d+ms exceeded/i;
+
+export const idempotencyConflictProbe: Surface['probe'] = async ({ request }) => {
+  const reach = async <T>(what: string, call: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; result: ProbeResult }> => {
+    try { return { ok: true, value: await call() }; }
+    catch (e) {
+      const msg = (e as Error).message.split('\n')[0]!;
+      if (NETWORK_ERROR.test(msg)) return { ok: false, result: { present: false, detail: `app not reachable (${what}: ${msg})` } };
+      return { ok: false, result: { present: true, detail: `${what} failed in a way that is not an absence: ${msg}` } };
+    }
+  };
+
+  const formRes = await reach('GET the form', () => request.get('/api/public/forms/commercial_registration', { failOnStatusCode: false }));
+  if (!formRes.ok) return formRes.result;
+  const fs = formRes.value.status();
+  if (fs === 404 || fs === 405 || fs === 501) return { present: false, detail: `the form route answers ${fs}` };
+  if (fs !== 200) return { present: true, detail: `the form answers ${fs}` };
+
+  let form: Record<string, any>, fields: FormField[];
   try {
-    const formRes = await request.get('/api/public/forms/commercial_registration', { failOnStatusCode: false });
-    if (formRes.status() !== 200) return { present: false, detail: `the form answers ${formRes.status()}` };
-    const form = (await formRes.json()) as Record<string, any>;
-    const fields = ((form.schema ?? form).sections as { fields: FormField[] }[]).flatMap((s) => s.fields);
-    const run = `probe${Date.now().toString(36)}`;
-    const headers = { 'Idempotency-Key': `probe-conflict-${Date.now()}-${Math.random().toString(36).slice(2)}` };
-    const post = (values: Record<string, unknown>) =>
-      request.post('/api/public/submissions', { data: { form: 'commercial_registration', version: form.version, data: values }, headers, failOnStatusCode: false });
-    const first = await post(syntheticValues(fields, run));
-    if (first.status() >= 500) return { present: true, detail: `the probe's first registration answers ${first.status()}` };
-    if (first.status() !== 201) return { present: false, detail: `the probe's first registration answers ${first.status()}` };
-    const second = await post(syntheticValues(fields, `${run}b`));
-    if (second.status() >= 500) return { present: true, detail: `the conflicting body answers ${second.status()}` };
-    return second.status() === 409
-      ? { present: true, detail: 'a different body under a used key answers 409' }
-      : { present: false, detail: `a different body under a used key is answered ${second.status()} (a replay): migration 011 is not in this build` };
+    form = (await formRes.value.json()) as Record<string, any>;
+    fields = ((form.schema ?? form).sections as { fields: FormField[] }[]).flatMap((s) => s.fields);
+    if (!Array.isArray(fields)) throw new TypeError('sections did not give a list of fields');
   } catch (e) {
-    return { present: false, detail: `app not reachable (${(e as Error).message.split('\n')[0]})` };
+    return { present: true, detail: `the form's schema has a shape this probe does not know (${(e as Error).message.split('\n')[0]})` };
   }
+
+  const run = `probe${Date.now().toString(36)}`;
+  const headers = { 'Idempotency-Key': `probe-conflict-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+  const post = (values: Record<string, unknown>) =>
+    request.post('/api/public/submissions', { data: { form: 'commercial_registration', version: form.version, data: values }, headers, failOnStatusCode: false });
+
+  const first = await reach('the probe\'s first registration', () => post(syntheticValues(fields, run)));
+  if (!first.ok) return first.result;
+  if (first.value.status() !== 201) return { present: true, detail: `the probe's first registration answers ${first.value.status()}, not 201` };
+
+  const second = await reach('the conflicting body', () => post(syntheticValues(fields, `${run}b`)));
+  if (!second.ok) return second.result;
+  const ss = second.value.status();
+  if (ss === 409) return { present: true, detail: 'a different body under a used key answers 409' };
+  if (ss === 200 || ss === 201) return { present: false, detail: `a different body under a used key is answered ${ss} (a replay): migration 011 is not in this build` };
+  return { present: true, detail: `a different body under a used key answers ${ss}` };
 };
 
 const env = (check: () => Promise<string | null>): Surface['probe'] => async () => {
@@ -119,7 +146,7 @@ export const SURFACES = {
   // ledger names this surface) instead of failing on a control that has not been built; strict mode still turns the skip into a failure.
   'ui:attachments': { workstream: WEB, what: `file control on the public form page ${ROUTES.publicForm('commercial_registration')}`, probe: fileControl(ROUTES.publicForm('commercial_registration')) },
   // W2, migration 011: a different body under a used Idempotency-Key is 409. Main (W2.1) answers it as a replay, so the test that asserts the 409 waits on this.
-  'api:idempotency-conflict': { workstream: API, what: 'a different body under a used Idempotency-Key is 409 (W2, migration 011)', probe: idempotencyConflict() },
+  'api:idempotency-conflict': { workstream: API, what: 'a different body under a used Idempotency-Key is 409 (W2, migration 011)', probe: idempotencyConflictProbe },
   'ui:business-portal': { workstream: WEB, what: `business sign-in + portal ${ROUTES.businessSignIn}`, probe: page(ROUTES.businessSignIn) },
   'ui:business-claim': { workstream: WEB, what: `claim page ${ROUTES.businessClaimBase}`, probe: page(ROUTES.businessClaimBase) },
   'ui:staff-console': { workstream: WEB, what: `staff sign-in + review console ${ROUTES.staffSignIn}`, probe: page(ROUTES.staffSignIn) },
