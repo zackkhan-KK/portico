@@ -101,6 +101,23 @@ same OS user, so it is EXEMPT from the separation and says so; the web process t
 no scanner connection string or password in its environment. W6's deploy-1 runs the scanner as
 its own service and proves the separation.
 
+## ClamAV and password-protected documents
+
+A password-protected PDF can never be released: nothing can look inside it. Two walls refuse it, and deploy must configure the second.
+
+1. **The application** refuses an `/Encrypt` entry on upload (message on the file field: "This PDF is password-protected. Upload a copy without a password."), whatever
+   spelling of the name the file uses (`#xx` escapes included). Nothing of the file is stored.
+2. **clamd** must run with **`AlertEncrypted yes`** in `clamd.conf` (`AlertEncrypted` covers PDFs and Office documents; `AlertEncryptedArchive` is not needed, the form takes no
+   archive). With it, clamd answers a PDF it cannot open `stream: Heuristics.Encrypted.PDF FOUND`, which the scanner records as a verdict that is never clean (the document is blocked
+   and the audit row carries clamd's words). Without it clamd answers `stream: OK`, and the scanner would release a file it never read. In the `clamav/clamav-debian` image set
+   `CLAMD_CONF_AlertEncrypted=yes` in the scanner's clamd service environment; the local rig starts its container with `-e CLAMD_CONF_AlertEncrypted=yes`
+   (`artifacts/w2/w2.4/scripts/real-clamd-encrypted.sh` checks the answer from the real daemon and exits non-zero if the option is off).
+
+**Accepted limit: an owner-password-only PDF is refused too.** A PDF with an owner password and an EMPTY user password opens in any reader without a prompt, but it carries
+`/Encrypt` like every protected PDF, so the application refuses it with the same message (the applicant is told to upload a copy without a password, which they can do by printing
+it to a new PDF). The application does not tell the two apart: that needs the PDF security handler's key derivation (several revisions, RC4 and AES) to test the empty password,
+which is neither small nor safe to hand-roll on the upload path. clamd, with `AlertEncrypted`, does not flag such a file (it can open it), so the scanner is not what refuses it.
+
 ## Never merged on trust
 
 Tenant isolation. Authorization enforcement. Server-side validation. Audit

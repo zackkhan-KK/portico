@@ -4,7 +4,8 @@
 #
 # usage: artifacts/w2/w2.4/scripts/real-clamd-paths.sh <main extract> <app extract> <out dir>
 # env: PGHOST PGPORT PGUSER PGPASSWORD (superuser on a throwaway server); CLAMD_CONTAINER (portico-w24-clamd, started with
-#      docker run --rm -d --name portico-w24-clamd -p 127.0.0.1:55310:3310 clamav/clamav-debian:stable), CLAMD_PORT (55310), PORT (7467)
+#      docker run --rm -d --name portico-w24-clamd -p 127.0.0.1:55310:3310 -e CLAMD_CONF_AlertEncrypted=yes clamav/clamav-debian:stable; since W2.7 the daemon
+#      runs with AlertEncrypted, as deploy must: docs/RUN-THE-BUILD.md), CLAMD_PORT (55310), PORT (7467)
 # The worker loop is set to 3 s so the spec waits seconds, not the 15 s default; the spec stops and restarts the clamd container itself.
 SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
 MAIN="$(cd "$1" && pwd)"; APP="$(cd "$2" && pwd)"; OUT="$3"

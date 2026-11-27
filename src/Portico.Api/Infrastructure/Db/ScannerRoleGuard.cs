@@ -33,15 +33,15 @@ public sealed class ScannerRoleGuard(ScannerDataSource source, ILogger<ScannerRo
             throw new InvalidOperationException(
                 $"Refusing to start: ConnectionStrings:Scanner must log in as portico_scanner (it is '{login}', running as '{user}'). Only that role may record a scan verdict or run the sweep.");
 
-        var bad = (await conn.QueryAsync<string>("""
+        var bad = (await conn.QueryAsync<string>($$"""
             select r.rolname from pg_roles r
-            where (r.rolsuper or r.rolbypassrls or r.rolname in ('portico_definer', 'portico_app', 'portico_auth'))
+            where ({{DbRoleGuard.PrivilegedRole}} or r.rolname in ('portico_definer', 'portico_app', 'portico_auth'))
               and (pg_has_role(current_user, r.oid, 'MEMBER') or pg_has_role(session_user, r.oid, 'MEMBER'))
             order by 1
             """)).ToList();
         if (bad.Count > 0)
             throw new InvalidOperationException(
-                $"Refusing to start: the ConnectionStrings:Scanner role is SUPERUSER, BYPASSRLS or a member of such a role or of portico_definer, portico_app or portico_auth ({string.Join(", ", bad)}). See migration 011.");
+                $"Refusing to start: the ConnectionStrings:Scanner role is SUPERUSER, BYPASSRLS or a member of such a role (one that can create roles or databases or replicate, or a pg_* server role) or of portico_definer, portico_app or portico_auth ({string.Join(", ", bad)}). See migration 011.");
 
         if (!await conn.ExecuteScalarAsync<bool>("select to_regprocedure('list_tenants_with_pending()') is not null"))
             throw new InvalidOperationException("Refusing to start: migration 011 (list_tenants_with_pending) and 990 are not applied in this database, so the scanner has nothing to call.");

@@ -37,8 +37,10 @@ public static class FileSniffer
 
     /// <summary>
     /// True when a PDF carries an /Encrypt entry (the trailer, or the cross-reference stream's dictionary): it is password-protected, and nothing can look inside it, so it can never be
-    /// scanned and never be released. The key is found whole: "/Encrypt" followed by anything that cannot continue a name ("/EncryptMetadata" is another key and is not it). The
-    /// stream must be seekable; its position is restored. A scan of the file's bytes, bounded by the size the form allows.
+    /// scanned and never be released. The key is read the way a PDF reader reads a name: from the '/' to the next white space or delimiter, with every "#xx" (two hex
+    /// digits, either case) standing for the byte it names. So "/Encr#79pt" and "/#45ncrypt" are /Encrypt, while "/EncryptMetadata" and "/Encrypt#20" (a name with a space in it)
+    /// are other keys. The end of the file ends a name. The stream must be seekable; its position is restored. A scan of the file's bytes, bounded by the size the form allows.
+    /// An owner-password-only PDF (it opens without a prompt) has /Encrypt too and is refused with the rest: docs/RUN-THE-BUILD.md names it as accepted.
     /// </summary>
     public static bool IsEncryptedPdf(Stream s)
     {
@@ -46,32 +48,77 @@ public static class FileSniffer
         try
         {
             s.Position = 0;
-            ReadOnlySpan<byte> key = "/Encrypt"u8;
-            var buffer = new byte[64 * 1024 + 16];
-            var carried = 0;                                    // bytes kept from the previous block, so a key split across two blocks is still found
+            var buffer = new byte[64 * 1024 + CarriedBytes];
+            var carried = 0;                                    // bytes kept from the previous block, so a name split across two blocks is still read whole
             int read;
             while ((read = s.Read(buffer, carried, buffer.Length - carried)) > 0)
             {
                 var span = new ReadOnlySpan<byte>(buffer, 0, carried + read);
-                var start = 0;
-                while (start < span.Length)
-                {
-                    var found = span[start..].IndexOf(key);
-                    if (found < 0) break;
-                    var after = start + found + key.Length;
-                    if (after >= span.Length) break;            // the byte that decides is in the next block
-                    if (IsNameEnd(span[after])) return true;
-                    start += found + 1;
-                }
-                carried = Math.Min(span.Length, key.Length);
+                if (HasEncryptName(span, atEnd: false)) return true;
+                carried = Math.Min(span.Length, CarriedBytes);
                 span[^carried..].CopyTo(buffer);
             }
-            return false;
+            return HasEncryptName(new ReadOnlySpan<byte>(buffer, 0, carried), atEnd: true);     // what was held back: the file is over, so a name there is complete
         }
         catch (Exception e) when (e is IOException or NotSupportedException or ObjectDisposedException) { return false; }
         finally { s.Position = origin; }
-
     }
+
+    /// <summary>The most raw bytes /Encrypt can take when every letter is escaped: '/' + 7 x "#xx" + the byte that ends it (23), rounded up. A block keeps this many from its tail.</summary>
+    private const int CarriedBytes = 32;
+
+    private static readonly byte[] EncryptName = "Encrypt"u8.ToArray();
+
+    private static bool HasEncryptName(ReadOnlySpan<byte> span, bool atEnd)
+    {
+        for (var start = 0; start < span.Length; start++)
+        {
+            var slash = span[start..].IndexOf((byte)'/');
+            if (slash < 0) return false;
+            start += slash;
+            if (NameReadsAsEncrypt(span, start + 1, atEnd)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Reads the name that starts at <paramref name="at"/> (just after its '/') and says whether it is "Encrypt". A name that runs to the end of the block while the file goes on is
+    /// not judged here: its bytes are carried into the next block, where it is read again from its '/'.
+    /// </summary>
+    private static bool NameReadsAsEncrypt(ReadOnlySpan<byte> span, int at, bool atEnd)
+    {
+        var matched = 0;
+        var i = at;
+        while (true)
+        {
+            if (i >= span.Length) return atEnd && matched == EncryptName.Length;
+            var b = span[i];
+            if (IsNameEnd(b)) return matched == EncryptName.Length;
+            var decoded = b;
+            var used = 1;
+            if (b == (byte)'#')
+            {
+                // An escape cut by the block's edge is read as a plain '#' here (so not "Encrypt"); the name is read again, whole, from its '/' in the next block.
+                if (i + 2 < span.Length && HexValue(span[i + 1]) is >= 0 and var high && HexValue(span[i + 2]) is >= 0 and var low)
+                {
+                    decoded = (byte)(high * 16 + low);
+                    used = 3;
+                }
+                // not two hex digits: a '#' that is not an escape is just a character of the name (which then is not "Encrypt")
+            }
+            if (matched >= EncryptName.Length || decoded != EncryptName[matched]) return false;
+            matched++;
+            i += used;
+        }
+    }
+
+    private static int HexValue(byte b) => b switch
+    {
+        >= (byte)'0' and <= (byte)'9' => b - '0',
+        >= (byte)'a' and <= (byte)'f' => b - 'a' + 10,
+        >= (byte)'A' and <= (byte)'F' => b - 'A' + 10,
+        _ => -1,
+    };
 
     /// <summary>A byte that ends a PDF name: white space or a delimiter (a regular character would make it a longer name).</summary>
     private static bool IsNameEnd(byte b) => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n' or (byte)'\f' or 0 or (byte)'/' or (byte)'<' or (byte)'>' or (byte)'[' or (byte)']' or (byte)'(' or (byte)')' or (byte)'{' or (byte)'}' or (byte)'%';

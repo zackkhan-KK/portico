@@ -5,6 +5,7 @@
 // login). A wake is a hint to look sooner: the scanner polls on an interval regardless, so a lost notification costs seconds, never a file.
 //
 // Wakes are coalesced here (at most one NOTIFY a second per process) and again in the scanner (ScanSignal: one pending wake, passes at least two seconds apart).
+using System.Diagnostics;
 using Npgsql;
 
 namespace Portico.Api.Features.Scanning;
@@ -26,7 +27,8 @@ public sealed class PgNotifyScanWake(NpgsqlDataSource app, ILogger<PgNotifyScanW
     public static readonly TimeSpan MinGap = TimeSpan.FromSeconds(1);
     private readonly object _gate = new();
     private long _wakes, _notified;
-    private DateTime _lastSentUtc = DateTime.MinValue;
+    private long _lastSentAt;                                                        // Stopwatch ticks: an elapsed time, immune to the wall clock stepping (NTP, a manual change)
+    private bool _everSent;
     private bool _trailingScheduled;
 
     /// <summary>How many times the request path asked (tests read it).</summary>
@@ -44,13 +46,13 @@ public sealed class PgNotifyScanWake(NpgsqlDataSource app, ILogger<PgNotifyScanW
         TimeSpan? wait = null;
         lock (_gate)
         {
-            var since = DateTime.UtcNow - _lastSentUtc;
-            if (since >= MinGap) _lastSentUtc = DateTime.UtcNow;                     // send now
+            var since = _everSent ? Stopwatch.GetElapsedTime(_lastSentAt) : TimeSpan.MaxValue;
+            if (since >= MinGap) { _everSent = true; _lastSentAt = Stopwatch.GetTimestamp(); }   // send now
             else if (_trailingScheduled) return;                                     // the one at the end of the gap already covers this ask
             else { _trailingScheduled = true; wait = MinGap - since; }
         }
         if (wait is null) _ = Task.Run(SendAsync);
-        else _ = Task.Run(async () => { await Task.Delay(wait.Value); lock (_gate) { _trailingScheduled = false; _lastSentUtc = DateTime.UtcNow; } await SendAsync(); });
+        else _ = Task.Run(async () => { await Task.Delay(wait.Value); lock (_gate) { _trailingScheduled = false; _lastSentAt = Stopwatch.GetTimestamp(); } await SendAsync(); });
     }
 
     private async Task SendAsync()

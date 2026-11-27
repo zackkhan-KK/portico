@@ -151,8 +151,21 @@ python3 $M $IN 'seconds > MaxBodyDeadlineSeconds)' 'seconds >= MaxBodyDeadlineSe
 
 # ---- gap 21f: encrypted PDFs ----
 python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs 'if (encrypted)' 'if (false)' $O/dotnet-g21f-encrypted-pdf-accepted.txt "gap 21f: an encrypted PDF is accepted" dotnet "$F~EncryptedPdfTests"
-python3 $M $SNF 'if (IsNameEnd(span[after])) return true;' 'return true;' $O/dotnet-g21f-longer-key-taken-for-encrypt.txt "gap 21f: /EncryptMetadata is taken for /Encrypt (the name is not read whole)" dotnet "$F~EncryptedPdfTests"
-python3 $M $SNF 'carried = Math.Min(span.Length, key.Length);' 'carried = 0;' $O/dotnet-g21f-key-split-across-blocks.txt "gap 21f: a key split across two 64 KB reads is missed" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF 'if (matched >= EncryptName.Length || decoded != EncryptName[matched]) return false;' 'if (matched >= EncryptName.Length) return true; if (decoded != EncryptName[matched]) return false;' $O/dotnet-g21f-longer-key-taken-for-encrypt.txt "gap 21f: /EncryptMetadata is taken for /Encrypt (the name is not read whole)" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF 'carried = Math.Min(span.Length, CarriedBytes);' 'carried = 0;' $O/dotnet-g21f-key-split-across-blocks.txt "gap 21f: a name split across two 64 KB reads is missed" dotnet "$F~EncryptedPdfTests"
+# ---- W2.7: escaped names, the clamd wall, the membership guard, the wake clock ----
+python3 $M $SNF 'decoded = (byte)(high * 16 + low);' 'decoded = b;' $O/dotnet-w27-hash-escape-not-decoded.txt "W2.7: a #xx escape in a name is not decoded (/Encr#79pt is missed)" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF 'used = 3;' 'used = 1;' $O/dotnet-w27-hash-escape-one-byte-wide.txt "W2.7: a #xx escape is stepped over as one byte, not three" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF '>= (byte)'"'"'a'"'"' and <= (byte)'"'"'f'"'"' => b - '"'"'a'"'"' + 10,' '_ when false => 0,' $O/dotnet-w27-lowercase-hex-not-read.txt "W2.7: lower-case hex digits in an escape are not read" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF '>= (byte)'"'"'A'"'"' and <= (byte)'"'"'F'"'"' => b - '"'"'A'"'"' + 10,' '_ when false => 0,' $O/dotnet-w27-uppercase-hex-not-read.txt "W2.7: upper-case hex digits in an escape are not read" dotnet "$F~EncryptedPdfTests"
+python3 $M $SNF 'return HasEncryptName(new ReadOnlySpan<byte>(buffer, 0, carried), atEnd: true);' 'return false;' $O/dotnet-w27-name-at-end-of-file-missed.txt "W2.7: /Encrypt as the very last bytes of the file (no byte after it) is missed" dotnet "$F~EncryptedPdfTests"
+python3 $M $WAK '{ _everSent = true; _lastSentAt = Stopwatch.GetTimestamp(); }' '{ _everSent = true; _lastSentAt = DateTime.UtcNow.Ticks; }' $O/dotnet-w27-wake-gap-on-the-wall-clock.txt "W2.7: the NOTIFY gap is read from the wall clock again" dotnet "$F~The_scan_wake_gap|$F~ScannerWakePathTests"
+DBG=src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
+python3 $M $DBG 'or ((r.rolcreaterole or r.rolcreatedb or r.rolreplication) and' 'or ((false or r.rolcreatedb or r.rolreplication) and' $O/dotnet-w27-guard-ignores-createrole-membership.txt "W2.7: the membership check no longer flags a CREATEROLE role" dotnet "$F~RoleMembershipGuardTests"
+python3 $M $DBG 'or ((r.rolcreaterole or r.rolcreatedb or r.rolreplication) and' 'or ((r.rolcreaterole or false or r.rolreplication) and' $O/dotnet-w27-guard-ignores-createdb-membership.txt "W2.7: the membership check no longer flags a CREATEDB role" dotnet "$F~RoleMembershipGuardTests"
+python3 $M $DBG 'or ((r.rolcreaterole or r.rolcreatedb or r.rolreplication) and' 'or ((r.rolcreaterole or r.rolcreatedb or false) and' $O/dotnet-w27-guard-ignores-replication-membership.txt "W2.7: the membership check no longer flags a REPLICATION role" dotnet "$F~RoleMembershipGuardTests"
+python3 $M $DBG " or r.rolname ~ '^pg_')\";" ')";' $O/dotnet-w27-guard-ignores-pg-server-roles.txt "W2.7: the membership check no longer flags the pg_* server roles" dotnet "$F~RoleMembershipGuardTests"
+python3 $M $DBG "and r.rolname <> 'portico_scanner') or" ") or" $O/dotnet-w27-guard-scanner-own-attributes-misworded.txt "W2.7: the scanner's own attributes are flagged by the membership check too, ahead of the refusal that names them" dotnet "$F~ScannerWakePathTests"
 # ---- W2.5: the received page ----
 python3 $M src/Portico.Api/Pages/Register/Form.cshtml '<p class="next-steps">' '<p class="next-stepz">' $O/dotnet-w25-next-steps-line-removed.txt "W2.5: the received page no longer says what happens next" dotnet "$F~FormsSayOnlyTrueTests"
 python3 $M src/Portico.Api/Pages/Register/Form.cshtml '@if (Tenant.SupportEmail is not null || Tenant.SupportPhone is not null)

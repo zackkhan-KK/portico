@@ -27,6 +27,14 @@ public sealed class DbRoleGuard(
     // db/migrations/990_role_grants.sql records in role_execute_pin (the same list sessions_010 [E2]/[E3] compare
     // against). Any drift, in either direction, between a role's real EXECUTE and the pin stops the host.
 
+    /// <summary>
+    /// The roles (rows of pg_roles, aliased r) whose powers no login of this application may hold, as itself or by membership: a superuser, BYPASSRLS, a role that can create roles, create
+    /// databases or replicate, and any built-in pg_* server role (pg_read_all_data, pg_monitor, pg_execute_server_program and the rest). portico_scanner's OWN attributes are left out
+    /// of this list because each has a refusal of its own, with its own words (ScannerRoleGuard.AssertRoleCannotAsync); membership of a role that has one is not left out.
+    /// </summary>
+    internal const string PrivilegedRole =
+        "(r.rolsuper or r.rolbypassrls or ((r.rolcreaterole or r.rolcreatedb or r.rolreplication) and r.rolname <> 'portico_scanner') or r.rolname ~ '^pg_')";
+
     /// <summary>Tables the request-path role may only read (every write is a definer function, executed by portico_auth).</summary>
     internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account", "staff_user"];
 
@@ -35,9 +43,9 @@ public sealed class DbRoleGuard(
         await using var conn = await dataSource.OpenConnectionAsync(ct);
 
         var role = await conn.ExecuteScalarAsync<string>("select current_user");
-        var privileged = (await conn.QueryAsync<string>("""
+        var privileged = (await conn.QueryAsync<string>($$"""
             select r.rolname from pg_roles r
-            where (r.rolsuper or r.rolbypassrls)
+            where {{PrivilegedRole}}
               and pg_has_role(current_user, r.oid, 'MEMBER')
             order by r.rolname
             """)).ToList();
@@ -45,7 +53,7 @@ public sealed class DbRoleGuard(
         if (privileged.Count > 0)
         {
             throw new InvalidOperationException(
-                $"Refusing to start: the ConnectionStrings:App role '{role}' is SUPERUSER or BYPASSRLS, " +
+                $"Refusing to start: the ConnectionStrings:App role '{role}' is SUPERUSER or BYPASSRLS (or can create roles or databases, or replicate, or is a pg_* server role), " +
                 $"or a member of such a role ({string.Join(", ", privileged)}). Row-level security would not apply. " +
                 "Connect as portico_app. Migrations run separately over a privileged connection (setup.sh, PG* env).");
         }
@@ -145,9 +153,9 @@ public sealed class DbRoleGuard(
         {
             // Not just "not a superuser": membership of anything privileged, or of the definer, defeats the split. The App and Auth logins may
             // not be members of portico_scanner either, and the Scanner login may not be a member of either of THEM.
-            var bad = (await conn.QueryAsync<string>("""
+            var bad = (await conn.QueryAsync<string>($$"""
                 select r.rolname from pg_roles r
-                where (r.rolsuper or r.rolbypassrls or r.rolname = 'portico_definer'
+                where ({{PrivilegedRole}} or r.rolname = 'portico_definer'
                        or (@label <> 'Scanner' and r.rolname = 'portico_scanner')
                        or (@label = 'Scanner' and r.rolname in ('portico_app', 'portico_auth')))
                   and (pg_has_role(current_user, r.oid, 'MEMBER') or pg_has_role(session_user, r.oid, 'MEMBER'))
@@ -155,7 +163,7 @@ public sealed class DbRoleGuard(
                 """, new { label })).ToList();
             if (bad.Count > 0)
                 throw new InvalidOperationException(
-                    $"Refusing to start: the ConnectionStrings:{label} role is SUPERUSER, BYPASSRLS or a member of such a role or of " +
+                    $"Refusing to start: the ConnectionStrings:{label} role is SUPERUSER, BYPASSRLS, can create roles or databases or replicate, or is a member of such a role, of a pg_* server role or of " +
                     $"portico_definer ({string.Join(", ", bad)}). See migration 010.");
         }
 
@@ -167,15 +175,15 @@ public sealed class DbRoleGuard(
         {
             await AssertNoTablePrivilegesAsync(app, "portico_scanner");
             await ScannerRoleGuard.AssertRoleCannotAsync(app, "portico_scanner");
-            var scannerBad = (await app.QueryAsync<string>("""
+            var scannerBad = (await app.QueryAsync<string>($$"""
                 select r.rolname from pg_roles r
-                where (r.rolsuper or r.rolbypassrls or r.rolname in ('portico_definer', 'portico_app', 'portico_auth'))
+                where ({{PrivilegedRole}} or r.rolname in ('portico_definer', 'portico_app', 'portico_auth'))
                   and pg_has_role('portico_scanner', r.oid, 'MEMBER')
                 order by 1
                 """)).ToList();
             if (scannerBad.Count > 0)
                 throw new InvalidOperationException(
-                    $"Refusing to start: the portico_scanner role is SUPERUSER, BYPASSRLS or a member of such a role, of portico_definer, portico_app or portico_auth ({string.Join(", ", scannerBad)}). See migration 011.");
+                    $"Refusing to start: the portico_scanner role is SUPERUSER, BYPASSRLS or a member of such a role (one that can create roles or databases or replicate, or a pg_* server role), of portico_definer, portico_app or portico_auth ({string.Join(", ", scannerBad)}). See migration 011.");
         }
 
         // The request path may not write the tables the sign-in functions own.
