@@ -1,0 +1,146 @@
+import { test, expect } from '../fixtures/test.ts';
+import { ROUTES } from './routes.ts';
+import { liveForm, syntheticValues } from './helpers.ts';
+import { counts, rawRequest, slowBody, writeInPieces } from '../lib/raw-http.ts';
+
+/**
+ * The public form's size and speed limits against the SERVED app (W2.2 review round 1, security 1 and 3). TestServer enforces no request
+ * limits, and the first real-Kestrel run found a defect no in-process test could: a chunked 57 MB body reached the antiforgery filter,
+ * which turned the server's 413 into a bare 400, so a visitor with files saw a blank page. These tests are the regression for that, and for
+ * the rest of the limits, and they COUNT what the app stored (files, _staging, database rows) rather than trust a status line.
+ * Needs: PORTICO_ATTACH_ROOT and DATABASE_URL (or PORTICO_COUNT_CMD); see tests/lib/raw-http.ts.
+ */
+const MB = 1024 * 1024;
+const FORM = 'commercial_registration';
+const PATH = ROUTES.publicForm(FORM);
+const boundary = '----portico-limits';
+const filePartHead = (name: string, filename: string) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"; filename="${filename}"\r\nContent-Type: application/pdf\r\n\r\n`;
+const tail = `\r\n--${boundary}--\r\n`;
+
+/** A valid PDF (starts and ends like one) of exactly `size` bytes. */
+const pdf = (size: number) => {
+  const head = Buffer.from('%PDF-1.4\n'), end = Buffer.from('\n%%EOF\n');
+  const body = Buffer.alloc(size, 0x20);
+  head.copy(body, 0);
+  end.copy(body, size - end.length);
+  return body;
+};
+
+test.describe('public form: request limits on the served app', () => {
+  test.beforeEach(async ({ surfaces }) => surfaces.require(['ui:public-form', 'api:public-forms']));
+
+  const run = async (testInfo: import('@playwright/test').TestInfo, baseURL: string | undefined) => ({
+    baseURL: baseURL!,
+    insecure: Boolean(testInfo.project.use.ignoreHTTPSErrors),
+  });
+
+  async function expectNothingStored(before: ReturnType<typeof counts>) {
+    expect(counts(), 'files, _staging entries and database rows are exactly what they were').toEqual(before);
+  }
+
+  test('5 MB urlencoded is a 413 page in plain words and stores nothing', async ({ baseURL }, testInfo) => {
+    const { baseURL: base, insecure } = await run(testInfo, baseURL);
+    const before = counts();
+    const body = 'f.legal_name=' + 'x'.repeat(5 * MB);
+
+    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) }, (req) => writeInPieces(req, [Buffer.from(body)]));
+
+    expect(res.status).toBe(413);
+    expect(res.headers['content-type']).toContain('text/html');
+    expect(res.text).toContain('Nothing was saved');
+    await expectNothingStored(before);
+  });
+
+  test('a 57 MB multipart post that declares its length is a 413 page and stores nothing', async ({ baseURL }, testInfo) => {
+    const { baseURL: base, insecure } = await run(testInfo, baseURL);
+    const before = counts();
+    const head = Buffer.from(filePartHead('f.documents', 'huge.pdf')), body = pdf(57 * MB), end = Buffer.from(tail);
+
+    const res = await rawRequest(base, insecure, 'POST', PATH,
+      { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': head.length + body.length + end.length, Expect: '100-continue' },
+      (req) => writeInPieces(req, [head, body, end]));
+
+    expect(res.status).toBe(413);
+    expect(res.text).toContain('Nothing was saved');
+    await expectNothingStored(before);
+  });
+
+  test('a 57 MB multipart post with NO declared length (chunked) is the same 413 page, not a blank 400', async ({ baseURL }, testInfo) => {
+    const { baseURL: base, insecure } = await run(testInfo, baseURL);
+    const before = counts();
+    const head = Buffer.from(filePartHead('f.documents', 'huge.pdf')), end = Buffer.from(tail), chunk = Buffer.alloc(MB, 0x20);
+
+    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Transfer-Encoding': 'chunked' }, (req) => {
+      req.write(head);
+      let sent = 0;
+      const pump = () => {
+        while (sent < 57) { sent++; if (!req.write(chunk)) { req.once('drain', pump); return; } }
+        req.end(end);
+      };
+      pump();
+    });
+
+    expect(res.status).toBe(413);
+    expect(res.headers['content-type']).toContain('text/html');
+    expect(res.text).toContain('Nothing was saved');
+    expect(res.text).toContain('56 MB');                 // it names the limit the server applied
+    await expectNothingStored(before);
+  });
+
+  test('100 000 tiny parts are refused and store nothing', async ({ baseURL }, testInfo) => {
+    const { baseURL: base, insecure } = await run(testInfo, baseURL);
+    const before = counts();
+    const parts: string[] = [];
+    for (let i = 0; i < 100_000; i++) parts.push(`--${boundary}\r\nContent-Disposition: form-data; name="f.x${i}"\r\n\r\n1\r\n`);
+    const body = Buffer.from(parts.join('') + `--${boundary}--\r\n`);
+
+    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': body.length }, (req) => writeInPieces(req, [body]));
+
+    expect([400, 413]).toContain(res.status);
+    expect(res.text).not.toContain('Submission received');
+    await expectNothingStored(before);
+  });
+
+  test('a body sent a byte at a time is cut off by the server', async ({ baseURL }, testInfo) => {
+    test.setTimeout(60_000);
+    const { baseURL: base, insecure } = await run(testInfo, baseURL);
+
+    const result = await slowBody(base, insecure, PATH);
+
+    expect(result.cutOff, `the server held a one-byte-a-second body open for ${result.closedAfterSeconds} s`).toBe(true);
+    expect(result.closedAfterSeconds).toBeLessThan(30);
+  });
+
+  test('five files of exactly 10 MB each, a valid form, are accepted: 200, five document rows and five files', async ({ baseURL, request }, testInfo) => {
+    test.setTimeout(120_000);
+    const { baseURL: base, insecure } = await run(testInfo, baseURL);
+    const form = await liveForm(request, FORM);
+    const page = await rawRequest(base, insecure, 'GET', PATH, {});
+    const cookie = (page.headers['set-cookie'] ?? []).map((c) => c.split(';')[0]).join('; ');
+    const hidden = (name: string) => new RegExp(`<input[^>]*name="${name}"[^>]*value="([^"]*)"`).exec(page.text)?.[1] ?? '';
+    const values = syntheticValues(form.fields.filter((f) => f.type !== 'file_multi'));
+    const before = counts();
+
+    const pieces: Buffer[] = [];
+    const text = (name: string, value: string) => pieces.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`));
+    text('__RequestVerificationToken', hidden('__RequestVerificationToken'));
+    text('idempotency_key', hidden('idempotency_key'));
+    text('form_version', hidden('form_version'));
+    for (const [key, value] of Object.entries(values)) if (value !== false) text(`f.${key}`, value === true ? 'on' : String(value));
+    const file = pdf(10 * MB);
+    for (let i = 1; i <= 5; i++) { pieces.push(Buffer.from(filePartHead('f.documents', `big-${i}.pdf`))); pieces.push(file); pieces.push(Buffer.from('\r\n')); }
+    pieces.push(Buffer.from(`--${boundary}--\r\n`));
+    const body = Buffer.concat(pieces);
+
+    const res = await rawRequest(base, insecure, 'POST', PATH,
+      { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': body.length, Cookie: cookie }, (req) => writeInPieces(req, [body]));
+
+    expect(res.status, res.text.replace(/\s+/g, ' ').slice(0, 300)).toBe(200);
+    expect(res.text).toContain('Submission received');
+    const after = counts();
+    expect(after.submissions).toBe(before.submissions + 1);
+    expect(after.documents).toBe(before.documents + 5);
+    expect(after.files).toBe(before.files + 5);
+    expect(after.staging).toBe(before.staging);
+  });
+});

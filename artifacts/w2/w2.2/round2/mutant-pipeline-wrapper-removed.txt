@@ -1,0 +1,33 @@
+73a452d7f07a6cecfb3f2417972924d5d542589c
+mutant: PublicIntakePipeline: remove the LimitWatchingStream wrapper (line: context.Request.Body = new LimitWatchingStream(context.Request.Body, context);)
+command: sh /tmp/w22-limits.sh request-limits  (after rebuild and restart of the served app)
+
+--- diff of the mutant ---
+diff --git a/src/Portico.Api/Web/PublicIntakePipeline.cs b/src/Portico.Api/Web/PublicIntakePipeline.cs
+index 238d2f4..191f1bc 100644
+--- a/src/Portico.Api/Web/PublicIntakePipeline.cs
++++ b/src/Portico.Api/Web/PublicIntakePipeline.cs
+@@ -58,7 +58,7 @@ public sealed class PublicIntakePipeline : IStartupFilter
+     public static async Task AnswerTooLargeAsync(HttpContext context, Func<Task> next)
+     {
+         if (HttpMethods.IsPost(context.Request.Method) || HttpMethods.IsPut(context.Request.Method))
+-            context.Request.Body = new LimitWatchingStream(context.Request.Body, context);
++            { /* MUTANT: the body is not wrapped, so the tripped limit is never noted */ }
+ 
+         try
+         {
+
+--- served app: app: 200
+--- result ---
+  ✓  1 [e2e] › e2e/request-limits.spec.ts:41:3 › public form: request limits on the served app › 5 MB urlencoded is a 413 page in plain words and stores nothing (650ms)
+  ✓  2 [e2e] › e2e/request-limits.spec.ts:54:3 › public form: request limits on the served app › a 57 MB multipart post that declares its length is a 413 page and stores nothing (206ms)
+  ✘  3 [e2e] › e2e/request-limits.spec.ts:68:3 › public form: request limits on the served app › a 57 MB multipart post with NO declared length (chunked) is the same 413 page, not a blank 400 (268ms)
+  ✓  4 [e2e] › e2e/request-limits.spec.ts:90:3 › public form: request limits on the served app › 100 000 tiny parts are refused and store nothing (556ms)
+  ✓  5 [e2e] › e2e/request-limits.spec.ts:104:3 › public form: request limits on the served app › a body sent a byte at a time is cut off by the server (5.3s)
+  ✓  6 [e2e] › e2e/request-limits.spec.ts:114:3 › public form: request limits on the served app › five files of exactly 10 MB each, a valid form, are accepted: 200, five document rows and five files (407ms)
+    Error: expect(received).toBe(expected) // Object.is equality
+    Expected: 413
+    Received: 400
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-d1bd7-me-413-page-not-a-blank-400-e2e/error-context.md
+  1 failed
+  5 passed (8.1s)
