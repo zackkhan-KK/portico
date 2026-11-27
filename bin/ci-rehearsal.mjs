@@ -2,13 +2,19 @@
 // A dress rehearsal of .github/workflows/portico-tests.yml on this machine: every job, in the workflow's order, its `run:` steps executed VERBATIM, on an Ubuntu 24.04 container with a
 // non-root `runner` user (bin/ci-rehearsal.Dockerfile), against a postgres:16 service container the job reaches on localhost:5432 (it shares the service's network namespace, as a
 // GitHub service port does), from a fresh `git archive HEAD` (so a file you forgot to commit is missing here as it would be there), with TZ=UTC and Node 24.
-//   node bin/ci-rehearsal.mjs [--logs DIR] [--jobs harness,dotnet,...] [--event pull_request|push|schedule] [--image TAG]
-//   default jobs: harness dotnet postgres16 app mutation gate   (ledger-red needs --event schedule; it is the nightly, not a required check)
-// One log per job in DIR (default artifacts/w6/ci-rehearsal), each starting with `git rev-parse HEAD`. Exit 0 only when every job that ran succeeded.
+//   node bin/ci-rehearsal.mjs [--logs DIR] [--jobs harness,dotnet,...] [--event pull_request|push|schedule] [--image TAG] [--ref REV] [--workflow FILE]
+//        [--cpus N] [--memory SIZE] [--cold] [--no-ipv6] [--mangle-hosts] [--until STEP] [--prune]
+//   default jobs: every job of the workflow (Object.keys(wf.jobs)) minus the excluded list, which is PRINTED (ledger-red is excluded unless --event schedule: it is the nightly, not a required check)
+// One log per job in DIR (default artifacts/w6/ci-rehearsal), each starting with `git rev-parse HEAD`. It never reports green without running a job:
+//   exit 0 only when at least one job ran, every requested job ran (none skipped), every job that ran succeeded, and none was cut short (--until gives PARTIAL, exits 1, and needs an explicit --logs).
+//   An unknown job id is refused (exit 64). A job whose `needs:` was not run is logged `needs.<job>: ASSUMED success (not run)`.
+//   --cold: no cache volumes (npm, nuget, playwright browsers): every download happens, as on a runner with a cold cache. Without it the volumes are WARM.
+//   --workflow FILE: use this workflow file instead of the one in REV (for a doctored workflow in a negative control); the log says so and carries its sha256.
 // Containers it starts are named portico-w6ci-* and run with --rm; it removes only those, and its named volumes (npm, nuget, playwright caches) with --prune.
 // What it does NOT reproduce (docs/CI-REHEARSAL.md): the runner's CPU and RAM, x86-64 vs this machine's architecture, the GitHub-hosted network, actions/* semantics beyond the
 // five used here (checkout, setup-node, setup-dotnet, upload-artifact), and `$GITHUB_STEP_SUMMARY` rendering.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,12 +24,12 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const YAML = createRequire(path.join(ROOT, 'tests', 'package.json'))('yaml');
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : dflt; };
-const LOGS = path.resolve(opt('--logs', path.join(ROOT, 'artifacts/w6/ci-rehearsal')));
+const DEFAULT_LOGS = path.join(ROOT, 'artifacts/w6/ci-rehearsal');
+const LOGS = path.resolve(opt('--logs', DEFAULT_LOGS));
 const IMAGE = opt('--image', 'portico-ci-base:w6');
 const EVENT = opt('--event', 'pull_request');
-const WANT = (opt('--jobs', 'harness,dotnet,postgres16,app,mutation,gate')).split(',');
 const FULL = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-rehearsal-'));        // full step output, for the person debugging; the committed logs carry the tail
-fs.mkdirSync(LOGS, { recursive: true });
+const die = (code, msg) => { console.error(`ci-rehearsal: ${msg}`); process.exit(code); };
 
 const sh = (cmd, a, o = {}) => spawnSync(cmd, a, { encoding: 'utf8', maxBuffer: 1 << 28, ...o });
 const git = (...a) => sh('git', ['-C', ROOT, ...a]).stdout.trim();
@@ -31,13 +37,27 @@ const REF = opt('--ref', 'HEAD');                                             //
 const CPUS = opt('--cpus', ''), MEMORY = opt('--memory', '');
 const NO_IPV6 = args.includes('--no-ipv6');
 const MANGLE_HOSTS = args.includes('--mangle-hosts');                        // /etc/hosts without a final newline, before the job starts
-const UNTIL = opt('--until', '');                                             // stop after the step whose name contains this (and report whether the tenant hosts resolve)                                   // negative control: a job container without ::1
+const UNTIL = opt('--until', '');                                             // stop after the step whose name contains this: the job is PARTIAL, never success
+const COLD = args.includes('--cold');
+const WORKFLOW_FILE = opt('--workflow', '');
 const HEAD = git('rev-parse', REF);                                           // the stamp of every log is the sha of the tree that was tested
+if (!/^[0-9a-f]{40}$/.test(HEAD)) die(64, `cannot resolve --ref ${REF}`);
 const dirty = REF === 'HEAD' ? git('status', '--porcelain') : '';
 if (dirty) console.error('WARNING: uncommitted changes are NOT part of the rehearsal (it runs a git archive of HEAD):\n' + dirty);
 
 const WS = '/home/runner/work/portico/portico', TMP = '/home/runner/work/_temp';
-const wf = YAML.parse(git('show', `${HEAD}:.github/workflows/portico-tests.yml`));
+const wfText = WORKFLOW_FILE ? fs.readFileSync(WORKFLOW_FILE, 'utf8') : git('show', `${HEAD}:.github/workflows/portico-tests.yml`);
+const wf = YAML.parse(wfText);
+const WF_SHA = createHash('sha256').update(wfText).digest('hex').slice(0, 16);
+// ---- which jobs: derived from the workflow, minus an explicit, printed exclusion; an unknown id is refused; nothing runs until the list is valid
+const ALL_JOBS = Object.keys(wf.jobs);
+const EXCLUDED = opt('--jobs', '') ? [] : (EVENT === 'schedule' ? [] : ['ledger-red']);
+const WANT = opt('--jobs', '') ? opt('--jobs', '').split(',').filter(Boolean) : ALL_JOBS.filter((j) => !EXCLUDED.includes(j));
+for (const j of WANT) if (!ALL_JOBS.includes(j)) die(64, `unknown job id "${j}"; the workflow has: ${ALL_JOBS.join(', ')}`);
+if (WANT.length === 0) die(64, 'no jobs to run');
+if (UNTIL && LOGS === DEFAULT_LOGS) die(64, '--until stops a job early, so its logs are PARTIAL evidence and must not land in the default logs directory: give an explicit --logs');
+console.log(`ci-rehearsal: jobs ${WANT.join(' ')}; excluded by default: ${EXCLUDED.length ? EXCLUDED.join(' ') : '(none)'}; event ${EVENT}${COLD ? '; COLD caches' : '; warm caches'}`);
+fs.mkdirSync(LOGS, { recursive: true });
 const wfDefaultWd = wf.defaults?.run?.['working-directory'] ?? '.';
 const started = [];                                                           // names of containers this run created
 const rm = (name) => sh('docker', ['rm', '-f', name]);
@@ -75,13 +95,15 @@ function serviceArgs(svc) {
   for (const m of opts.matchAll(/(--health-[a-z-]+) ("[^"]*"|\S+)/g)) out.push(m[1], m[2].replace(/^"|"$/g, ''));
   return out;
 }
-const exec = (ctr, wd, env, script, outFile, timeoutMs) => {
-  const f = path.join(FULL, `script-${Math.random().toString(36).slice(2)}.sh`);
+const exec = (ctr, wd, env, script, outFile, timeoutMs, stepPath) => {
+  const f = path.join(FULL, `script-${path.basename(stepPath)}`);
   fs.writeFileSync(f, script, { mode: 0o755 });
-  sh('docker', ['cp', f, `${ctr}:/tmp/step.sh`]);
+  // A unique path per step (the job and step number), and a failed copy fails the step: a stale script from an earlier step must never run in its place.
+  const cp = sh('docker', ['cp', f, `${ctr}:${stepPath}`]);
+  if (cp.status !== 0) { fs.writeFileSync(outFile, `docker cp of the step script to ${stepPath} failed: ${cp.stderr}`); return { status: 125, timedOut: false }; }
   const a = ['exec', '-u', 'runner', '-w', wd];
   for (const [k, v] of Object.entries(env)) a.push('-e', `${k}=${v}`);
-  a.push(ctr, 'bash', '-e', '/tmp/step.sh');                                 // GitHub's default shell: `bash -e {0}` (no pipefail unless a step sets it)
+  a.push(ctr, 'bash', '-e', stepPath);                                       // GitHub's default shell: `bash -e {0}` (no pipefail unless a step sets it)
   const fd = fs.openSync(outFile, 'w');
   const r = spawnSync('docker', a, { stdio: ['ignore', fd, fd], timeout: timeoutMs, killSignal: 'SIGKILL' });
   fs.closeSync(fd);
@@ -95,11 +117,14 @@ function runJob(id, job, results) {
   const t0 = Date.now(); const limitMs = (job['timeout-minutes'] ?? 360) * 60000;
   const state = { failed: false };
   const needs = [].concat(job.needs ?? []);
-  for (const nd of needs) if (!(nd in results) && !WANT.includes(nd)) results[nd] = 'success';   // a needed job that was not asked for is assumed green (a single-job run)
+  const assumed = [];
+  for (const nd of needs) if (!(nd in results) && !WANT.includes(nd)) { results[nd] = 'success'; assumed.push(nd); }   // a needed job that was not asked for is ASSUMED green (a single-job run), and every log says so
   state.needsResults = needs.map((n) => results[n] ?? 'skipped');
   const ctx = makeCtx(state);
   log(HEAD);
   log(`ci-rehearsal: job ${id} (${job.name ?? id}); event ${EVENT}; workflow .github/workflows/portico-tests.yml at ${REF === 'HEAD' ? 'HEAD' : `${REF} (the line above is ${REF}'s sha; the runner script is this checkout's ${git('rev-parse', 'HEAD').slice(0, 7)})`}; image ${IMAGE}${NO_IPV6 ? '; NEGATIVE CONTROL: no ::1 in the job container' : ''}${CPUS || MEMORY ? `; job container limited to ${CPUS || 'all'} cpus, ${MEMORY || 'all'} memory` : ''}`);
+  if (WORKFLOW_FILE) log(`WORKFLOW OVERRIDE: ${WORKFLOW_FILE} (sha256 ${WF_SHA}...), not the workflow of ${REF}`);
+  for (const nd of assumed) log(`needs.${nd}: ASSUMED success (not run)`);
   const alwaysRun = job.if !== undefined && /always\(\)/.test(String(job.if));
   if (needs.some((n) => results[n] !== 'success') && !alwaysRun) {
     log(`SKIPPED: needs ${needs.map((n) => `${n}=${results[n] ?? 'skipped'}`).join(', ')}`);
@@ -118,7 +143,9 @@ function runJob(id, job, results) {
       net.push('--network', `container:${svcName}`);
       log(`service: ${svc.image} (${svcName}), reached on localhost:5432 from the job container (shared network namespace), ::1 enabled`);
     }
-    const mounts = ['-v', 'portico-w6ci-npm:/home/runner/.npm', '-v', 'portico-w6ci-nuget:/home/runner/.nuget', '-v', 'portico-w6ci-pw:/home/runner/.cache'];
+    // Warm: named volumes keep the npm, NuGet and Playwright downloads between runs. --cold: none, so every download happens (a runner whose cache is empty).
+    const mounts = COLD ? [] : ['-v', 'portico-w6ci-npm:/home/runner/.npm', '-v', 'portico-w6ci-nuget:/home/runner/.nuget', '-v', 'portico-w6ci-pw:/home/runner/.cache'];
+    log(COLD ? 'caches: COLD (no cache volumes)' : 'caches: WARM (npm, NuGet and Playwright volumes carried over from earlier runs)');
     // The runner (a VM) has the IPv6 loopback; a container's loopback has it only when asked. A job with a service shares the service's namespace (set above).
     const extra = svc ? [] : ['--sysctl', `net.ipv6.conf.all.disable_ipv6=${NO_IPV6 ? 1 : 0}`];
     // A private repository's runner has 2 vCPU and 7 GB (public: 4 vCPU, 16 GB): `--cpus 2 --memory 7g` holds the JOB container to that. (Testcontainers' sibling containers and the
@@ -126,7 +153,8 @@ function runJob(id, job, results) {
     if (CPUS) extra.push('--cpus', CPUS); if (MEMORY) extra.push('--memory', MEMORY);
     if (id === 'dotnet') extra.push('-v', '/var/run/docker.sock:/var/run/docker.sock', '--group-add', '0', '-e', 'TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal');   // Testcontainers (rehearsal-only env)
     dockerRun(ctr, [...net, ...mounts, ...extra, '--entrypoint', 'sleep'], IMAGE, ['infinity']);
-    inCtr(ctr, `mkdir -p ${WS} ${TMP}`);
+    // Cold mode has no cache volumes, so the home directories start empty (and root-owned if Docker made them): make them the runner's.
+    inCtr(ctr, `mkdir -p ${WS} ${TMP}`); sh('docker', ['exec', '-u', 'root', ctr, 'bash', '-c', 'mkdir -p /home/runner/.npm /home/runner/.nuget /home/runner/.cache && chown runner:runner /home/runner/.npm /home/runner/.nuget /home/runner/.cache']);
     const info = inCtr(ctr, `. /etc/os-release; echo "$PRETTY_NAME, $(uname -m), TZ=$(date +%Z)"; echo "node $(node -v), npm $(npm -v), dotnet $(dotnet --version), $(psql --version), bash $BASH_VERSION, user $(id -un) (uid $(id -u))"; echo "::1 on lo: $(ip -6 addr show lo 2>/dev/null | grep -c 'inet6 ::1')"`).stdout;
     log(info.trim());
     log(`job timeout: ${job['timeout-minutes']} min`);
@@ -141,9 +169,10 @@ function runJob(id, job, results) {
       log(`/etc/hosts made to end without a newline: last bytes ${JSON.stringify(inCtr(ctr, 'tail -c 30 /etc/hosts').stdout)}`);
     }
     for (const step of job.steps) {
-      if (UNTIL && n > 0 && String(job.steps[n - 1]?.name ?? '').includes(UNTIL)) {   // --until <name>: stop after the step whose name contains it, and show what the next steps would depend on
-        const g = inCtr(ctr, 'getent hosts lakeforest.localhost othercity.localhost; echo "getent exit $?"; tail -n 3 /etc/hosts | cat -A');
-        log(`\n### (rehearsal) stopped after "${UNTIL}"; do the tenant hosts resolve?\n${g.stdout.trim()}`);
+      if (UNTIL && n > 0 && String(job.steps[n - 1]?.name ?? '').includes(UNTIL)) {   // --until <name>: stop after the step whose name contains it. The job is PARTIAL, not success.
+        const g = inCtr(ctr, 'getent ahostsv4 lakeforest.localhost othercity.localhost | awk \'{print $1, $NF}\' | sort -u; tail -n 3 /etc/hosts | cat -A');
+        log(`\n### (rehearsal) stopped after "${UNTIL}"; what the tenant hosts resolve to (IPv4) and the end of /etc/hosts:\n${g.stdout.trim()}`);
+        state.partial = `stopped after step ${n} "${UNTIL}"`;
         break;
       }
       n++; const name = step.name ?? step.uses ?? String(step.run).split('\n')[0].slice(0, 70);
@@ -174,7 +203,7 @@ function runJob(id, job, results) {
         const env = { ...baseEnv, ...jobEnv }; for (const [k, v] of Object.entries(step.env ?? {})) env[k] = interpolate(v, stepCtx);
         const script = interpolate(step.run, stepCtx);
         if (/sudo/.test(script)) log('(runs with real sudo, as on the runner)');
-        ({ status, timedOut } = exec(ctr, wd, env, script, out, remaining));
+        ({ status, timedOut } = exec(ctr, wd, env, script, out, remaining, `/tmp/step-${id}-${n}.sh`));
         const ge = inCtr(ctr, `cat ${ghEnv} 2>/dev/null; : > ${ghEnv}`).stdout;
         for (const l of ge.split('\n')) { const m = l.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/); if (m) jobEnv[m[1]] = m[2]; }
         const body = fs.existsSync(out) ? fs.readFileSync(out, 'utf8').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split('\n') : [];
@@ -190,19 +219,24 @@ function runJob(id, job, results) {
   } catch (e) { log(`RUNNER ERROR: ${e.message}`); state.failed = true; }
   const secs = Math.round((Date.now() - t0) / 1000);
   for (const nme of [ctr, svcName]) { sh('docker', ['stop', '-t', '2', nme]); started.splice(started.indexOf(nme) >>> 0, 1); }
-  const res = state.failed ? 'failure' : 'success';
-  log(`\nJOB ${id}: ${res} (${secs} s of the workflow's ${job['timeout-minutes'] ?? '-'} min limit)`);
+  const res = state.failed ? 'failure' : state.partial ? 'partial' : 'success';
+  const tail = assumed.length ? `; needs ASSUMED success (not run): ${assumed.join(', ')}` : '';
+  log(`\nJOB ${id}: ${res === 'partial' ? `PARTIAL (${state.partial}; the job was NOT run to its end)` : res} (${secs} s of the workflow's ${job['timeout-minutes'] ?? '-'} min limit)${tail}`);
   return finish(id, lines, res);
 }
 function finish(id, lines, res) { fs.writeFileSync(path.join(LOGS, `${id}.txt`), lines.join('\n') + '\n'); console.log(`${id}: ${res}`); return res; }
 
 const results = {};
-for (const id of Object.keys(wf.jobs)) {
+for (const id of ALL_JOBS) {
   if (!WANT.includes(id)) continue;
   results[id] = runJob(id, wf.jobs[id], results);
 }
 cleanup();
 if (args.includes('--prune')) for (const v of ['npm', 'nuget', 'pw']) sh('docker', ['volume', 'rm', `portico-w6ci-${v}`]);
-const bad = Object.entries(results).filter(([, r]) => r === 'failure');
 console.log(Object.entries(results).map(([k, v]) => `${k}=${v}`).join(' '));
-process.exit(bad.length ? 1 : 0);
+// Green means: at least one job ran, every requested job ran (none skipped), every job that ran succeeded, none was cut short.
+const ran = Object.values(results).filter((r) => r !== 'skipped');
+const notGreen = Object.entries(results).filter(([, r]) => r !== 'success');
+if (ran.length === 0) { console.error('ci-rehearsal: NOT GREEN: no job ran'); process.exit(1); }
+if (notGreen.length) { console.error(`ci-rehearsal: NOT GREEN: ${notGreen.map(([k, v]) => `${k}=${v}`).join(', ')}`); process.exit(1); }
+process.exit(0);

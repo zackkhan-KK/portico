@@ -65,7 +65,15 @@ export function passedTests(report: { suites: S[] }): string[] {
   return out.sort();
 }
 
+/** Ids of the tests Playwright reports as 'flaky': red on the first try, green on a retry. Never a pass, pinned or not. */
+export function flakyTests(report: { suites: S[] }): string[] {
+  const out: string[] = [];
+  walkTests(report, (id, t) => { if (t.status === 'flaky') out.push(id); });
+  return out.sort();
+}
+
 export type Verdict = {
+  flaky: string[];
   regressed: Entry[];
   stale: Entry[];
   reasonChanged: { id: string; ledger: string[]; run: string[] }[];
@@ -74,13 +82,14 @@ export type Verdict = {
   unpinnedPasses: string[];
 };
 
-export function compare(ledger: Entry[], skipped: Entry[], pinnedPasses: string[] = [], passed: string[] = pinnedPasses): Verdict {
+export function compare(ledger: Entry[], skipped: Entry[], pinnedPasses: string[] = [], passed: string[] = pinnedPasses, flaky: string[] = []): Verdict {
   const dup = (xs: string[]) => xs.filter((id, i, a) => a.indexOf(id) !== i);
   const inLedger = new Map(ledger.map((e) => [e.id, e]));
   const inRun = new Map(skipped.map((e) => [e.id, e]));
   const ranPass = new Set(passed);
   const pinned = new Set(pinnedPasses);
   return {
+    flaky,
     regressed: skipped.filter((e) => !inLedger.has(e.id)),
     stale: ledger.filter((e) => !inRun.has(e.id)),
     reasonChanged: skipped
@@ -132,8 +141,11 @@ function main(argv: string[]): number {
     console.error('::error::the ledger pins no passes (no "passes" array); re-measure it with skips:write');
     return 1;
   }
-  const v = compare(ledger.entries, skipped, ledger.passes, passed);
+  const flaky = flakyTests(report);
+  const v = compare(ledger.entries, skipped, ledger.passes, passed, flaky);
   const lines: string[] = [];
+  // Every flaky test is its own failure line, pinned or not: a test that needed its retry is a bug, and an UNPINNED one would otherwise be neither a pass nor a skip and vanish.
+  for (const id of v.flaky) lines.push(`FLAKY (failed, then passed on the retry; the retry is not a pass, ${ledger.passes.includes(id) ? 'and it is pinned, so its pass is also gone' : 'it is not pinned'}): ${id}`);
   for (const e of v.regressed) lines.push(`SKIPPED BUT NOT IN THE LEDGER (a spec regressed into skipping, or a new one skips silently): ${e.id}\n    waits on: ${e.waitsOn.join('; ') || '(no reason given)'}`);
   for (const e of v.stale) lines.push(`IN THE LEDGER BUT DID NOT SKIP (it runs now, or no longer exists; remove it from the ledger): ${e.id}`);
   for (const c of v.reasonChanged) lines.push(`STILL SKIPPED, DIFFERENT REASON (update the ledger): ${c.id}\n    ledger: ${c.ledger.join('; ')}\n    run:    ${c.run.join('; ')}`);
@@ -142,7 +154,7 @@ function main(argv: string[]): number {
   for (const d of v.duplicates) lines.push(`DUPLICATE ID: ${d}`);
   console.log(
     `skip ledger: ${ledger.entries.length} skips listed, ${skipped.length} skipped in this run; ${ledger.passes.length} passes pinned, ${passed.length} passed` +
-      (report.stats ? ` (${report.stats.expected ?? 0} passed, ${report.stats.unexpected ?? 0} failed)` : ''),
+      (report.stats ? ` (${report.stats.expected ?? 0} passed, ${report.stats.unexpected ?? 0} failed, ${report.stats.flaky ?? 0} flaky)` : ''),
   );
   if (lines.length) {
     console.error(`::error::the run does not match the ledger (${lines.length} difference${lines.length === 1 ? '' : 's'}); see the log`);
