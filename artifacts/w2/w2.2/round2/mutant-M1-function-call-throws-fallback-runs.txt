@@ -1,0 +1,25 @@
+99d272f679cd6d01c9bad9cdd9d793121c4ac868
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~THROUGH_delete_unconsumed|FullyQualifiedName~An_IDENTICAL_second_post|FullyQualifiedName~DIFFERENT_files"
+mutant: M1: the call to delete_unconsumed_upload_keys throws, so the savepoint fallback runs
+file: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index 45819da..19dde75 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -86,7 +86,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+             if (stored.Keys.Count > 0)
+             {
+                 // A negative age makes the request's own just-issued intents eligible; they are named explicitly, so only they are.
+-                var removed = (await db.QueryAsync<string>(
++                if (stored.Keys.Count > 0) throw new InvalidOperationException("mutant"); var removed = (await db.QueryAsync<string>(
+                     "select storage_key from delete_unconsumed_upload_keys(@tenant, @keys::text[], interval '-2 days')",
+                     new { tenant = session.TenantId, keys = stored.Keys.ToArray() }, CancellationToken.None)).ToList();
+                 foreach (var key in removed)
+
+--- result ---
+  Failed Portico.Api.Tests.PublicAttachmentTests.A_refused_request_removes_its_intents_THROUGH_delete_unconsumed_upload_keys_not_the_savepoint_fallback [38 ms]
+  Error Message:
+   Assert.Single() Failure: The collection was empty
+Failed!  - Failed:     1, Passed:     2, Skipped:     0, Total:     3, Duration: 390 ms - Portico.Api.Tests.dll (net10.0)
