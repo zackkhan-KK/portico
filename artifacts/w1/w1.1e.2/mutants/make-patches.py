@@ -63,7 +63,7 @@ M = [
     ('rate-default-one', RATE, sub('public const int DefaultPerMinute = 6;', 'public const int DefaultPerMinute = 1;'),
      'The_default_is_six_a_minute_per_client_and_the_seventh_is_refused'),
     ('rate-refused-counted', RATE, sub('retryAfter = Math.Max(1, (int)Math.Ceiling(Window.TotalSeconds - SecondsSince(client.Admitted.Peek(), now)));',
-     'retryAfter = Math.Max(1, (int)Math.Ceiling(Window.TotalSeconds - SecondsSince(client.Admitted.Peek(), now)));\n                client.Admitted.Enqueue(now);   // MUTANT: a refused attempt is counted'),
+     '{ retryAfter = Math.Max(1, (int)Math.Ceiling(Window.TotalSeconds - SecondsSince(client.Admitted.Peek(), now))); client.Admitted.Enqueue(now); }   // MUTANT: a refused attempt is counted'),
      'A_refused_attempt_does_not_extend_the_wait'),
     ('rate-window-never-slides', RATE, sub('while (client.Admitted.Count > 0 && SecondsSince(client.Admitted.Peek(), now) >= Window.TotalSeconds) client.Admitted.Dequeue();',
      '// MUTANT: nothing ever leaves the window'),
