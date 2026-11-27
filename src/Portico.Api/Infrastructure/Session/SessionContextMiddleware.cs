@@ -77,6 +77,9 @@ public sealed class SessionContextMiddleware(RequestDelegate next)
         if ((path.StartsWithSegments("/api/staff") && !session.IsStaff)
             || (path.StartsWithSegments("/api/business") && !session.IsBusiness))
         {
+            // The refusal is per-session like the data it guards: not stored, and keyed on the cookie by any cache that sees it.
+            ctx.Response.Headers.CacheControl = "no-store";
+            ctx.Response.Headers.Vary = "Cookie";
             await ApiErrors.Unauthenticated().ExecuteAsync(ctx);
             return;
         }

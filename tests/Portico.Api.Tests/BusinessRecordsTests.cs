@@ -197,7 +197,8 @@ public sealed class BusinessRecordsTests(PorticoFixture fx)
             })
             {
                 Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-                Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+                Assert.True(response.Headers.CacheControl?.ToString() == "no-store",
+                    $"{response.RequestMessage?.Method} {response.RequestMessage?.RequestUri?.AbsolutePath} ({(cookie is null ? "no cookie" : "staff cookie")}): Cache-Control was '{response.Headers.CacheControl}'");
             }
         }
     }

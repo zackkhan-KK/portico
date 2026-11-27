@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Configuration;
 using Portico.Api.Features.Public;
 using Portico.Api.Infrastructure.Session;
 using Portico.Api.Tests.Infrastructure;
@@ -11,6 +12,14 @@ namespace Portico.Api.Tests;
 
 public sealed class PublicIntakeRound2SUnitTests
 {
+    private sealed class TestingEnvironment : Microsoft.Extensions.Hosting.IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = "Testing";
+        public string ApplicationName { get; set; } = "t";
+        public string ContentRootPath { get; set; } = "/";
+        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = new Microsoft.Extensions.FileProviders.NullFileProvider();
+    }
+
     private static FormSchema Commercial()
     {
         var sql = File.ReadAllText(Path.Combine(PublicForms.RepoRoot(), "db", "seed", "001_lakeforest.sql"));
@@ -82,10 +91,13 @@ public sealed class PublicIntakeRound2SUnitTests
     [Fact]
     public void S13_a_tenant_slug_with_a_trailing_newline_is_not_a_slug()
     {
-        var tenantSlug = typeof(SessionContextMiddleware).GetMethod("TenantSlug", BindingFlags.NonPublic | BindingFlags.Static)!;
+        // The tenant-from-host rule moved to PublicUrls (W1.1c): one label under the configured base domain.
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Public:BaseUrlTemplate"] = "https://{tenant}.portico.app" }).Build();
+        var urls = Portico.Api.Infrastructure.Http.PublicUrls.Create(config, new TestingEnvironment());
 
-        Assert.Equal("lakeforest", tenantSlug.Invoke(null, ["lakeforest.portico.app"]));
-        Assert.Null(tenantSlug.Invoke(null, ["lakeforest\n.portico.app"]));
+        Assert.Equal("lakeforest", urls.TenantSlug("lakeforest.portico.app"));
+        Assert.Null(urls.TenantSlug("lakeforest\n.portico.app"));
     }
 
     [Fact]
