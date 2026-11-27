@@ -17,9 +17,17 @@
 //   - Methods: every write (anything but GET, HEAD, OPTIONS, TRACE). The path is canonicalised the way the cap canonicalises it (doubled slashes collapse, case ignored,
 //     whole segments), so a leading slash or a different case cannot slip past.
 //
-// MEMORY. A client's window is a handful of timestamps, and a client whose newest upload is a minute old is forgotten: once more than 1024 clients are tracked, a sweep drops
-// every idle one, so a flood of distinct addresses costs memory only for the minute it lasts. SINGLE INSTANCE: the counts are in memory, so with N instances the real
-// rate is N times this (the same deployment requirement as the cap, PILOT-READINESS gap 9a).
+// MEMORY, BOUNDED (round 2, security 1). A client's window is at most `limit` timestamps. The table is bounded two ways:
+//   - SWEEP: a client whose newest admitted upload is a minute old is idle and is dropped, by a sweep that runs at most once per 10 seconds and only when more than 1024
+//     clients are tracked (it used to run on EVERY request past 1024, so a flood of live clients made each request walk the whole table). A sweep keeps every client
+//     whose window is not over, so one that has used its whole budget is still refused after it.
+//   - CEILING: at most 10 000 clients are tracked by their own key. Past that a NEW client shares one of 64 overflow windows chosen by a hash of its key (AuthRateLimiter's
+//     design): the table stops growing whatever the flood, a client already tracked keeps its own budget, and the price is paid by the flood's own shard: clients that hash to a
+//     full shard are refused until it empties (64 shards of 6 uploads admit at most 384 uploads a minute from everyone past the ceiling). So the flood costs memory for a
+//     bounded table, and, to honest clients who arrive during it, possible 429s for up to a minute: the limiter protects the service first, as it is meant to.
+// SINGLE INSTANCE: the counts are in memory, so with N instances the real rate is N times this (the same deployment requirement as the cap, PILOT-READINESS gap 9a).
+// The client is the one Http:TrustedProxies lets the application see (this runs after UsePorticoForwardedHeaders): behind a proxy that is not named there, everyone is the
+// proxy and shares ONE budget (the Production warning at start says so).
 using System.Globalization;
 
 namespace Portico.Api.Infrastructure.Http;
@@ -30,7 +38,11 @@ public sealed class UploadRateLimitMiddleware
     public const int DefaultPerMinute = 6;
     public const int MaxPerMinute = 1000;
     private const int PruneAbove = 1024;
+    /// <summary>The most clients tracked by their own key. Past it a new client shares one of <see cref="OverflowShards"/> hashed overflow windows (as AuthRateLimiter does).</summary>
+    public const int MaxClients = 10_000;
+    private const int OverflowShards = 64;
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(10);
 
     private sealed class Clientele
     {
@@ -43,6 +55,8 @@ public sealed class UploadRateLimitMiddleware
     private readonly int _limit;
     private readonly object _gate = new();
     private readonly Dictionary<string, Clientele> _clients = new();
+    private long _nextSweep;   // the earliest timestamp a sweep may run again: the table is walked at most once per SweepInterval, never on every request
+    private int _sweeps;
 
     public UploadRateLimitMiddleware(RequestDelegate next, IConfiguration config, TimeProvider? clock = null)
     {
@@ -57,9 +71,12 @@ public sealed class UploadRateLimitMiddleware
     /// <summary>How many clients have a window being tracked (for the test that idle clients are forgotten).</summary>
     public int TrackedClients { get { lock (_gate) return _clients.Count; } }
 
-    // W1.1e.2 round 2 RED STUBS (compile-only): the hard ceiling on tracked clients and the count of sweeps made.
-    public const int MaxClients = 10_000;
-    public int Sweeps => 0;
+    /// <summary>How many sweeps of the table have been made (for the test that a flood of live clients does not make every request walk it).</summary>
+    public int Sweeps { get { lock (_gate) return _sweeps; } }
+
+    /// <summary>The configured limit, or the default when the setting is absent or malformed (the middleware itself refuses to start on a malformed one): for messages.</summary>
+    public static int ConfiguredLimit(IConfiguration config) =>
+        int.TryParse(config[Setting], NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is >= 1 and <= MaxPerMinute ? n : DefaultPerMinute;
 
     private double SecondsSince(long timestamp, long now) => (double)(now - timestamp) / _clock.TimestampFrequency;
 
@@ -78,8 +95,23 @@ public sealed class UploadRateLimitMiddleware
         int? retryAfter = null;
         lock (_gate)
         {
-            if (_clients.Count > PruneAbove) Prune(now);
-            if (!_clients.TryGetValue(key, out var client)) _clients[key] = client = new Clientele();
+            if (_clients.Count > PruneAbove && now >= _nextSweep)
+            {
+                Prune(now);
+                _nextSweep = now + (long)(SweepInterval.TotalSeconds * _clock.TimestampFrequency);
+                _sweeps++;
+            }
+            if (!_clients.TryGetValue(key, out var client))
+            {
+                // At the ceiling a NEW client does not get an entry of its own: it shares one of 64 overflow windows (chosen by a hash of its key), so a flood of
+                // distinct addresses cannot grow the table, and costs only the clients that hash to the same shard. A client already tracked keeps its own.
+                if (_clients.Count >= MaxClients)
+                {
+                    key = $"overflow:{(uint)StringComparer.Ordinal.GetHashCode(key) % OverflowShards}";
+                    _clients.TryGetValue(key, out client);
+                }
+                if (client is null) _clients[key] = client = new Clientele();
+            }
             while (client.Admitted.Count > 0 && SecondsSince(client.Admitted.Peek(), now) >= Window.TotalSeconds) client.Admitted.Dequeue();
             if (client.Admitted.Count >= _limit)
                 retryAfter = Math.Max(1, (int)Math.Ceiling(Window.TotalSeconds - SecondsSince(client.Admitted.Peek(), now)));

@@ -137,28 +137,93 @@ public sealed class ConcurrencyCapPipelineTests(PorticoFixture fx)
         Assert.Single(fx.Factory.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<TrustedProxiesAdvisory>());
     }
 
-    /// <summary>The source with its comments removed (// to the end of the line, and /* ... */), leaving string and character literals alone.</summary>
+    /// <summary>
+    /// The source with its comments removed (// to the end of the line, and /* ... */), leaving literals alone. It knows the C# literal forms that hide a "//" or a quote:
+    /// regular and character literals with escapes, verbatim (@"..." where a backslash is NOT an escape and "" is a quote), interpolated ($"..." with {holes} that may contain
+    /// strings of their own, {{ and }} escaped), verbatim interpolated in either prefix order, and raw string literals ("""..."""  with three or more quotes).
+    /// </summary>
     internal static string StripComments(string source)
     {
         var text = new System.Text.StringBuilder(source.Length);
-        for (var i = 0; i < source.Length; i++)
-        {
-            var c = source[i];
-            if (c == '"' || c == '\'')                                             // a literal: copy it whole (a verbatim or interpolated string is close enough for this purpose)
-            {
-                var quote = c; text.Append(c);
-                for (i++; i < source.Length; i++)
-                {
-                    text.Append(source[i]);
-                    if (source[i] == '\\' && i + 1 < source.Length) { text.Append(source[++i]); continue; }
-                    if (source[i] == quote) break;
-                }
-            }
-            else if (c == '/' && i + 1 < source.Length && source[i + 1] == '/') { while (i < source.Length && source[i] != '\n') i++; text.Append('\n'); }
-            else if (c == '/' && i + 1 < source.Length && source[i + 1] == '*') { i += 2; while (i + 1 < source.Length && !(source[i] == '*' && source[i + 1] == '/')) i++; i++; text.Append(' '); }
-            else text.Append(c);
-        }
+        var i = 0;
+        CopyCode(source, ref i, text, inHole: false);
         return text.ToString();
+    }
+
+    private static void CopyCode(string s, ref int i, System.Text.StringBuilder o, bool inHole)
+    {
+        var depth = 0;
+        while (i < s.Length)
+        {
+            var c = s[i];
+            if (inHole && c == '}' && depth == 0) return;                       // the end of an interpolation hole: the caller consumes it
+            if (c == '{') depth++; else if (c == '}') depth--;
+            if (c == '/' && i + 1 < s.Length && s[i + 1] == '/') { while (i < s.Length && s[i] != '\n') i++; continue; }
+            if (c == '/' && i + 1 < s.Length && s[i + 1] == '*') { i += 2; while (i + 1 < s.Length && !(s[i] == '*' && s[i + 1] == '/')) i++; i += 2; o.Append(' '); continue; }
+            if (c == '\'')                                                      // a character literal: '"' and '\'' must not start or end a string
+            {
+                o.Append(c);
+                for (i++; i < s.Length; i++)
+                {
+                    o.Append(s[i]);
+                    if (s[i] == '\\' && i + 1 < s.Length) { o.Append(s[++i]); continue; }
+                    if (s[i] == '\'') { i++; break; }
+                }
+                continue;
+            }
+
+            // a string literal may start with $ and/or @ prefixes, then at least one quote
+            var j = i; var dollars = 0; var verbatim = false;
+            while (j < s.Length && (s[j] == '$' || s[j] == '@')) { if (s[j] == '$') dollars++; else verbatim = true; j++; }
+            if (j < s.Length && s[j] == '"')
+            {
+                var quotes = 0;
+                while (j + quotes < s.Length && s[j + quotes] == '"') quotes++;
+                if (!verbatim && quotes >= 3) { CopyRaw(s, ref i, j, quotes, o); continue; }
+                o.Append(s, i, j - i + 1);                                       // the prefixes and the opening quote
+                i = j + 1;
+                if (!verbatim && quotes == 2) { o.Append('"'); i++; continue; }   // "" is the empty string
+                CopyString(s, ref i, o, interpolated: dollars > 0, verbatim);
+                continue;
+            }
+            o.Append(c);
+            i++;
+        }
+    }
+
+    private static void CopyString(string s, ref int i, System.Text.StringBuilder o, bool interpolated, bool verbatim)
+    {
+        while (i < s.Length)
+        {
+            var c = s[i];
+            if (!verbatim && c == '\\' && i + 1 < s.Length) { o.Append(c).Append(s[i + 1]); i += 2; continue; }
+            if (c == '"')
+            {
+                if (verbatim && i + 1 < s.Length && s[i + 1] == '"') { o.Append("\"\""); i += 2; continue; }   // "" inside a verbatim string is a quote
+                o.Append(c); i++; return;
+            }
+            if (interpolated && c == '{')
+            {
+                if (i + 1 < s.Length && s[i + 1] == '{') { o.Append("{{"); i += 2; continue; }
+                o.Append(c); i++;
+                CopyCode(s, ref i, o, inHole: true);
+                if (i < s.Length) { o.Append('}'); i++; }
+                continue;
+            }
+            if (interpolated && c == '}' && i + 1 < s.Length && s[i + 1] == '}') { o.Append("}}"); i += 2; continue; }
+            o.Append(c); i++;
+        }
+    }
+
+    private static void CopyRaw(string s, ref int i, int quoteStart, int quotes, System.Text.StringBuilder o)
+    {
+        o.Append(s, i, quoteStart + quotes - i);                                 // the prefixes and all the opening quotes
+        i = quoteStart + quotes;
+        var close = new string('"', quotes);
+        var end = s.IndexOf(close, i, StringComparison.Ordinal);
+        if (end < 0) { o.Append(s, i, s.Length - i); i = s.Length; return; }
+        o.Append(s, i, end + quotes - i);                                        // the body and the closing quotes (extra quotes before them belong to the body)
+        i = end + quotes;
     }
 
     /// <summary>A CALL of one of the listener-changing methods: the name, optional generic arguments, optional white space (a line break too), then "(".</summary>

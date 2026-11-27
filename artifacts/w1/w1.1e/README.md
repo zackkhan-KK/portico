@@ -185,15 +185,29 @@ The parked branch `w1.1e.2-prepared` is NOT merged here and not used.
    and `SameOriginWrites` (`Origin` must equal `{scheme}://{host}`) compares the Origin the browser really sent. An untrusted peer's header is ignored; with no
    header, or no trusted proxy, nothing changes; a list takes the right-most hop (`"http, https"` is https, `"https, http"` is http); with two trusted hops the
    proto and the client address come from the same hop; and only `http` or `https` is believed (the framework would take any scheme-shaped token, `ftp` or
-   `javascript`, from a trusted proxy: that is now put back to the scheme the connection had). Caddy and nginx send `X-Forwarded-Proto` by default; the deployment still
-   has to name the proxy in `Http:TrustedProxies`. **`SameOriginWrites` itself is not on this branch** (it arrives with W4's staff API): the tests make its exact
+   `javascript`, from a trusted proxy: that is now put back to the scheme the connection had; `HTTPS` and `Https` are accepted and become lower case). **The proxy must OVERWRITE
+   `X-Forwarded-Proto` or APPEND to it** (the application reads the right-most value, so an appended value cannot be beaten by what the client put first; a trusted
+   proxy that forwards the client's own header untouched passes it on, and the application believes it: a test pins that). Caddy sets it; **nginx does not** unless told:
+   `proxy_set_header X-Forwarded-Proto $scheme;` (and `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` for the client address). The proxy also has to be named
+   in `Http:TrustedProxies`. When the proto and the address come in unequal numbers (one value for two hops, a proto with no address, an address with no proto, the header on
+   two separate lines) each is read on its own from the right, a hop at a time, as the framework does; every such case is pinned in `ForwardedProtoKestrelTests`.
+   **`ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`** (config key `ForwardedHeaders_Enabled`) installs the framework's forwarded-headers middleware FIRST with
+   `KnownIPNetworks.Clear()` and `KnownProxies.Clear()` (dotnet/aspnetcore `src/DefaultBuilder/src/ForwardedHeadersOptionsSetup.cs` and `ForwardedHeadersStartupFilter.cs`), which
+   believes the headers of EVERY peer and so bypasses `Http:TrustedProxies`; a test proves it on a real host, and the host now REFUSES TO START with it set to true outside
+   Development and Testing (`FrameworkForwardedHeaders.Check`, called in `Program.cs` before the host is built). **`SameOriginWrites` itself is not on this branch** (it arrives with W4's staff API): the tests make its exact
    comparison on a probe endpoint and prove the SCHEME the application sees, on real Kestrel and in the real `Program`; W6's plain-HTTP-proxy proof is the end-to-end check.
 2. **Gap 18 / decision 3: a per-minute upload rate.** `UploadRateLimitMiddleware`, in `Program.cs` right AFTER the cap: at most `Http:RateLimits:UploadsPerMinute`
    (default 6, 1 to 1000, a malformed value refuses to start) write requests to `/api/public/submissions` per client in any 60 seconds, a sliding window of the uploads
    that were admitted (a refused attempt does not extend the wait), the cap's own client key (IPv4 address, IPv6 /64, IPv4-mapped is IPv4), the cap's path canonicalisation.
    Over it: 429 `retry_later` in plain words ("... Nothing was saved. Wait a minute and try again."), `Retry-After` in seconds, `Connection: close` on HTTP/1.x, the body
-   unread, no database connection and no row. Idle clients are swept (more than 1024 tracked: drop every one a minute old). The default is what a person cannot reach by
-   hand, so the F1 demo (one registration, perhaps retried) cannot hit it. Single instance, like the cap (gap 9a).
+   unread, no database connection and no row. **The table is bounded** (round 2): a sweep drops idle clients (newest upload a minute old) at most once per 10 seconds and
+   only when more than 1024 are tracked, and it keeps every client whose window is not over; at most 10 000 clients are tracked by their own key, and past that a new client
+   shares one of 64 hashed overflow windows (the design `AuthRateLimiter` uses), so the table cannot grow without limit. **What a flood costs:** memory for a bounded table, and,
+   to honest clients who arrive while it lasts, possible 429s for up to a minute (64 shards of 6 uploads admit at most 384 uploads a minute from everyone past the ceiling).
+   **The key is the client the application sees:** the limiter runs after `UsePorticoForwardedHeaders`, so behind a proxy named in `Http:TrustedProxies` two forwarded clients
+   have separate budgets and an untrusted peer's spoofed `X-Forwarded-For` does not rotate its key (both pinned in the real pipeline); behind a proxy that is NOT named there,
+   everyone is the proxy and shares ONE 6-per-minute budget, which the Production warning at start now says. The default is what a person cannot reach by hand, so the F1 demo
+   (one registration, perhaps retried) cannot hit it. Single instance, like the cap (gap 9a).
 3. **F3: `/account` and `/staff` are capped** with the `/api` budget (a quarter of the pool, `Http:Concurrency:PerClient`); configured prefixes still only add.
 4. **The listener items.** The real host's `IConnectionListenerFactory` list must END with `TcpOnlyListenerFactory`; the source pin is now a regex over the
    comment-stripped file that sees `ConfigureEndpointDefaults`, `UseSockets`, `UseNamedPipes` and `UseQuic` however they are spaced (the old per-line `Contains("...(")`
@@ -210,6 +224,7 @@ The parked branch `w1.1e.2-prepared` is NOT merged here and not used.
 ## Not done, said plainly
 
 * The upload POST route is W2's; on this branch the rate limit is proved in the real pipeline against the path (the router answers 404 for what is admitted) and by unit tests.
-* A deployment behind a proxy that does NOT send `X-Forwarded-Proto` keeps today's behaviour (every browser write refused); the proxy must send it.
+* A deployment behind a proxy that does NOT send `X-Forwarded-Proto` keeps today's behaviour (every browser write refused); the proxy must send it (nginx needs the
+  `proxy_set_header` line above).
 * One test was corrected after its red commit (the cap-before-rate test names the upload POST's own per-client limit, which is a fixed 2 and not a share of `PerClient`).
 * The HTTP/3-with-a-Unix-socket test accepts either our refusal or Kestrel's own (the exact failure differs by platform), and checks that no socket file was bound.

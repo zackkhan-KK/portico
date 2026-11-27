@@ -98,6 +98,8 @@ services.AddHostedService<TrustedProxiesAdvisory>();   // Production: a warning 
 services.AddHostedService<OutboxSweeper>();   // 24 h sweep; also makes a missing Mail:OutboxPath a startup failure outside Development/Testing
 services.AddSingleton<IClaimMailer, FileOutboxClaimMailer>();
 
+FrameworkForwardedHeaders.Check(builder.Configuration, builder.Environment);   // the framework's own switch trusts EVERY peer: refused outside Development and Testing
+
 var app = builder.Build();
 
 app.UseExceptionHandler(e => e.Run(ctx =>

@@ -247,7 +247,8 @@ public sealed class TrustedProxiesAdvisory(IConfiguration config, IHostEnvironme
     public Task StartAsync(CancellationToken cancellationToken)
     {
         if (env.IsProduction() && !config.GetSection("Http:TrustedProxies").GetChildren().Any())
-            log.LogWarning("Http:TrustedProxies is empty. If this service runs behind a load balancer or reverse proxy, every client is seen as the proxy and they all share ONE concurrency budget (and one sign-in limiter key). Name the proxies (addresses or CIDR ranges) in Http:TrustedProxies.");
+            log.LogWarning("Http:TrustedProxies is empty. If this service runs behind a load balancer or reverse proxy, every client is seen as the proxy and they all share ONE concurrency budget, one sign-in limiter key and ONE upload budget of {UploadsPerMinute} per minute (so a few people registering at once would be refused), and the proxy's X-Forwarded-Proto is not believed (every browser write is refused as cross-site). Name the proxies (addresses or CIDR ranges) in Http:TrustedProxies.",
+                UploadRateLimitMiddleware.ConfiguredLimit(config));
         return Task.CompletedTask;
     }
 
@@ -324,8 +325,10 @@ public static class TrustedProxies
         return app.Use((ctx, next) =>
         {
             var scheme = ctx.Request.Scheme;
-            if (!string.Equals(scheme, "http", StringComparison.OrdinalIgnoreCase) && !string.Equals(scheme, "https", StringComparison.OrdinalIgnoreCase))
-                ctx.Request.Scheme = ctx.Items[SchemeBeforeForwarding] as string ?? "http";
+            // http and https are accepted in any case and are lower case from here on (a proxy may write "HTTPS", and code that compares the scheme exactly must not be surprised)
+            if (string.Equals(scheme, "https", StringComparison.OrdinalIgnoreCase)) ctx.Request.Scheme = "https";
+            else if (string.Equals(scheme, "http", StringComparison.OrdinalIgnoreCase)) ctx.Request.Scheme = "http";
+            else ctx.Request.Scheme = ctx.Items[SchemeBeforeForwarding] as string ?? "http";
             return next(ctx);
         });
     }
