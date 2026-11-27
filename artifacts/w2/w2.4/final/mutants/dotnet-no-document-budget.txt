@@ -1,0 +1,27 @@
+0cc7ee46983c6c19b6ce1bf9efb87a7964325c73
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~One_document_gets_a_time_budget"
+mutant: a document has no time budget of its own
+files: src/Portico.Api/Features/Scanning/ScanRunner.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanRunner.cs b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+index fa71ae2..b480281 100644
+--- a/src/Portico.Api/Features/Scanning/ScanRunner.cs
++++ b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+@@ -162,7 +162,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
+         {
+             // A time budget for THIS document, on top of the daemon's own timeout: one slow stream cannot hold a whole pass.
+             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+-            budget.CancelAfter(TimeSpan.FromSeconds(DocumentSeconds));
++            /* MUTANT: no time budget */
+             try { result = await clamd.ScanAsync(hashing, budget.Token); }
+             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new ScanResult(ScanVerdict.Failed, $"timeout: the document's time budget of {DocumentSeconds} s ran out"); }
+             sha256 = hashing.Hex();
+
+--- result ---
+  Failed Portico.Api.Tests.Round5ScannerTests.One_document_gets_a_time_budget_of_its_own_and_a_slow_daemon_cannot_hold_a_pass_past_it [1 m]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 1 m - Portico.Api.Tests.dll (net10.0)
+
+verdict: KILLED
+tree after the restore: clean

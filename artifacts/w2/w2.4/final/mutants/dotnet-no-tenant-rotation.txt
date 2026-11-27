@@ -1,0 +1,27 @@
+0cc7ee46983c6c19b6ce1bf9efb87a7964325c73
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Tenants_take_turns"
+mutant: tenants are not rotated: the first one uses up every pass
+files: src/Portico.Api/Features/Scanning/ScanRunner.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanRunner.cs b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+index fa71ae2..8e6beb2 100644
+--- a/src/Portico.Api/Features/Scanning/ScanRunner.cs
++++ b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+@@ -46,7 +46,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
+         var more = false;
+ 
+         var tenants = (await ListTenantsAsync(ct)).Where(t => (scope?.Tenant is null || t == scope.Tenant) && (scope?.Tenants is null || scope.Tenants.Contains(t))).ToList();
+-        if (tenants.Count > 1) { var start = (int)((uint)Interlocked.Increment(ref _turn) % (uint)tenants.Count); tenants = [.. tenants.Skip(start), .. tenants.Take(start)]; }
++        if (false) { var start = (int)((uint)Interlocked.Increment(ref _turn) % (uint)tenants.Count); tenants = [.. tenants.Skip(start), .. tenants.Take(start)]; }
+         var timedOut = new List<(PendingDocument Doc, Guid Tenant, FailureCounts Counts, string Detail)>();
+         foreach (var tenant in tenants)
+         {
+
+--- result ---
+  Failed Portico.Api.Tests.Round5ScannerTests.Tenants_take_turns_so_the_first_one_cannot_use_up_every_pass [680 ms]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 681 ms - Portico.Api.Tests.dll (net10.0)
+
+verdict: KILLED
+tree after the restore: clean

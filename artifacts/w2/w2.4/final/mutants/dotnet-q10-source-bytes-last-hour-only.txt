@@ -1,0 +1,26 @@
+0cc7ee46983c6c19b6ce1bf9efb87a7964325c73
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Round4QuotaTests"
+mutant: Q10 (on Round4QuotaTests, which does not cover bytes): the per-source BYTES count only the last hour
+files: db/migrations/011_submit_v2.sql
+
+--- patch ---
+diff --git a/db/migrations/011_submit_v2.sql b/db/migrations/011_submit_v2.sql
+index b21bc61..f09daad 100644
+--- a/db/migrations/011_submit_v2.sql
++++ b/db/migrations/011_submit_v2.sql
+@@ -261,7 +261,7 @@ begin
+   -- hour and for the source. Each refusal carries a HINT naming the cap that was hit (source_count_1h, source_bytes_24h, tenant_count_1h, tenant_bytes_24h), so the application can
+   -- tell the visitor the truth about when to come back (an hour, or a day) and audit which cap it was.
+   select count(*)                       filter (where p_ip_hash is not null and u.ip_hash = p_ip_hash and u.created_at > now() - interval '1 hour'),
+-         coalesce(sum(u.max_bytes)      filter (where p_ip_hash is not null and u.ip_hash = p_ip_hash), 0),
++         coalesce(sum(u.max_bytes)      filter (where p_ip_hash is not null and u.ip_hash = p_ip_hash and u.created_at > now() - interval '1 hour'), 0),
+          count(*)                       filter (where u.created_at > now() - interval '1 hour'),
+          coalesce(sum(u.max_bytes), 0)
+     into v_src_n, v_src_bytes, v_n, v_bytes
+
+--- result ---
+Passed!  - Failed:     0, Passed:     4, Skipped:     0, Total:     4, Duration: 6 s - Portico.Api.Tests.dll (net10.0)
+
+verdict: SURVIVED
+tree after the restore: clean

@@ -1,0 +1,28 @@
+0cc7ee46983c6c19b6ce1bf9efb87a7964325c73
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~When_clamd_is_down"
+mutant: the audit detail of a clamd that cannot be reached no longer says unreachable
+files: src/Portico.Api/Features/Scanning/ClamdClient.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ClamdClient.cs b/src/Portico.Api/Features/Scanning/ClamdClient.cs
+index 3b438b6..e9b93e8 100644
+--- a/src/Portico.Api/Features/Scanning/ClamdClient.cs
++++ b/src/Portico.Api/Features/Scanning/ClamdClient.cs
+@@ -99,7 +99,7 @@ public sealed class ClamdClient(ClamdEndpointProvider provider)
+         {
+             // Anything else that goes wrong (a socket, a reset, a file that cannot be read, a bug) is "no verdict", never an exception that
+             // escapes and never a clean result. Only the CALLER's own cancel, handled above, passes through.
+-            return new ScanResult(ScanVerdict.Failed, $"unreachable: {e.GetType().Name}: {e.Message}");
++            return new ScanResult(ScanVerdict.Failed, $"scan failed: {e.GetType().Name}: {e.Message}");
+         }
+     }
+ 
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWorkerTests.When_clamd_is_down_the_file_stays_pending_through_every_pass_and_is_never_clean [360 ms]
+String:         "scan failed: SocketException: Connection "···
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 360 ms - Portico.Api.Tests.dll (net10.0)
+
+verdict: KILLED
+tree after the restore: clean

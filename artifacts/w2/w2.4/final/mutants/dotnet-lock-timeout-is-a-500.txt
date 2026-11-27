@@ -1,22 +1,23 @@
-fd6bcf051f11dd22da3fb7dd560435137d21ddd2
+0cc7ee46983c6c19b6ce1bf9efb87a7964325c73
+git status --porcelain (untracked files included, the output directory excluded): clean
 command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Round4QuotaTests"
 mutant: a lock timeout is not the visitor's try-again-later (a 500)
-file: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+files: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
 
 --- patch ---
 diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
-index 6ed56fd..43027b5 100644
+index caa802e..c8434c3 100644
 --- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
 +++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
-@@ -77,7 +77,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
-             // The database's own backstop (011: 54000 upload_quota_exceeded), or a wait for the tenant lock that ran out (55P03), is the visitor's "try again
-             // later", not a server fault. (Not an SQLSTATE of class 53: Npgsql reads that class as transient and ends the transaction, which would take the
-             // savepoint rollback with it.)
--            if (IsUploadQuota(e) || IsLockTimeout(e)) throw new UploadQuotaException();
-+            if (IsUploadQuota(e)) throw new UploadQuotaException();
-             throw;
-         }
-         var stored = new StoredAttachments(keys, checksums, HasSavepoint: true);
+@@ -171,7 +171,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+     /// <summary>The 011 quota: SQLSTATE 54000 AND its message, so another program-limit error is never mistaken for it.</summary>
+     /// <summary>The cap a quota refusal hit (the hint 011 attaches), "lock_timeout" for a lock wait that ran out, null for anything else.</summary>
+     public static string? QuotaReason(Exception e) =>
+-        IsLockTimeout(e) ? "lock_timeout" : IsUploadQuota(e) ? ((PostgresException)e).Hint is { Length: > 0 } hint ? hint : "source_count_1h" : null;
++        IsUploadQuota(e) ? ((PostgresException)e).Hint is { Length: > 0 } hint ? hint : "source_count_1h" : null;
+ 
+     /// <summary>Logged every time (tenant, the HASH of the source, which cap); audited at most once per source and reason per ten minutes. Never throws: a refusal must not become a 500.</summary>
+     private async Task RecordRefusalAsync(string reason, string? ipHash)
 
 --- result ---
   Failed Portico.Api.Tests.Round4QuotaTests.Posts_that_cannot_get_the_tenant_lock_answer_429_within_seconds_and_a_staff_request_still_completes [3 s]
@@ -24,3 +25,4 @@ index 6ed56fd..43027b5 100644
 Failed!  - Failed:     2, Passed:     2, Skipped:     0, Total:     4, Duration: 6 s - Portico.Api.Tests.dll (net10.0)
 
 verdict: KILLED
+tree after the restore: clean

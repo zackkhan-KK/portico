@@ -1,0 +1,26 @@
+0cc7ee46983c6c19b6ce1bf9efb87a7964325c73
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Round5DocxTests|FullyQualifiedName~ZipCentralDirectoryWalkTests|FullyQualifiedName~AttachmentRound1Tests"
+mutant: the entry count of the built ZipArchive is not compared with the declared one
+files: src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+index 06d14ab..dd852ba 100644
+--- a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
++++ b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+@@ -77,7 +77,7 @@ public static class FileSniffer
+             using var zip = new ZipArchive(s, ZipArchiveMode.Read, leaveOpen: true);
+             if (zip.Entries.Count is 0 or > MaxZipEntries) return false;
+             // What the framework built must be what the tail's walk vouched for: the same number of entries, or the two readers disagree about the file.
+-            if (zip.Entries.Count != declared) return false;
++            /* MUTANT */
+ 
+             var names = zip.Entries.Select(e => e.FullName).ToList();
+             // Two entries with one name (compared without case, as the package format does) are a file two readers can read two ways: the application's and the scanner's.
+
+--- result ---
+Passed!  - Failed:     0, Passed:    49, Skipped:     0, Total:    49, Duration: 1 s - Portico.Api.Tests.dll (net10.0)
+
+verdict: SURVIVED
+tree after the restore: clean
