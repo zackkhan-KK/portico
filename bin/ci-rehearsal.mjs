@@ -27,12 +27,14 @@ fs.mkdirSync(LOGS, { recursive: true });
 
 const sh = (cmd, a, o = {}) => spawnSync(cmd, a, { encoding: 'utf8', maxBuffer: 1 << 28, ...o });
 const git = (...a) => sh('git', ['-C', ROOT, ...a]).stdout.trim();
-const HEAD = git('rev-parse', 'HEAD');
-const dirty = git('status', '--porcelain');
+const REF = opt('--ref', 'HEAD');                                             // what is tested: HEAD by default, or any branch/sha of this repository (its own workflow file is used)
+const NO_IPV6 = args.includes('--no-ipv6');                                   // negative control: a job container without ::1
+const HEAD = git('rev-parse', REF);                                           // the stamp of every log is the sha of the tree that was tested
+const dirty = REF === 'HEAD' ? git('status', '--porcelain') : '';
 if (dirty) console.error('WARNING: uncommitted changes are NOT part of the rehearsal (it runs a git archive of HEAD):\n' + dirty);
 
 const WS = '/home/runner/work/portico/portico', TMP = '/home/runner/work/_temp';
-const wf = YAML.parse(fs.readFileSync(path.join(ROOT, '.github/workflows/portico-tests.yml'), 'utf8'));
+const wf = YAML.parse(git('show', `${HEAD}:.github/workflows/portico-tests.yml`));
 const wfDefaultWd = wf.defaults?.run?.['working-directory'] ?? '.';
 const started = [];                                                           // names of containers this run created
 const rm = (name) => sh('docker', ['rm', '-f', name]);
@@ -93,7 +95,7 @@ function runJob(id, job, results) {
   state.needsResults = needs.map((n) => results[n] ?? 'skipped');
   const ctx = makeCtx(state);
   log(HEAD);
-  log(`ci-rehearsal: job ${id} (${job.name ?? id}); event ${EVENT}; workflow .github/workflows/portico-tests.yml; image ${IMAGE}`);
+  log(`ci-rehearsal: job ${id} (${job.name ?? id}); event ${EVENT}; workflow .github/workflows/portico-tests.yml at ${REF === 'HEAD' ? 'HEAD' : `${REF} (the line above is ${REF}'s sha; the runner script is this checkout's ${git('rev-parse', 'HEAD').slice(0, 7)})`}; image ${IMAGE}${NO_IPV6 ? '; NEGATIVE CONTROL: no ::1 in the job container' : ''}`);
   const alwaysRun = job.if !== undefined && /always\(\)/.test(String(job.if));
   if (needs.some((n) => results[n] !== 'success') && !alwaysRun) {
     log(`SKIPPED: needs ${needs.map((n) => `${n}=${results[n] ?? 'skipped'}`).join(', ')}`);
@@ -113,7 +115,8 @@ function runJob(id, job, results) {
       log(`service: ${svc.image} (${svcName}), reached on localhost:5432 from the job container (shared network namespace), ::1 enabled`);
     }
     const mounts = ['-v', 'portico-w6ci-npm:/home/runner/.npm', '-v', 'portico-w6ci-nuget:/home/runner/.nuget', '-v', 'portico-w6ci-pw:/home/runner/.cache'];
-    const extra = [];
+    // The runner (a VM) has the IPv6 loopback; a container's loopback has it only when asked. A job with a service shares the service's namespace (set above).
+    const extra = svc ? [] : ['--sysctl', `net.ipv6.conf.all.disable_ipv6=${NO_IPV6 ? 1 : 0}`];
     if (id === 'dotnet') extra.push('-v', '/var/run/docker.sock:/var/run/docker.sock', '--group-add', '0', '-e', 'TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal');   // Testcontainers (rehearsal-only env)
     dockerRun(ctr, [...net, ...mounts, ...extra, '--entrypoint', 'sleep'], IMAGE, ['infinity']);
     inCtr(ctr, `mkdir -p ${WS} ${TMP}`);
@@ -139,7 +142,7 @@ function runJob(id, job, results) {
         if (u === 'actions/checkout') {
           // A real repository, as actions/checkout leaves one (tests/lib/workflow-calls.ts runs `git ls-files`): the tracked files of HEAD, committed once. Untracked and ignored
           // files of this working tree are absent, so a file that was never committed is missing here as it would be on the runner.
-          const r = sh('bash', ['-c', `git -C '${ROOT}' archive HEAD | docker exec -i -u runner ${ctr} tar -x -C ${WS} && docker exec -u runner -w ${WS} ${ctr} bash -c "git init -q && git add -A && git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -qm 'checkout of ${HEAD}'"`]);
+          const r = sh('bash', ['-c', `git -C '${ROOT}' archive ${HEAD} | docker exec -i -u runner ${ctr} tar -x -C ${WS} && docker exec -u runner -w ${WS} ${ctr} bash -c "git init -q && git add -A && git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -qm 'checkout of ${HEAD}'"`]);
           status = r.status; fs.writeFileSync(out, r.stderr);
           log(`uses ${step.uses}: a fresh checkout of ${HEAD.slice(0, 7)} (the tracked files of HEAD in a new git repository)`);
         } else if (u === 'actions/setup-node') {
