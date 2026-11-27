@@ -19,7 +19,7 @@ public sealed class DocxRelationshipTests
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
         {
             void Add(string name, byte[] bytes) { using var s = zip.CreateEntry(name).Open(); s.Write(bytes); }
-            Add("[Content_Types].xml", Utf8("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"));
+            Add("[Content_Types].xml", Utf8(DocxFixtures.ContentTypesXml));
             Add("word/document.xml", Utf8("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>"));
             foreach (var (name, bytes) in extra) Add(name, bytes);
         }

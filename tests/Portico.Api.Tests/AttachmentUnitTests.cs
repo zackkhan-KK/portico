@@ -31,7 +31,7 @@ public sealed class AttachmentUnitTests : IDisposable
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
             foreach (var name in entries)
-                using (var w = new StreamWriter(zip.CreateEntry(name).Open())) w.Write("<x/>");
+                using (var w = new StreamWriter(zip.CreateEntry(name).Open())) w.Write(name == "[Content_Types].xml" ? DocxFixtures.ContentTypesXml : "<x/>");
         return ms.ToArray();
     }
 

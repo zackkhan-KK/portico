@@ -77,7 +77,7 @@ public sealed class Round3SecurityTests(PorticoFixture fx) : IDisposable
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
         {
             void Add(string name, string text) { using var s = zip.CreateEntry(name).Open(); s.Write(Encoding.UTF8.GetBytes(text)); }
-            Add("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>");
+            Add("[Content_Types].xml", DocxFixtures.ContentTypesXml);
             Add("word/document.xml", "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>");
             Add("word/_rels/document.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" + relationship + "</Relationships>");
         }
