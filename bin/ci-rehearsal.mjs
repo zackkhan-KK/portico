@@ -95,6 +95,7 @@ function runJob(id, job, results) {
   const t0 = Date.now(); const limitMs = (job['timeout-minutes'] ?? 360) * 60000;
   const state = { failed: false };
   const needs = [].concat(job.needs ?? []);
+  for (const nd of needs) if (!(nd in results) && !WANT.includes(nd)) results[nd] = 'success';   // a needed job that was not asked for is assumed green (a single-job run)
   state.needsResults = needs.map((n) => results[n] ?? 'skipped');
   const ctx = makeCtx(state);
   log(HEAD);
