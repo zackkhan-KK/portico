@@ -392,6 +392,48 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
         Assert.Empty(Staged());
     }
 
+    [Fact]
+    public async Task A_refused_request_removes_its_intents_THROUGH_delete_unconsumed_upload_keys_not_the_savepoint_fallback()
+    {
+        // The end state of the function path and of the savepoint fallback is the same (intent rows gone, files gone), so the
+        // state alone cannot tell them apart. What only the function path does is DELETE the rows: the fallback rolls the INSERTS
+        // back and deletes nothing. A test-only trigger records every delete from upload_intent together with the statement that
+        // caused it (current_query() is the application's top-level statement); it is removed at the end and its log emptied.
+        await using (var admin = await fx.OpenPrivilegedAsync())
+            await admin.ExecuteAsync("""
+                create table if not exists zz_intent_delete_log (tenant_id uuid, storage_key text, statement text);
+                grant insert on zz_intent_delete_log to portico_definer, portico_app;
+                create or replace function zz_log_intent_delete() returns trigger language plpgsql security definer
+                  set search_path = pg_catalog, public, pg_temp as $f$
+                begin insert into zz_intent_delete_log values (old.tenant_id, old.storage_key, current_query()); return old; end $f$;
+                drop trigger if exists zz_intent_delete_trg on upload_intent;
+                create trigger zz_intent_delete_trg after delete on upload_intent for each row execute function zz_log_intent_delete();
+                """);
+        try
+        {
+            var (client, tenant) = await ClientAsync();
+            var page = await RenderedForm.GetAsync(client, Commercial);
+            var fields = PublicForms.ValidCommercial($"Through The Function LLC {Guid.NewGuid():N}");
+            var first = await page.PostMultipartAsync(client, Commercial, fields, [Pdf("one.pdf")]);
+            Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+
+            await using (var admin = await fx.OpenPrivilegedAsync()) await admin.ExecuteAsync("delete from zz_intent_delete_log");
+            var second = await page.PostMultipartAsync(client, Commercial, fields, [Pdf("one.pdf")]);   // an identical replay: refused, healthy
+            Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+
+            await using var check = await fx.OpenPrivilegedAsync();
+            var deletes = (await check.QueryAsync<string>("select statement from zz_intent_delete_log where tenant_id = @tenant", new { tenant })).ToList();
+            Assert.Single(deletes);                                                  // the replay's one intent
+            Assert.Contains("delete_unconsumed_upload_keys", deletes[0]);            // removed by that function, not by a rollback
+            Assert.Equal(0, await UnconsumedIntentsAsync(tenant));
+        }
+        finally
+        {
+            await using var admin = await fx.OpenPrivilegedAsync();
+            await admin.ExecuteAsync("drop trigger if exists zz_intent_delete_trg on upload_intent; drop function if exists zz_log_intent_delete(); delete from zz_intent_delete_log;");
+        }
+    }
+
     private async Task<long> UnconsumedIntentsAsync(Guid tenant)
     {
         await using var db = await fx.OpenPrivilegedAsync();
