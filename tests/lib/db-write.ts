@@ -37,25 +37,24 @@ export function createSubmission(opts: {
   const businessId = scalarSql(
     `insert into business (tenant_id, legal_name, source) select id, '${businessName}', 'staff' from tenant where slug = '${tenant}' returning id`,
   );
-  // The other tenant has no form of its own in a fresh database; give it the same one once.
-  execSql(`
-    insert into form_definition (tenant_id, key, version, title, schema, is_active)
-    select id, 'commercial_registration', 1, 'Business Registration', '{"fields":[]}'::jsonb, true from tenant where slug = '${tenant}'
-    on conflict do nothing`);
+  // The tenant must already own an active commercial_registration form: lakeforest from its seed, docscity from
+  // tests/E2eProvision. Forms are never created here (docs/reviews/W4.2-round1.md, R2).
   const id = scalarSql(`
     insert into submission (tenant_id, business_id, form_definition_id, form_version, data, status, submitter_email, submitted_at)
     select f.tenant_id, '${businessId}', f.id, f.version,
-           jsonb_build_object('e2e', 'w4.2', 'legal_name', '${businessName}', 'employees', 3), '${status}',
+           jsonb_build_object('legal_name', '${businessName}', 'employees', 3), '${status}',
            'e2e-submitter@example.test', now() + interval '1 day' + interval '${minutesAhead} minutes'
     from form_definition f join tenant t on t.id = f.tenant_id
     where t.slug = '${tenant}' and f.key = 'commercial_registration' and f.is_active
     returning id`);
+  if (!id) throw new Error(`tenant ${tenant} has no active commercial_registration form: run tests/E2eProvision first`);
   return { id, businessName };
 }
 
 /** Remove the fixtures any earlier run left behind, so the queue stays one page long. */
 export function clearFixtures(): void {
-  execSql(`delete from submission where data->>'e2e' = 'w4.2'`);
+  // Fixtures are recognised by their business name, never by a marker inside the stored answers.
+  execSql(`delete from submission where business_id in (select id from business where source = 'staff' and legal_name like 'W42 %')`);
   execSql(`delete from business where source = 'staff' and legal_name like 'W42 %'`);
 }
 
@@ -77,4 +76,32 @@ export function addDocument(
     select tenant_id, id, '${filename}', 'application/pdf', ${bytes}, 'e2e/' || gen_random_uuid()::text, 'sha256:e2e', '${scan}'
     from submission where id = '${submissionId}'
     returning id`);
+}
+
+/**
+ * Many applications at once, for paging: `count` submissions for one tenant, each with its own business named
+ * "<prefix> 001", "<prefix> 002", ..., dated a day or two ahead so they sort above real data, one minute apart.
+ * The prefix must start "W42 " so clearFixtures() removes them.
+ */
+export function createManySubmissions(opts: {
+  tenant: string;
+  prefix: string;
+  count: number;
+  status: 'submitted' | 'in_review' | 'needs_info' | 'accepted' | 'declined';
+}): void {
+  const { tenant, prefix, count, status } = opts;
+  if (!/^W42 [A-Za-z0-9 ._-]+$/.test(prefix)) throw new Error(`fixture prefix must start "W42 " and be plain: ${prefix}`);
+  if (!/^[a-z0-9-]+$/.test(tenant)) throw new Error(`unsafe tenant slug: ${tenant}`);
+  if (!Number.isInteger(count) || count < 1 || count > 500) throw new Error(`bad count: ${count}`);
+  execSql(`
+    with made as (
+      insert into business (tenant_id, legal_name, source)
+      select t.id, '${prefix} ' || lpad(g::text, 3, '0'), 'staff' from tenant t, generate_series(1, ${count}) g where t.slug = '${tenant}'
+      returning id, legal_name
+    )
+    insert into submission (tenant_id, business_id, form_definition_id, form_version, data, status, submitter_email, submitted_at)
+    select f.tenant_id, m.id, f.id, f.version, jsonb_build_object('legal_name', m.legal_name, 'employees', 3), '${status}',
+           'e2e-submitter@example.test', now() + interval '2 days' + row_number() over (order by m.legal_name) * interval '1 minute'
+    from made m
+    join form_definition f on f.tenant_id = (select id from tenant where slug = '${tenant}') and f.key = 'commercial_registration' and f.is_active`);
 }

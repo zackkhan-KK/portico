@@ -212,7 +212,11 @@ paths:
         submission_note. Writes one submission.decided audit row with before and
         after in the same transaction; if the audit write fails the decision is not
         persisted and the response is 500. A cross-tenant id is 404 not_found. The
-        body may not exceed 16 KB.
+        body may not exceed 16 KB. Every write under /api/staff must send Content-Type
+        application/json (else 415 unsupported_media_type) and, when the browser sends
+        Sec-Fetch-Site it must be same-origin, and when it sends Origin it must be this
+        origin (else 403 cross_site_request; same-site is not enough, because tenants
+        are sibling subdomains). A script that sends neither header is allowed.
         Every 400 code this operation returns: invalid_body (not a JSON object, not
         valid JSON text such as a lone surrogate, a duplicate member, or over 16 KB),
         unknown_field, validation_failed (status missing or not one of the five,
@@ -220,10 +224,11 @@ paths:
       x-error-codes:
         "400": [invalid_body, unknown_field, validation_failed, invalid_if_match]
         "401": [unauthenticated]
-        "403": [forbidden]
+        "403": [forbidden, cross_site_request]
         "404": [not_found]
         "409": [invalid_transition]
         "412": [precondition_failed]
+        "415": [unsupported_media_type]
         "428": [precondition_required]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -241,6 +246,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "412": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
         "428": { $ref: "#/components/responses/Error" }
 
   /api/staff/submissions/{id}/documents/{documentId}/download:
@@ -258,6 +264,14 @@ paths:
         nothing is sent. A document in another organisation, or one that does not belong to the submission in the
         path, is 404 not_found, identical to an id that does not exist. While no document storage is registered a
         clean file is answered 503 downloads_unavailable (downloads stay off rather than guess a path).
+        A refused download (409, or 503 for want of storage) writes one submission_document.download_refused audit
+        row whose after.reason says why (pending, infected, skipped, no_source, or changed_during_request when the
+        scan result changed while the file was being opened), so an attempt to take an unscanned file is on the
+        record. The scan status is checked before storage is asked for the file and again before the first byte.
+        The stored key is opaque and database-issued; a key that is empty, rooted, holds a backslash or control
+        character, or has a "." or ".." segment is never passed to storage and reads as 404 document_missing.
+        The saved name is the server's cleaned download_name (control, format, bidirectional and separator
+        characters removed, at most 150 characters), never the raw filename.
         Every code: 401 unauthenticated, 403 forbidden, 404 not_found or document_missing (storage no longer holds
         the file), 409 document_not_clean, 503 downloads_unavailable.
       x-error-codes:
@@ -326,6 +340,23 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses: { "202": { description: Invitation sent } }
 
+  /api/auth/staff/logout:
+    post:
+      tags: [staff]
+      summary: Staff sign out
+      description: >
+        Min role staff_viewer (any signed-in staff member). Clears the staff session cookie and records an
+        auth.logout event for the tenant. Responds 204. LIMIT: staff sessions are stateless cookies, so this ends
+        the browser's session but cannot revoke a copy of the cookie someone already took; the cookie still expires
+        at its absolute lifetime and stops working at once if the staff member is suspended. Server-side revocation
+        needs app_session wired into sign-in. Keep this operation LAST in paths: the authorisation matrix signs each
+        role in once and reuses the session across operations, and a logout clears it.
+      x-error-codes:
+        "401": [unauthenticated]
+      responses:
+        "204": { description: Signed out. The session cookie is cleared. }
+        "401": { $ref: "#/components/responses/Error" }
+
 components:
   responses:
     Error:
@@ -372,7 +403,7 @@ components:
     SubmissionDocument:
       type: object
       description: Metadata only. File bytes and storage keys are never returned.
-      required: [id, filename, content_type, byte_size, scan_status, uploaded_at, downloadable]
+      required: [id, filename, content_type, byte_size, scan_status, uploaded_at, downloadable, download_name]
       properties:
         id: { type: string, format: uuid }
         filename: { type: string }
@@ -380,6 +411,12 @@ components:
         byte_size: { type: integer, format: int64 }
         scan_status: { type: string, enum: [pending, clean, infected, skipped] }
         uploaded_at: { type: string, format: date-time }
+        download_name:
+          type: string
+          description: >
+            The filename cleaned for saving: control, format (zero-width and bidirectional), line and paragraph
+            separator characters, quotes, path separators and header delimiters removed, leading dots removed, at
+            most 150 characters, and "document" if nothing is left. Clients save under this, never under filename.
         downloadable:
           type: boolean
           description: >
@@ -389,12 +426,25 @@ components:
       allOf:
         - { $ref: "#/components/schemas/SubmissionSummary" }
         - type: object
-          required: [data, documents, version, allowed_decisions, audit]
+          required: [data, answers, documents, version, allowed_decisions, audit]
           properties:
             assigned_to: { type: [string, "null"], format: uuid }
             reviewed_by: { type: [string, "null"], format: uuid }
             version: { type: string, description: "Opaque. Also the ETag. Send it back as If-Match." }
             data: { type: object, additionalProperties: true }
+            answers:
+              type: array
+              description: >
+                The stored answers with the labels their form gave them, in the form's order, then any key the form
+                does not describe (with a readable label). Values are in words: Yes or No, "Not provided", lists
+                joined with commas, objects as "Name: value; Name: value". A client shows these and holds no labels.
+              items:
+                type: object
+                required: [key, label, value]
+                properties:
+                  key: { type: string }
+                  label: { type: string }
+                  value: { type: string }
             documents:
               type: array
               items: { $ref: "#/components/schemas/SubmissionDocument" }

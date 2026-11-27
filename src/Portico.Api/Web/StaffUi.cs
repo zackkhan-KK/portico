@@ -1,8 +1,10 @@
 // The staff console's web plumbing: its stylesheet and script, and the base class of its pages.
 //
-// This sits BESIDE the shared shell (Web/WebServices.cs, Web/DesignTokens.cs, Assets/portico.*, Pages/Shared/_Layout)
-// and edits none of it. It reuses the shell's DesignTokens for colour, so a staff page is held to the same
-// tokens the contrast test checks; it does not use the public layout, which is a narrow single-column form shell.
+// ONE SHELL (docs/reviews/W4.2-round1.md, ruling R1). The staff layout loads the SHARED stylesheet (Web/Assets/
+// portico.css, served by SiteAssets) first, so the reset, skip link, focus rules, buttons, fields, notices and the
+// navy header all come from the one shell. staff.css adds only what the console alone needs: the command bar's
+// account control, the rail, the split view and its table. Until the shell promotes the rail and command bar, they
+// live in staff.css and are the only shell-like rules it carries.
 //
 // Staff pages carry no staff data. They are a shell whose script reads the same-origin /api/staff/* endpoints
 // with the session cookie, so every read and write goes through the API's role gate, RLS and audit exactly as
@@ -35,9 +37,9 @@ public sealed class StaffAssets
     public string CssUrl { get; }
     public string JsUrl { get; }
 
-    public StaffAssets(DesignTokens tokens)
+    public StaffAssets()
     {
-        Css = $"/* generated from design/portico-tokens.json + Web/Assets/staff.css */\n{tokens.RootCustomProperties()}\n{Read("Portico.Web.staff.css")}";
+        Css = $"/* Web/Assets/staff.css: the console's own layout; everything else is the shared portico.css */\n{Read("Portico.Web.staff.css")}";
         Js = Read("Portico.Web.staff.js");
         CssUrl = $"/assets/staff.css?v={Hash(Css)}";
         JsUrl = $"/assets/staff.js?v={Hash(Js)}";
@@ -73,21 +75,21 @@ public sealed class StaffUiEndpoints(StaffAssets assets) : IEndpointModule
 }
 
 /// <summary>
-/// Base of every staff page. The tenant comes from the host exactly as for a public page (PublicPageModel);
-/// what differs is the Content-Security-Policy, which must let the page's own script call the same-origin API
-/// (connect-src 'self') and needs no nonce, because staff pages have no inline style or script at all.
+/// Base of every staff page. The tenant comes from the host exactly as for a public page (PublicPageModel); what
+/// differs is the Content-Security-Policy: the page's own script calls the same-origin API (connect-src 'self'),
+/// and the one tenant-brand style block the shared shell uses is let through by its per-response nonce. Staff pages
+/// have no inline script and no inline style attribute.
 /// </summary>
 public abstract class StaffPageModel : PublicPageModel
 {
-    public const string ContentSecurityPolicy =
-        "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; " +
-        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
-
     public override async Task OnPageHandlerExecutionAsync(PageHandlerExecutingContext context, PageHandlerExecutionDelegate next)
     {
         await base.OnPageHandlerExecutionAsync(context, next);
         // The page result is written after this filter returns, so the header can still be replaced.
-        context.HttpContext.Response.Headers.ContentSecurityPolicy = ContentSecurityPolicy;
+        var nonce = context.HttpContext.RequestServices.GetRequiredService<TenantView>().StyleNonce;
+        context.HttpContext.Response.Headers.ContentSecurityPolicy =
+            $"default-src 'none'; style-src 'self' 'nonce-{nonce}'; script-src 'self'; connect-src 'self'; img-src 'self'; " +
+            "form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
     }
 
     /// <summary>

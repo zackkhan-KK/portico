@@ -1,12 +1,16 @@
 // Provisions the accounts and fixture rows the Playwright specs sign in with, and writes the
 // PORTICO_TEST_ACCOUNTS JSON (shape: tests/fixtures/accounts.ts).
 //
-//   dotnet run --project tests/E2eProvision -- \
-//     --db "Host=127.0.0.1;Port=55473;Database=portico;Username=postgres;Password=..." \
-//     --keys /path/to/data-protection-keys --port 7443 --out /path/to/accounts.json
+//   PORTICO_E2E_DB="Host=127.0.0.1;Port=55473;Database=portico;Username=postgres;Password=..." \
+//     dotnet run --project tests/E2eProvision -- --keys /path/to/data-protection-keys --port 7443 --out /path/to/accounts.json
 //
-// --db must be a privileged role: it inserts staff and tenant rows and bypasses RLS, exactly as the
-//   integration fixture does. The APP runs as portico_app and never sees this connection.
+// The connection string comes from the environment, never from argv, so the password is not in a process list.
+// It must be a privileged role: it inserts staff and tenant rows and bypasses RLS, exactly as the integration
+// fixture does. The APP runs as portico_app and never sees this connection.
+//
+// GUARD. This tool writes known passwords and TOTP secrets. It refuses unless the server is on this machine
+// (127.0.0.1, localhost or ::1, or a unix socket) AND the database name is one of the throwaway names below, or
+// PORTICO_E2E_CONFIRM=1 says the caller means it. A production or shared database is neither.
 // --keys must be the same directory the app is given as DataProtection:KeysPath, because the TOTP secret
 //   is protected with the app's data-protection key ring and only that ring can read it back.
 //
@@ -23,7 +27,9 @@ using Portico.Api.Infrastructure.Auth;
 var arguments = ParseArgs(args);
 string Need(string name) => arguments.TryGetValue(name, out var v) ? v : throw new ArgumentException($"--{name} is required.");
 
-var db = Need("db");
+var db = Environment.GetEnvironmentVariable("PORTICO_E2E_DB")
+    ?? throw new ArgumentException("PORTICO_E2E_DB (the privileged connection string) is required. It is read from the environment, not from arguments.");
+Guard(db);
 var keys = Need("keys");
 var port = arguments.GetValueOrDefault("port", "7443");
 var domain = arguments.GetValueOrDefault("domain", "localhost");
@@ -74,6 +80,19 @@ var viewer = await Staff(lake, "viewer@e2e.lakeforest.test", "staff_viewer");
 var reviewer = await Staff(lake, "reviewer@e2e.lakeforest.test", "staff_reviewer");
 var admin = await Staff(lake, "admin@e2e.lakeforest.test", "staff_admin");
 var otherAdmin = await Staff(other, "admin@e2e.othercity.test", "staff_admin");
+
+// A private tenant for the specs that need "another organisation" that owns an application (docs/reviews/
+// W4.2-round1.md, R2). Its form is seeded here, idempotently, and nowhere else.
+var docs = await conn.ExecuteScalarAsync<Guid>("""
+    insert into tenant (slug, name) values ('docscity', 'City of Docscity')
+    on conflict (slug) do update set name = tenant.name
+    returning id
+    """);
+await conn.ExecuteAsync("""
+    insert into form_definition (tenant_id, key, version, title, schema, is_active)
+    values (@docs, 'commercial_registration', 1, 'Business Registration', '{"sections":[]}'::jsonb, true)
+    on conflict do nothing
+    """, new { docs });
 
 // A clean slate for lockout and attempt counters, so a previous run's failed codes cannot lock these users.
 await conn.ExecuteAsync("delete from login_attempt where tenant_id in (@lake, @other)", new { lake, other });
@@ -138,8 +157,31 @@ var accounts = new
     },
 };
 
-await File.WriteAllTextAsync(outPath, JsonSerializer.Serialize(accounts, new JsonSerializerOptions { WriteIndented = true }));
+// Passwords and TOTP secrets: readable by this user only, from the moment the file exists.
+await using (var file = new FileStream(outPath, new FileStreamOptions
+{
+    Mode = FileMode.Create,
+    Access = FileAccess.Write,
+    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+}))
+await using (var writer = new StreamWriter(file))
+    await writer.WriteAsync(JsonSerializer.Serialize(accounts, new JsonSerializerOptions { WriteIndented = true }));
+if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(outPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
 Console.WriteLine($"Provisioned lakeforest ({lake}) and othercity ({other}); accounts written to {outPath}");
+
+/// <summary>Refuses a server that is not on this machine and a database that is not a throwaway one.</summary>
+static void Guard(string connectionString)
+{
+    var b = new NpgsqlConnectionStringBuilder(connectionString);
+    var host = b.Host ?? "";
+    var loopback = host is "127.0.0.1" or "localhost" or "::1" or "[::1]" || host.StartsWith('/');
+    if (!loopback)
+        throw new InvalidOperationException($"Refusing: the database host '{host}' is not this machine. This tool writes known passwords and TOTP secrets; it only runs against 127.0.0.1, localhost, ::1 or a unix socket.");
+
+    string[] throwaway = ["portico", "portico_e2e", "portico_w42", "portico_test"];
+    if (!throwaway.Contains(b.Database, StringComparer.Ordinal) && Environment.GetEnvironmentVariable("PORTICO_E2E_CONFIRM") != "1")
+        throw new InvalidOperationException($"Refusing: database '{b.Database}' is not one of {string.Join(", ", throwaway)}. Set PORTICO_E2E_CONFIRM=1 to say you mean it.");
+}
 
 static Dictionary<string, string> ParseArgs(string[] args)
 {

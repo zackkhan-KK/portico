@@ -97,4 +97,6 @@ export const MATRIX: Record<string, MatrixRow> = {
   'GET /api/staff/businesses/{id}': { params: { id: 'anyBusinessId' }, expect: staff(200, 200, 200) },
   'POST /api/staff/exports': { body: { scope: 'businesses', format: 'csv' }, expect: staff(403, 403, 202) },
   'POST /api/staff/businesses/{id}/claim-invite': { params: { id: 'unclaimedBusinessId' }, expect: staff(403, 403, 202) },
+  // Keep this LAST: it clears the signed-in role's session, and the matrix reuses one session per role across operations.
+  'POST /api/auth/staff/logout': { expect: staff(204, 204, 204), why: 'ends the browser session; with no session, or another tenant\'s, it is 401' },
 };

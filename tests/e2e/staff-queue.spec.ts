@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { BrowserContext, Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/test.ts';
 import { FLOWS } from './flows.ts';
@@ -5,19 +6,19 @@ import { ROUTES } from './routes.ts';
 import { signInStaffUI } from './helpers.ts';
 import { freshTotp } from '../lib/totp.ts';
 import { queryRows } from '../lib/db.ts';
-import { addDocument, clearFixtures, createSubmission, touchSubmission } from '../lib/db-write.ts';
-import { readFileSync } from 'node:fs';
+import { addDocument, clearFixtures, createManySubmissions, createSubmission, touchSubmission } from '../lib/db-write.ts';
 import type { Role } from '../authz/matrix.ts';
 
 /**
  * W4.2: the split-view staff queue (docs/DESIGN-DIRECTION.md section 7, first priority), demo flow F3.
  *
- * Every selector is a role and an accessible name, so a passing spec is also evidence that a screen reader
- * user can do the same thing. Every data surface is driven into its four states (loading, empty, error,
- * populated) and axe runs at each; the fixture also runs axe on the final page of every passing test.
+ * Every selector is a role and an accessible name, so a passing spec is also evidence that a screen reader user can
+ * do the same thing. Every data surface is driven into its four states (loading, empty, error, populated) and axe
+ * runs at each; the fixture also runs axe on the final page of every passing test.
  *
- * Fixtures are created through the database with names that start "W42 " and are cleared at the start of
- * the run, so the queue stays one page long and no spec depends on another's leftovers.
+ * Fixtures are created through the database with business names that start "W42 " and are cleared at the start of
+ * the run, so no spec depends on another's leftovers. A tenant that must own an application it is not signed in to
+ * is the private 'docscity' (tests/E2eProvision); forms are never created from here.
  */
 const RUN = Date.now().toString(36);
 const named = (what: string) => `W42 ${what} ${RUN}`;
@@ -30,6 +31,9 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     if (process.env.DATABASE_URL) clearFixtures();
   });
   test.beforeEach(async ({ surfaces }) => surfaces.require(FLOWS.F3.surfaces));
+  // Colour fades are a motion preference the shell honours. With reduced motion on, axe always reads the settled
+  // colours, never a button caught half-way through a hover fade (which once read as a contrast failure).
+  test.beforeEach(async ({ page }) => page.emulateMedia({ reducedMotion: 'reduce' }));
 
   /** A browser session for a role without spending a TOTP window on the sign-in page. */
   async function sessionFor(context: BrowserContext, as: (r: Role) => Promise<{ storageState(): Promise<{ cookies: any[] }> }>, role: Role) {
@@ -37,12 +41,15 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await context.addCookies(state.cookies);
   }
 
-  /** Holds a request until released, so a loading state can be inspected for as long as the test needs. */
-  async function hold(page: Page, url: RegExp, method = 'GET') {
+  /** Holds the first request that matches until released, so a state can be inspected for as long as needed. */
+  async function hold(page: Page, url: RegExp, opts: { method?: string; only?: (u: string) => boolean } = {}) {
+    const { method = 'GET', only = () => true } = opts;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
+    let taken = false;
     await page.route(url, async (route) => {
-      if (route.request().method() !== method) return route.fallback();
+      if (route.request().method() !== method || taken || !only(route.request().url())) return route.fallback();
+      taken = true;
       await gate;
       await route.continue();
     });
@@ -51,6 +58,10 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
 
   const json = (route: Route, status: number, body: unknown) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  const serverError = { error: { code: 'internal_error', message: 'Something went wrong.' } };
+
+  const queueTable = (page: Page) => page.getByRole('table', { name: 'Applications' });
+  const detailPane = (page: Page) => page.getByRole('region', { name: 'Application details' });
 
   // ---- sign in ----------------------------------------------------------------------------------
 
@@ -62,27 +73,82 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await a11y('sign-in, first step');
   });
 
-  test('sign-in errors say what went wrong in plain words, at both steps', async ({ page, accounts, a11y }) => {
+  test('sign-in errors are alerts that take focus, name the field, and say what to do, at both steps', async ({ page, accounts, a11y }) => {
     const c = accounts.staff.staff_viewer;
     await page.goto(ROUTES.staffSignIn);
     await page.getByLabel('Email').fill(c.email);
     await page.getByLabel('Password').fill('not the password');
     await page.getByRole('button', { name: 'Sign in' }).click();
+
     const alert = page.getByRole('alert');
     await expect(alert).toContainText("email and password don't match");
     await expect(alert).not.toContainText(/\b401\b|invalid_credentials/);
+    await expect(alert).toBeFocused();                                             // 3.3.1: the reader is taken to it
+    await expect(alert.getByRole('link', { name: 'Go to password' })).toHaveAttribute('href', '#password');
+    await expect(page.getByLabel('Password')).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByLabel('Password')).toHaveAttribute('aria-describedby', /signin-alert/);   // the field points at it
     await a11y('sign-in, wrong password');
+
+    await alert.getByRole('link', { name: 'Go to password' }).click();
+    await expect(page.getByLabel('Password')).toBeFocused();
 
     await page.getByLabel('Password').fill(c.password);
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(page.getByLabel('Verification code')).toBeVisible();
-    await expect(page.getByLabel('Verification code')).toBeFocused();   // the new step is where the cursor is
+    // The code step has its own heading, its own title, and its own instructions.
+    await expect(page.getByRole('heading', { level: 2, name: 'Enter your verification code' })).toBeVisible();
+    await expect(page).toHaveTitle(/^Verification code - /);
+    await expect(page.getByLabel('Verification code')).toBeFocused();
+    await expect(page.getByLabel('Verification code')).toHaveAttribute('aria-describedby', 'code-lede');
+    await expect(page.locator('#code-lede')).toContainText('All fields are required.');
     await a11y('sign-in, code step');
 
     await page.getByLabel('Verification code').fill('000000');
     await page.getByRole('button', { name: 'Verify' }).click();
     await expect(page.getByRole('alert')).toContainText("code didn't work");
+    await expect(page.getByRole('alert')).toBeFocused();
+    await expect(page.getByRole('alert').getByRole('link', { name: 'Go to verification code' })).toBeVisible();
+    await expect(page.getByLabel('Verification code')).toHaveAttribute('aria-describedby', /code-lede signin-alert/);
     await a11y('sign-in, wrong code');
+  });
+
+  test('credentials never reach a URL: both sign-in forms POST, and a submit with JavaScript off says so and echoes nothing', async ({ browser, baseURL }) => {
+    const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true, javaScriptEnabled: false });
+    const page = await context.newPage();
+    try {
+      await page.goto(ROUTES.staffSignIn);
+      // Every form on the page that holds a password or a code is a POST. No GET form carries a secret.
+      const forms = await page.evaluate(() =>
+        Array.from(document.forms).map((f) => ({ id: f.id, method: f.method.toLowerCase(), action: new URL(f.action).pathname, secret: !!f.querySelector('input[type=password], input[autocomplete=one-time-code]') })));
+      expect(forms.map((f) => f.id).sort()).toEqual(['step-code', 'step-credentials']);
+      for (const f of forms) {
+        expect(f.method, f.id).toBe('post');
+        expect(f.action, f.id).toBe('/staff/sign-in');
+        expect(f.secret, f.id).toBe(true);
+      }
+
+      await page.getByLabel('Email').fill('someone@example.test');
+      await page.getByLabel('Password').fill('a-secret-passw0rd-value');
+      await page.getByRole('button', { name: 'Sign in' }).click();
+
+      const url = page.url();
+      expect(new URL(url).pathname).toBe('/staff/sign-in');
+      expect(url).not.toMatch(/email|password|code|someone|secret/i);
+      await expect(page.getByRole('alert').first()).toContainText('needs JavaScript');
+      expect(await page.content()).not.toContain('a-secret-passw0rd-value');   // nothing typed is sent back
+      expect(await page.getByLabel('Password').inputValue()).toBe('');
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('no console page puts a password field in a GET form', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    for (const path of [ROUTES.staffSignIn, ROUTES.staffQueue]) {
+      await page.goto(path);
+      const bad = await page.evaluate(() =>
+        Array.from(document.forms).filter((f) => f.method.toLowerCase() !== 'post' && f.querySelector('input[type=password]')).length);
+      expect(bad, path).toBe(0);
+    }
   });
 
   // ---- flow 3, end to end ------------------------------------------------------------------------
@@ -95,15 +161,17 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}$`));
     await expect(page).toHaveTitle(/^Applications - /);
 
-    const table = page.getByRole('table', { name: 'Applications' });
+    const table = queueTable(page);
     await expect(table).toBeVisible();
     await expect(page.getByText('Select an application from the list to review it.')).toBeVisible();
     await a11y('queue populated, nothing selected');
 
     await table.getByRole('link', { name: fx.businessName }).click();
-    const detail = page.getByRole('region', { name: 'Application details' });
+    const detail = detailPane(page);
     await expect(detail.getByRole('heading', { level: 2, name: fx.businessName })).toBeVisible();
+    await expect(detail.getByRole('heading', { level: 2, name: fx.businessName })).toBeFocused();   // an explicit choice moves focus
     await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}/${fx.id}$`));
+    await expect(page).toHaveTitle(new RegExp(`^${fx.businessName} - Applications - `));            // the title follows the selection
     await expect(table.getByRole('link', { name: fx.businessName })).toHaveAttribute('aria-current', 'true');
     await expect(detail.getByText('Submitted', { exact: true }).first()).toBeVisible();
     await a11y('detail populated');
@@ -114,7 +182,8 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await a11y('decision form open');
     await detail.getByRole('button', { name: 'Confirm decision' }).click();
 
-    await expect(page.getByRole('status')).toContainText('Decision recorded: Needs more information');
+    await expect(detail.getByRole('status')).toContainText('Decision recorded: Needs more information');
+    await expect(detail.getByRole('heading', { level: 2, name: fx.businessName })).toBeFocused();
     const history = detail.getByRole('list', { name: 'History' });
     await expect(history).toContainText('Rae Reviewer');
     await expect(history).toContainText('Please attach a current certificate of insurance.');
@@ -156,14 +225,14 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}$`));
 
     // Into the list: the first row is the one tab stop, and nothing is selected yet.
-    const table = page.getByRole('table', { name: 'Applications' });
+    const table = queueTable(page);
     await expect(table).toBeVisible();
     await tabTo(() => page.evaluate(() => !!document.activeElement?.closest('table')));
     await expect(table.locator('a:focus')).toHaveText(a.businessName);
     await expect(table.locator('a[aria-current="true"]')).toHaveCount(0);
 
     // Arrow and j/k move the selection; the detail pane follows and the focus stays in the list.
-    const detail = page.getByRole('region', { name: 'Application details' });
+    const detail = detailPane(page);
     await page.keyboard.press('ArrowDown');
     await expect(detail.getByRole('heading', { level: 2, name: b.businessName })).toBeVisible();
     await expect(table.locator('a[aria-current="true"]')).toHaveText(b.businessName);   // exactly one, and not by colour alone
@@ -177,7 +246,9 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(table.locator('a:focus')).toHaveText(a.businessName);   // never lost the list, never lost the pane
     await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}/${a.id}$`));
 
-    // From the list into the pane, and decide without touching the mouse.
+    // Enter is a choice: focus goes to the application's heading. Then into the decision, without the mouse.
+    await page.keyboard.press('Enter');
+    await expect(detail.getByRole('heading', { level: 2, name: a.businessName })).toBeFocused();
     await tabTo(() => detail.getByRole('button', { name: 'Accept' }).evaluate((el) => el === document.activeElement));
     await page.keyboard.press('Enter');
     await expect(detail.getByLabel('Note (optional)')).toBeFocused();
@@ -185,10 +256,22 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await page.keyboard.press('Tab');
     await expect(detail.getByRole('button', { name: 'Confirm decision' })).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('status')).toContainText('Decision recorded: Accepted');
+    await expect(detail.getByRole('status')).toContainText('Decision recorded: Accepted');
 
-    const decided = queryRows<{ status: string }>(`select status from submission where id = '${a.id}'`)[0]!;
-    expect(decided.status).toBe('accepted');
+    expect(queryRows<{ status: string }>(`select status from submission where id = '${a.id}'`)[0]!.status).toBe('accepted');
+  });
+
+  test('sign out ends the session and returns to sign-in; the rail marks where you are from the route', async ({ page, accounts }) => {
+    await signInStaffUI(page, accounts.staff.staff_viewer);
+    await expect(page.getByRole('navigation', { name: 'Staff' }).getByRole('link', { name: 'Applications' })).toHaveAttribute('aria-current', 'page');
+
+    await page.getByRole('button', { name: 'Sign out' }).click();
+
+    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffSignIn}$`));
+    await page.goto(ROUTES.staffQueue);
+    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffSignIn}`));   // the cookie is gone
+    await expect(page.getByRole('button', { name: 'Sign out' })).toHaveCount(0);
+    await expect(page.getByRole('navigation', { name: 'Staff' })).toHaveCount(0);
   });
 
   // ---- the four states of every data surface -----------------------------------------------------
@@ -200,43 +283,45 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     // loading
     const release = await hold(page, LIST);
     await page.goto(ROUTES.staffQueue);
-    await expect(page.getByText('Loading applications')).toBeVisible();
+    await expect(page.locator('#list').getByText('Loading applications…')).toBeVisible();
     await a11y('list loading');
     release();
-    await expect(page.getByRole('table', { name: 'Applications' })).toBeVisible();
-    await expect(page.getByText('Loading applications')).toHaveCount(0);
+    await expect(queueTable(page)).toBeVisible();
+    await expect(page.getByText('Loading applications…')).toHaveCount(0);
     await page.unroute(LIST);
 
-    // error: names what failed and what to do, and never shows a status code
-    await page.route(LIST, (route) => json(route, 500, { error: { code: 'internal_error', message: 'Something went wrong.' } }));
+    // error: names what failed and what to do, never a status code; Try again recovers and keeps focus in the list
+    await page.route(LIST, (route) => json(route, 500, serverError));
     await page.goto(ROUTES.staffQueue);
-    const alert = page.getByRole('alert');
+    const alert = page.locator('#list').getByRole('alert');
     await expect(alert).toContainText("We couldn't load the applications");
     await expect(alert).toContainText('Nothing was changed');
-    await expect(alert.getByRole('button', { name: 'Try again' })).toBeVisible();
     await expect(page.locator('main')).not.toContainText(/\b500\b|internal_error/);
     await a11y('list error');
     await page.unroute(LIST);
     await alert.getByRole('button', { name: 'Try again' }).click();
-    await expect(page.getByRole('table', { name: 'Applications' })).toBeVisible();   // recovery
+    await expect(queueTable(page)).toBeVisible();
+    await expect(queueTable(page).locator('a.row-link').first()).toBeFocused();      // recovery puts the reader in the list
 
     // empty: says what goes here and how to put it there
     await page.route(LIST, (route) => json(route, 200, { items: [], next_cursor: null }));
     await page.goto(ROUTES.staffQueue);
-    await expect(page.getByText('No applications yet')).toBeVisible();
+    await expect(page.locator('#list').getByText('No applications yet')).toBeVisible();
     await expect(page.getByText(/appear here when a business submits the registration form/i)).toBeVisible();
     await a11y('list empty');
     await page.unroute(LIST);
 
-    // empty because of a filter: says so, and offers the way out
+    // empty because of a filter: says so, offers the way out, and Clear filter puts focus on the filter
     await page.route(LIST, (route) =>
       route.request().url().includes('status=declined') ? json(route, 200, { items: [], next_cursor: null }) : route.fallback());
     await page.goto(ROUTES.staffQueue);
     await page.getByLabel('Status').selectOption({ label: 'Declined' });
-    await expect(page.getByText('No applications are declined')).toBeVisible();
+    await expect(page.locator('#list').getByText('No applications are declined')).toBeVisible();
     await a11y('list empty, filtered');
     await page.getByRole('button', { name: 'Clear filter' }).click();
-    await expect(page.getByRole('table', { name: 'Applications' })).toBeVisible();
+    await expect(queueTable(page)).toBeVisible();
+    await expect(page.getByLabel('Status')).toBeFocused();
+    await expect(page.getByLabel('Status')).toHaveValue('');
   });
 
   test('the detail pane has all four states, plus not-found, each said in words and each axe-clean', async ({ page, context, as, a11y }) => {
@@ -246,15 +331,15 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     // loading
     const release = await hold(page, DETAIL(fx.id));
     await page.goto(ROUTES.staffSubmission(fx.id));
-    const detail = page.getByRole('region', { name: 'Application details' });
-    await expect(detail.getByText('Loading application')).toBeVisible();
+    const detail = detailPane(page);
+    await expect(detail.locator('#detail-body').getByText('Loading application…')).toBeVisible();
     await a11y('detail loading');
     release();
     await expect(detail.getByRole('heading', { level: 2, name: fx.businessName })).toBeVisible();
     await page.unroute(DETAIL(fx.id));
 
-    // error
-    await page.route(DETAIL(fx.id), (route) => json(route, 500, { error: { code: 'internal_error', message: 'Something went wrong.' } }));
+    // error, and Try again puts the reader at the application's heading
+    await page.route(DETAIL(fx.id), (route) => json(route, 500, serverError));
     await page.goto(ROUTES.staffSubmission(fx.id));
     await expect(detail.getByRole('alert')).toContainText("We couldn't load this application");
     await expect(detail.getByRole('alert')).toContainText('Nothing was changed');
@@ -262,29 +347,155 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await a11y('detail error');
     await page.unroute(DETAIL(fx.id));
     await detail.getByRole('button', { name: 'Try again' }).click();
-    await expect(detail.getByRole('heading', { level: 2, name: fx.businessName })).toBeVisible();
+    await expect(detail.getByRole('heading', { level: 2, name: fx.businessName })).toBeFocused();
 
-    // history empty: a viewer reads it; this submission has no recorded events
+    // history empty: this submission has no recorded events
     await expect(detail.getByRole('list', { name: 'History' })).toHaveCount(0);
     await expect(detail.getByText('No history has been recorded for this application yet.')).toBeVisible();
     await a11y('detail populated, history empty');
   });
 
-  test('another organisation\'s application is shown as not found, and says nothing about whose it is', async ({ page, context, as, a11y }) => {
+  test("another organisation's application is shown as not found, and says nothing about whose it is", async ({ page, context, as, a11y }) => {
     await sessionFor(context, as, 'staff_viewer');
-    const foreign = createSubmission({ tenant: 'othercity', businessName: named('Foreign'), minutesAhead: 5 });
+    const foreign = createSubmission({ tenant: 'docscity', businessName: named('Foreign'), minutesAhead: 5 });
     const before = queryRows<{ n: number }>(`select count(*)::int n from audit_event where entity_id = '${foreign.id}'`)[0]!.n;
 
     await page.goto(ROUTES.staffSubmission(foreign.id));
 
-    const detail = page.getByRole('region', { name: 'Application details' });
+    const detail = detailPane(page);
     await expect(detail.getByRole('heading', { level: 2, name: 'Application not found' })).toBeVisible();
     await expect(detail).toContainText("We couldn't find that application");
     await expect(detail.getByRole('link', { name: 'Back to the applications list' })).toBeVisible();
     await expect(page.locator('main')).not.toContainText(foreign.businessName);
-    await expect(page.locator('main')).not.toContainText(/othercity|elsewhere|forbidden|\b404\b/i);
+    await expect(page.locator('main')).not.toContainText(/docscity|forbidden|\b404\b/i);
     await a11y('detail not found');
     expect(queryRows<{ n: number }>(`select count(*)::int n from audit_event where entity_id = '${foreign.id}'`)[0]!.n).toBe(before);
+  });
+
+  // ---- what the reader is told, and where focus goes ---------------------------------------------
+
+  test('the list and the pane announce what they hold, in live regions that exist from the first paint', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    createSubmission({ tenant: 'lakeforest', businessName: named('Live'), status: 'declined', minutesAhead: 38 });
+    const status = page.locator('#list-status');
+
+    await page.goto(ROUTES.staffQueue);
+    await expect(status).toHaveAttribute('role', 'status');   // present in the page as served, not added by the script
+    await expect(status).toHaveText(/^\d+ applications?(, more available)?\.$/);
+
+    await page.getByLabel('Status').selectOption({ label: 'Declined' });
+    await expect(status).toHaveText(/applications?, filtered by declined/);
+
+    await page.route(LIST, (route) =>
+      route.request().url().includes('status=accepted') ? json(route, 200, { items: [], next_cursor: null }) : route.fallback());
+    await page.getByLabel('Status').selectOption({ label: 'Accepted' });
+    await expect(status).toHaveText('No applications are accepted.');
+
+    // opening an application says it is loading, and then what it is showing
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Live detail'), minutesAhead: 39 });
+    const release = await hold(page, DETAIL(fx.id));
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    await expect(page.locator('#announce')).toHaveText('Loading application…');
+    release();
+    await expect(page.locator('#announce')).toHaveText(`Showing ${fx.businessName}, Submitted.`);
+  });
+
+  test('rows stay one per application and the page does not scroll sideways at 320px, with a long name and a long status', async ({ page, context, as, a11y }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    const long = createSubmission({ tenant: 'lakeforest', businessName: named('Supercalifragilisticexpialidocious-Incorporated-Holdings-Limited'), status: 'needs_info', minutesAhead: 40 });
+    addDocument(long.id, 'a-very-long-file-name-that-keeps-going-and-going-for-a-while-to-test-wrapping.pdf', 'pending');
+    await page.setViewportSize({ width: 320, height: 700 });
+
+    await page.goto(ROUTES.staffQueue);
+    await expect(queueTable(page)).toBeVisible();
+    const sideways = () => page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    expect(await sideways(), 'the list').toBe(false);
+    await a11y('list at 320px');
+
+    await queueTable(page).getByRole('link', { name: long.businessName }).click();
+    await expect(detailPane(page).getByRole('heading', { level: 2, name: long.businessName })).toBeVisible();
+    expect(await sideways(), 'the pane').toBe(false);
+    await a11y('detail at 320px');
+  });
+
+  test('on a narrow screen choosing a row takes the reader to the application, and "Back to the list" returns to the row', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Narrow'), minutesAhead: 41 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(ROUTES.staffQueue);
+
+    await queueTable(page).getByRole('link', { name: fx.businessName }).click();
+
+    const title = detailPane(page).getByRole('heading', { level: 2, name: fx.businessName });
+    await expect(title).toBeFocused();
+    await expect(title).toBeInViewport();                                                  // scrolled to, not left below the fold
+    const back = detailPane(page).getByRole('link', { name: 'Back to the list' });
+    await expect(back).toBeVisible();
+    await back.click();
+    await expect(queueTable(page).getByRole('link', { name: fx.businessName })).toBeFocused();
+    await expect(queueTable(page).getByRole('link', { name: fx.businessName })).toHaveAttribute('aria-current', 'true');
+
+    await page.setViewportSize({ width: 1280, height: 800 });                              // side by side: nothing to go back to
+    await expect(back).toBeHidden();
+  });
+
+  test('the status filter is in the address, survives a reload and a copied link, and a fast filter change beats a slow earlier answer', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    createSubmission({ tenant: 'lakeforest', businessName: named('Decl A'), status: 'declined', minutesAhead: 50 });
+    createSubmission({ tenant: 'lakeforest', businessName: named('Subm A'), status: 'submitted', minutesAhead: 51 });
+
+    // a slow first answer (unfiltered) arrives AFTER the reader has already filtered to Declined
+    const release = await hold(page, LIST, { only: (u) => !u.includes('status=') });
+    await page.goto(ROUTES.staffQueue);
+    await page.getByLabel('Status').selectOption({ label: 'Declined' });
+    await expect(page).toHaveURL(/\?status=declined$/);
+    await expect(queueTable(page).locator('tbody tr').first()).toBeVisible();
+    release();
+    await page.waitForTimeout(500);   // time for the late answer to land, if the page were going to let it
+    await expect(queueTable(page)).toBeVisible();
+    const badges = await queueTable(page).locator('tbody td .status').allTextContents();
+    expect(badges.length).toBeGreaterThan(0);
+    expect(new Set(badges)).toEqual(new Set(['Declined']));                                // the late, unfiltered answer was discarded
+
+    await page.reload();
+    await expect(page.getByLabel('Status')).toHaveValue('declined');
+    await page.goto(`${ROUTES.staffQueue}?status=submitted`);                              // a copied link
+    await expect(page.getByLabel('Status')).toHaveValue('submitted');
+    await expect(queueTable(page)).toBeVisible();
+    expect(new Set(await queueTable(page).locator('tbody td .status').allTextContents())).toEqual(new Set(['Submitted']));
+  });
+
+  test('sixty applications page as fifty then the rest, focus lands on the first new row, and a failed "Show more" keeps what is on screen', async ({ page, context, as, a11y }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    clearFixtures();
+    try {
+    createManySubmissions({ tenant: 'lakeforest', prefix: `W42 Page ${RUN}`, count: 60, status: 'in_review' });
+    const total = queryRows<{ n: number }>(`select count(*)::int n from submission s join tenant t on t.id = s.tenant_id where t.slug = 'lakeforest' and s.status = 'in_review'`)[0]!.n;
+    expect(total).toBeGreaterThanOrEqual(60);
+    const firstOfSecondPage = queryRows<{ id: string }>(
+      `select s.id from submission s join tenant t on t.id = s.tenant_id where t.slug = 'lakeforest' and s.status = 'in_review' order by s.submitted_at desc, s.id desc offset 50 limit 1`)[0]!.id;
+
+    await page.goto(`${ROUTES.staffQueue}?status=in_review`);
+    const rows = queueTable(page).locator('tbody tr');
+    await expect(rows).toHaveCount(50);
+    await a11y('list, first page of many');
+
+    // a failed Show more: the fifty stay, the alert sits beside them, Try again works
+    await page.route(LIST, (route) => (route.request().url().includes('cursor=') ? json(route, 500, serverError) : route.fallback()));
+    await page.getByRole('button', { name: 'Show more applications' }).click();
+    const alert = page.locator('#list').getByRole('alert');
+    await expect(alert).toContainText("We couldn't load the applications");
+    await expect(alert).toBeFocused();
+    await expect(rows).toHaveCount(50);
+    await page.unroute(LIST);
+
+    await alert.getByRole('button', { name: 'Try again' }).click();
+    await expect(rows).toHaveCount(Math.min(total, 100));
+    await expect(page.locator(`a.row-link[data-id="${firstOfSecondPage}"]`)).toBeFocused();   // the first NEW row, not the top
+    await expect(page.locator('#list-status')).toHaveText(new RegExp(`^${Math.min(total, 100)} applications, filtered by in review`));
+      } finally {
+      clearFixtures();   // sixty rows dated two days ahead would sit above every later test's fixtures
+    }
   });
 
   // ---- decisions: who may, and what happens when it goes wrong ----------------------------------
@@ -295,17 +506,30 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
 
     await page.goto(ROUTES.staffSubmission(fx.id));
 
-    const detail = page.getByRole('region', { name: 'Application details' });
+    const detail = detailPane(page);
     await expect(detail.getByRole('heading', { level: 2, name: fx.businessName })).toBeVisible();
     await expect(detail.getByRole('button', { name: /accept|decline|request more information|start review/i })).toHaveCount(0);
     await expect(detail.getByText('You can read applications but not decide them.')).toBeVisible();
   });
 
-  test('if someone else changed the application first, the decision is refused in plain words and a reload recovers', async ({ page, context, as, a11y }) => {
+  test('answers carry the form\'s labels in words, with no special-cased key', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Answers'), minutesAhead: 42 });
+
+    await page.goto(ROUTES.staffSubmission(fx.id));
+
+    const detail = detailPane(page);
+    await expect(detail.getByRole('term').filter({ hasText: /^Legal business name$/ })).toBeVisible();
+    await expect(detail.getByRole('term').filter({ hasText: /^Number of employees$/ })).toBeVisible();
+    await expect(detail.locator('dd', { hasText: fx.businessName }).first()).toBeVisible();
+    await expect(detail).not.toContainText(/[{}\[\]"]|legal_name/);   // no JSON, no raw key
+  });
+
+  test('if someone else changed the application first, the decision is refused in plain words, the note is kept, and a reload brings it back', async ({ page, context, as, a11y }) => {
     await sessionFor(context, as, 'staff_reviewer');
     const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Stale'), minutesAhead: 33 });
     await page.goto(ROUTES.staffSubmission(fx.id));
-    const detail = page.getByRole('region', { name: 'Application details' });
+    const detail = detailPane(page);
     await expect(detail.getByRole('heading', { level: 2, name: fx.businessName })).toBeVisible();
 
     touchSubmission(fx.id);   // a second reviewer saved something while this page was open
@@ -317,6 +541,7 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     const alert = detail.getByRole('alert');
     await expect(alert).toContainText('Someone else changed this application');
     await expect(alert).toContainText("Your decision wasn't saved");
+    await expect(alert).toBeFocused();
     await expect(page.locator('main')).not.toContainText(/\b412\b|precondition/i);
     await a11y('decision refused, someone else changed it');
     const untouched = queryRows<{ status: string; n: number }>(
@@ -324,11 +549,61 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     expect(untouched).toEqual({ status: 'submitted', n: 0 });
 
     await alert.getByRole('button', { name: 'Reload application' }).click();
+    // the reader's decision and note are back in the form, and the cursor is in the note
     await expect(detail.getByRole('alert')).toHaveCount(0);
-    await detail.getByRole('button', { name: 'Decline' }).click();
+    await expect(detail.getByLabel('Note (optional)')).toHaveValue('Duplicate registration.');
+    await expect(detail.getByLabel('Note (optional)')).toBeFocused();
+    await expect(detail.getByText('Your note was kept from before.')).toBeVisible();
     await detail.getByRole('button', { name: 'Confirm decision' }).click();
-    await expect(page.getByRole('status')).toContainText('Decision recorded: Declined');
+    await expect(detail.getByRole('status')).toContainText('Decision recorded: Declined');
     expect(queryRows<{ status: string }>(`select status from submission where id = '${fx.id}'`)[0]!.status).toBe('declined');
+    expect(queryRows<{ body: string }>(`select body from submission_note where submission_id = '${fx.id}'`)).toEqual([{ body: 'Duplicate registration.' }]);
+  });
+
+  test('choosing another application with an unsent decision asks first, and staying keeps the draft', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const a = createSubmission({ tenant: 'lakeforest', businessName: named('Draft A'), minutesAhead: 44 });
+    const b = createSubmission({ tenant: 'lakeforest', businessName: named('Draft B'), minutesAhead: 43 });
+    await page.goto(ROUTES.staffSubmission(a.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Accept' }).click();
+    await detail.getByLabel('Note (optional)').fill('Half-written note.');
+
+    const messages: string[] = [];
+    page.once('dialog', (d) => { messages.push(d.message()); void d.dismiss(); });
+    await queueTable(page).getByRole('link', { name: b.businessName }).click();
+    expect(messages).toEqual([expect.stringContaining('decision you have not sent')]);
+    await expect(detail.getByRole('heading', { level: 2, name: a.businessName })).toBeVisible();   // stayed
+    await expect(detail.getByLabel('Note (optional)')).toHaveValue('Half-written note.');           // and the draft is intact
+
+    page.once('dialog', (d) => { void d.accept(); });
+    await queueTable(page).getByRole('link', { name: b.businessName }).click();
+    await expect(detail.getByRole('heading', { level: 2, name: b.businessName })).toBeVisible();     // left on purpose
+  });
+
+  test('a decision that was saved but whose page could not be refreshed says exactly that', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Saved'), minutesAhead: 45 });
+    let patched = false;
+    await page.route(DETAIL(fx.id), async (route) => {
+      const method = route.request().method();
+      if (method === 'PATCH') { patched = true; return route.continue(); }
+      if (method === 'GET' && patched) return json(route, 500, serverError);
+      return route.fallback();
+    });
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Accept' }).click();
+    await detail.getByRole('button', { name: 'Confirm decision' }).click();
+
+    const alert = detail.getByRole('alert');
+    await expect(alert).toContainText("Your decision was saved, but we couldn't refresh the page. Reload to see it.");
+    await expect(alert).not.toContainText(/wasn't saved|nothing was changed/i);              // the truth: it WAS saved
+    expect(queryRows<{ status: string }>(`select status from submission where id = '${fx.id}'`)[0]!.status).toBe('accepted');
+
+    await page.unroute(DETAIL(fx.id));
+    await alert.getByRole('button', { name: 'Reload application' }).click();
+    await expect(detail.getByText('This application has been accepted.')).toBeVisible();
   });
 
   for (const [label, status, body, words, fixtureName] of [
@@ -341,7 +616,7 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
       const fx = createSubmission({ tenant: 'lakeforest', businessName: named(fixtureName), minutesAhead: 34 });
       await page.route(DETAIL(fx.id), (route) => (route.request().method() === 'PATCH' ? json(route, status, body) : route.fallback()));
       await page.goto(ROUTES.staffSubmission(fx.id));
-      const detail = page.getByRole('region', { name: 'Application details' });
+      const detail = detailPane(page);
       await detail.getByRole('button', { name: 'Accept' }).click();
       await detail.getByRole('button', { name: 'Confirm decision' }).click();
 
@@ -353,7 +628,15 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     });
   }
 
-  // ---- attachments: only a file that has passed the virus scan can be downloaded -----------------------
+  test('a session that has ended sends the reviewer back to sign-in', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    await page.route(LIST, (route) => json(route, 401, { error: { code: 'unauthenticated', message: 'Sign in to continue.' } }));
+    await page.goto(ROUTES.staffQueue);
+    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffSignIn}\\?next=`));
+    await expect(page.getByRole('alert')).toContainText('Your session ended');
+  });
+
+  // ---- attachments: only a file that has passed the virus scan can be downloaded -----------------
   // Attachments are stored 'pending' and nothing marks them clean until the owner chooses a scanner.
 
   test('attachments are listed in plain words, and only a clean file offers a download', async ({ page, context, as, a11y }) => {
@@ -365,7 +648,7 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     addDocument(fx.id, 'unscanned-form.pdf', 'skipped');
 
     await page.goto(ROUTES.staffSubmission(fx.id));
-    const docs = page.getByRole('region', { name: 'Application details' }).getByRole('list', { name: 'Documents' });
+    const docs = detailPane(page).getByRole('list', { name: 'Documents' });
     await expect(docs.getByRole('listitem')).toHaveCount(4);
     const item = (name: string) => docs.getByRole('listitem').filter({ hasText: name });
 
@@ -404,9 +687,13 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
       expect(res.headers()['content-disposition'], scan).toBeUndefined();
       expect(((await res.json()) as { error: { code: string } }).error.code, scan).toBe('document_not_clean');
     }
+    // every refusal is on the record, with why
+    const refused = queryRows<{ reason: string }>(
+      `select after->>'reason' as reason from audit_event where action = 'submission_document.download_refused' and entity_id in ('${Object.values(ids).join("','")}') order by id`);
+    expect(refused.map((r) => r.reason)).toEqual(['pending', 'infected', 'skipped']);
   });
 
-  test('a clean file downloads from the pane, and a refusal is said in words, never as a bare status', async ({ page, context, as, a11y }) => {
+  test('a clean file downloads from the pane under the server\'s cleaned name, and a refusal is said in fixed words, never as a bare status or the server\'s message', async ({ page, context, as, a11y }) => {
     await sessionFor(context, as, 'staff_viewer');
     const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Files UI'), minutesAhead: 37 });
     const clean = addDocument(fx.id, 'insurance.pdf', 'clean');
@@ -416,32 +703,26 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
       route.fulfill({ status: 200, contentType: 'application/octet-stream', headers: { 'content-disposition': 'attachment; filename="insurance.pdf"' }, body: bytes }));
 
     await page.goto(ROUTES.staffSubmission(fx.id));
-    const detail = page.getByRole('region', { name: 'Application details' });
+    const detail = detailPane(page);
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       detail.getByRole('link', { name: 'Download insurance.pdf' }).click(),
     ]);
     expect(download.suggestedFilename()).toBe('insurance.pdf');
     expect(readFileSync((await download.path())!)).toEqual(bytes);
+    await expect(detail.getByRole('status')).toHaveText('Downloaded insurance.pdf.');
 
     await page.unroute(url);
     await page.route(url, (route) =>
       route.fulfill({
         status: 503,
         contentType: 'application/json',
-        body: JSON.stringify({ error: { code: 'downloads_unavailable', message: "File downloads aren't switched on yet. Nothing was changed. Ask an administrator to switch them on." } }),
+        body: JSON.stringify({ error: { code: 'downloads_unavailable', message: 'SERVER WORDS THAT MUST NOT BE SHOWN' } }),
       }));
     await detail.getByRole('link', { name: 'Download insurance.pdf' }).click();
     await expect(detail.getByRole('alert')).toContainText("File downloads aren't switched on yet");
-    await expect(page.locator('main')).not.toContainText(/\b503\b|downloads_unavailable/);
+    await expect(detail.getByRole('alert')).toBeFocused();
+    await expect(page.locator('main')).not.toContainText(/\b503\b|downloads_unavailable|SERVER WORDS/);
     await a11y('document download refused');
-  });
-
-  test('a session that has ended sends the reviewer back to sign-in', async ({ page, context, as }) => {
-    await sessionFor(context, as, 'staff_viewer');
-    await page.route(LIST, (route) => json(route, 401, { error: { code: 'unauthenticated', message: 'Sign in to continue.' } }));
-    await page.goto(ROUTES.staffQueue);
-    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffSignIn}\\?next=`));
-    await expect(page.getByRole('alert')).toContainText('Your session ended');
   });
 });

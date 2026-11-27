@@ -26,8 +26,20 @@ PORT="${E2E_PORT:-7443}"
 WORK="${E2E_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/portico-e2e.XXXXXX")}"
 mkdir -p "$WORK/keys"
 
-PRIV="Host=$PGHOST;Port=$PGPORT;Database=$DB;Username=$PGUSER;Password=$PGPASSWORD"
+# GUARD (same rule as tests/E2eProvision): this script writes known passwords into a database. It runs only
+# against this machine and only against a throwaway database name, unless PORTICO_E2E_CONFIRM=1 says otherwise.
+case "$PGHOST" in
+  127.0.0.1|localhost|::1|/*) ;;
+  *) echo "Refusing: PGHOST '$PGHOST' is not this machine." >&2; exit 2 ;;
+esac
+case "$DB" in
+  portico|portico_e2e|portico_w42|portico_test) ;;
+  *) [[ "${PORTICO_E2E_CONFIRM:-}" == "1" ]] || { echo "Refusing: database '$DB' is not a throwaway name. Set PORTICO_E2E_CONFIRM=1 to say you mean it." >&2; exit 2; } ;;
+esac
+umask 077   # the accounts file holds passwords and TOTP secrets: this user only
 APP="Host=$PGHOST;Port=$PGPORT;Database=$DB;Username=portico_app;Password=$PORTICO_APP_PASSWORD"
+# The privileged connection string goes to the provisioner through the environment, never through argv.
+export PORTICO_E2E_DB="Host=$PGHOST;Port=$PGPORT;Database=$DB;Username=$PGUSER;Password=$PGPASSWORD"
 
 if [[ ! -f "$WORK/cert.pfx" ]]; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=localhost" \
@@ -37,7 +49,7 @@ if [[ ! -f "$WORK/cert.pfx" ]]; then
 fi
 
 dotnet build "$ROOT/src/Portico.Api" -v q --nologo >/dev/null
-dotnet run --project "$ROOT/tests/E2eProvision" -- --db "$PRIV" --keys "$WORK/keys" --port "$PORT" --out "$WORK/accounts.json"
+dotnet run --project "$ROOT/tests/E2eProvision" -- --keys "$WORK/keys" --port "$PORT" --out "$WORK/accounts.json"
 
 ASPNETCORE_ENVIRONMENT=Development \
 ASPNETCORE_URLS="https://127.0.0.1:$PORT" \
