@@ -15,7 +15,7 @@ export type TestAccounts = {
   otherTenantStaffAdmin: Staff;
   business: Record<'business_owner' | 'business_other', BusinessLogin>;
   /** Single-use claim links minted by the provisioner for the pages that open one. */
-  claims?: Record<'fresh' | 'existingAccount', { token: string; businessId: string; legalName: string; email: string }>;
+  claims?: Record<'fresh' | 'existingAccount' | 'noScript', { token: string; businessId: string; legalName: string; email: string }>;
   /** ownedBusinessId is owned by business_owner; unclaimedBusinessId is source=migration, account_id null. */
   records: Record<FixtureRef, string>;
 };

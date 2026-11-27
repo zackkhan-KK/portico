@@ -169,6 +169,8 @@ async Task<object> Invitation(string legalName, string recipient, string? accoun
 var claimNew = await Invitation("E2E Claim New Bakery", "claim-new@e2e.lakeforest.test", accountToReset: "claim-new@e2e.lakeforest.test");
 // An invitation for a mailbox that already has an account: the page must say to sign in first.
 var claimExisting = await Invitation("E2E Claim Existing Cafe", "owner@e2e.lakeforest.test", accountToReset: null);
+// A third link for the claim done with JavaScript off (the whole claim is one form post, and a second claim cannot reuse a spent link).
+var claimNoScript = await Invitation("E2E Claim NoScript Deli", "claim-noscript@e2e.lakeforest.test", accountToReset: "claim-noscript@e2e.lakeforest.test");
 
 // ---- a fresh submission for the staff review flow ----------------------------------------------
 var submission = await conn.ExecuteScalarAsync<Guid>("""
@@ -178,6 +180,18 @@ var submission = await conn.ExecuteScalarAsync<Guid>("""
     from form_definition f where f.tenant_id = @lake and f.key = 'commercial_registration' and f.is_active
     returning id
     """, new { lake, owned });
+
+// The unclaimed (migrated) business has an application on file. Staff reach its business record, and the invitation, THROUGH the console:
+// the queue, this application, its "Business record" link (flow 2). Reset on every run.
+await conn.ExecuteAsync("""
+    delete from submission where tenant_id = @lake and business_id = @unclaimed
+    """, new { lake, unclaimed });
+await conn.ExecuteAsync("""
+    insert into submission (tenant_id, business_id, form_definition_id, form_version, data, status, submitter_email)
+    select f.tenant_id, @unclaimed, f.id, f.version,
+           '{"legal_name":"E2E Unclaimed Consulting","employees":2}'::jsonb, 'accepted', 'unclaimed@e2e.lakeforest.test'
+    from form_definition f where f.tenant_id = @lake and f.key = 'commercial_registration' and f.is_active
+    """, new { lake, unclaimed });
 
 var accounts = new
 {
@@ -189,7 +203,7 @@ var accounts = new
         business_owner = new { email = "owner@e2e.lakeforest.test", password = BusinessPassword },
         business_other = new { email = "other@e2e.lakeforest.test", password = BusinessPassword },
     },
-    claims = new { fresh = claimNew, existingAccount = claimExisting },
+    claims = new { fresh = claimNew, existingAccount = claimExisting, noScript = claimNoScript },
     records = new
     {
         ownedBusinessId = owned,

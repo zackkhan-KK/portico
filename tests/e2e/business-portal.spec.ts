@@ -34,7 +34,7 @@ test.describe('business portal', () => {
 
   test('an owner signs in, sees the business once and the applications, edits an allowed field, and the change is there after a reload', async ({ page, accounts, a11y }) => {
     const owned = accounts.records.ownedBusinessId;
-    const phone = `(949) 555-01${String(Date.now() % 100).padStart(2, '0')}`;
+    const phone = `+1 555 ${String(Date.now()).slice(-7)}`;             // seven digits from the clock: not a value a previous run could have left
     await signInBusinessUI(page, accounts.business.business_owner);
     await expect(page).toHaveURL(new RegExp(`${ROUTES.businessHome}$`));
     await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
@@ -50,11 +50,27 @@ test.describe('business portal', () => {
 
     await page.getByLabel(/^phone/i).fill(phone);
     await page.getByRole('button', { name: 'Save changes' }).click();
-    await expect(page.getByRole('status')).toContainText(/saved/i);
+    await expect(page.locator('#form-notice')).toContainText(/saved/i);
+    await expect(page.locator('#form-notice')).toBeFocused();            // announced: focus moves to the notice
     await a11y('record saved');
     await page.reload();
     await expect(page.getByLabel(/^phone/i)).toHaveValue(phone);
+    expect(queryRows<{ contact_phone: string | null }>(`select contact_phone from business where id = '${owned}'`)[0]?.contact_phone).toBe(phone);   // in the database, not only on the page
     expect(queryRows<{ n: number }>(`select count(*)::int n from audit_event where action = 'business.updated' and entity_id = '${owned}' and after->>'contact_phone' = '${phone}'`)[0]!.n).toBe(1);
+  });
+
+  test('a double click on Save sends the form once, marks the button busy without dropping focus, and ends on "saved", never on a false stale error', async ({ page, accounts }) => {
+    await signInBusinessUI(page, accounts.business.business_owner);
+    await page.getByRole('link', { name: /edit/i }).first().click();
+    let posts = 0;
+    await page.route('**/account/records/**', async (route) => { if (route.request().method() === 'POST') posts += 1; await route.continue(); });
+    await page.getByLabel(/^city/i).fill(`Twice ${Date.now() % 10000}`);
+
+    await page.getByRole('button', { name: 'Save changes' }).dblclick();
+
+    await expect(page.locator('#form-notice')).toContainText(/saved/i);
+    expect(posts).toBe(1);
+    await expect(page.locator('#error-summary')).toHaveCount(0);
   });
 
   test('an invalid value comes back as an error summary and a message at the field, with what was typed kept and nothing saved', async ({ page, accounts, a11y }) => {
@@ -78,10 +94,13 @@ test.describe('business portal', () => {
   test("another business's record is the same not-found page as one that does not exist, and a signed-in owner can sign out for good", async ({ page, accounts }) => {
     await signInBusinessUI(page, accounts.business.business_owner);
     const theirs = await page.goto(`/account/records/${accounts.records.anyBusinessId}`);
-    const absent = await page.goto('/account/records/00000000-0000-4000-8000-000000000000');
-    expect(theirs).toBeTruthy();
+    expect(theirs!.status()).toBe(404);                                             // asserted BEFORE the next navigation, on the response itself
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Record not found');
+    const theirsText = await page.locator('main').innerText();
+    const absent = await page.goto('/account/records/00000000-0000-4000-8000-000000000000');
     expect(absent!.status()).toBe(404);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Record not found');
+    expect(await page.locator('main').innerText()).toBe(theirsText);                // the same page for a record that is not yours and one that is not there: no existence oracle
 
     await page.goto(ROUTES.businessHome);
     await page.getByRole('button', { name: 'Sign out' }).click();
@@ -94,6 +113,15 @@ test.describe('business portal', () => {
 test.describe('business portal, 320 px', () => {
   test.use({ viewport: { width: 320, height: 640 } });
   test.beforeEach(async ({ surfaces }) => surfaces.require(SURFACES));
+
+  test('the record not-found page is axe clean and reflows at 320 px', async ({ page, accounts, a11y }) => {
+    await signInBusinessUI(page, accounts.business.business_owner);
+    await page.goto(`/account/records/${accounts.records.anyBusinessId}`);
+
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Record not found');
+    await noSideScroll(page);
+    await a11y('record not found at 320');
+  });
 
   test('sign-in, the account, the record form with an error, and the applications reflow with no sideways scroll', async ({ page, accounts, a11y }) => {
     await page.goto(ROUTES.businessSignIn);
@@ -115,6 +143,56 @@ test.describe('business portal, 320 px', () => {
 test.describe('claim link', () => {
   test.beforeEach(async ({ surfaces }) => surfaces.require(CLAIM_SURFACES));
   test.describe.configure({ mode: 'serial' });
+
+  // The states a reader meets on the claim page, each checked with axe and at 320 px (none of these spend the link: a mismatch fails before the claim runs).
+  test('the password-mismatch error on the real claim form is axe clean and reflows at 320 px', async ({ page, accounts, a11y }) => {
+    await page.goto(ROUTES.businessClaim(accounts.claims!.fresh.token));
+    await page.getByLabel('New password').fill('a-long-new-password-1');
+    await page.getByLabel('Confirm password').fill('a-different-password-2');
+    await page.getByRole('button', { name: /create account/i }).click();
+
+    await expect(page.locator('#error-summary')).toBeFocused();
+    await expect(page.locator('#error-summary').getByRole('link', { name: /Confirm password:/ })).toBeVisible();
+    await expect(page).toHaveTitle(/^Error: /);
+    await a11y('claim mismatch error');
+    await page.setViewportSize({ width: 320, height: 640 });
+    await noSideScroll(page);
+    await a11y('claim mismatch error at 320');
+  });
+
+  test('the "already have an account" state is axe clean and reflows at 320 px', async ({ page, accounts, a11y }) => {
+    await page.goto(ROUTES.businessClaim(accounts.claims!.existingAccount.token));
+
+    await expect(page.getByText(/already have an account/i)).toBeVisible();
+    await a11y('claim sign in first');
+    await page.setViewportSize({ width: 320, height: 640 });
+    await noSideScroll(page);
+    await a11y('claim sign in first at 320');
+  });
+
+  test('the claim with JavaScript off: a mismatch is an error summary first in the page, then the claim binds and lands on the account', async ({ browser, baseURL, accounts }) => {
+    const claim = accounts.claims!.noScript;
+    const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true, javaScriptEnabled: false });
+    const page = await context.newPage();
+    try {
+      await page.goto(ROUTES.businessClaim(claim.token));
+      await expect(page.getByText(claim.legalName)).toHaveCount(1);
+      const password = `E2e-${Date.now()}-noscript!`;
+      await page.getByLabel('New password').fill(password);
+      await page.getByLabel('Confirm password').fill(`${password}-different`);
+      await page.getByRole('button', { name: /create account/i }).click();
+      await expect(page.locator('#error-summary')).toBeVisible();                   // first in the page even with no script to move focus to it
+      await expect(page.getByLabel('New password')).toHaveValue('');
+
+      await page.getByLabel('New password').fill(password);
+      await page.getByLabel('Confirm password').fill(password);
+      await page.getByRole('button', { name: /create account/i }).click();
+      await expect(page).toHaveURL(new RegExp(`${ROUTES.businessHome}$`));
+      await expect(page.getByText(claim.legalName)).toHaveCount(1);
+    } finally {
+      await context.close();
+    }
+  });
 
   test('the link names the business once, asks for a password twice, and binds it; the same link is dead afterwards', async ({ page, accounts, a11y }) => {
     const claim = accounts.claims!.fresh;
@@ -172,7 +250,7 @@ test.describe('with JavaScript off', () => {
       const city = `Nojsville ${Date.now() % 1000}`;
       await page.getByLabel(/^city/i).fill(city);
       await page.getByRole('button', { name: 'Save changes' }).click();
-      await expect(page.getByRole('status')).toContainText(/saved/i);
+      await expect(page.locator('#form-notice')).toContainText(/saved/i);
       await expect(page.getByLabel(/^city/i)).toHaveValue(city);
 
       await page.getByLabel(/^website/i).fill('nope nope');
@@ -190,7 +268,7 @@ test.describe('with JavaScript off', () => {
 });
 
 test.describe('another organisation', () => {
-  test.beforeEach(async ({ surfaces }) => surfaces.require(['api:staff-auth', 'api:staff-businesses', 'env:accounts']));
+  test.beforeEach(async ({ surfaces }) => surfaces.require(['api:staff-auth', 'api:staff-businesses', 'api:business-auth', 'ui:business-portal', 'env:accounts']));
 
   test("its staff get the same 404 for this organisation's business as for one that does not exist, on its own host", async ({ playwright, accounts }) => {
     const base = accounts.otherTenantBaseURL;
@@ -207,6 +285,42 @@ test.describe('another organisation', () => {
       expect(await mine.text()).toBe(await absent.text());                          // no existence oracle
     } finally {
       await ctx.dispose();
+    }
+  });
+
+  test("its staff open this organisation's business PAGE and get the same 404 page as for an id that does not exist", async ({ playwright, accounts }) => {
+    const ctx = await playwright.request.newContext({ baseURL: accounts.otherTenantBaseURL, ignoreHTTPSErrors: true });
+    try {
+      const a = accounts.otherTenantStaffAdmin;
+      expect((await ctx.post('/api/auth/staff/login', { data: { email: a.email, password: a.password } })).status()).toBe(200);
+      expect((await ctx.post('/api/auth/staff/mfa/verify', { data: { code: await freshTotp(a.totpSecret) } })).status()).toBe(204);
+
+      const mine = await ctx.get(`/staff/businesses/${accounts.records.ownedBusinessId}`);
+      const absent = await ctx.get('/staff/businesses/00000000-0000-4000-8000-000000000000');
+      const mainOf = async (r: import('@playwright/test').APIResponse) => /<main[\s\S]*?<\/main>/.exec(await r.text())?.[0] ?? '';
+
+      expect(mine.status()).toBe(404);
+      expect(absent.status()).toBe(404);
+      expect(await mainOf(mine)).toBe(await mainOf(absent));                        // the same page: the record's existence is not told across organisations
+      expect(await mainOf(mine)).not.toContain('E2E Owned Coffee');
+    } finally {
+      await ctx.dispose();
+    }
+  });
+
+  test("an owner's session cookie replayed on another organisation's host is not a session there", async ({ browser, as, accounts }) => {
+    const owner = await as('business_owner');
+    const host = new URL(accounts.otherTenantBaseURL).hostname;
+    const cookies = (await owner.storageState()).cookies.map((c) => ({ ...c, domain: host }));
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, storageState: { cookies, origins: [] } });
+    try {
+      const page = await context.newPage();
+      await page.goto(`${accounts.otherTenantBaseURL}/account`);
+
+      await expect(page).toHaveURL(/\/account\/sign-in\?next=/);                    // the other organisation's own sign-in, not the owner's account
+      await expect(page.getByText('E2E Owned Coffee LLC')).toHaveCount(0);
+    } finally {
+      await context.close();
     }
   });
 });

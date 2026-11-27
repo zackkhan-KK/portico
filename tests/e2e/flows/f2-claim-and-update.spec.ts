@@ -3,6 +3,7 @@ import { FLOWS } from '../flows.ts';
 import { ROUTES } from '../routes.ts';
 import { signInBusinessUI, signInStaffUI } from '../helpers.ts';
 import { firstLink, waitForMailTo } from '../../lib/outbox.ts';
+import { queryRows } from '../../lib/db.ts';
 
 /**
  * F2: claim a record, then update it. Merges the earlier F4 (claim) and F5 (self-service) specs.
@@ -11,8 +12,8 @@ import { firstLink, waitForMailTo } from '../../lib/outbox.ts';
  */
 test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
   // Each block requires only what it uses, so the self-service tests do not skip for a missing mail sink.
-  const CLAIM = ['api:staff-claim-invite', 'api:business-claim', 'api:business-records', 'ui:staff-console', 'ui:business-claim', 'env:accounts', 'env:outbox'] as const;
-  const SELF_SERVICE = ['api:business-auth', 'api:business-records', 'ui:business-portal', 'env:accounts'] as const;
+  const CLAIM = ['api:staff-claim-invite', 'api:business-claim', 'api:business-records', 'ui:staff-console', 'ui:business-claim', 'env:accounts', 'env:outbox', 'env:database'] as const;
+  const SELF_SERVICE = ['api:business-auth', 'api:business-records', 'ui:business-portal', 'env:accounts', 'env:database'] as const;
 
   test.describe('claim', () => {
     test.beforeEach(async ({ surfaces }) => surfaces.require(CLAIM));
@@ -20,7 +21,8 @@ test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
 
     let claimUrl = '';
 
-    test('staff invites, the owner confirms the business, sets a password, and sees the record', async ({ page, accounts, as, a11y }) => {
+    test('staff invite through the console, the owner claims, signs in with the claimed credentials, edits, and the database agrees: one journey', async ({ page, accounts, as, a11y }) => {
+      test.setTimeout(120_000);                                  // a fresh staff sign-in may wait for a TOTP window
       const id = accounts.records.unclaimedBusinessId;
       const record = (await (await (await as('staff_admin')).get(`/api/staff/businesses/${id}`)).json()) as {
         legal_name: string;
@@ -29,7 +31,12 @@ test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
 
       const sent = new Date();
       await signInStaffUI(page, accounts.staff.staff_admin);
-      await page.goto(ROUTES.staffBusiness(id));
+      // THROUGH the console, not by typing an address: the queue, this business's application, its "Business record" link.
+      await expect(page).toHaveURL(new RegExp(ROUTES.staffQueue));
+      await page.getByLabel('Status').selectOption({ label: 'Accepted' });
+      await page.getByRole('table', { name: 'Applications' }).getByRole('link', { name: record.legal_name }).click();
+      await page.getByRole('link', { name: 'Business record' }).click();
+      await expect(page).toHaveURL(new RegExp(`${ROUTES.staffBusiness(id)}$`));
       await page.getByRole('button', { name: /invite|send claim/i }).click();
       await expect(page.getByRole('status')).toContainText(/sent/i);
       await a11y('invite sent');
@@ -49,6 +56,29 @@ test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
 
       await expect(page).toHaveURL(new RegExp(ROUTES.businessHome));
       await expect(page.getByText(record.legal_name)).toBeVisible();
+
+      // The same journey, now as the account the claim just made: a fresh sign-in with the claimed email and password, an edit, and the database.
+      await page.context().clearCookies();
+      await signInBusinessUI(page, { email: record.contact_email, password });
+      await expect(page).toHaveURL(new RegExp(`${ROUTES.businessHome}$`));
+      await page.getByRole('link', { name: /edit/i }).first().click();
+      const phone = `+1 555 ${String(Date.now()).slice(-7)}`;       // seven digits from the clock: not a value a previous run could have left
+      await page.getByLabel(/^phone/i).fill(phone);
+      await page.getByRole('button', { name: /save/i }).click();
+      await expect(page.locator('#form-notice')).toContainText(/saved/i);
+      await expect(page.locator('#form-notice')).toBeFocused();       // announced: focus moves to it
+
+      const [row] = queryRows<{ contact_phone: string | null; account_id: string | null }>(`select contact_phone, account_id from business where id = '${id}'`);
+      expect(row?.contact_phone).toBe(phone);
+      const [account] = queryRows<{ id: string }>(`select id from business_account where email = '${record.contact_email.toLowerCase()}'`);
+      expect(account?.id).toBeTruthy();
+      expect(row?.account_id).toBe(account!.id);                      // the new account owns the record
+      const [token] = queryRows<{ open_tokens: number }>(`select count(*)::int as open_tokens from claim_token where business_id = '${id}' and consumed_at is null`);
+      expect(token?.open_tokens).toBe(0);                             // every link for it is spent
+      const [audit] = queryRows<{ actor_type: string; actor_id: string }>(
+        `select actor_type, actor_id from audit_event where action = 'business.updated' and entity_id = '${id}' order by id desc limit 1`);
+      expect(audit?.actor_type).toBe('business');
+      expect(audit?.actor_id).toBe(account!.id);                      // the edit is attributed to the account that signed in
     });
 
     test('the claim link is single-use', async ({ page, request }) => {
@@ -74,15 +104,17 @@ test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
     });
 
     test('an owner updates contact details and the change persists', async ({ page, accounts, a11y }) => {
-      const phone = `(949) 555-01${String(Date.now() % 100).padStart(2, '0')}`;
+      const phone = `+1 555 ${String(Date.now()).slice(-7)}`;        // seven digits from the clock: not a value a previous run could have left
       await signInBusinessUI(page, accounts.business.business_owner);
       await page.getByRole('link', { name: /edit|update|manage/i }).first().click();
       await page.getByLabel(/^phone/i).fill(phone);
       await page.getByRole('button', { name: /save/i }).click();
-      await expect(page.getByRole('status')).toContainText(/saved|updated/i);
+      await expect(page.locator('#form-notice')).toContainText(/saved|updated/i);
       await a11y('saved');
       await page.reload();
       await expect(page.getByLabel(/^phone/i)).toHaveValue(phone);
+      const [row] = queryRows<{ contact_phone: string | null }>(`select contact_phone from business where id = '${accounts.records.ownedBusinessId}'`);
+      expect(row?.contact_phone).toBe(phone);                         // the value is in the database, not only on the page
     });
 
     test('sending a protected field is a visible 400, and nothing changes', async ({ as, accounts }) => {
