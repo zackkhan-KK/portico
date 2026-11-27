@@ -33,8 +33,10 @@ PSQL="psql -v ON_ERROR_STOP=1 -q"
 # notices do not bury real output. The test runs below keep NOTICE: the suites report
 # their passes through it.
 recreate() {
-  PGOPTIONS='-c client_min_messages=warning' psql -q -c "drop database if exists $1;" postgres
-  PGOPTIONS='-c client_min_messages=warning' psql -q -c "create database $1;" postgres
+  # Each drop is guarded where it happens (bin/throwaway-guard.sh): the cluster is looked at again for databases this rig did not make, an existing database WITHOUT the rig's comment is
+  # never dropped, and the one created here carries that comment.
+  throwaway_drop_database "$1"
+  throwaway_create_database "$1"
 }
 
 migrate() {
@@ -118,7 +120,7 @@ for entry in "${SUITES[@]}"; do
 
   if [[ $status -eq 0 && "$passes" -eq "$expected" ]]; then
     summary+=("$(printf '  %-16s %s/%s  ok' "$name" "$passes" "$expected")")
-    psql -q -c "drop database if exists $tdb;" postgres
+    throwaway_drop_database "$tdb"
   else
     failed=1
     summary+=("$(printf '  %-16s %s/%s  FAILED (psql exit %s)' "$name" "$passes" "$expected" "$status")")

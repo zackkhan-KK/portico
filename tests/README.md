@@ -58,7 +58,14 @@ by hand and defeat it, by design, and nothing here can tell a throwaway from a u
 `setup.sh` therefore no longer runs on a developer's own Postgres that has other databases: use a throwaway container. `bin/dev-up.sh` never marks (see its header for the one command on its fresh volume).
 
 A marked cluster is checked again when a script is about to DROP databases: `setup.sh`, `db/tests/mutation_gate.sh` and `bin/status.sh` refuse (status.sh skips its database sections) when the cluster holds a database this rig did not
-make, that is, one that is not `postgres`, a template, or named `portico`, `portico_*`, `mg_<n>_<n>[_*]` or `guard_*`. `bin/serve-app.sh` only creates and alters, so it prints a warning instead.
+make, that is, one that is not `postgres`, a template, or named `portico`, `portico_*`, `mg_<10-digit epoch>_<pid>_<name>` (the gate's own) or `guard_<name>_<digits>` (the guard proofs'). `bin/serve-app.sh` only creates and
+alters, so it prints a warning instead. That check is repeated immediately before EVERY drop in `setup.sh` (its `recreate()` calls `throwaway_drop_database`), not only once at the start.
+
+**A name is not enough to be dropped.** Every database these scripts create carries a database comment (`portico:rig-database`; `bin/serve-app.sh` and `setup.sh` for `portico_e2e` use the provisioner's `portico:e2e-throwaway`), and
+`setup.sh`, `bin/status.sh` and the mutation gate drop a database only if it carries one of them (the gate also drops a database of its OWN run prefix whose comment is missing, so a create cut short does not linger). A developer's own
+database that happens to be called `portico` or `portico_something` on a marked cluster is therefore REFUSED, with the one command that comments it if it really is disposable. `db/tests/rollback_008_check.sh` and
+`rollback_009_check.sh`, which write to a database named on their command line, now apply the same guard (loopback, marked cluster, nothing unexpected beside it, and a database that carries the rig's comment).
+`bin/status.sh` prints the guard's reason on its SKIPPED line. The marker helper also refuses a cluster with user types, event triggers, or anything in `template1`.
 
 The loopback part refuses: an unset `PGHOST`, a `PGHOST` or `PGHOSTADDR` that is not `127.0.0.1`, `::1`, `localhost` or one socket directory, any COMMA in either (a host list `/nonexistent,db.example.com` makes libpq try the socket and
 then connect to the remote host), a non-loopback `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE`, and a `PGDATABASE` or `GATE_ADMIN_DB` that is a connection string (contains `=`, or starts with `postgres://` or `postgresql://`: libpq takes the

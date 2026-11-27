@@ -121,6 +121,6 @@ mark_loopback() {  # the helper of this tree, through loopback
   withdb run_case U3-status-sh       '^portico_status' PGHOST=127.0.0.1                                   -- bin/status.sh --brief
   withdb run_case U4-serve-app-warns '^guard_'         PGHOST=127.0.0.1                                   -- "$S" "$TREE" 7491 "$W-u4"
   echo; echo "### the expected names do not trip it: a portico_*, mg_ and guard_ database beside setup.sh"
-  docker exec -e PGPASSWORD="$PW" "$NAME" createdb -U postgres portico_e2e; docker exec -e PGPASSWORD="$PW" "$NAME" createdb -U postgres guard_old_run
+  docker exec -e PGPASSWORD="$PW" "$NAME" createdb -U postgres portico_e2e; docker exec -e PGPASSWORD="$PW" "$NAME" createdb -U postgres guard_old_run_1
   run_case U5-expected-names-ok      '^portico_guard'  PGHOST=127.0.0.1 DB=portico_guard                  -- ./setup.sh
 } 2>&1 | norm | tee "$OUT"

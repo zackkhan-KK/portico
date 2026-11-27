@@ -97,7 +97,14 @@ INFRA_RE='FATAL|too many clients|server closed the connection|terminating connec
 # quiet psql: maintenance and migration work runs at WARNING like setup.sh
 q() { PGOPTIONS='-c client_min_messages=warning' psql -X -q -At -v ON_ERROR_STOP=1 "$@"; }
 
-drop_db() { q -d "$ADMIN_DB" -c "drop database if exists \"$1\" with (force)" >/dev/null 2>&1; }
+# Every database this gate creates carries the comment 'portico:rig-database' (bin/throwaway-guard.sh, THROWAWAY_DB_COMMENT) and is dropped only with it, or, if the comment is missing
+# (a create that was cut short), only when its name starts with THIS run's own prefix. A database of another name or with another comment is never dropped here.
+RIG_COMMENT='portico:rig-database'
+drop_db() {
+  local c; c="$(q -d "$ADMIN_DB" -c "select coalesce(shobj_description(oid, 'pg_database'), '') from pg_database where datname = '$1'" 2>/dev/null)"
+  [[ "$c" == "$RIG_COMMENT" || ( -z "$c" && "$1" == "${PREFIX}_"* ) ]] || return 0
+  q -d "$ADMIN_DB" -c "drop database if exists \"$1\" with (force)" >/dev/null 2>&1
+}
 
 reapply_dbgrants() {   # <db>: re-apply database-level grants/revokes the migrations make
   [[ -s "${DBGRANTS_FILE:-}" ]] || return 0
@@ -107,7 +114,7 @@ reapply_dbgrants() {   # <db>: re-apply database-level grants/revokes the migrat
 clone_db() {           # <source-db> <new-db>
   local i
   for i in 1 2 3 4 5; do
-    if q -d "$ADMIN_DB" -c "create database \"$2\" template \"$1\"" >/dev/null 2>&1; then
+    if q -d "$ADMIN_DB" -c "create database \"$2\" template \"$1\"" -c "comment on database \"$2\" is '$RIG_COMMENT'" >/dev/null 2>&1; then
       reapply_dbgrants "$2"; return $?
     fi
     drop_db "$2"   # a half-created clone must not linger
@@ -448,7 +455,7 @@ fi
 
 # ---- template
 echo "==> building template $TPL from $MIGRATIONS_DIR/*.sql"
-q -d "$ADMIN_DB" -c "create database \"$TPL\"" || { echo "cannot create template database" >&2; exit 3; }
+q -d "$ADMIN_DB" -c "create database \"$TPL\"" -c "comment on database \"$TPL\" is '$RIG_COMMENT'" || { echo "cannot create template database" >&2; exit 3; }
 : > "$RUN_DIR/template-build.log"
 for f in "$MIGRATIONS_DIR"/*.sql; do
   echo "    $(basename "$f")"

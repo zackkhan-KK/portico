@@ -1,0 +1,62 @@
+d78aa954ab29bfbe91832b9f0593d962c477d484
+tree under test: prev:main = a279963b897000bcf75d6eed059d5513202e1715; guard sha256 654b4321c164d89854ad07afbc4a68e4f8cc84b1d4ce3edb5c8a5adfa450c03d
+server: docker run --rm postgres:16, published on 127.0.0.1:<port> only, random password
+   server state: databases=[] marker=[default administrative connection database]
+
+### item 4. status.sh on an UNMARKED cluster: the SKIPPED line must say WHY
+   RESULT: exit 0
+database checks   SKIPPED  (PG* does not point at a marked throwaway on this machine: bin/mark-throwaway-cluster.sh on a fresh server; see bin/throwaway-guard.sh)
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0
+   server state: databases=[] marker=[portico:e2e-throwaway-cluster]
+
+### CONTROL. setup.sh on the marked, fresh cluster still runs to the end
+   RESULT: exit 0; All 9 suites passed (10/10, 20/20, 12/12, 7/7, 21/21, 105/105, 181/181, 77/77, 35/35).
+   portico_guard comment: []
+
+### item 1. a database named like a rig one (portico_guard) that somebody else made, holding data, on the marked cluster: setup.sh must NOT drop it
+   before: important has 3 rows; comment []
+   RESULT: exit 0; All 9 suites passed (10/10, 20/20, 12/12, 7/7, 21/21, 105/105, 181/181, 77/77, 35/35).
+   after: the database was DROPPED and rebuilt (ERROR:  relation "important" does not exist)
+
+### item 2. rollback_008_check.sh and rollback_009_check.sh against a database the rig did not make (no comment): they must refuse before touching it
+-- rollback_008_check.sh on an uncommented database: exit 0; (no refusal) last line: rollback_008: down is idempotent, the suite fails on ownership [S1b] after it, nothing left depending on the role, search_path still pinned, 008 re-applies (105 passes)
+   tables in it afterwards: 18
+-- rollback_009_check.sh on an uncommented database: exit 0; (no refusal) last line: rollback_009: down is idempotent, the suite fails on [B1] after it, the 002 policies and grants are back, 008's policies untouched, 009 re-applies (77 passes)
+   tables in it afterwards: 18
+-- control: the same check on a database that carries the rig's comment proceeds
+   exit 0; (no refusal) last line: rollback_008: down is idempotent, the suite fails on ownership [S1b] after it, nothing left depending on the role, search_path still pinned, 008 re-applies (105 passes)
+
+### item 3. a database this rig did not make appears while setup.sh is RUNNING: the next drop must re-check and refuse
+   customer_records created while setup.sh runs (portico_guard existed: yes)
+   RESULT: exit 0
+All 9 suites passed (10/10, 20/20, 12/12, 7/7, 21/21, 105/105, 181/181, 77/77, 35/35).
+   suite databases left: portico_guard_t_rollback_008,portico_guard_t_rollback_009
+
+### item 1 (names). databases that the OLD pattern let through by name but that no rig ever makes: guard_customer_data and mg_<epoch>_<pid>_x
+-- with guard_customer_data on the cluster, status.sh: exit 0
+connection        ok  (127.0.0.1:<port>)
+-- with mg_<epoch>_<pid>_x on the cluster, status.sh: exit 0
+connection        ok  (127.0.0.1:<port>)
+
+### item 5. what a used server has beyond schemas, functions, extensions and roles: the helper must refuse to mark it
+roles left after the reset: []
+
+### freshness case G1-user-type
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0
+   server state: databases=[] marker=[portico:e2e-throwaway-cluster]
+
+### freshness case G2-event-trigger
+Refusing: the cluster at 127.0.0.1:<port> is not fresh: its postgres database has 1 user function(s). Only a server created to be thrown away is marked.
+   mark exit=2
+   server state: databases=[] marker=[]
+
+### freshness case G3-template1-table
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0
+   server state: databases=[] marker=[portico:e2e-throwaway-cluster]
+
+### a fresh cluster is still markable
+marked 127.0.0.1:<port> as a throwaway cluster
+   mark exit=0

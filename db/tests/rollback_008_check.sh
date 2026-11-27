@@ -18,6 +18,14 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 DBN="${1:?usage: rollback_008_check.sh <empty database>}"
+# GUARD (bin/throwaway-guard.sh): this check applies the migrations to, and rolls back inside, whatever database argv names on whatever PG* points at (it alters roles). It runs only against
+# this machine, a marked throwaway cluster holding nothing this rig did not make, and a database that carries the rig's own comment (setup.sh creates it that way).
+. bin/throwaway-guard.sh
+throwaway_refuse_unless_loopback
+throwaway_refuse_unless_marked
+throwaway_refuse_if_unexpected_databases
+throwaway_refuse_unless_db_name "$DBN"
+throwaway_refuse_unless_rig_database "$DBN"
 PSQL=(psql -X -q -v ON_ERROR_STOP=1 -d "$DBN")
 SUITE=db/tests/definer_008_test.sql
 fail() { echo "ROLLBACK CHECK FAILED: $*" >&2; exit 1; }

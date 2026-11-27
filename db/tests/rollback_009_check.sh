@@ -20,6 +20,13 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 DBN="${1:?usage: rollback_009_check.sh <empty database>}"
+# GUARD (bin/throwaway-guard.sh): see rollback_008_check.sh. Same refusals, before the first connection to $DBN.
+. bin/throwaway-guard.sh
+throwaway_refuse_unless_loopback
+throwaway_refuse_unless_marked
+throwaway_refuse_if_unexpected_databases
+throwaway_refuse_unless_db_name "$DBN"
+throwaway_refuse_unless_rig_database "$DBN"
 PSQL=(psql -X -q -v ON_ERROR_STOP=1 -d "$DBN")
 SUITE=db/tests/write_split_009_test.sql
 fail() { echo "ROLLBACK CHECK FAILED: $*" >&2; exit 1; }
