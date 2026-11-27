@@ -470,13 +470,16 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await sessionFor(context, as, 'staff_viewer');
     clearFixtures();
     try {
-    createManySubmissions({ tenant: 'lakeforest', prefix: `W42 Page ${RUN}`, count: 60, status: 'in_review' });
-    const total = queryRows<{ n: number }>(`select count(*)::int n from submission s join tenant t on t.id = s.tenant_id where t.slug = 'lakeforest' and s.status = 'in_review'`)[0]!.n;
-    expect(total).toBeGreaterThanOrEqual(60);
+    // Controlled state: the filter below (form + status) matches nothing but these rows, so the pages are exactly 50 then 10.
+    const where = `t.slug = 'lakeforest' and s.status = 'in_review' and f.key = 'home_occupancy'`;
+    const count = () => queryRows<{ n: number }>(`select count(*)::int n from submission s join tenant t on t.id = s.tenant_id join form_definition f on f.id = s.form_definition_id where ${where}`)[0]!.n;
+    expect(count(), 'precondition: no other in-review home_occupancy application exists in lakeforest').toBe(0);
+    createManySubmissions({ tenant: 'lakeforest', prefix: `W42 Page ${RUN}`, count: 60, status: 'in_review', form: 'home_occupancy' });
+    expect(count()).toBe(60);
     const firstOfSecondPage = queryRows<{ id: string }>(
-      `select s.id from submission s join tenant t on t.id = s.tenant_id where t.slug = 'lakeforest' and s.status = 'in_review' order by s.submitted_at desc, s.id desc offset 50 limit 1`)[0]!.id;
+      `select s.id from submission s join tenant t on t.id = s.tenant_id join form_definition f on f.id = s.form_definition_id where ${where} order by s.submitted_at desc, s.id desc offset 50 limit 1`)[0]!.id;
 
-    await page.goto(`${ROUTES.staffQueue}?status=in_review`);
+    await page.goto(`${ROUTES.staffQueue}?form=home_occupancy&status=in_review`);
     const rows = queueTable(page).locator('tbody tr');
     await expect(rows).toHaveCount(50);
     await a11y('list, first page of many');
@@ -491,9 +494,9 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await page.unroute(LIST);
 
     await alert.getByRole('button', { name: 'Try again' }).click();
-    await expect(rows).toHaveCount(Math.min(total, 100));
+    await expect(rows).toHaveCount(60);
     await expect(page.locator(`a.row-link[data-id="${firstOfSecondPage}"]`)).toBeFocused();   // the first NEW row, not the top
-    await expect(page.locator('#list-status')).toHaveText(new RegExp(`^${Math.min(total, 100)} applications, filtered by in review`));
+    await expect(page.locator('#list-status')).toHaveText(/^60 applications, filtered by /);
       } finally {
       clearFixtures();   // sixty rows dated two days ahead would sit above every later test's fixtures
     }

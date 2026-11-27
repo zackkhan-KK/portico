@@ -96,8 +96,11 @@ export function createManySubmissions(opts: {
   prefix: string;
   count: number;
   status: 'submitted' | 'in_review' | 'needs_info' | 'accepted' | 'declined';
+  /** The form key; the tenant must own it. Defaults to commercial_registration. */
+  form?: string;
 }): void {
-  const { tenant, prefix, count, status } = opts;
+  const { tenant, prefix, count, status, form = 'commercial_registration' } = opts;
+  if (!/^[a-z0-9_]+$/.test(form)) throw new Error(`unsafe form key: ${form}`);
   if (!/^W42 [A-Za-z0-9 ._-]+$/.test(prefix)) throw new Error(`fixture prefix must start "W42 " and be plain: ${prefix}`);
   if (!/^[a-z0-9-]+$/.test(tenant)) throw new Error(`unsafe tenant slug: ${tenant}`);
   if (!Number.isInteger(count) || count < 1 || count > 500) throw new Error(`bad count: ${count}`);
@@ -111,5 +114,5 @@ export function createManySubmissions(opts: {
     select f.tenant_id, m.id, f.id, f.version, jsonb_build_object('legal_name', m.legal_name, 'employees', 3), '${status}',
            'e2e-submitter@example.test', now() + interval '2 days' + row_number() over (order by m.legal_name) * interval '1 minute'
     from made m
-    join form_definition f on f.tenant_id = (select id from tenant where slug = '${tenant}') and f.key = 'commercial_registration' and f.is_active`);
+    join form_definition f on f.tenant_id = (select id from tenant where slug = '${tenant}') and f.key = '${form}' and f.is_active`);
 }
