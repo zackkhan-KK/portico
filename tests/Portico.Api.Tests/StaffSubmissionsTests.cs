@@ -24,6 +24,7 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     private const string Path = "/api/staff/submissions";
     private static readonly Guid Missing = Guid.Parse("00000000-0000-4000-8000-000000000000");
 
+
     // ---- authentication and tenant isolation ---------------------------------------------------
 
     [Theory]
@@ -41,7 +42,7 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     [Fact]
     public async Task A_cross_tenant_id_gets_404_identical_to_an_id_that_does_not_exist()
     {
-        var other = await NewSubmission(fx.OtherCityId, "commercial_registration");
+        var other = await NewSubmission(await PrivateTenant.EnsureAsync(fx), "commercial_registration");
         var client = fx.ClientFor("lakeforest");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
 
@@ -58,7 +59,7 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     [Fact]
     public async Task A_cross_tenant_PATCH_gets_404_and_changes_nothing()
     {
-        var other = await NewSubmission(fx.OtherCityId, "commercial_registration");
+        var other = await NewSubmission(await PrivateTenant.EnsureAsync(fx), "commercial_registration");
         var client = fx.ClientFor("lakeforest");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
 
@@ -73,7 +74,7 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
     public async Task The_list_shows_only_this_tenants_submissions()
     {
         var mine = await NewSubmission(fx.LakeForestId, "commercial_registration");
-        var theirs = await NewSubmission(fx.OtherCityId, "commercial_registration");
+        var theirs = await NewSubmission(await PrivateTenant.EnsureAsync(fx), "commercial_registration");
         var client = fx.ClientFor("lakeforest");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeViewer);
 
@@ -553,7 +554,8 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
 
         var doc = Assert.Single(body.GetProperty("documents").EnumerateArray());
         Assert.Equal(docId, doc.GetProperty("id").GetGuid());
-        Assert.Equal("lease.pdf", doc.GetProperty("filename").GetString());
+        Assert.Equal("lease.pdf", doc.GetProperty("download_name").GetString());   // the cleaned name: the raw filename is not in the response at all
+        Assert.False(doc.TryGetProperty("filename", out _));
         Assert.Equal("application/pdf", doc.GetProperty("content_type").GetString());
         Assert.Equal(2048, doc.GetProperty("byte_size").GetInt64());
         Assert.Equal("pending", doc.GetProperty("scan_status").GetString());

@@ -73,12 +73,16 @@ services.ConfigureHttpJsonOptions(o =>
 services.AddRazorPages();
 services.AddPorticoWeb();
 services.AddPorticoBusinessUi();
+services.AddPorticoStaffUi();   // the staff console's pages, stylesheet and script (Web/StaffUi.cs)
 
 services.AddSingleton<IEndpointModule, StaffAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();
 services.AddSingleton<IEndpointModule, BusinessAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffSubmissionsEndpoints>();
 services.AddSingleton<IEndpointModule, Portico.Api.Features.Business.BusinessRecordsEndpoints>();
+services.AddSingleton<IEndpointModule, StaffDocumentsEndpoints>();
+services.AddSingleton<IEndpointModule, StaffFormsEndpoints>();
+services.AddSingleton<IEndpointModule, StaffBusinessDetailEndpoints>();
 
 var app = builder.Build();
 

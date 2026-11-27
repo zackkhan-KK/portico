@@ -16,6 +16,10 @@
 // reviewed_by and reviewed_at mean DECIDED: they are set only when the status becomes accepted or declined.
 // in_review and needs_info are working states and leave them as they were (null on the way to a decision).
 //
+// Internal notes (ruling R5): a decision's note is shown in the history to EVERY staff role, a viewer included, for
+// the demo. This is UNVERIFIED against the proposal's role matrix (owner ruling 7). If the matrix says notes are
+// reviewer-only, the history query in GetAsync is the one place to filter.
+//
 // shortcut: xmin exposes cluster-wide xid and repeat wraparound; upgrade version column in later migration.
 //
 // Concurrency. submission has no version column and this slice has no migration, so the version is the
@@ -42,6 +46,7 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     public const int DefaultLimit = 50;
     public const int MaxLimit = 100;
     public const int MaxNoteLength = 2000;
+    public const int MaxAuditEntries = 100;
     private const int MaxBodyBytes = 16 * 1024;
     private const int MaxFormKeyLength = 100;
 
@@ -74,27 +79,42 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     }
 
     public sealed record SubmissionSummary(
-        Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
+        Guid Id, string? Reference, string Status, string? StatusLabel, string FormKey, string? FormTitle, int FormVersion,
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail,
         DateTime SubmittedAt, DateTime? ReviewedAt);
 
     public sealed record Page(IReadOnlyList<SubmissionSummary> Items, string? NextCursor);
 
+    private sealed record ListRow(
+        Guid Id, string? Reference, string Status, string? StatusesJson, string FormKey, string? FormTitle, int FormVersion,
+        Guid? BusinessId, string? BusinessName, string? SubmitterEmail, DateTime SubmittedAt, DateTime? ReviewedAt);
+
     public sealed record DocumentMetadata(
-        Guid Id, string Filename, string ContentType, long ByteSize, string ScanStatus, DateTime UploadedAt);
+        Guid Id, [property: System.Text.Json.Serialization.JsonIgnore] string Filename, string ContentType, long ByteSize, string ScanStatus,
+        DateTime UploadedAt, bool Downloadable, string DownloadName);
 
     public sealed record SubmissionDetail(
-        Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
+        Guid Id, string? Reference, string Status, string StatusLabel, string FormKey, string FormTitle, int FormVersion,
+        IReadOnlyList<StatusLabel> FormStatuses,
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail, Guid? AssignedTo,
         DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version,
-        JsonElement Data, IReadOnlyList<DocumentMetadata> Documents);
+        JsonElement Data, IReadOnlyList<AnswerEntry> Answers, IReadOnlyList<DocumentMetadata> Documents,
+        IReadOnlyList<string> AllowedDecisions, IReadOnlyList<AuditEntry> Audit);
+
+    public sealed record AuditActor(string Type, string? Name);
+
+    public sealed record AuditEntry(
+        string Action, DateTime At, AuditActor Actor, string? FromStatus, string? ToStatus, string? Note);
+
+    private sealed record AuditRow(
+        string Action, DateTime At, string ActorType, string? ActorName, string? FromStatus, string? ToStatus, string? Note);
 
     public sealed record DecisionResult(Guid Id, string Status, Guid? ReviewedBy, DateTime? ReviewedAt, string Version, Guid? NoteId);
 
     private sealed record DetailRow(
-        Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
+        Guid Id, string? Reference, string Status, string FormKey, string FormTitle, int FormVersion,
         Guid? BusinessId, string? BusinessName, string? SubmitterEmail, Guid? AssignedTo,
-        DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version, string Data);
+        DateTime SubmittedAt, DateTime? ReviewedAt, Guid? ReviewedBy, string Version, string Data, string? FormSchema);
 
     private sealed record UpdatedRow(Guid? ReviewedBy, DateTime? ReviewedAt, string Version);
 
@@ -145,8 +165,10 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
                 return ApiErrors.Of(StatusCodes.Status400BadRequest, "invalid_form", "form is not a form this organisation has.");
         }
 
-        var rows = (await db.QueryAsync<SubmissionSummary>("""
-            select s.id, s.reference, s.status, f.key as form_key, s.form_version,
+        var fetched = (await db.QueryAsync<ListRow>("""
+            select s.id, s.reference, s.status,
+                   (f.schema->'statuses')::text as statuses_json,
+                   f.key as form_key, f.title as form_title, s.form_version,
                    s.business_id, b.legal_name as business_name, s.submitter_email::text as submitter_email,
                    s.submitted_at, s.reviewed_at
             from submission s
@@ -160,8 +182,13 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
             """,
             new { status, form, afterAt, afterId, take = limit + 1 }, ct)).ToList();
 
-        var hasMore = rows.Count > limit;
-        if (hasMore) rows.RemoveAt(rows.Count - 1);
+        var hasMore = fetched.Count > limit;
+        if (hasMore) fetched.RemoveAt(fetched.Count - 1);
+        // A form that names no word for a status gets the plain default, so the console never shows a blank. The label is
+        // decided in ONE place (FormStatuses), the same reader the detail and the forms list use: there is no SQL copy of it.
+        var rows = fetched.Select(r => new SubmissionSummary(
+            r.Id, r.Reference, r.Status, FormStatuses.LabelFromStatuses(r.StatusesJson, r.Status), r.FormKey, r.FormTitle, r.FormVersion,
+            r.BusinessId, r.BusinessName, r.SubmitterEmail, r.SubmittedAt, r.ReviewedAt)).ToList();
 
         await audit.WriteManyAsync("submission.read", "submission", rows.Select(r => r.Id).ToList(), ct);
 
@@ -172,15 +199,15 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     // ---- GET /api/staff/submissions/{id} -------------------------------------------------------
 
     private static async Task<IResult> GetAsync(
-        string id, HttpContext http, RequestDb db, AuditWriter audit, CancellationToken ct)
+        string id, HttpContext http, RequestDb db, AuditWriter audit, SessionContext session, CancellationToken ct)
     {
         if (!Guid.TryParse(id, out var submissionId)) return NotFound();
 
         var row = await db.QuerySingleOrDefaultAsync<DetailRow>("""
-            select s.id, s.reference, s.status, f.key as form_key, s.form_version,
+            select s.id, s.reference, s.status, f.key as form_key, f.title as form_title, s.form_version,
                    s.business_id, b.legal_name as business_name, s.submitter_email::text as submitter_email,
                    s.assigned_to, s.submitted_at, s.reviewed_at, s.reviewed_by,
-                   s.xmin::text as version, s.data::text as data
+                   s.xmin::text as version, s.data::text as data, f.schema::text as form_schema
             from submission s
             join form_definition f on f.id = s.form_definition_id
             left join business b on b.id = s.business_id
@@ -189,22 +216,60 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
         if (row is null) return NotFound();
 
         var documents = (await db.QueryAsync<DocumentMetadata>("""
-            select id, filename, content_type, byte_size, scan_status, uploaded_at
+            select id, filename, content_type, byte_size, scan_status, uploaded_at,
+                   scan_status = 'clean' as downloadable, filename as download_name
             from submission_document
             where submission_id = @id
             order by uploaded_at, id
-            """, new { id = submissionId }, ct)).ToList();
+            """, new { id = submissionId }, ct))
+            // The name a browser saves a file under is cleaned here, once, so no client ever uses the raw one.
+            .Select(d => d with { DownloadName = StaffDocumentsEndpoints.SafeName(d.Filename) })
+            .ToList();
+
+        // The history is the creation and each decision. submission.read rows are left out on purpose: each
+        // view would add itself to the list it is showing. staff_user is read under RLS, so a name is only
+        // ever one from this tenant.
+        var history = (await db.QueryAsync<AuditRow>("""
+            select action, at, actor_type, actor_name, from_status, to_status, note
+            from (
+                select a.id, a.action, a.created_at as at, a.actor_type, u.display_name as actor_name,
+                       a.before->>'status' as from_status, a.after->>'status' as to_status, n.body as note
+                from audit_event a
+                left join staff_user u on a.actor_type = 'staff' and u.id = a.actor_id
+                left join submission_note n on n.id = nullif(a.after->>'note_id', '')::uuid
+                where a.entity_type = 'submission' and a.entity_id = @id
+                  and a.action in ('submission.created', 'submission.decided')
+                order by a.created_at desc, a.id desc
+                limit @cap
+            ) recent
+            order by at, id
+            """, new { id = submissionId, cap = MaxAuditEntries }, ct))
+            .Select(r => new AuditEntry(r.Action, r.At, new AuditActor(r.ActorType, r.ActorName), r.FromStatus, r.ToStatus, r.Note))
+            .ToList();
 
         await audit.WriteAsync("submission.read", "submission", submissionId, ct: ct);
 
         http.Response.Headers.ETag = ETag(row.Version);
         using var data = JsonDocument.Parse(row.Data);
+        var formStatuses = FormStatuses.For(row.FormSchema);
         return Results.Ok(new SubmissionDetail(
-            row.Id, row.Reference, row.Status, row.FormKey, row.FormVersion,
+            row.Id, row.Reference, row.Status, formStatuses.First(x => x.Key == row.Status).Label, row.FormKey, row.FormTitle, row.FormVersion, formStatuses,
             row.BusinessId, row.BusinessName, row.SubmitterEmail, row.AssignedTo,
             row.SubmittedAt, row.ReviewedAt, row.ReviewedBy, row.Version,
-            data.RootElement.Clone(), documents));
+            data.RootElement.Clone(), StaffAnswers.Build(row.FormSchema, row.Data), documents,
+            AllowedDecisionsFor(session, row.Status), history));
     }
+
+    /// <summary>
+    /// What this staff member may move a submission in this status to. The single place the role rule and the
+    /// transition table meet, so a client never needs a copy of either. Order is the order a reviewer works in.
+    /// </summary>
+    private static IReadOnlyList<string> AllowedDecisionsFor(SessionContext session, string status) =>
+        session.StaffRole is { } role && role >= StaffRole.Reviewer && Transitions.TryGetValue(status, out var next)
+            ? DecisionOrder.Where(next.Contains).ToList()
+            : [];
+
+    private static readonly string[] DecisionOrder = ["in_review", "needs_info", "accepted", "declined"];
 
     // ---- PATCH /api/staff/submissions/{id} -----------------------------------------------------
 

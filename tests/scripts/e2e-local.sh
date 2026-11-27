@@ -9,8 +9,6 @@
 # against the same served app (used for cross-browser checks that are not specs). Environment:
 #   DB                    database name (default portico), the one setup.sh created
 #   PORTICO_APP_PASSWORD  password setup.sh gave the portico_app role (the app connects as portico_app)
-#   PORTICO_AUTH_PASSWORD password setup.sh gave the portico_auth role (sign-in and claim connect as portico_auth); it
-#                         must differ from PORTICO_APP_PASSWORD
 #   E2E_PORT              HTTPS port for the app (default 7443)
 #   E2E_WORK              scratch directory (default: a new mktemp -d); keeps the cert, DP keys, accounts, app log
 #
@@ -27,18 +25,17 @@ PORT="${E2E_PORT:-7443}"
 : "${PGHOST:?PGHOST is required}" "${PGPORT:?PGPORT is required}" "${PGUSER:?PGUSER is required}" "${PGPASSWORD:?PGPASSWORD is required}"
 : "${PORTICO_APP_PASSWORD:?PORTICO_APP_PASSWORD is required}" "${PORTICO_AUTH_PASSWORD:?PORTICO_AUTH_PASSWORD is required (the portico_auth login setup.sh enabled; sign-in and claim run on it)}"
 WORK="${E2E_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/portico-e2e.XXXXXX")}"
-mkdir -p "$WORK/keys"
+mkdir -p "$WORK/keys" "$WORK/outbox"
 
 # GUARD (same rule as tests/E2eProvision): this script writes known passwords into a database. It runs only
-# against this machine and only against a throwaway database name, unless PORTICO_E2E_CONFIRM=1 says otherwise.
+# against this machine and only against a database marked as a throwaway.
 case "$PGHOST" in
   127.0.0.1|localhost|::1|/*) ;;
   *) echo "Refusing: PGHOST '$PGHOST' is not this machine." >&2; exit 2 ;;
 esac
-case "$DB" in
-  portico_e2e) ;;
-  *) [[ "${PORTICO_E2E_CONFIRM:-}" == "1" ]] || { echo "Refusing: database '$DB' is not portico_e2e. Create that database for end-to-end runs (DB=portico_e2e ./setup.sh), or set PORTICO_E2E_CONFIRM=1 to say you mean it." >&2; exit 2; } ;;
-esac
+# The database must be one its creator marked as a throwaway (tests/E2eProvision checks the marker and refuses otherwise);
+# the default name is the one setup.sh marks. There is no variable that overrides this.
+
 umask 077   # the accounts file holds passwords and TOTP secrets: this user only
 APP="Host=$PGHOST;Port=$PGPORT;Database=$DB;Username=portico_app;Password=$PORTICO_APP_PASSWORD"
 # Sign-in and claim run on their own login-only role (migration 010), with its own password.
@@ -70,6 +67,7 @@ ASPNETCORE_Kestrel__Certificates__Default__Password=e2e \
 DataProtection__KeysPath="$WORK/keys" \
 ConnectionStrings__App="$APP" \
 ConnectionStrings__Auth="$AUTH" \
+Mail__OutboxPath="$WORK/outbox" \
   dotnet "$WORK/app/Portico.Api.dll" >"$WORK/app.log" 2>&1 &
 APP_PID=$!
 trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
@@ -85,6 +83,9 @@ export PORTICO_BASE_URL="https://lakeforest.localhost:$PORT"
 export PORTICO_TEST_ACCOUNTS="$WORK/accounts.json"
 export DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$DB"
 export PORTICO_STRICT_SURFACES=1
+export PORTICO_OUTBOX_PATH="$WORK/outbox"   # where the app writes the claim invitations it sends (the tests read them from here)
+# The app is served with a throwaway self-signed certificate: the harness (surface probes included) accepts it, on a loopback host only.
+export PORTICO_IGNORE_HTTPS_ERRORS=1
 if [[ -n "${E2E_COMMAND:-}" ]]; then
   # A command to run against the served app instead of Playwright. It gets its own shell, not eval in this one.
   bash -c "$E2E_COMMAND"

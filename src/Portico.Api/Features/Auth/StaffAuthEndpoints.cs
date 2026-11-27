@@ -263,6 +263,9 @@ public sealed class StaffAuthEndpoints : IEndpointModule
     /// </summary>
     internal static async Task<IResult> LogoutAsync(HttpContext ctx, RequestDb db, AuditWriter audit, SessionContext session, CancellationToken ct)
     {
+        // Tenants are sibling subdomains: a page on another tenant's host can make a browser send this cookie here. Signing someone out
+        // is a write, so it must say it came from this origin (origin half only: the sign-out button sends no body).
+        if (SameOriginWrites.CheckOrigin(ctx.Request) is { } refused) return refused;
         var token = SessionCookie.Read(ctx.Request);
         if (token is not null)
         {

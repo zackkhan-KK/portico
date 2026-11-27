@@ -1,32 +1,50 @@
-// The write guard for every cookie-authenticated JSON write (/api/staff/** and /api/business/**).
+// The same-origin guard for the cookie-authenticated API (/api/staff/**, and /api/business/** when W3 lands).
 //
-// The session cookie is SameSite=Strict, which already keeps a cross-site page from sending it. This is the second
-// line: a write must say it came from this origin (Sec-Fetch-Site: same-origin, or an Origin that is this host,
-// when the browser sends either) and must be JSON, which a plain HTML form cannot send. Both refusals change nothing.
+// Tenants are sibling subdomains of one site, so SameSite cookies do not keep one tenant's page from making a browser
+// send a staff cookie to another tenant's API: the cookie is sent, and the request is "same-site" but not ours.
 //
-// This file is the one copy; W4.2's staff routes use it too.
+//   WRITES (anything but GET, HEAD, OPTIONS)
+//     Content-Type must be application/json                  else 415 unsupported_media_type
+//     Sec-Fetch-Site, when sent, must be same-origin         else 403 cross_site_request ("same-site" is NOT enough)
+//     Origin, when sent, must equal this request's origin    else 403 cross_site_request
+//   READS
+//     Sec-Fetch-Site, when sent, must be same-origin or none (a person typing or following an address)
+//     Origin, when sent, must equal this request's origin
+//       A foreign read is refused BEFORE the per-staff ceiling counts it and before anything is read or audited, so a page
+//       on another tenant's host cannot spend a staff member's quota or fill the audit log with their reads.
+//   neither header (a script, curl, a test client)           allowed: a cross-site BROWSER request always sends one
+//
+// Returns null when the request may go on, or the refusal. This file is the one copy.
 namespace Portico.Api.Infrastructure;
 
 public static class SameOriginWrites
 {
     public static IResult? Check(HttpRequest request)
     {
-        if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method))
-            return null;
-
-        var fetchSite = request.Headers["Sec-Fetch-Site"].ToString();
-        var origin = request.Headers.Origin.ToString();
-        var thisOrigin = $"{request.Scheme}://{request.Host}";
-
-        if ((fetchSite.Length > 0 && fetchSite != "same-origin") || (origin.Length > 0 && !string.Equals(origin, thisOrigin, StringComparison.OrdinalIgnoreCase)))
-            return Http.ApiErrors.Of(StatusCodes.Status403Forbidden, "cross_site_request",
-                "This request didn't come from this site, so it was refused. Nothing was changed.");
+        var refused = CheckOrigin(request);
+        if (refused is not null) return refused;
+        if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method)) return null;
 
         if (!(request.ContentType is { } type && type.StartsWith("application/json", StringComparison.OrdinalIgnoreCase)
               && (type.Length == "application/json".Length || type["application/json".Length] is ';' or ' ')))
             return Http.ApiErrors.Of(StatusCodes.Status415UnsupportedMediaType, "unsupported_media_type",
                 "Send JSON (Content-Type: application/json). Nothing was changed.");
-
         return null;
+    }
+
+    /// <summary>The origin half alone, for a route that takes no body (sign-out): where the request came from, not what it carries.</summary>
+    public static IResult? CheckOrigin(HttpRequest request)
+    {
+        var read = HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method);
+        var fetchSite = request.Headers["Sec-Fetch-Site"].ToString();
+        var origin = request.Headers.Origin.ToString();
+        var thisOrigin = $"{request.Scheme}://{request.Host}";
+
+        var siteOk = fetchSite.Length == 0 || fetchSite == "same-origin" || (read && fetchSite == "none");
+        var originOk = origin.Length == 0 || string.Equals(origin, thisOrigin, StringComparison.OrdinalIgnoreCase);
+        return siteOk && originOk
+            ? null
+            : Http.ApiErrors.Of(StatusCodes.Status403Forbidden, "cross_site_request",
+                "This request didn't come from this site, so it was refused. Nothing was changed.");
     }
 }

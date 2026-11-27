@@ -8,10 +8,11 @@
 // It must be a privileged role: it inserts staff and tenant rows and bypasses RLS, exactly as the integration
 // fixture does. The APP runs as portico_app and never sees this connection.
 //
-// GUARD. This tool writes known passwords and TOTP secrets. It refuses unless the server is on this machine
-// (127.0.0.1, localhost or ::1, or a unix socket) AND the database is named portico_e2e, or PORTICO_E2E_CONFIRM=1 says
-// the caller means it. The ordinary development database name ("portico") is deliberately NOT accepted: it is the one
-// somebody might point this at by mistake.
+// GUARD. This tool writes known passwords and TOTP secrets. It refuses unless the server is on this machine (127.0.0.1,
+// localhost or ::1, or a unix socket) AND the database carries the marker comment 'portico:e2e-throwaway', which only
+// the people who CREATE a throwaway database put there (setup.sh for portico_e2e or PORTICO_THROWAWAY=1, bin/serve-app.sh
+// for the database it serves). No environment variable at this tool's run can say "I mean it": in CI a variable alone must
+// never be enough to write known passwords into a database. The ordinary development database ("portico") has no marker.
 // --keys must be the same directory the app is given as DataProtection:KeysPath, because the TOTP secret
 //   is protected with the app's data-protection key ring and only that ring can read it back.
 //
@@ -30,7 +31,7 @@ string Need(string name) => arguments.TryGetValue(name, out var v) ? v : throw n
 
 var db = Environment.GetEnvironmentVariable("PORTICO_E2E_DB")
     ?? throw new ArgumentException("PORTICO_E2E_DB (the privileged connection string) is required. It is read from the environment, not from arguments.");
-Guard(db);
+await GuardAsync(db);
 var keys = Need("keys");
 var port = arguments.GetValueOrDefault("port", "7443");
 var domain = arguments.GetValueOrDefault("domain", "localhost");
@@ -204,8 +205,8 @@ await using (var writer = new StreamWriter(file))
 if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(outPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
 Console.WriteLine($"Provisioned lakeforest ({lake}) and othercity ({other}); accounts written to {outPath}");
 
-/// <summary>Refuses a server that is not on this machine and a database that is not a throwaway one.</summary>
-static void Guard(string connectionString)
+/// <summary>Refuses a server that is not on this machine and a database that is not marked as a throwaway one.</summary>
+static async Task GuardAsync(string connectionString)
 {
     var b = new NpgsqlConnectionStringBuilder(connectionString);
     var host = b.Host ?? "";
@@ -213,8 +214,12 @@ static void Guard(string connectionString)
     if (!loopback)
         throw new InvalidOperationException($"Refusing: the database host '{host}' is not this machine. This tool writes known passwords and TOTP secrets; it only runs against 127.0.0.1, localhost, ::1 or a unix socket.");
 
-    if (b.Database != "portico_e2e" && Environment.GetEnvironmentVariable("PORTICO_E2E_CONFIRM") != "1")
-        throw new InvalidOperationException($"Refusing: database '{b.Database}' is not portico_e2e. Create that database for end-to-end runs, or set PORTICO_E2E_CONFIRM=1 to say you mean it.");
+    await using var probe = new NpgsqlConnection(connectionString);
+    await probe.OpenAsync();
+    var marker = await probe.ExecuteScalarAsync<string?>(
+        "select shobj_description(oid, 'pg_database') from pg_database where datname = current_database()");
+    if (marker != "portico:e2e-throwaway")
+        throw new InvalidOperationException($"Refusing: database '{b.Database}' is not marked as a throwaway end-to-end database. Create it with setup.sh (DB=portico_e2e, or PORTICO_THROWAWAY=1) or bin/serve-app.sh, which put the marker there. A variable set when this tool runs cannot stand in for it.");
 }
 
 static Dictionary<string, string> ParseArgs(string[] args)
