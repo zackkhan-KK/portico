@@ -347,23 +347,44 @@ insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, exp
 values (:'ta'::uuid, 'h-intent-a-' || :'slug', 'application/pdf', 10, now() + interval '1 day'),
        (:'tb'::uuid, 'h-intent-b-' || :'slug', 'application/pdf', 10, now() + interval '1 day');
 
+-- Two tenants of their own, whose documents are ALL pending: an unfiltered UPDATE with a CONSTANT (no column is read, so the
+-- table's SELECT policy is not consulted and the UPDATE policy's own tenant wall is all that stands between the statement and
+-- every tenant's rows) is then legal for every row, and the terminal-state trigger has nothing to object to.
+reset role;
+insert into tenant (slug, name) values (:'slug' || '-hc', 'Tenant HC'), (:'slug' || '-hd', 'Tenant HD');
+select (select id::text from tenant where slug = :'slug' || '-hc') as thc, (select id::text from tenant where slug = :'slug' || '-hd') as thd \gset
+insert into form_definition (tenant_id, key, version, title, is_active, schema) values
+  (:'thc', 'f1', 1, 'HC', true, '{"sections":[]}'), (:'thd', 'f1', 1, 'HD', true, '{"sections":[]}');
+set role portico_app;
+select set_config('app.tenant_id', :'thc', false), set_config('app.actor_type', '', false);
+select storage_key as hc_k from issue_upload_intent(:'thc'::uuid, 'application/pdf', 10, 'iph') \gset
+select submission_id as sid_hc from public_submit(:'thc'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"HC Doc"}'::jsonb, array[:'hc_k']::text[], 'hc-key-0123456789abcdefgh', null, 1, repeat('7', 64)) \gset
+select set_config('app.tenant_id', :'thd', false);
+select storage_key as hd_k from issue_upload_intent(:'thd'::uuid, 'application/pdf', 10, 'iph') \gset
+select submission_id as sid_hd from public_submit(:'thd'::uuid, 'f1', '{"q":1}'::jsonb, '{"legal_name":"HD Doc"}'::jsonb, array[:'hd_k']::text[], 'hd-key-0123456789abcdefgh', null, 1, repeat('8', 64)) \gset
+reset role;
+
+select set_config('app.tenant_id', :'thc', false), set_config('app.actor_type', '', false);
+set role portico_definer;
+select s011_true((select count(*) from submission_document where tenant_id = :'thc'::uuid) > 0
+                 and (select count(*) from submission_document where tenant_id = :'thd'::uuid) = 0,
+  '[H1] as the definer with tenant HC in the session, submission_document shows HC''s rows and not one of HD''s');
+select s011_eq((select count(*) from submission_document), (select count(*) from submission_document where tenant_id = :'thc'::uuid),
+  '[H1] and an unfiltered read of it returns only HC''s rows');
+
+select s011_like(s011_run($q$update submission_document set scan_status = 'skipped'$q$), 'ok',
+  '[H2] the unfiltered UPDATE runs: every row it can reach is pending (a wider wall would reach other tenants'' settled rows and be stopped by the terminal-state trigger, which this reports as a failure)');
+reset role;
+select s011_true((select count(*) > 0 and bool_and(scan_status = 'skipped') from submission_document where tenant_id = :'thc'::uuid),
+  '[H2] an unfiltered UPDATE of submission_document by the definer changed tenant HC''s documents');
+select s011_true((select count(*) > 0 and bool_and(scan_status = 'pending') from submission_document where tenant_id = :'thd'::uuid),
+  '[H2] and left tenant HD''s documents pending');
+
+-- upload_intent: tenant A and B again (the sweep probe).
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
 set role portico_definer;
-select s011_true((select count(*) from submission_document where tenant_id = :'ta'::uuid) > 0
-                 and (select count(*) from submission_document where tenant_id = :'tb'::uuid) = 0,
-  '[H1] as the definer with tenant A in the session, submission_document shows tenant A rows and not one tenant B row');
-select s011_eq((select count(*) from submission_document), (select count(*) from submission_document where tenant_id = :'ta'::uuid),
-  '[H1] and an unfiltered read of it returns only tenant A''s rows');
-
-update submission_document set scan_status = 'skipped' where scan_status = 'pending';
 delete from upload_intent;
 reset role;
-select s011_true(not exists (select 1 from submission_document where tenant_id = :'ta'::uuid and scan_status = 'pending')
-                 and exists (select 1 from submission_document where tenant_id = :'ta'::uuid and scan_status = 'skipped'),
-  '[H2] an UPDATE of submission_document by the definer (every pending row) settled tenant A''s pending documents');
-select s011_true((select count(*) from submission_document where tenant_id = :'tb'::uuid) > 0
-                 and (select bool_and(scan_status = 'pending') from submission_document where tenant_id = :'tb'::uuid),
-  '[H2] and left tenant B''s documents pending');
 select s011_eq((select count(*) from upload_intent where tenant_id = :'ta'::uuid), 0,
   '[H3] an unfiltered DELETE of upload_intent by the definer removed tenant A''s intents');
 select s011_true((select count(*) from upload_intent where tenant_id = :'tb'::uuid) > 0,
