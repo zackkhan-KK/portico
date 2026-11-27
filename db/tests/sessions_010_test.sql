@@ -799,7 +799,12 @@ begin
   loop
     msg := null;
     begin execute c.other_tenant_sql;
-    exception when sqlstate '42501' then msg := sqlerrm; end;
+    exception
+      when sqlstate '42501' then msg := sqlerrm;
+      -- Anything else means the row got past the policy and tripped a later check (a unique index, a
+      -- constraint): that is a failed wall, reported as one rather than as a script error.
+      when others then msg := 'past the policy: ' || sqlerrm;
+    end;
     if msg is null or msg not like '%row-level security%' then
       raise exception 'FAIL [W2] the definer inserted a tenant B row into %: %', c.tbl, coalesce(msg, '(accepted)');
     end if;
