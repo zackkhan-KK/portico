@@ -497,8 +497,8 @@ insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_
 select :'tq1'::uuid, 'mq1-' || g || '-' || :'slug', 'application/pdf', 10, 'qip', now() + interval '24 hours' from generate_series(1, 50) g;
 select set_config('app.tenant_id', :'tq1', false), set_config('app.actor_type', '', false);
 set role portico_app;
-select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'err=53400: upload_quota_exceeded%',
-  '[M1] the 51st outstanding intent of one source in the last hour is refused with 53400 upload_quota_exceeded');
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'err=54000: upload_quota_exceeded%',
+  '[M1] the 51st outstanding intent of one source in the last hour is refused with 54000 upload_quota_exceeded');
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip-other')), 'ok',
   '[M2] another source in the same tenant is not affected');
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, null)', :'tq1')), 'ok',
@@ -511,7 +511,7 @@ select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''
   '[M4] a consumed intent, or one created more than an hour ago, no longer counts: one slot is free');
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'ok',
   '[M4] the second freed slot is usable too');
-select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'err=53400:%',
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq1', 'qip')), 'err=54000:%',
   '[M4] and a third is refused: two freed slots, not three');
 
 -- bytes per source: 19 x 10 MiB, then one more 10 MiB reaches 200 MiB exactly (allowed), then one byte over is refused.
@@ -522,7 +522,7 @@ select set_config('app.tenant_id', :'tq2', false), set_config('app.actor_type', 
 set role portico_app;
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10485760, %L)', :'tq2', 'bip')), 'ok',
   '[M5] reaching exactly 200 MiB outstanding for one source is allowed');
-select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'tq2', 'bip')), 'err=53400:%',
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'tq2', 'bip')), 'err=54000:%',
   '[M5] one byte over 200 MiB is refused');
 
 -- the tenant cap, whoever the sources are: 2000 intents, and 5 GiB.
@@ -531,7 +531,7 @@ insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_
 select :'tq3'::uuid, 'mq3-' || g || '-' || :'slug', 'application/pdf', 10, 'src-' || g, now() + interval '24 hours' from generate_series(1, 2000) g;
 select set_config('app.tenant_id', :'tq3', false), set_config('app.actor_type', '', false);
 set role portico_app;
-select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq3', 'a-new-source')), 'err=53400:%',
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10, %L)', :'tq3', 'a-new-source')), 'err=54000:%',
   '[M6] the 2001st outstanding intent in a tenant is refused, from a source that has none');
 reset role;
 select s011_eq((select count(*) from upload_intent where tenant_id = :'tq3'::uuid), 2000, '[M6] and a refused call left nothing behind');
@@ -550,7 +550,7 @@ select set_config('app.tenant_id', :'tq4', false), set_config('app.actor_type', 
 set role portico_app;
 select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10485760, %L)', :'tq4', 'x')), 'ok',
   '[M7] reaching exactly 5 GiB outstanding in a tenant is allowed');
-select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'tq4', 'y')), 'err=53400:%',
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'tq4', 'y')), 'err=54000:%',
   '[M7] one byte over 5 GiB is refused');
 
 -- known_storage_keys: a key the tenant has as an intent or as a document, and nothing else.
