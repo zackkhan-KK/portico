@@ -5,8 +5,12 @@ This supersedes the per-cycle prompts. Read this instead of waiting for one.
 their own content; this file governs authority, sequence and escalation.
 
 Owner rulings live in `docs/reviews/owner-rulings-<date>.md` and are binding on the
-same footing as this file. Read every such file at the start of each cycle, newest
-first, before you dispatch. Fold their content into `PILOT-READINESS.md` and your
+same footing as this file. Read every such file **before every dispatch**, newest
+first, and check it against the `APPLIED` / `UNAPPLIED` tracker at the top of that
+file. A cycle boundary is not the trigger: a ruling that lands mid-cycle is binding
+from the next dispatch, not the next cycle. A file you have partly applied is not a
+file you have applied, so re-read it even when you recorded earlier rulings from it
+as folded in, and update its tracker as you apply each one. Fold their content into `PILOT-READINESS.md` and your
 next status block, and record which rulings you applied on the `Dispatched` line. A
 ruling supersedes anything in this file, in `SUPERVISOR-DIRECTIVE.md`, in
 `RUN-THE-BUILD.md` or in `PILOT-READINESS.md` that it names. Unread is not a defence.
