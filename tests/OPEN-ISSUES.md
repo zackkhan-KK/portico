@@ -23,7 +23,7 @@ On a fixture-only database all ten pass (`tests/db/isolation.spec.ts`, CI job `p
 Fix: run the isolation suite in its own database, and drop `|| true`.
 
 **3. Rate limits will 429 the matrix and e2e** (owner: API, Platform)
-The contract sets 5 submissions/hour and 20 uploads/hour per IP. The matrix alone
+The contract sets 5 submissions/hour and 20 per day per IP. The matrix alone
 sends 8 submissions from one CI IP. A test-environment override is needed
 (config, not a code path that ships enabled).
 
@@ -39,9 +39,9 @@ status, and F2 edits the owner's phone number.
 
 **5. The contract has no request or response schemas** (owner: API)
 The harness *assumes* these shapes: login `{email, password}`, MFA `{code}`,
-submission `{form, version, data}`, upload `{filename, content_type, byte_size}`,
+submission `{form, version, data}`,
 `/api/business/me` → `{businesses: [{id, legal_name}]}`, staff business → `{legal_name, contact_email}`.
-Until schemas exist, `POST /api/public/uploads` can only be asserted as "allowed", not as an exact status.
+Attachments are multipart parts of `POST /register/{key}` (there is no upload endpoint); the matrix asserts the bare, token-less POST as 400 for every role.
 
 **6. Contract doesn't declare 401 and 403 per operation** (owner: API)
 The matrix asserts these, so please confirm or correct:

@@ -33,6 +33,10 @@ export type MatrixRow = {
   body?: unknown;
   expect: Record<Role, Expectation>;
   why?: string;
+  /** Send the body as multipart/form-data (a server-rendered page's form POST) instead of JSON. */
+  multipart?: Record<string, string>;
+  /** The error body is an HTML page, not the JSON error envelope. Internals must still not leak. */
+  html?: boolean;
 };
 
 const all = (e: Expectation) => Object.fromEntries(ROLES.map((r) => [r, e])) as Record<Role, Expectation>;
@@ -47,9 +51,17 @@ const staff = (viewer: Expectation, reviewer: Expectation, admin: Expectation) =
 export const MATRIX: Record<string, MatrixRow> = {
   // ---- public: open to every audience ----
   'GET /api/public/forms/{key}': { params: { key: { literal: 'commercial_registration' } }, expect: all(200) },
-  'POST /api/public/uploads': {
-    body: { filename: 'authz-probe.pdf', content_type: 'application/pdf', byte_size: 1024 },
-    expect: all('allow'),
+  // Replaces the presigned `POST /api/public/uploads` (dropped by supervisor ruling): attachments are multipart parts of
+  // the form POST itself. This row sends a bare multipart POST with no antiforgery token. EVERY audience gets 400: the
+  // route is open (no session is needed), but a POST without the token the page issued is refused before any form
+  // logic runs, whoever you are, and creates nothing. Real submissions are covered by the e2e specs (F1, F4).
+  // The refusal is an HTML page, not the JSON envelope. Unverified against the proposal (owner ruling 7).
+  'POST /register/{key}': {
+    params: { key: { literal: 'commercial_registration' } },
+    multipart: { 'f.legal_name': 'authz probe, not a registration' },
+    html: true,
+    expect: all(400),
+    why: 'no antiforgery token: open route, refused for every caller, nothing created',
   },
   'POST /api/public/submissions': { body: {}, expect: all(400), why: 'empty body: open route, validation rejects, nothing created' },
 

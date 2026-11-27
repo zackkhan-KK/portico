@@ -10,8 +10,8 @@ import type { SurfaceId } from '../fixtures/surfaces.ts';
  *   F6 the public form under a screen reader
  * (Earlier numbering: F2 home occupancy is now F4; F4 claim and F5 self-service are now F2; F6 export is now F5.)
  *
- * Contract: a public upload is a multipart part of the registration form POST (/register/{key}). There is no
- * presigned /api/public/uploads endpoint, so no flow waits on one.
+ * Contract: attachments are multipart parts of the registration form POST (/register/{key}), so no flow waits on
+ * a separate upload surface.
  */
 export type Flow = { id: string; title: string; surfaces: SurfaceId[] };
 

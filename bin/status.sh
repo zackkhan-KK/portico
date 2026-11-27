@@ -139,14 +139,18 @@ EP(){ grep -q "$1" api/openapi.yaml 2>/dev/null && echo yes || echo no; }
 # Numbered as docs/SUPERVISOR-CHARTER.md section 2 and tests/e2e/flows.ts: F1 registration with an attachment,
 # F2 claim and update, F3 staff review with MFA and audit, F4 second form type, F5 full export, F6 screen reader.
 F1=$(EP 'public/submissions'); F2=$(EP 'claim');              F3=$(EP 'staff/mfa')
-F4=$(EP 'public/forms');       F5=$(EP 'staff/exports');      F6=$(EP 'public/forms')
+# F4 is the SECOND form type: it needs the public forms endpoint AND both seeded form keys (a contract entry for the endpoint alone
+# says nothing about the second form). F6 is the same public form read by a screen reader, so it shares F1's page and endpoint.
+SEED=db/seed/001_lakeforest.sql
+F4=$(EP 'public/forms'); grep -q "'commercial_registration'" $SEED 2>/dev/null && grep -q "'home_occupancy'" $SEED 2>/dev/null || F4=no
+F5=$(EP 'staff/exports'); F6=$(EP 'register/'); [ "$F6" = yes ] && [ "$F1" = yes ] || F6=no
 flow "" "endpoint present in contract"
 flow "F1 registration + attachment"  "$F1"
 flow "F2 claim and update"          "$F2"
 flow "F3 staff review + MFA + audit" "$F3"
-flow "F4 second form type"          "$F4"
+flow "F4 second form type (both form keys seeded)" "$F4"
 flow "F5 full export"               "$F5"
-flow "F6 public form, screen reader" "$F6"
+flow "F6 public form, screen reader (shares F1 page)" "$F6"
 echo
 INCONTRACT=$(printf '%s\n' "$F1" "$F2" "$F3" "$F4" "$F5" "$F6" | grep -c '^yes$')
 echo "  endpoint present in contract: $INCONTRACT of 6  (a spec entry, not an implementation)"

@@ -1,5 +1,6 @@
 import type { APIRequestContext, Browser } from '@playwright/test';
 import { ROUTES } from '../e2e/routes.ts';
+import { ignoreTls } from '../lib/paths.ts';
 import { loadAccounts } from './accounts.ts';
 
 /**
@@ -32,7 +33,7 @@ const api = (method: string, path: string): Surface['probe'] => async ({ request
 
 /** A page exists if it does not 404 and does not render a "not found" heading (SPA fallback). */
 const page = (path: string): Surface['probe'] => async ({ browser, baseURL }) => {
-  const ctx = await (await browser()).newContext({ baseURL });
+  const ctx = await (await browser()).newContext({ baseURL, ignoreHTTPSErrors: ignoreTls() });
   const p = await ctx.newPage();
   try {
     const res = await p.goto(path, { waitUntil: 'domcontentloaded' });

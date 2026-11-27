@@ -10,9 +10,12 @@ import { firstLink, waitForMailTo } from '../../lib/mailpit.ts';
  * record to unclaimed before each run (OPEN-ISSUES.md, "fixture reset").
  */
 test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
-  test.beforeEach(async ({ surfaces }) => surfaces.require(FLOWS.F2.surfaces));
+  // Each block requires only what it uses, so the self-service tests do not skip for a missing mail sink.
+  const CLAIM = ['api:staff-claim-invite', 'api:business-claim', 'api:business-records', 'ui:staff-console', 'ui:business-claim', 'env:accounts', 'env:mail-sink'] as const;
+  const SELF_SERVICE = ['api:business-auth', 'api:business-records', 'ui:business-portal', 'env:accounts'] as const;
 
   test.describe('claim', () => {
+    test.beforeEach(async ({ surfaces }) => surfaces.require(CLAIM));
     test.describe.configure({ mode: 'serial' });
 
     let claimUrl = '';
@@ -58,6 +61,7 @@ test.describe(`${FLOWS.F2.id}: ${FLOWS.F2.title}`, () => {
   });
 
   test.describe('update', () => {
+    test.beforeEach(async ({ surfaces }) => surfaces.require(SELF_SERVICE));
     test('an owner sees their business and its submission history', async ({ page, accounts, as, a11y }) => {
       const me = (await (await (await as('business_owner')).get('/api/business/me')).json()) as {
         businesses: { id: string; legal_name: string }[];

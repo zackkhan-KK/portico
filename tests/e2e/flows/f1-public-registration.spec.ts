@@ -1,53 +1,147 @@
 import { test, expect } from '../../fixtures/test.ts';
+import type { Page, Request } from '@playwright/test';
 import { FLOWS } from '../flows.ts';
 import { ROUTES } from '../routes.ts';
-import { fillForm, liveForm, submissionBody, syntheticValues, tinyPdf } from '../helpers.ts';
+import { queryRows } from '../../lib/db.ts';
+import { disguisedExe, fillForm, liveForm, rowsForLegalName, submissionBody, syntheticValues, tinyPdf } from '../helpers.ts';
 
 const FORM = 'commercial_registration';
 
-test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
-  test.beforeEach(async ({ surfaces }) => surfaces.require(FLOWS.F1.surfaces));
+// W2.1 delivers everything in F1 except attachments; W2.2 adds them. The surfaces F1 needs today (the page, its form POST
+// and the JSON form endpoint). Attachments are multipart parts of the page's own POST: there is no upload surface.
+const PUBLIC = ['api:public-forms', 'api:public-submissions', 'ui:public-form'] as const;
+const PUBLIC_WITH_DB = [...PUBLIC, 'env:database'] as const;
 
-  test('anonymous visitor registers a business with two attachments and gets a reference number', async ({ page, request, a11y }) => {
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const isFormPost = (r: Request) => r.method() === 'POST' && new URL(r.url()).pathname === ROUTES.publicForm(FORM);
+const submitButton = (page: Page) => page.getByRole('button', { name: /submit|register/i });
+
+test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
+  test('anonymous visitor registers a business (no attachments) and gets a reference number', async ({ page, request, a11y, surfaces }) => {
+    await surfaces.require(PUBLIC);
     const form = await liveForm(request, FORM);
+    const fields = form.fields.filter((f) => f.type !== 'file_multi');
     await page.goto(ROUTES.publicForm(FORM));
     await expect(page.getByRole('heading', { level: 1 })).toContainText(form.title);
 
     // The page renders from the stored schema: every field is present by its label.
-    for (const f of form.fields) await expect(page.getByLabel(f.label, { exact: true }), f.key).toBeVisible();
+    for (const f of fields) await expect(page.getByLabel(f.label, { exact: true }), f.key).toBeVisible();
     await a11y('empty form');
 
     // Submitting empty reports each required field, in text, and moves focus to the errors.
-    await page.getByRole('button', { name: /submit|register/i }).click();
-    for (const f of form.fields.filter((x) => x.required && x.default === undefined)) {
+    await submitButton(page).click();
+    for (const f of fields.filter((x) => x.required && x.default === undefined)) {
       await expect(page.getByLabel(f.label, { exact: true }), `${f.key} invalid`).toHaveAttribute('aria-invalid', 'true');
     }
     await expect(page.locator(':focus')).toBeVisible();
+    // The title says the page now holds errors, so a screen reader announces it on load.
+    expect(await page.title()).toContain(`Error: ${form.title}`);
+    // Focus is on the error summary itself, not merely on something visible.
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('error-summary');
     await a11y('validation errors');
 
-    await fillForm(page, form.fields, syntheticValues(form.fields));
-    const files = form.fields.find((f) => f.type === 'file_multi')!;
-    await page.getByLabel(files.label, { exact: true }).setInputFiles([tinyPdf('lease.pdf'), tinyPdf('insurance.pdf')]);
-    await expect(page.getByText('lease.pdf')).toBeVisible();
-
-    // The attachments travel as parts of the form POST itself: one multipart request to the registration URL,
-    // carrying both files. There is no separate upload call.
-    const posted = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === ROUTES.publicForm(FORM));
-    await page.getByRole('button', { name: /submit|register/i }).click();
-    const req = await posted;
-    expect(req.headers()['content-type'] ?? '', 'form POST content type').toMatch(/^multipart\/form-data; boundary=/);
-    const raw = req.postDataBuffer()?.toString('latin1') ?? '';
-    expect(raw, 'first attachment is a part of the POST').toContain('filename="lease.pdf"');
-    expect(raw, 'second attachment is a part of the POST').toContain('filename="insurance.pdf"');
+    await fillForm(page, fields, syntheticValues(fields));
+    await submitButton(page).click();
 
     await expect(page.getByRole('heading', { level: 1 })).toContainText(/received|thank you|submitted/i);
     await expect(page.getByText(/reference/i)).toContainText(/[A-Z0-9][A-Z0-9-]{5,}/);
   });
 
-  test('a double submit with the same Idempotency-Key creates one registration', async ({ request }) => {
+  test('anonymous visitor registers a business with two attachments: ONE multipart POST, no upload call, a reference number', async ({ page, request, a11y, surfaces }) => {
+    await surfaces.require(PUBLIC);
+    const form = await liveForm(request, FORM);
+    await page.goto(ROUTES.publicForm(FORM));
+    await fillForm(page, form.fields, syntheticValues(form.fields));
+    const files = form.fields.find((f) => f.type === 'file_multi')!;
+    await page.getByLabel(files.label, { exact: true }).setInputFiles([tinyPdf('lease.pdf'), tinyPdf('insurance.pdf')]);
+    await expect(page.getByText('lease.pdf')).toBeVisible();      // the chosen-files list the control shows
+    await a11y('files chosen');
+
+    // What the browser is about to send, read from the form itself: multipart, and the file input contributes one part PER FILE
+    // under the one name f.documents. (Chromium does not expose the bytes of a multipart request with file parts, neither through
+    // Playwright nor the DevTools protocol, so the wire body cannot be read back. The server side is proven in the next test:
+    // two document rows for the one registration.)
+    const outgoing = await page.evaluate(() => {
+      const f = document.querySelector('form')!;
+      return { enctype: f.enctype, method: f.method, parts: new FormData(f).getAll('f.documents').map((v) => (v as File).name) };
+    });
+    expect(outgoing).toEqual({ enctype: 'multipart/form-data', method: 'post', parts: ['lease.pdf', 'insurance.pdf'] });
+
+    // Record every request from here on, BEFORE the click: exactly one POST to the form, and nothing at the removed upload path.
+    const posts: Request[] = [];
+    const uploadCalls: string[] = [];
+    page.on('request', (r) => {
+      if (isFormPost(r)) posts.push(r);
+      if (new URL(r.url()).pathname.startsWith('/api/public/uploads')) uploadCalls.push(r.url());
+    });
+    await submitButton(page).click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(/received|thank you|submitted/i);
+    await expect(page.getByText(/reference/i)).toContainText(/[A-Z0-9][A-Z0-9-]{5,}/);
+
+    expect(posts, 'POSTs to the registration URL').toHaveLength(1);
+    expect(uploadCalls, 'requests to /api/public/uploads').toEqual([]);
+    expect(posts[0]!.headers()['content-type'] ?? '', 'form POST content type').toMatch(/^multipart\/form-data; boundary=/);
+  });
+
+  test('both attachments are stored against the one registration, awaiting their virus scan', async ({ page, request, surfaces }) => {
+    await surfaces.require(PUBLIC_WITH_DB);
+    const form = await liveForm(request, FORM);
+    const values = syntheticValues(form.fields);
+    await page.goto(ROUTES.publicForm(FORM));
+    await fillForm(page, form.fields, values);
+    const files = form.fields.find((f) => f.type === 'file_multi')!;
+    await page.getByLabel(files.label, { exact: true }).setInputFiles([tinyPdf('lease.pdf'), tinyPdf('insurance.pdf')]);
+    await submitButton(page).click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(/received|thank you|submitted/i);
+
+    const name = String(values.legal_name);
+    expect(rowsForLegalName(name)).toEqual({ businesses: 1, submissions: 1, documents: 2 });
+    // Not asserted: the file NAMES. The database stores the storage key in submission_document.filename, so the visitor's
+    // original names are not kept anywhere (reported to W2; migration 011's upload metadata is where it belongs).
+    const docs = queryRows<{ content_type: string; scan_status: string; byte_size: number }>(
+      `select d.content_type, d.scan_status, d.byte_size from submission_document d join submission s on s.id = d.submission_id where s.data->>'legal_name' = '${name.replace(/'/g, "''")}'`,
+    );
+    expect(docs.map((d) => [d.content_type, d.scan_status])).toEqual([['application/pdf', 'pending'], ['application/pdf', 'pending']]);
+    for (const d of docs) expect(d.byte_size).toBe(tinyPdf('x.pdf').buffer.length);
+  });
+
+  // An attachment that is refused is refused as a whole: the POST answers 400, the summary names the file and says what is
+  // accepted, the file field is marked invalid, and NOTHING is written (no business, no submission, no document).
+  const refusals = [
+    { title: 'a .exe attachment (its name and type say so)', file: { name: 'tool.exe', mimeType: 'application/x-msdownload', buffer: Buffer.from('MZ\x90\x00synthetic, not a program', 'latin1') } },
+    { title: 'a renamed .exe: lease.pdf, MIME application/pdf, but the bytes of an executable (the end-to-end proof of the magic-byte check)', file: disguisedExe('lease.pdf') },
+  ];
+  for (const { title, file } of refusals) {
+    test(`${title} is refused on the form POST, and nothing is created`, async ({ page, request, surfaces }) => {
+      await surfaces.require(PUBLIC_WITH_DB);
+      const form = await liveForm(request, FORM);
+      const values = syntheticValues(form.fields);
+      await page.goto(ROUTES.publicForm(FORM));
+      await fillForm(page, form.fields, values);
+      const files = form.fields.find((f) => f.type === 'file_multi')!;
+      await page.getByLabel(files.label, { exact: true }).setInputFiles([file]);
+
+      const response = page.waitForResponse((r) => isFormPost(r.request()));
+      await submitButton(page).click();
+      expect((await response).status(), 'status of the form POST').toBe(400);
+
+      // The error summary holds a LINK that names the file and says what is accepted (not the hint, which says the same words).
+      const link = page.locator('#error-summary').getByRole('link', { name: new RegExp(`${escapeRe(file.name)} is not a type we accept`) });
+      await expect(link).toBeVisible();
+      await expect(link).toHaveAttribute('href', `#field-${files.key}`);
+      await expect(page.locator(`#field-${files.key}`)).toHaveAttribute('aria-invalid', 'true');
+      await expect(page.getByText(/your reference number is/i)).toHaveCount(0);
+
+      expect(rowsForLegalName(String(values.legal_name))).toEqual({ businesses: 0, submissions: 0, documents: 0 });
+    });
+  }
+
+  test('a double submit with the same Idempotency-Key creates one registration', async ({ request, surfaces }) => {
+    await surfaces.require(PUBLIC);
     const form = await liveForm(request, FORM);
     const body = submissionBody(form, syntheticValues(form.fields));
-    const headers = { 'Idempotency-Key': `e2e-${Date.now()}` };
+    // At least 22 characters (review item 12).
+    const headers = { 'Idempotency-Key': `e2e-${Date.now()}-${Math.random().toString(36).slice(2)}` };
     const first = await request.post('/api/public/submissions', { data: body, headers });
     const second = await request.post('/api/public/submissions', { data: body, headers });
     expect(first.status()).toBe(201);
@@ -55,28 +149,13 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     expect(await second.json()).toEqual(await first.json());
   });
 
-  test('unknown fields are rejected with 400, never silently stripped', async ({ request }) => {
+  test('unknown fields are rejected with 400, never silently stripped', async ({ request, surfaces }) => {
+    await surfaces.require(PUBLIC);
     const form = await liveForm(request, FORM);
     const res = await request.post('/api/public/submissions', {
       data: submissionBody(form, { ...syntheticValues(form.fields), favourite_colour: 'teal' }),
     });
     expect(res.status()).toBe(400);
     expect(JSON.stringify(await res.json())).toContain('favourite_colour');
-  });
-
-  test('an attachment whose type is outside the allowlist is refused on the form POST, and nothing is created', async ({ page, request }) => {
-    const form = await liveForm(request, FORM);
-    await page.goto(ROUTES.publicForm(FORM));
-    await fillForm(page, form.fields, syntheticValues(form.fields));
-    const files = form.fields.find((f) => f.type === 'file_multi')!;
-    const exe = { name: 'tool.exe', mimeType: 'application/x-msdownload', buffer: Buffer.from('MZ\x90\x00synthetic, not executable') };
-    await page.getByLabel(files.label, { exact: true }).setInputFiles([exe]);
-    await page.getByRole('button', { name: /submit|register/i }).click();
-
-    // Refused in text, on the file field, and the page is still the form (no confirmation, no reference number).
-    await expect(page.getByLabel(files.label, { exact: true })).toHaveAttribute('aria-invalid', 'true');
-    await expect(page.getByText(/tool\.exe/i).first()).toBeVisible();
-    await expect(page.getByText(/not (an )?allowed|unsupported|file type|pdf|image/i).first()).toBeVisible();
-    await expect(page.getByText(/reference/i)).toHaveCount(0);
   });
 });
