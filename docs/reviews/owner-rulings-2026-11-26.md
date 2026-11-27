@@ -148,3 +148,78 @@ not here. Contract changes are accumulating against a document the build cannot
 read. Until `docs/` holds the proposal and `BUILD-CONTRACT.md`, section 1.3 is
 unenforceable and every contract decision carries that risk. Keep recording them;
 flag each one as unverified against the proposal.
+
+---
+
+## 8. Amendment to ruling 2: ClamAV is available locally, and 011 is missing the only thing that makes it usable.
+
+The owner confirms ClamAV is installed on the build Mac. That is good for the demo,
+but it exposes a gap in the current plan that matters more than the install.
+
+**There is no database path for a scanner to report a verdict.** 009 line 141
+revokes `update on submission_document from portico_app` outright, by design, so
+that no staff user can flip `scan_status` from `infected` to `clean` unaudited.
+009's own header defers the audited transition to W2.2. The migration 011 contract,
+written 27 Nov, does not contain it: its scope is idempotency binding,
+`form_version`, upload metadata, `was_created` and the stale-intent sweep.
+
+So as the plan stands, W2.2 cannot deliver scanning at all. Every attachment stays
+`pending` permanently, by construction, and flow 3's staff download path can never
+be exercised because nothing can ever reach `clean`. "Awaiting virus scan" is not a
+placeholder in this state, it is the only reachable outcome.
+
+### 8.1 Add item 6 to the 011 contract
+
+A definer function, in 011 rather than a new 012, because W2 already owns 011 and
+attachment concerns belong together:
+
+- `set_document_scan_status(p_document_id uuid, p_status text, p_detail text default null)`.
+- Enforces `pending -> clean | infected | skipped` only. No transition out of a
+  terminal state, no `clean -> clean` re-assertion, no backward move. A rejected
+  transition raises.
+- Writes an audit row on every call, including rejected transitions.
+- Owned by `portico_definer`, `search_path = pg_catalog, public, pg_temp` pinned,
+  EXECUTE to `portico_app` only with `revoke ... from public`, per 008's rules which
+  011's contract already states.
+- Added to `db/tests/definer_008_test.sql` S1 (expected function list) and S5
+  (privilege matrix). 008's header requires this of every later definer function and
+  the suite fails until it is done.
+- Mutation gate zero survived and zero inert on it, as 011's rules already require.
+
+### 8.2 One scanner client, transport-configurable
+
+Do not write a local path and a container path. The client takes a clamd endpoint
+from configuration, TCP `host:port` by default with a unix socket option, and
+streams with `INSTREAM`. The same code then runs against local clamd on the build
+Mac for the demo and against the Compose sidecar from ruling 2 for the pilot. The
+sidecar is a deployment detail, not a second implementation.
+
+Align the attachment size cap with clamd's `StreamMaxLength` and treat the
+size-exceeded reply as a scan failure.
+
+### 8.3 Fail closed, and test it red
+
+This is the part that never merges on trust (charter section 6, authorization
+enforcement). If clamd is unreachable, times out, returns a size-exceeded reply, or
+returns anything that is not an explicit clean verdict, the document stays `pending`
+and staff download stays blocked. Absence of a verdict is never a clean verdict.
+
+Required tests, shown red first:
+
+- clamd unreachable: status stays `pending`, download returns 403, audit row written.
+- clamd returns `FOUND`: status becomes `infected`, download stays blocked.
+- size-exceeded: status stays `pending`, download blocked.
+- a second `set_document_scan_status` call on a terminal document raises.
+
+### 8.4 If the schedule tightens
+
+The cut is to ship with every document at `pending` and say so out loud in the demo.
+The cut is never to default an unscanned document to `clean`, and never to gate
+download on anything other than the database's own `scan_status`.
+
+### 8.5 Local setup is not yet proven
+
+Installed is not running. Homebrew's clamav ships sample configs only, has no
+signature database until `freshclam` runs, and clamd will not start without one.
+Before W2.2 depends on it, confirm `clamd` is running with a current database and an
+endpoint the app can reach. This is config, not spend.
