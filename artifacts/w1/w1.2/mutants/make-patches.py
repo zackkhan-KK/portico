@@ -17,15 +17,38 @@ def sub(old, new):
     return f
 
 
+AR = 'src/Portico.Api/Infrastructure/Http/ApiRouting.cs'
+CEIL = 'A_prefetch_read_is_refused_and_never_counts_toward_the_ceiling'
+DL = 'A_prefetch_of_the_download_link_is_refused_403_cross_site_request'
+
+
+def chain(*subs):
+    def f(s):
+        for g in subs:
+            s = g(s)
+        return s
+    return f
+
+
+CHECK = ("            group.AddEndpointFilter(async (ctx, next) =>\n"
+         "                SameOriginWrites.Check(ctx.HttpContext.Request) ?? await next(ctx));\n\n")
+LIMITER_END = ("                return await next(ctx);\n            });\n        }\n        group.AddEndpointFilter")
+
 M = [
-    ('prefetch-refusal-removed', SO, sub('return siteOk && originOk && !prefetch', 'return siteOk && originOk   // MUTANT: no prefetch refusal'),
-     'A_prefetch_of_the_download_link_is_refused_403_cross_site_request'),
-    ('prefetch-match-is-case-sensitive', SO, sub('.Contains("prefetch", StringComparison.OrdinalIgnoreCase)', '.Contains("prefetch", StringComparison.Ordinal)'),
-     'A_prefetch_of_the_download_link_is_refused_403_cross_site_request'),
-    ('prefetch-refused-on-writes-too', SO, sub('var prefetch = read && request.Headers', 'var prefetch = request.Headers'),
+    ('prefetch-refusal-removed', SO, sub('return siteOk && originOk && !prefetch', 'return siteOk && originOk   // MUTANT: no prefetch refusal'), DL),
+    ('prefetch-match-is-case-sensitive', SO, sub('string.Equals(token, "prefetch", StringComparison.OrdinalIgnoreCase)', 'string.Equals(token, "prefetch", StringComparison.Ordinal)'), DL),
+    ('prefetch-refused-on-writes-too', SO, sub('var prefetch = read && IsPrefetch(request);', 'var prefetch = IsPrefetch(request);'),
      'Sign_out_with_a_prefetch_header_is_not_refused_because_a_write_is_never_speculative'),
-    ('every-request-is-refused-as-a-prefetch', SO, sub('.Contains("prefetch", StringComparison.OrdinalIgnoreCase);', '.Contains("", StringComparison.OrdinalIgnoreCase);   // MUTANT: matches everything'),
+    ('every-read-is-refused-as-a-prefetch', SO, sub('        return false;\n    }\n}', '        return true;   // MUTANT: every read is a prefetch\n    }\n}'),
      'The_same_download_without_a_prefetch_header_still_works'),
+    ('purpose-header-ignored', SO, sub('["Sec-Purpose", "Purpose", "X-Moz"]', '["Sec-Purpose", "X-Moz"]'), CEIL),
+    ('x-moz-header-ignored', SO, sub('["Sec-Purpose", "Purpose", "X-Moz"]', '["Sec-Purpose", "Purpose"]'), CEIL),
+    ('sec-purpose-header-ignored', SO, sub('["Sec-Purpose", "Purpose", "X-Moz"]', '["Purpose", "X-Moz"]'), DL),
+    ('token-split-removed', SO, sub("new[] { ';', ',' }", "new[] { '\\u0001' }"), DL),
+    ('token-match-is-a-substring', SO, sub('string.Equals(token, "prefetch", StringComparison.OrdinalIgnoreCase)', 'token.Contains("prefetch", StringComparison.OrdinalIgnoreCase)'),
+     'Anything_that_is_not_the_token_prefetch_is_an_ordinary_read'),
+    ('refusal-runs-after-the-ceiling', AR, chain(sub(CHECK, ''), sub(LIMITER_END, "                return await SameOriginWrites.Check(ctx.HttpContext.Request) is { } refusal ? refusal : await next(ctx);\n            });\n        }\n        group.AddEndpointFilter")),
+     CEIL),
 ]
 rows = []
 for i, (name, path, change, killer) in enumerate(M, 1):

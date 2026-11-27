@@ -6,7 +6,7 @@
 # For each row of mutants/mutants.tsv:
 #   1. the patch file's sha256 must equal the one in the table (a patch edited after review is refused);
 #   2. `git apply` the patch to src/ (it applies to the HEAD the patches were made against: the log's first line);
-#   3. build, then run the cap tests:  dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~StaffDocumentDownloadTests|FullyQualifiedName~StaffLogoutTests"
+#   3. build, then run the cap tests:  dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~StaffDocumentDownloadTests|FullyQualifiedName~StaffLogoutTests|FullyQualifiedName~StaffRateLimitTests"
 #   4. the mutant is KILLED only if the test NAMED in the table is among the failures (any other failure does not count);
 #   5. `git apply -R` restores the tree. At the end the tree must equal HEAD again, or the script says so and fails.
 # Refuses to start unless src/, tests/ and db/ equal HEAD. Needs no file outside the repository. Run it OUTSIDE a restrictive sandbox
@@ -24,7 +24,7 @@ if ! git diff --quiet HEAD -- src tests db || [ -n "$(git ls-files --others --ex
 fi
 
 { git rev-parse HEAD
-  echo "# each mutant over this HEAD, the cap tests only: dotnet test tests/Portico.Api.Tests --filter FullyQualifiedName~StaffDocumentDownloadTests|FullyQualifiedName~StaffLogoutTests"
+  echo "# each mutant over this HEAD, the cap tests only: dotnet test tests/Portico.Api.Tests --filter FullyQualifiedName~StaffDocumentDownloadTests|FullyQualifiedName~StaffLogoutTests|FullyQualifiedName~StaffRateLimitTests"
   echo "# columns: mutant | result | tests that failed (count) | the named killer"; } > "$log"
 
 status=0
@@ -41,7 +41,7 @@ while IFS=$'\t' read -r name patch killer sha; do
     echo "$name | BUILD FAILED (the mutant is not valid C#)" | tee -a "$log"; status=1
     git apply -R "$dir/$patch"; break
   fi
-  out=$(dotnet test tests/Portico.Api.Tests --no-build --filter "FullyQualifiedName~StaffDocumentDownloadTests|FullyQualifiedName~StaffLogoutTests" --blame-hang-timeout 120s 2>&1)
+  out=$(dotnet test tests/Portico.Api.Tests --no-build --filter "FullyQualifiedName~StaffDocumentDownloadTests|FullyQualifiedName~StaffLogoutTests|FullyQualifiedName~StaffRateLimitTests" --blame-hang-timeout 120s 2>&1)
   git apply -R "$dir/$patch"
 
   failed=$(printf '%s\n' "$out" | grep -E '^  Failed ' | sed -E 's/^  Failed Portico\.Api\.Tests\.//; s/ \[.*//')
