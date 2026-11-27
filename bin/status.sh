@@ -112,6 +112,8 @@ if psql -c 'select 1' >/dev/null 2>&1; then
   run_suite "staff login 007" db/tests/staff_login_007_test.sql 21 "" s007
   run_suite "definer 008"    db/tests/definer_008_test.sql    105 "" d008
   run_suite "sessions 010"   db/tests/sessions_010_test.sql   65 "" s010
+  run_suite "control coverage" db/tests/control_coverage_test.sql 181 "" cc
+  run_suite "write split 009" db/tests/write_split_009_test.sql 77 "" ws9
   # A suite file nobody registered here is reported, never silently skipped. Only real
   # `run_suite "..."` call lines count (anchored at the line start, so a comment or this loop
   # cannot satisfy it), and the path is matched as a fixed string between spaces.
@@ -119,7 +121,6 @@ if psql -c 'select 1' >/dev/null 2>&1; then
     grep -E '^[[:space:]]*run_suite[[:space:]]+"' "$0" | grep -qF " $path " \
       || printf "%-22s %s\n" "UNREGISTERED SUITE" "$path"
   done
-  run_suite "control coverage" db/tests/control_coverage_test.sql 165 "" cc
 else
   echo "db suites         NOT RUN (database unreachable)"
 fi

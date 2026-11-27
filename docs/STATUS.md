@@ -79,3 +79,46 @@ Blocked:        W3 on W1.1b · W5 on W3 · W4.2 (queue UI) on the W2.1 shell
 Confidence:     medium that W1.1a + the guard fix merge by 27 Nov
 Dispatched:     resumed W1.1b, W2.1, W4.1, W7 round 2, W6 (guard + proof debt), and the 3 W1.1a SME reviews
 ```
+
+```
+Cycle:          26 Nov, cycle 4
+Gate:           W1.1a round 3 — sme-security APPROVE (2 mediums folded into W1.1b); sme-database and sme-qa pending
+                W4.1 round 1 — NOT VERIFIED (code, contract, matrix and 67 tests written; red shown 64/67;
+                never run green, because Docker is down)
+Merged:         nothing since 3de8fbf
+Open:           W1.1a r3 (review) · W1.1b · W2.1 · W4.1 (awaiting Docker) · W7 r2 (009) · W6 (guard, proof debt)
+At risk:        ESCALATION §1.6: the Docker daemon is DOWN since the session restart. Every reproduction, the
+                mutation gate, setup.sh and the .NET integration tests need it, so nothing can merge. Local
+                Postgres has client tools only. The sandbox cannot launch Docker.app; the user must run
+                `open -a Docker`.
+Build:          main green as of the last measured run (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants
+                29/50 killed, 10 survived, 11 inert, 0 infra (not re-measured: Docker is down)
+Demo flows:     0 of 6 passing end to end
+Blocked:        all merges on Docker (owner) · W3 on W1.1b · W5 on W3 · W4.2 on the W2.1 shell
+Confidence:     medium that W1.1a + W4.1 merge within one cycle of Docker returning
+Dispatched:     all agents told to keep building and committing, and to mark DB-dependent evidence "pending
+                Docker" · W4.1 rulings (transition table, xmin ETag, matrix loosening accepted; $ref Error
+                envelope required) · W1.1b gets sme-security's DbRoleGuard and session-provenance findings
+```
+
+```
+Cycle:          26 Nov, cycle 5 (static-review cycle while Docker is down)
+Gate:           W1.1a r3 — security/database/qa APPROVE; pre-merge fix commit in progress
+                W6 registration guard (40a533b) — supervisor-verified without a DB: prove.sh 22/22 as required
+                W7 009 — security + database APPROVE; tightening commit in progress
+                W4.1 — security + api APPROVE; rework in progress (deterministic lock test, NUL-note 500)
+                W2.1 — FAIL: accessibility REJECT (title, error summary without JS), qa REJECT (6 assertions
+                that can never match, 1 that double-counts, no integration red); security APPROVE with 2 mediums
+                (JSON idempotency payload binding, error-count cap)
+Merged:         nothing since 3de8fbf (no DB evidence possible)
+Open:           W1.1a pre-merge · W7 r2 tightening · W4.1 r2 · W2.1 r2 · W1.1b · W6 gate proof debt (runs pending)
+At risk:        ESCALATION §1.6 continues: Docker down; `open -a Docker` needed. ESCALATION §1.4 sharpened:
+                hosting needs a true Postgres superuser (managed services excluded), see PILOT-READINESS.md
+Build:          main as last measured (dotnet 52/52, harness 88/1/0, DB 6 suites) — mutants 29/50 killed,
+                10 survived, 11 inert (not re-measured)
+Demo flows:     0 of 6 passing end to end
+Blocked:        every merge on Docker (owner) · W3 on W1.1b · W5 on W3 · W4.2 on W2.1
+Confidence:     medium that W1.1a + W6 guard + W4.1 + W7 009 all merge within one cycle of Docker returning;
+                LOW for 8 Dec if Docker stays down another day
+Dispatched:     one rework list each to W1.1a, W7, W4.1, W2.1 (all reviewer findings consolidated)
+```

@@ -50,8 +50,14 @@ nothing slips. That leaves 2-3 days of margin before 8 Dec.
 
 ## Decisions only the owner can make (charter §1)
 
-1. **Hosting for the pilot** (escalation 4: money / vendor). A container host and a managed Postgres
-   16, with a real superuser available, because migration 008 requires one.
+1. **Hosting for the pilot** (escalation 4: money / vendor). A container host plus Postgres 16 **with a
+   true superuser for migrations**. Every security-definer function since 002 relies on it, not only 008
+   (sme-database, 26 Nov). Managed services such as RDS, Cloud SQL and Azure Database for PostgreSQL do
+   not grant a true superuser. So the options are:
+   - (a) self-managed Postgres on a VM or in a container, with backups we run;
+   - (b) a provider that gives a real superuser;
+   - (c) a redesign so migrations run as a non-superuser owner. That means owner roles with BYPASSRLS on
+     managed Postgres. It is about 1-2 days of work and re-review, and it is not planned.
 2. **A git remote with CI** (GitHub is assumed from the existing workflow file). Until then "CI green" cannot be claimed.
 3. **Attachment storage and scanning** (escalation 4). Object storage plus a malware scanner, or an
    explicit decision that the demo stores files on local disk with `scan_status = 'pending'`.
