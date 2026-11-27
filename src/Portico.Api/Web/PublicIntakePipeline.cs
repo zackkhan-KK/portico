@@ -18,6 +18,9 @@ public sealed class PublicIntakePipeline(IConfiguration configuration, IHostEnvi
     /// <summary>The longest a request's whole BODY may take to arrive when nothing says otherwise (Development and Testing only; the e2e run sets a short one).</summary>
     public const int DefaultBodyDeadlineSeconds = 300;
 
+    /// <summary>The longest deadline that may be configured: an hour for one body is a hold on the server, not a deadline.</summary>
+    public const int MaxBodyDeadlineSeconds = 3600;
+
     /// <summary>
     /// Intake:BodyDeadlineSeconds: whole seconds, at least 1. REQUIRED outside Development and Testing (a deadline nobody chose is a deploy that looks configured and is not), and a value that is
     /// not a positive whole number is refused everywhere, never clamped: the host stops at startup with a message that names the key.
@@ -31,8 +34,8 @@ public sealed class PublicIntakePipeline(IConfiguration configuration, IHostEnvi
                 throw new InvalidOperationException("Intake:BodyDeadlineSeconds must be configured outside Development and Testing (whole seconds, at least 1): there is no default, because the deadline is a decision about how long one upload may hold the server.");
             return TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds);
         }
-        if (!int.TryParse(raw.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds < 1)
-            throw new InvalidOperationException($"Intake:BodyDeadlineSeconds must be a whole number of seconds, at least 1 (it is '{raw}').");
+        if (!int.TryParse(raw.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds < 1 || seconds > MaxBodyDeadlineSeconds)
+            throw new InvalidOperationException($"Intake:BodyDeadlineSeconds must be a whole number of seconds, from 1 to {MaxBodyDeadlineSeconds} (it is '{raw}').");
         return TimeSpan.FromSeconds(seconds);
     }
 

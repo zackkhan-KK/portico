@@ -90,12 +90,13 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         }
 
-        // One savepoint around everything this request does for its attachments (the intents it issues), so a refusal
-        // later (conflict, stale version, replay, any failure) can roll the intents away with the files.
-        await db.ExecuteAsync("savepoint attachments", null, ct);
         var next = 0;                                                   // the first staged file not yet given a key and a place
         try
         {
+            // One savepoint around everything this request does for its attachments (the intents it issues), so a refusal later (conflict, stale version, replay, any failure) can
+            // roll the intents away with the files. Inside the try: if it cannot be taken, what was staged is discarded like any other failure.
+            await db.ExecuteAsync("savepoint attachments", null, ct);
+
             // 2. Now the intents and the final places, quickly: the lock is held from the first of these to the commit.
             for (; next < files.Count; next++)
             {

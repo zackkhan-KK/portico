@@ -56,10 +56,14 @@ public class RequestDb : IAsyncDisposable
     /// Gives the connection back to the pool while the caller does slow work that needs no database (writing an upload to disk): the transaction is ROLLED BACK and the
     /// connection released, so nothing of the pool is held while the work runs. ONLY for a request that has written nothing yet (its transaction so far only read); anything it
     /// had written is gone. <see cref="ResumeAsync"/> takes a connection again, with the same context settings, and every query in between throws.
+    /// It refuses on the sign-in connection, and for a request that has PROMOTED its identity (a verified staff member or business: the rollback would drop what the request proved,
+    /// and replaying a proof onto a different connection is exactly what must never be a side effect of "giving a connection back").
     /// </summary>
     internal async Task PauseAsync(CancellationToken ct = default)
     {
         if (!IsOpen) throw new InvalidOperationException("No request transaction to pause.");
+        if (IsSignInConnection) throw new InvalidOperationException("The sign-in connection cannot be paused: its transaction is the sign-in itself.");
+        if (_promoted.Count > 0) throw new InvalidOperationException("A request that has promoted its identity (a verified staff member or business) cannot pause its transaction.");
         await RollbackAsync(ct);
         await _transaction!.DisposeAsync();
         _transaction = null;
@@ -71,13 +75,27 @@ public class RequestDb : IAsyncDisposable
     internal async Task ResumeAsync(CancellationToken ct = default)
     {
         if (_connection is not null || _dataSource is null) throw new InvalidOperationException("The request transaction is not paused.");
-        _connection = await _dataSource.OpenConnectionAsync(ct);
-        _transaction = await _connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        _completed = false;
-        foreach (var (name, value) in _settings)
-            await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
-        foreach (var (name, value) in _promoted)
-            await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+        try
+        {
+            _connection = await _dataSource.OpenConnectionAsync(ct);
+            _transaction = await _connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            _completed = false;
+            foreach (var (name, value) in _settings)
+                await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+            foreach (var (name, value) in _promoted)
+                await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+        }
+        catch
+        {
+            // FAIL CLOSED: a transaction whose identity settings are not all in place is never kept. Roll it back, give the connection to the pool, and leave the request with no
+            // connection at all (every query then throws), so nothing can run in a half-built context and nothing in the pool carries a tenant.
+            if (_transaction is not null) { try { await _transaction.DisposeAsync(); } catch (Exception) { /* the connection is discarded below */ } }
+            if (_connection is not null) { try { await _connection.DisposeAsync(); } catch (Exception) { /* nothing more to do */ } }
+            _transaction = null;
+            _connection = null;
+            _completed = true;
+            throw;
+        }
     }
 
     public Task<IEnumerable<T>> QueryAsync<T>(string sql, object? args = null, CancellationToken ct = default) =>
