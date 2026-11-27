@@ -30,7 +30,9 @@ export ConnectionStrings__Auth="Host=${PGHOST};Port=${PGPORT:-5432};Database=$AP
 psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_scanner login password '$PORTICO_SCANNER_PASSWORD'" \
   || { echo "portico_scanner does not exist yet in this cluster: apply the migrations once (setup.sh) or add the alter role to serve-app.sh after its migrations" >&2; exit 1; }
 export ConnectionStrings__Scanner="Host=${PGHOST};Port=${PGPORT:-5432};Database=$APPDB;Username=portico_scanner;Password=$PORTICO_SCANNER_PASSWORD"
-# no clamd in this run: the worker fails closed, which is what the fixture documents stay pending for
+# NO clamd in this run, on purpose: the worker is on and every scan fails closed, so the fixture documents stay pending. What this run proves is that the app starts with the worker
+# and the scanner login, serves the public form and the request-limit specs while the worker keeps failing, and logs its passes. It does NOT prove a file is scanned or released:
+# that is proved against a real clamd by artifacts/w2/w2.4/scripts/flows-on-main-harness.sh and real-clamd-paths.sh, and by the dotnet tests with a fake daemon.
 export Scanner__Worker__IntervalSeconds=5
 
 "$SERVE_APP" "$ROOT" "$PORT" "$WORK" > "$LOG" 2>&1 &
