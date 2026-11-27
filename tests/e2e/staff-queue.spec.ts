@@ -330,14 +330,14 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     expect(queryRows<{ status: string }>(`select status from submission where id = '${fx.id}'`)[0]!.status).toBe('declined');
   });
 
-  for (const [label, status, body, words] of [
-    ['the application is no longer in that state (409)', 409, { error: { code: 'invalid_transition', message: 'x' } }, /can't be changed to that/],
-    ['the role may not decide (403)', 403, { error: { code: 'forbidden', message: 'x' } }, /role doesn't allow decisions/],
-    ['the server fails (500)', 500, { error: { code: 'internal_error', message: 'x' } }, /Something went wrong on our side/],
+  for (const [label, status, body, words, fixtureName] of [
+    ['the application is no longer in that state (409)', 409, { error: { code: 'invalid_transition', message: 'x' } }, /can't be changed to that/, 'Refuse conflict'],
+    ['the role may not decide (403)', 403, { error: { code: 'forbidden', message: 'x' } }, /role doesn't allow decisions/, 'Refuse role'],
+    ['the server fails (500)', 500, { error: { code: 'internal_error', message: 'x' } }, /Something went wrong on our side/, 'Refuse server'],
   ] as const) {
     test(`a refused decision says what happened and what to do: ${label}`, async ({ page, context, as, a11y }) => {
       await sessionFor(context, as, 'staff_reviewer');
-      const fx = createSubmission({ tenant: 'lakeforest', businessName: named(`Refuse ${status}`), minutesAhead: 34 });
+      const fx = createSubmission({ tenant: 'lakeforest', businessName: named(fixtureName), minutesAhead: 34 });
       await page.route(DETAIL(fx.id), (route) => (route.request().method() === 'PATCH' ? json(route, status, body) : route.fallback()));
       await page.goto(ROUTES.staffSubmission(fx.id));
       const detail = page.getByRole('region', { name: 'Application details' });

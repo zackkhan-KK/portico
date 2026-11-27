@@ -82,7 +82,7 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
     public sealed record Page(IReadOnlyList<SubmissionSummary> Items, string? NextCursor);
 
     public sealed record DocumentMetadata(
-        Guid Id, string Filename, string ContentType, long ByteSize, string ScanStatus, DateTime UploadedAt);
+        Guid Id, string Filename, string ContentType, long ByteSize, string ScanStatus, DateTime UploadedAt, bool Downloadable);
 
     public sealed record SubmissionDetail(
         Guid Id, string? Reference, string Status, string FormKey, int FormVersion,
@@ -199,7 +199,8 @@ public sealed class StaffSubmissionsEndpoints : IEndpointModule
         if (row is null) return NotFound();
 
         var documents = (await db.QueryAsync<DocumentMetadata>("""
-            select id, filename, content_type, byte_size, scan_status, uploaded_at
+            select id, filename, content_type, byte_size, scan_status, uploaded_at,
+                   scan_status = 'clean' as downloadable
             from submission_document
             where submission_id = @id
             order by uploaded_at, id
