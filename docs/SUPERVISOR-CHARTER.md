@@ -79,6 +79,7 @@ Order is fixed. ~~Parallelism is three at a time, never six.~~ **Superseded by o
 | — | W6 | Continuous. Owns harness, CI, the gate, status.sh | all |
 | — | W7 survivor backlog | The blocking survivor set in §4 | F1, F2, F3 |
 | — | W8 audit | Continuous. Independent audit: SDET, code, UX, and whether STATUS is true. Reports to the supervisor only | all |
+| — | W9 design | Continuous. Surface specs ahead of the builders, the shared shell, the one stylesheet. Reports to the supervisor only | W2, W3, W4, W5 |
 
 W1 is the only serial dependency. The moment W1.1a merges, start W2 and W4
 alongside W1.1b. W7 runs throughout and is not gated on anything.

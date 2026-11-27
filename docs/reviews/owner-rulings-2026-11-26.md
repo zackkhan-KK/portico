@@ -601,3 +601,96 @@ defer a whole W8 report by one cycle when a merge is in flight, but not two.
 The supervisor records on its `Dispatched` line which W8 findings it accepted
 and which it deferred. A finding that is neither dispatched nor deferred in
 writing is the audit failing quietly, which is the thing W8 was created to stop.
+
+---
+
+## 14. W9, the design window. Owner directive, 27 Nov, built differently from how it was asked.
+
+The owner asks for a window of frontend SME agents, UI/UX designer teams and a
+UX auditor, to "fully develop the frontend in parallel", reporting to the
+supervisor, which then wires backend to frontend by delegating to other windows.
+
+Established as **W9** in charter §3, with four agents. One part of the request is
+deliberately not built, and this section says why on the record.
+
+### 14.1 What is not built: a second window writing frontend code
+
+W2, W3, W4 and W5 are writing frontend code right now. W2.1 merged the shared
+shell and the public registration form. W4.2 merged the staff console and queue,
+and flows 3 and 4 pass end to end on main. W3.2 is mid-rework on the business
+portal. There is no unbuilt frontend to parallelise; there is a frontend in
+flight across four workstreams.
+
+A fifth writer on the same surfaces produces exactly the defect this build has
+already paid for. `src/Portico.Api/Web/Assets/staff.css` sits beside
+`portico.css` today, and `_StaffLayout` had to be dropped for the shared `_Shell`
+in W4.2 round 2, because two workstreams styled the same product twice. Adding
+another writer makes that worse, and it adds review rounds to the one bottleneck
+that ruling 11 identified as the threat to 8 Dec.
+
+Two further constraints rule out "latest techniques" in the sense of a new stack.
+`tests/e2e/public-form-errors.spec.ts` and `tests/e2e/staff-queue.spec.ts`
+contain tests that pass with JavaScript disabled, and they pass now. Session
+cookies are `__Host-` prefixed and there is no client build step. A framework,
+client router or bundler introduced eleven days from the target would break the
+JS-off tests, the accessibility work proposal §10 commits to, and flow 6. In this
+codebase "modern" means modern CSS and correct semantic HTML.
+
+### 14.2 What is built: the authority that was actually missing
+
+`docs/DESIGN-DIRECTION.md` is a standards document, not a set of designs. Until
+now each surface has been invented by whichever workstream built it. The cost is
+already visible: W3.2 round 1 came back with "staff cannot reach the new pages
+from the console" and "flow 2 is not yet one journey in the tests." Those are
+information-architecture failures. No agent owned information architecture.
+
+W9 owns it, and it works **ahead** of the builders rather than beside them. A
+surface spec exists before the surface is built, so the page arrives closer to
+approvable. That reduces review rounds instead of adding them, which is the only
+way a new stream helps at this point in the schedule.
+
+### 14.3 The agents
+
+`design-lead`, `ux-designer`, `ui-designer`, `frontend-architect`. Each names the
+skills it loads: `design-skills:journey-mapping`,
+`design-skills:interaction-design`, `design-skills:ux-writing`,
+`design-skills:design-systems`, `design-skills:design-elevation`,
+`design-skills:design-critique`, `design-skills:design-ops`,
+`anthropic-skills:frontend-design`, `zizi-skills:frontend`, and the Figma tools
+where a visual is faster drawn than written.
+
+The UX auditor the owner asked for already exists as `inspector-ux` in W8, and it
+audits W9's output independently. `sme-frontend` and `sme-accessibility` review
+it in the normal loop. So the full set is present: designers who design, SMEs who
+review, and an auditor outside both.
+
+### 14.4 The ownership line, which is the whole point
+
+W9 writes only: `src/Portico.Api/Pages/Shared/**`,
+`src/Portico.Api/Web/Assets/portico.css`, `design/portico-tokens.json`,
+`docs/DESIGN-DIRECTION.md`, and `docs/design/surface-*.md`.
+
+W9 never writes a feature page. Those belong to the workstream building the flow.
+One writer per artefact.
+
+Feature workstreams consume W9's named components rather than inventing their
+own. A workstream that needs a component W9 has not built requests it; it does
+not add a second layout or a second stylesheet.
+
+### 14.5 Reporting line
+
+W9 reports to the supervisor, which delegates implementation to W2 to W5. W9
+never hands work to a workstream directly. This is what the owner described and
+what §1 already requires.
+
+### 14.6 First task
+
+Fold `staff.css` into `portico.css` and delete it, proving the staff surfaces
+unchanged with the e2e specs and the harness. It is the live divergence, it is
+small, and it is the clearest demonstration of what the window is for.
+
+### 14.7 Sequencing
+
+Do not redesign flows 3 and 4; they are on main and passing. Specs are needed
+for what is coming and has none: the business portal and claim screens (W3), and
+export (W5).
