@@ -105,7 +105,11 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
     {
         // With the hash INSIDE the lock, each attempt would hold it for 1.5 s: the third queued attempt waits out the 3 s
         // lock_timeout and is recorded as a timeout. Outside the lock the checks run in parallel and nobody waits.
-        using var host = new PorticoApiFactory(fx.AppConnectionString)
+        // Pools of 8 (the sign-in connection string follows the app one): the 30 attempts queue for a free connection, as
+        // they must when a burst is bigger than the pool, instead of opening 30 + 30 connections on a server that also holds
+        // the idle pools of the shared host (that was the 53300 behind the 500s this test first showed).
+        var smallPools = new Npgsql.NpgsqlConnectionStringBuilder(fx.AppConnectionString) { MaxPoolSize = 8 }.ConnectionString;
+        using var host = new PorticoApiFactory(smallPools)
         {
             ExtraServices = services =>
             {
@@ -121,8 +125,8 @@ public sealed class StaffAuthConcurrencyTests(PorticoFixture fx)
 
         var statuses = await Task.WhenAll(Enumerable.Range(0, Burst).Select(async i =>
             (await StaffLogin.PasswordStepAsync(client, fx.LakeSlowHash.Email, $"wrong {i}")).Response.StatusCode));
-        if (statuses.Any(s => s == HttpStatusCode.InternalServerError))
-            Assert.Fail("a 500 under load; the host logged: " + string.Join(" || ", host.CapturedLogs().Where(l => l.Contains(" Error:")).Select(l => l[..Math.Min(l.Length, 600)]).Take(2)));
+        if (statuses.Any(s => s != HttpStatusCode.Unauthorized))
+            Assert.Fail("not every sign-in under load was a plain 401 (" + string.Join(",", statuses.GroupBy(s => (int)s).Select(g => $"{g.Key}x{g.Count()}")) + "); the host logged: " + string.Join(" || ", host.CapturedLogs().Where(l => l.Contains(" Error:")).Select(l => l[..Math.Min(l.Length, 600)]).Take(2)));
         Assert.All(statuses, s => Assert.Equal(HttpStatusCode.Unauthorized, s));
 
         var state = await AuthAuditQueries.StaffStateAsync(fx, fx.LakeSlowHash.Id);

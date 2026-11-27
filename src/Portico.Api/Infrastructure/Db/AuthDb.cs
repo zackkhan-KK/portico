@@ -65,7 +65,7 @@ public static class DataSourceRegistrationAuth
                 throw new InvalidOperationException(
                     "ConnectionStrings:Auth is not configured. Sign-in and claim run on the portico_auth role (migration 010), " +
                     "a different login from ConnectionStrings:App with a different password.");
-            return new NpgsqlDataSourceBuilder(cs).Build();
+            return new NpgsqlDataSourceBuilder(PoolDefaults.Apply(cs, PoolDefaults.AuthMaxPoolSize)).Build();
         });
         services.AddScoped<AuthDb>();
         return services;

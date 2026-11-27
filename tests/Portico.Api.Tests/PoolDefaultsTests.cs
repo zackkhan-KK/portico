@@ -22,6 +22,7 @@ public sealed class PoolDefaultsTests
     [Theory]
     [InlineData("Maximum Pool Size=7")]
     [InlineData("MaxPoolSize=7")]
+    [InlineData("maximum pool size=7")]
     public void An_operator_set_bound_is_never_overridden(string keyword)
     {
         Assert.Equal(7, MaxPool(PoolDefaults.Apply($"Host=db;Database=portico;Username=portico_app;{keyword}", PoolDefaults.AppMaxPoolSize)));

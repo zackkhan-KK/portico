@@ -261,6 +261,6 @@ public static class DataSourceRegistration
             var cs = sp.GetRequiredService<IConfiguration>().GetConnectionString("App");
             if (string.IsNullOrWhiteSpace(cs))
                 throw new InvalidOperationException("ConnectionStrings:App is not configured.");
-            return new NpgsqlDataSourceBuilder(cs).Build();
+            return new NpgsqlDataSourceBuilder(PoolDefaults.Apply(cs, PoolDefaults.AppMaxPoolSize)).Build();
         });
 }

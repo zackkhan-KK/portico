@@ -15,5 +15,16 @@ internal static class PoolDefaults
     public const int AppMaxPoolSize = 40;
     public const int AuthMaxPoolSize = 20;
 
-    public static string Apply(string connectionString, int defaultMaxPoolSize) => connectionString;
+    /// <summary>The connection string with "Maximum Pool Size" set to the default, unless the string already names a bound.</summary>
+    public static string Apply(string connectionString, int defaultMaxPoolSize)
+    {
+        // MaxPoolSize reads 100 both when unset and when set to 100, and Npgsql's builder answers ContainsKey for every
+        // keyword it knows, so look at the keys the string itself names (spelling variants: "Maximum Pool Size", "MaxPoolSize").
+        var named = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = connectionString };
+        var bounded = named.Keys.Cast<string>()
+            .Select(k => k.Replace(" ", "").Replace("_", "").ToLowerInvariant())
+            .Any(k => k is "maximumpoolsize" or "maxpoolsize");
+        if (bounded) return connectionString;
+        return new NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = defaultMaxPoolSize }.ConnectionString;
+    }
 }
