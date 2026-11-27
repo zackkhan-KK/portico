@@ -5,7 +5,8 @@
 #   PGHOST=127.0.0.1 PGPORT=55473 PGUSER=postgres PGPASSWORD=... PORTICO_APP_PASSWORD=... \
 #     tests/scripts/e2e-local.sh --project=e2e staff-queue
 #
-# Arguments are passed to `playwright test`. Environment:
+# Arguments are passed to `playwright test`, unless E2E_COMMAND is set: then that command runs instead, from tests/,
+# against the same served app (used for cross-browser checks that are not specs). Environment:
 #   DB                    database name (default portico), the one setup.sh created
 #   PORTICO_APP_PASSWORD  password setup.sh gave the portico_app role (the app connects as portico_app)
 #   E2E_PORT              HTTPS port for the app (default 7443)
@@ -72,4 +73,4 @@ PORTICO_BASE_URL="https://lakeforest.localhost:$PORT" \
 PORTICO_TEST_ACCOUNTS="$WORK/accounts.json" \
 DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$DB" \
 PORTICO_STRICT_SURFACES=1 \
-  npx playwright test -c scripts/playwright.local.config.ts "$@"
+  bash -c 'if [[ -n "${E2E_COMMAND:-}" ]]; then eval "$E2E_COMMAND"; else npx playwright test -c scripts/playwright.local.config.ts "$@"; fi' _ "$@"
