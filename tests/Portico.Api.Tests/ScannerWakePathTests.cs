@@ -107,6 +107,8 @@ public sealed class ScannerWakePathTests(PorticoFixture fx)
             await WaitForPassesAsync(scanner, 2, TimeSpan.FromSeconds(30));
             var first = await ListenerBackendAsync();
             Assert.NotNull(first);
+            var worker = scanner.Services.GetServices<IHostedService>().OfType<ScanWorker>().Single();
+            var passesBefore = worker.Passes;                       // taken BEFORE the termination: the catch-up pass on reconnecting is the one after this number, however fast it runs
             await using (var admin = await fx.OpenPrivilegedAsync()) await admin.ExecuteScalarAsync<bool>("select pg_terminate_backend(@pid)", new { pid = first });
 
             int? second = null;
@@ -114,8 +116,7 @@ public sealed class ScannerWakePathTests(PorticoFixture fx)
             while (DateTime.UtcNow < until && (second = await ListenerBackendAsync()) is null || second == first) await Task.Delay(200);
             Assert.True(second is not null && second != first, "the listener did not come back on a new connection");
 
-            var worker = scanner.Services.GetServices<IHostedService>().OfType<ScanWorker>().Single();
-            await WaitForPassesAsync(scanner, worker.Passes + 1, TimeSpan.FromSeconds(30));   // its catch-up pass on reconnecting is done: what follows is the NOTIFY's doing
+            await WaitForPassesAsync(scanner, passesBefore + 1, TimeSpan.FromSeconds(30));    // its catch-up pass on reconnecting is done: what follows is the NOTIFY's doing
             var id = await NewPendingDocumentAsync();
             await using (var sender = await fx.OpenPrivilegedAsync()) await sender.ExecuteAsync("select pg_notify('portico_scan_wake', '')");
 
