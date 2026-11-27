@@ -57,12 +57,15 @@ public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
 
     public string Root { get; }
 
+    private readonly Func<string, Stream>? _createProbe;
+
     public LocalDiskAttachmentStore(string root, string contentRoot) : this(root, contentRoot, null, null) { }
 
     /// <param name="ownerOf">Who owns a path (a Unix user id). Null: ask the operating system. A seam for tests.</param>
     /// <param name="effectiveUser">The user id this process runs as. Null: ask the operating system.</param>
-    public LocalDiskAttachmentStore(string root, string contentRoot, Func<string, uint>? ownerOf, Func<uint>? effectiveUser)
+    public LocalDiskAttachmentStore(string root, string contentRoot, Func<string, uint>? ownerOf, Func<uint>? effectiveUser, Func<string, Stream>? createProbe = null)
     {
+        _createProbe = createProbe;
         if (!Path.IsPathRooted(root)) throw new InvalidOperationException("Attachments:RootPath must be an absolute path.");
         Root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
 

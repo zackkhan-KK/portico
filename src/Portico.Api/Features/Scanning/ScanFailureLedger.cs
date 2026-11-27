@@ -12,7 +12,7 @@ using System.Collections.Concurrent;
 
 namespace Portico.Api.Features.Scanning;
 
-public enum FailureKind { Outage, Deterministic, Timeout, Missing }
+public enum FailureKind { Outage, Deterministic, Timeout, Missing, Infrastructure }
 
 public readonly record struct FailureCounts(int Attempts, int Deterministic, int Timeouts, int Missing);
 
@@ -53,4 +53,7 @@ public sealed class ScanFailureLedger
     public int RecordFailure(Guid document, bool deterministic) => Record(document, deterministic ? FailureKind.Deterministic : FailureKind.Outage).Deterministic;
 
     public void Forget(Guid document) => _failures.TryRemove(document, out _);
+
+    /// <summary>W2.9 red stub.</summary>
+    public void ClearInfrastructurePauses() { }
 }

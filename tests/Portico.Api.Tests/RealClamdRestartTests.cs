@@ -177,4 +177,55 @@ public sealed class RealClamdRestartTests(PorticoFixture fx)
         }
         finally { Docker("rm", "-f", Container); }
     }
+
+    [Fact]
+    public async Task A_real_clamd_stopped_for_many_scan_intervals_strands_no_document_which_stays_pending_and_is_cleared_when_clamd_is_back()
+    {
+        // W6's deploy-1 proof t1-clamd-down-long: with clamd down for a long window the document ended `skipped` after five failed scans and was never released. The ledger's clock is
+        // moved by hand (61 s a step: a scan interval is 15 s and the ledger's pause is 60 s, so each step is one pass that really looks), against the REAL daemon, which is really stopped.
+        if (Environment.GetEnvironmentVariable("PORTICO_REAL_CLAMD_RESTART") != "1") { Console.WriteLine("REAL-CLAMD-DOWN: skipped (PORTICO_REAL_CLAMD_RESTART is not 1)"); return; }
+        Console.WriteLine("REAL-CLAMD-DOWN: running");
+
+        await using var admin = await fx.OpenPrivilegedAsync();
+        var tenant = await admin.ExecuteScalarAsync<Guid>("insert into tenant (slug, name) values (@s, 'Real Clamd Down Town') returning id", new { s = $"rd-{Guid.NewGuid():N}"[..14] });
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Scanner:Clamd:TimeoutSeconds"] = "5" }).Build();
+        var endpoint = new ClamdEndpointProvider(ClamdEndpoint.Parse($"tcp://127.0.0.1:{Port}", TimeSpan.FromSeconds(5), AttachmentRules.HardMaxBytes));
+        var client = new ClamdClient(endpoint);
+        var clock = DateTime.UtcNow;
+        var ledger = new ScanFailureLedger { Clock = () => clock };
+        var gate = new ScanCanaryGate(client, config, new Env("Production"), NullLogger<ScanCanaryGate>.Instance);
+        var runner = new ScanRunner(fx.Scanner.Services.GetRequiredService<ScannerDbFactory>(), fx.Factory.Services.GetRequiredService<IAttachmentStore>(), client, ledger, config,
+            NullLogger<ScanRunner>.Instance, gate);
+
+        try
+        {
+            StartClamd(alertEncrypted: true);
+            Assert.True(await WaitForClamdAsync(TimeSpan.FromMinutes(4)), "clamd did not come up");
+            var warm = await NewDocumentAsync(tenant, AttachmentUnitTests.PdfBytes());
+            Assert.Equal(1, (await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant))).Clean);
+            Assert.Equal("clean", await StatusAsync(warm));
+
+            Docker("stop", "-t", "2", Container);                                  // clamd DOWN
+            var doc = await NewDocumentAsync(tenant, AttachmentUnitTests.PdfBytes());
+            for (var interval = 1; interval <= 10; interval++)                     // ten scans, twice what used to end a document
+            {
+                var pass = await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
+                Assert.Equal(0, pass.Clean);
+                Assert.Equal("pending", await StatusAsync(doc));
+                clock += TimeSpan.FromSeconds(61);
+            }
+            var down = await AuditAsync(doc);
+            Assert.DoesNotContain(down, a => a.Action == "document.scan_status_set");        // no verdict of any kind, in particular not `skipped`
+            Console.WriteLine($"REAL-CLAMD-DOWN: after 10 scans with clamd stopped the document is {await StatusAsync(doc)}, audit rows: {down.Count}");
+
+            StartClamd(alertEncrypted: true);                                      // clamd BACK
+            Assert.True(await WaitForClamdAsync(TimeSpan.FromMinutes(4)), "clamd did not come back");
+            clock += TimeSpan.FromSeconds(61);
+            var resumed = await runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
+            Assert.Equal(1, resumed.Clean);
+            Assert.Equal("clean", await StatusAsync(doc));
+            Console.WriteLine("REAL-CLAMD-DOWN: after clamd came back the document is: clean");
+        }
+        finally { Docker("rm", "-f", Container); }
+    }
 }
