@@ -12,7 +12,7 @@ import { syntheticValues } from '../../tests/lib/forms.ts';
 const { request } = createRequire(new URL('../../tests/package.json', import.meta.url))('@playwright/test');
 const [cmd, base, ...rest] = process.argv.slice(2);
 if (!cmd || !base) { console.error('usage: upload-proof.mjs upload <base> | download <base> <accounts.json> <document id> [--sha <hex>]'); process.exit(64); }
-if (!/^https:\/\/[a-z0-9-]+\.localhost(:\d+)?$/.test(base)) { console.error('refusing: the base URL must be https://<tenant>.localhost[:port] (a loopback proof host)'); process.exit(64); }
+if (!/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.localhost(:\d+)?$/.test(base)) { console.error('refusing: the base URL must be https://<tenant>[.<base>].localhost[:port] (a loopback proof host)'); process.exit(64); }
 const ctx = await request.newContext({ baseURL: base, ignoreHTTPSErrors: true });
 
 if (cmd === 'upload') {

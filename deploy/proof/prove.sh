@@ -81,6 +81,9 @@ flood() {         # flood <n> <curl args...>: n requests, a count of each status
 client() {        # client <network> <shell command>: a throwaway container with curl (the app image has it) on that network; prints its address first line is the caller's business
   local net="$1"; shift; docker run --rm --network "$net" --entrypoint sh "portico-app:$TAG" -c "$*"
 }
+tenant_base() {   # the browser-facing origin of the first tenant: the proxy's HTTPS port, under the base domain when the tree can be served behind a proxy, else lakeforest.localhost with TLS of its own
+  if [[ -n "${PROOF_DIRECT_TLS:-}" ]]; then echo "https://lakeforest.localhost:$PORT"; else echo "https://lakeforest.$(envval PORTICO_BASE_DOMAIN):$PORT"; fi
+}
 app_image_ok() { docker image inspect "portico-app:$TAG" > /dev/null 2>&1 || { echo "FAIL: image portico-app:$TAG does not exist: run the up step first" >&2; return 1; }; }
 
 case "$step" in
@@ -263,7 +266,7 @@ case "$step" in
     if [[ $has_role -eq 1 && -z "${PROOF_SCANNER:-}" ]]; then { header; echo "CLAMD DOWN: FAIL (this tree has the scanner role (PorticoRole.cs): run with PROOF_SCANNER=1 so a scanner service exists to scan the file once clamd returns)"; } | sanitise > "$LOG"; finish; exit 1; fi
     if [[ $has_role -eq 0 && -n "${PROOF_SCANNER:-}" ]]; then { header; echo "CLAMD DOWN: FAIL (PROOF_SCANNER=1, but this tree has no scanner role)"; } | sanitise > "$LOG"; finish; exit 1; fi
     acc="${PROOF_ACCOUNTS:-$DIR/accounts.json}"
-    cname="${PROJECT}-clamd-1"; base="https://lakeforest.localhost:$PORT"; fail=0
+    cname="${PROJECT}-clamd-1"; base="$(tenant_base)"; fail=0
     probe() { ( cd "$ROOT" && node deploy/proof/upload-proof.mjs download "$base" "$acc" "$doc" --sha "$sha" ); }
     {
       header
@@ -315,7 +318,7 @@ case "$step" in
   seed-doc)
     # One uploaded PDF that is scanned CLEAN (clamd up), so the backup and the restore have a real, downloadable file. Its id is kept in $DIR/clean-doc.
     ensure_env
-    acc="${PROOF_ACCOUNTS:-$DIR/accounts.json}"; base="https://lakeforest.localhost:$PORT"
+    acc="${PROOF_ACCOUNTS:-$DIR/accounts.json}"; base="$(tenant_base)"
     {
       header
       echo "clamd: $(docker inspect -f '{{.State.Health.Status}}' "${PROJECT}-clamd-1")"
@@ -454,7 +457,7 @@ case "$step" in
     # After backup-restore: the RESTORED stack serves the restored file to a restored staff account. That needs all three parts of the backup: the database (the document row and the
     # account), the attachments volume (the bytes) and the keys volume (the staff TOTP secret and the session cookies are protected with the restored key ring).
     ensure_env
-    acc="${PROOF_ACCOUNTS:-$DIR/accounts.json}"; base="https://lakeforest.localhost:$PORT"
+    acc="${PROOF_ACCOUNTS:-$DIR/accounts.json}"; base="$(tenant_base)"
     {
       header
       doc="$(cat "$DIR/clean-doc" 2>/dev/null)"; [[ -n "$doc" ]] || doc="$(psql_db -c "select id from submission_document limit 1")"
@@ -670,7 +673,19 @@ case "$step" in
       docker rm -f "$cb" > /dev/null 2>&1
       echo; echo "### a body that does not arrive within the deadline is cut by the proxy: one byte, then nothing, through the proxy (INTAKE_BODY_DEADLINE_SECONDS=$(envval INTAKE_BODY_DEADLINE_SECONDS))"
       t0=$(date +%s)
-      o="$( (printf 'a'; sleep 45) | curl -sk -m 60 -o /dev/null -w '%{http_code} after %{time_total}s' --resolve "$th:$PORT:127.0.0.1" -X POST -H 'Transfer-Encoding: chunked' -H 'Content-Type: application/json' -T - "https://$th:$PORT/api/auth/staff/login" 2>&1)"; el=$(( $(date +%s) - t0 ))
+      # A raw client: it sends the headers and ONE chunk, then only LISTENS, so the time to the server's answer or close is the server's, not the client's (curl -T - sits in its own stdin read).
+      o="$(python3 - "$PORT" "$th" <<'PY'
+import socket, ssl, sys, time
+port, host = int(sys.argv[1]), sys.argv[2]
+ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+t = ctx.wrap_socket(socket.create_connection(("127.0.0.1", port)), server_hostname=host)
+t.sendall(f"POST /api/auth/staff/login HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n".encode())
+t0 = time.time(); t.settimeout(60)
+try: data = t.recv(300).split(b"\r\n")[0].decode(errors="replace") or "closed with no answer"
+except Exception as e: data = "no answer: " + type(e).__name__
+print(f"{data} after {time.time() - t0:.1f}s")
+PY
+)"; el=$(( $(date +%s) - t0 ))
       echo "slow body: $o (wall $el s)"
       [[ $el -ge 15 && $el -le 35 ]] && echo "slow body cut after about $el s, near the $(envval INTAKE_BODY_DEADLINE_SECONDS) s deadline: ok" || { echo "slow body NOT cut near the deadline"; bad=$((bad + 1)); }
       echo; [[ $bad -eq 0 ]] && echo "PROXY: PASS" || echo "PROXY: FAIL ($bad)"
