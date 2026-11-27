@@ -32,6 +32,10 @@ drop function if exists delete_unconsumed_upload_keys(uuid, text[], interval);
 drop function if exists known_storage_keys(uuid, text[]);
 drop function if exists list_pending_documents(uuid, timestamptz, uuid);
 drop function if exists delete_own_unconsumed_upload_keys(uuid, text[]);
+drop function if exists record_upload_refusal(uuid, text, text);
+drop function if exists list_tenants_with_pending();
+drop index if exists upload_intent_quota_idx;
+drop index if exists submission_document_pending_idx;
 drop function if exists list_unconsumed_upload_keys(uuid, interval);
 drop function if exists list_tenant_ids();
 

@@ -19,9 +19,9 @@
 --
 -- WHO MAY EXECUTE WHAT
 --   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout, and the one
---                 cleanup it may run, delete_own_unconsumed_upload_keys (only intents the calling transaction inserted, at most 20).
---   portico_scanner  the scan and sweep WORKER (ConnectionStrings:Scanner), which never serves a request, and exactly SIX functions:
---                 set_document_scan_status (which also checks session_user), list_pending_documents, list_tenant_ids,
+--                 cleanup it may run, delete_own_unconsumed_upload_keys (only intents the calling transaction inserted, at most 20), and record_upload_refusal (the audit row of a refused upload).
+--   portico_scanner  the scan and sweep WORKER (ConnectionStrings:Scanner), which never serves a request, and exactly SEVEN functions:
+--                 set_document_scan_status (which also checks session_user), list_pending_documents, list_tenant_ids, list_tenants_with_pending,
 --                 list_unconsumed_upload_keys, delete_unconsumed_upload_keys (the sweep's delete) and known_storage_keys. The
 --                 request path cannot record a verdict, list the queue or run the sweep.
 --   portico_auth  sign-in and claim: the ONLY role that can execute session_create and token_issue, and the lockout,
@@ -62,6 +62,7 @@ declare
     -- role,           signature
     ['portico_app',  'get_active_form(uuid,text)'],
     ['portico_app',  'delete_own_unconsumed_upload_keys(uuid,text[])'],
+    ['portico_app',  'record_upload_refusal(uuid,text,text)'],
     ['portico_app',  'issue_upload_intent(uuid,text,bigint,text,text,text)'],
     ['portico_app',  'list_active_forms(uuid)'],
     ['portico_app',  'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)'],
@@ -90,6 +91,7 @@ declare
     ['portico_scanner', 'known_storage_keys(uuid,text[])'],
     ['portico_scanner', 'list_pending_documents(uuid,timestamp with time zone,uuid)'],
     ['portico_scanner', 'list_tenant_ids()'],
+    ['portico_scanner', 'list_tenants_with_pending()'],
     ['portico_scanner', 'list_unconsumed_upload_keys(uuid,interval)'],
     ['portico_scanner', 'set_document_scan_status(uuid,text,text)']
   ];

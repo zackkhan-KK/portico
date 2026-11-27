@@ -140,7 +140,7 @@ drop index if exists upload_intent_expiry_idx;
 create index if not exists upload_intent_sweep_idx on upload_intent (tenant_id, expires_at) where consumed_at is null;
 
 -- The quota reads the tenant's uploads of the last 24 hours (all of them, consumed or not), newest first.
-create index if not exists upload_intent_quota_idx on upload_intent (tenant_id, created_at);
+create index if not exists upload_intent_quota_idx on upload_intent (tenant_id, created_at) include (ip_hash, max_bytes);
 
 -- ---------------------------------------------------------------------------
 -- scan_status: born pending, and only ever pending -> a verdict (review items 3 and 4).
@@ -220,6 +220,8 @@ declare
   v_key text;
   v_n bigint;
   v_bytes numeric;
+  v_src_n bigint;
+  v_src_bytes numeric;
 begin
   perform assert_session_tenant(p_tenant);
   if p_declared_type not in (
@@ -255,22 +257,22 @@ begin
   --   This is the database's backstop. The request rate limiter in front of it (W1.1b) and a concurrency cap on POST /register are required before
   --   public exposure (docs/PILOT-READINESS.md).
   perform pg_advisory_xact_lock(hashtextextended('portico.upload_quota:' || p_tenant::text, 0));
-  if p_ip_hash is not null then
-    select count(*) filter (where u.created_at > now() - interval '1 hour'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
-    from upload_intent u
-    where u.tenant_id = p_tenant and u.ip_hash = p_ip_hash and u.created_at > now() - interval '24 hours';
-    if v_n >= 50 or v_bytes + p_max_bytes > 209715200 then
-      -- 54000 (program_limit_exceeded), NOT an SQLSTATE of class 53: Npgsql reads class 53 as transient and ends the transaction, which would take the
-      -- caller's savepoint rollback with it. The application matches this SQLSTATE AND this message, so another 54000 is never mistaken for it.
-      raise exception 'upload_quota_exceeded' using errcode = '54000';
-    end if;
-  end if;
-  select count(*) filter (where u.created_at > now() - interval '1 hour'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
+  -- ONE aggregate over the tenant's last 24 hours (answered from upload_intent_quota_idx alone: tenant_id, created_at, and ip_hash and max_bytes INCLUDEd), with FILTERs for the
+  -- hour and for the source. Each refusal carries a HINT naming the cap that was hit (source_count_1h, source_bytes_24h, tenant_count_1h, tenant_bytes_24h), so the application can
+  -- tell the visitor the truth about when to come back (an hour, or a day) and audit which cap it was.
+  select count(*)                       filter (where p_ip_hash is not null and u.ip_hash = p_ip_hash and u.created_at > now() - interval '1 hour'),
+         coalesce(sum(u.max_bytes)      filter (where p_ip_hash is not null and u.ip_hash = p_ip_hash), 0),
+         count(*)                       filter (where u.created_at > now() - interval '1 hour'),
+         coalesce(sum(u.max_bytes), 0)
+    into v_src_n, v_src_bytes, v_n, v_bytes
   from upload_intent u
   where u.tenant_id = p_tenant and u.created_at > now() - interval '24 hours';
-  if v_n >= 2000 or v_bytes + p_max_bytes > 5368709120 then
-    raise exception 'upload_quota_exceeded' using errcode = '54000';   -- see the comment above: 54000, matched with the message
-  end if;
+  -- 54000 (program_limit_exceeded), NOT an SQLSTATE of class 53: Npgsql reads class 53 as transient and ends the transaction, which would take the
+  -- caller's savepoint rollback with it. The application matches this SQLSTATE AND this message, so another 54000 is never mistaken for it.
+  if p_ip_hash is not null and v_src_n >= 50 then raise exception 'upload_quota_exceeded' using errcode = '54000', hint = 'source_count_1h'; end if;
+  if p_ip_hash is not null and v_src_bytes + p_max_bytes > 209715200 then raise exception 'upload_quota_exceeded' using errcode = '54000', hint = 'source_bytes_24h'; end if;
+  if v_n >= 2000 then raise exception 'upload_quota_exceeded' using errcode = '54000', hint = 'tenant_count_1h'; end if;
+  if v_bytes + p_max_bytes > 5368709120 then raise exception 'upload_quota_exceeded' using errcode = '54000', hint = 'tenant_bytes_24h'; end if;
 
   v_key := gen_random_uuid()::text || '/' || gen_random_uuid()::text;
 
@@ -579,6 +581,46 @@ begin
     returning u.storage_key;
 end $fn$;
 
+-- A refused upload (a quota cap, or a wait for the tenant lock that ran out) is audited: who (the hashed source), which cap, which tenant. The request path calls this AFTER it
+-- has rolled the refused request back (a row written inside the refused request would go with it). The function writes every row it is asked for; the APPLICATION asks at most
+-- once per source and reason per ten minutes (RefusalAuditLimiter), so a flood of refusals does not become a flood of audit rows. (The definer cannot read audit_event, so the
+-- database could not de-duplicate without a new privilege.)
+create or replace function record_upload_refusal(p_tenant uuid, p_reason text, p_ip_hash text)
+returns void
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+begin
+  perform assert_session_tenant(p_tenant);
+  if p_reason is null or p_reason not in ('source_count_1h', 'source_bytes_24h', 'tenant_count_1h', 'tenant_bytes_24h', 'lock_timeout') then
+    raise exception 'reason_invalid' using errcode = '22023';
+  end if;
+  insert into audit_event (tenant_id, actor_type, action, entity_type, after)
+  values (p_tenant, 'system', 'upload.refused', 'upload_intent', jsonb_strip_nulls(jsonb_build_object('reason', p_reason, 'ip_hash', left(p_ip_hash, 64))));
+end $fn$;
+
+-- The tenants that have documents waiting for a scan, in one call: the scan worker asks this instead of walking every tenant. It collects the tenants first (under the
+-- caller's own tenant setting: with none, every tenant), then looks at each through the partial pending index with that tenant set, and gives the setting back as it found it.
+create or replace function list_tenants_with_pending()
+returns table (tenant_id uuid)
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+declare
+  v_prev text := coalesce(current_setting('app.tenant_id', true), '');
+  v_ids uuid[];
+  v_t uuid;
+begin
+  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+    raise exception 'scanner_only' using errcode = '42501';
+  end if;
+  select coalesce(array_agg(t.id order by t.id), '{}') into v_ids from tenant t;
+  foreach v_t in array v_ids loop
+    perform set_config('app.tenant_id', v_t::text, true);
+    if exists (select 1 from submission_document d where d.tenant_id = v_t and d.scan_status = 'pending') then
+      tenant_id := v_t;
+      return next;
+    end if;
+  end loop;
+  perform set_config('app.tenant_id', v_prev, true);
+end $fn$;
+
 -- ---------------------------------------------------------------------------
 -- Owners for the new functions: portico_definer owns, PUBLIC does not execute. WHO executes is pinned in 990.
 -- ---------------------------------------------------------------------------
@@ -592,6 +634,8 @@ begin
     'known_storage_keys(uuid, text[])'::regprocedure,
     'list_pending_documents(uuid,timestamptz,uuid)'::regprocedure,
     'delete_own_unconsumed_upload_keys(uuid, text[])'::regprocedure,
+    'record_upload_refusal(uuid, text, text)'::regprocedure,
+    'list_tenants_with_pending()'::regprocedure,
     'set_document_scan_status(uuid, text, text)'::regprocedure
   ] loop
     execute format('alter function %s owner to portico_definer', f);
