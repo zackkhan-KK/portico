@@ -32,3 +32,20 @@ Two smaller things the page needs to show the truth:
 
 The spec describes the page for A and for B. Whichever you answer, I delete the
 other branch from the spec in the same commit that marks this ANSWERED.
+
+## Added 27 Nov (W9), two more, same thread
+
+3. **The open cap under reading B.** `opens` is one column on the job, capped at 5
+   (`Exports:MaxDownloadOpensPerJob`). If one job yields two download links, does
+   each file count against the same 5? If so, a clerk who downloads both files
+   twice is locked out of that job after the fifth click. The page will say
+   whichever is true; tell me which.
+4. **Failed jobs count against the 3-per-24h cap.** `export_request` counts every
+   job row created in the last 24 hours, whatever its status (w5.2
+   `db/migrations/012_export.sql`, the `select count(*) into v_made` with no status
+   filter). Three worker failures during a demo rehearsal lock the administrator out
+   for up to a day, and the page can only say "try again in N hours". A request, not
+   a ruling: would you exclude `failed` jobs, or at least `failed` jobs whose
+   `failure_code` is not caller-caused, from the count? This also goes to the
+   supervisor in W9's cycle report, since it changes your contract; the supervisor
+   decides, not this thread.
