@@ -184,14 +184,22 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
         var ip = PublicFormService.ClientIp(HttpContext.Connection.RemoteIpAddress);
         StoredAttachments stored;
         try { stored = await attachments.StoreAsync(accepted, ip, ct); }
-        catch (UploadQuotaException)
+        catch (UploadQuotaException q)
         {
-            // The database's quota on files waiting to be processed: not the visitor's fault, not a server error. Their answers come back.
+            // The database's cap on uploads (or a wait for the tenant's lock that ran out): not the visitor's fault, not a server error. Their answers come back, with the HONEST
+            // time to try again: the count caps look back an hour, the byte caps a day, a lock wait is over in a minute.
             IdempotencyKey = key;
             Values = Echo(form.Schema, posted);
             NoticeTitlePrefix = "Error: Try again later";
-            Notice = "Nothing was saved. Too many files are waiting to be processed right now, so we could not take yours. Try again in about 5 minutes, and choose your files again: your browser cannot keep them.";
-            Response.Headers.RetryAfter = "300";
+            Notice = q.Reason switch
+            {
+                "lock_timeout" => "Nothing was saved. We are busy receiving other files right now. Try again in about a minute, and choose your files again: your browser cannot keep them.",
+                _ when q.IsDayWindow && q.IsTenantWide => "Nothing was saved. This office has reached the amount of files it can take in a day. Try again tomorrow, and choose your files again: your browser cannot keep them.",
+                _ when q.IsDayWindow => "Nothing was saved. You have reached the amount of files you can send in a day. Try again tomorrow, or send fewer or smaller files, and choose your files again: your browser cannot keep them.",
+                _ when q.IsTenantWide => "Nothing was saved. Too many files have been sent to this office in the last hour. Try again in about an hour, and choose your files again: your browser cannot keep them.",
+                _ => "Nothing was saved. You have sent as many files as we can take from one connection in an hour. Try again in about an hour, and choose your files again: your browser cannot keep them.",
+            };
+            Response.Headers.RetryAfter = ((int)q.RetryAfter.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
             return PageWithStatus(StatusCodes.Status429TooManyRequests);
         }
         try

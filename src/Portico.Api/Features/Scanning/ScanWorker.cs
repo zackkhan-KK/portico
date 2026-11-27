@@ -54,8 +54,10 @@ public sealed class ScanWorker(
 
     public bool Enabled => config.GetValue("Scanner:Worker:Enabled", !env.IsEnvironment("Testing"));
 
-    /// <summary>STUB (round 5).</summary>
-    public static TimeSpan GapRemaining(DateTime lastPassStart, DateTime now) => TimeSpan.Zero;
+    /// <summary>Passes never start closer together than this, however many requests wake the worker: a burst of asks for pending files is one pass, not a pass each (and not a clamd connection each).</summary>
+    public static readonly TimeSpan MinPassGap = TimeSpan.FromSeconds(2);
+
+    public static TimeSpan GapRemaining(DateTime lastPassStart, DateTime now) => MinPassGap - (now - lastPassStart) is var left && left > TimeSpan.Zero ? left : TimeSpan.Zero;
 
     /// <summary>The next wait after a failed pass: 5 s, then double, never more than 5 minutes.</summary>
     public static TimeSpan NextBackoff(TimeSpan? previous) =>
@@ -76,9 +78,13 @@ public sealed class ScanWorker(
     private async Task ScanLoopAsync(CancellationToken ct)
     {
         TimeSpan? backoff = null;
+        var lastPass = DateTime.MinValue;
         while (!ct.IsCancellationRequested)
         {
             TimeSpan wait;
+            var gap = GapRemaining(lastPass, DateTime.UtcNow);
+            if (gap > TimeSpan.Zero) { try { await Task.Delay(gap, ct); } catch (OperationCanceledException) { return; } }
+            lastPass = DateTime.UtcNow;
             try
             {
                 var pass = await scans.RunOnceAsync(ct);

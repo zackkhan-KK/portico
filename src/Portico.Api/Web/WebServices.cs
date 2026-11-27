@@ -75,6 +75,7 @@ public static class WebServices
             return new IpHashSecret(key);
         });
         services.AddHostedService<AttachmentStoreGuard>();
+        services.AddSingleton<RefusalAuditLimiter>();
         services.AddScoped<AttachmentService>();
         services.AddSingleton<UploadSweep>();
 

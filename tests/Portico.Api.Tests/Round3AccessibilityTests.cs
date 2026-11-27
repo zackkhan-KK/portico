@@ -46,7 +46,7 @@ public sealed class Round3AccessibilityTests(PorticoFixture fx)
         Assert.Equal((HttpStatusCode)429, response.StatusCode);
         Assert.True(response.Headers.TryGetValues("Retry-After", out var retry) && int.Parse(retry.Single()) >= 60, "Retry-After tells a client when to come back");
         Assert.Matches("<title>Error: [^<]*Try again later", html);
-        Assert.Contains("in about 5 minutes", html);                      // when, in words a person can act on
+        Assert.Contains("about an hour", html);                           // when, in words a person can act on (a tenant COUNT cap: an hour, not five minutes)
         Assert.Contains("choose your files again", html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Nothing was saved", html);
     }

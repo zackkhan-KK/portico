@@ -7,7 +7,8 @@
 //     is down, slow, cut off or confused, a file that is missing, and a file that is not the file that was uploaded are all NO verdict:
 //     the document stays pending (audited as scan_failed, with the reason) and is never released.
 //   * Bounded. At most BatchPerTenant documents per tenant and MaxPerPass in all, per pass; a pass that left work behind says so
-//     (MoreWaiting) and the worker comes straight back for it.
+//     (MoreWaiting) and the worker comes straight back for it. Tenants take TURNS (each pass starts one tenant later), so the first never uses up every pass, and each
+//     document has a time budget of its own (Scanner:Worker:DocumentSeconds, 60 s) on top of clamd's.
 //   * Patient. A failed document is not tried again for ScanFailureLedger.Pause (so one outage is one audit row a minute, not one per
 //     pass) and is given up on as 'skipped' (not checked, still never released) after ScanFailureLedger.GiveUpAfter failures.
 //   * Idempotent and race-safe. Two workers (a second instance, a rolling deploy) may reach the same document: the database decides
@@ -33,6 +34,8 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
     public const int DefaultBatchPerTenant = 20;
     public const int DefaultMaxPerPass = 100;
 
+    private int _turn;
+    private int DocumentSeconds => Math.Max(1, config.GetValue("Scanner:Worker:DocumentSeconds", 60));
     private int BatchPerTenant => Math.Max(1, config.GetValue("Scanner:Worker:BatchPerTenant", DefaultBatchPerTenant));
     private int MaxPerPass => Math.Max(1, config.GetValue("Scanner:Worker:MaxPerPass", DefaultMaxPerPass));
 
@@ -42,7 +45,10 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         int examined = 0, clean = 0, infected = 0, failed = 0, skipped = 0, lost = 0;
         var more = false;
 
-        foreach (var tenant in (await ListTenantsAsync(ct)).Where(t => (scope?.Tenant is null || t == scope.Tenant) && (scope?.Tenants is null || scope.Tenants.Contains(t))))
+        var tenants = (await ListTenantsAsync(ct)).Where(t => (scope?.Tenant is null || t == scope.Tenant) && (scope?.Tenants is null || scope.Tenants.Contains(t))).ToList();
+        if (tenants.Count > 1) { var start = (int)((uint)Interlocked.Increment(ref _turn) % (uint)tenants.Count); tenants = [.. tenants.Skip(start), .. tenants.Take(start)]; }
+        var timedOut = new List<(PendingDocument Doc, Guid Tenant, FailureCounts Counts, string Detail)>();
+        foreach (var tenant in tenants)
         {
             ct.ThrowIfCancellationRequested();
             if (examined >= MaxPerPass) { more = true; break; }
@@ -62,7 +68,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 examined++;
                 try
                 {
-                    switch (await ScanOneAsync(tenant, doc, ct))
+                    switch (await ScanOneAsync(tenant, doc, timedOut, ct))
                     {
                         case Outcome.Clean: clean++; break;
                         case Outcome.Infected: infected++; break;
@@ -81,6 +87,17 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 }
             }
         }
+
+        // A document that has now timed out three passes running, while OTHER files in the pass were scanned fine, is the document's problem and not the daemon's.
+        if (clean + infected > 0)
+            foreach (var (doc, tenantOf, counts, detail) in timedOut.Where(t => t.Counts.Timeouts >= ScanFailureLedger.TimeoutsBeforeSkip))
+                try
+                {
+                    var outcome = await SetAsync(tenantOf, doc.Id, "skipped", $"scan_unavailable: timed out {counts.Timeouts} times in a row while other files were scanned; last: {detail}", ct);
+                    ledger.Forget(doc.Id);
+                    if (outcome == "applied") { skipped++; failed--; }
+                }
+                catch (Exception e) when (e is not OperationCanceledException) { log.LogError(e, "Could not mark document {Document} skipped", doc.Id); }
         return new ScanPass(examined, clean, infected, failed, skipped, lost, more);
     }
 
@@ -91,7 +108,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
 
     private enum Outcome { Clean, Infected, Failed, Skipped, LostRace }
 
-    private async Task<Outcome> ScanOneAsync(Guid tenant, PendingDocument doc, CancellationToken ct)
+    private async Task<Outcome> ScanOneAsync(Guid tenant, PendingDocument doc, List<(PendingDocument, Guid, FailureCounts, string)> timedOut, CancellationToken ct)
     {
         var result = await ScanFileAsync(tenant, doc, ct);
 
@@ -105,7 +122,19 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 log.LogWarning("Scan of document {Document} failed closed: {Detail}", doc.Id, result.Detail);
                 var asked = await SetAsync(tenant, doc.Id, "scan_failed", result.Detail, ct);
                 if (asked != "scan_failed") return Settle(doc, asked);                   // somebody else decided it meanwhile
-                if (ledger.RecordFailure(doc.Id, IsDeterministic(result.Detail)) >= ScanFailureLedger.GiveUpAfter)
+                var kind = IsDeterministic(result.Detail) ? FailureKind.Deterministic
+                         : result.Detail.StartsWith("timeout", StringComparison.Ordinal) ? FailureKind.Timeout
+                         : result.Detail.StartsWith("file_missing", StringComparison.Ordinal) ? FailureKind.Missing : FailureKind.Outage;
+                var counts = ledger.Record(doc.Id, kind);
+                if (kind == FailureKind.Timeout) timedOut.Add((doc, tenant, counts, result.Detail));
+                if (kind == FailureKind.Missing && (counts.Missing >= ScanFailureLedger.MissingGiveUpAfter
+                    || (counts.Missing >= ScanFailureLedger.MissingGiveUpAfterWhenOld && DateTime.UtcNow - doc.UploadedAt > ScanFailureLedger.OldDocument)))
+                {
+                    var gone = await SetAsync(tenant, doc.Id, "skipped", $"scan_unavailable: the stored file is missing ({counts.Missing} attempts)", ct);
+                    ledger.Forget(doc.Id);
+                    return gone == "applied" ? Outcome.Skipped : Settle(doc, gone);
+                }
+                if (counts.Deterministic >= ScanFailureLedger.GiveUpAfter)
                 {
                     // Five attempts that could never succeed (the file is not the one that was uploaded, or clamd refuses its size): stop asking. 'skipped' means not
                     // checked, so still never released. A clamd outage never gets here: it is not the document's fault, and the document stays pending.
@@ -131,7 +160,11 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         await using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
         await using (var hashing = new HashingReadStream(file))
         {
-            result = await clamd.ScanAsync(hashing, ct);
+            // A time budget for THIS document, on top of the daemon's own timeout: one slow stream cannot hold a whole pass.
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(DocumentSeconds));
+            try { result = await clamd.ScanAsync(hashing, budget.Token); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new ScanResult(ScanVerdict.Failed, $"timeout: the document's time budget of {DocumentSeconds} s ran out"); }
             sha256 = hashing.Hex();
         }
 
@@ -171,7 +204,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
     private async Task<List<Guid>> ListTenantsAsync(CancellationToken ct)
     {
         await using var session = await db.OpenAsync(ct);
-        var ids = (await session.QueryAsync<Guid>("select tenant_id from list_tenant_ids()", null, ct)).ToList();
+        var ids = (await session.QueryAsync<Guid>("select tenant_id from list_tenants_with_pending()", null, ct)).ToList();
         await session.CommitAsync(ct);
         return ids;
     }

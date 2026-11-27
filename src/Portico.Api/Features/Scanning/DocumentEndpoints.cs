@@ -11,6 +11,7 @@
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Audit;
 using Portico.Api.Infrastructure.Auth;
+using Portico.Api.Features.Public.Attachments;
 using Portico.Api.Infrastructure.Http;
 
 namespace Portico.Api.Features.Scanning;
@@ -49,6 +50,14 @@ public sealed class DocumentEndpoints : IEndpointModule
         var path = scans.PathFor(doc);
         if (!File.Exists(path)) return ApiErrors.Of(StatusCodes.Status404NotFound, "file_missing", "The file for this document is not available.");
 
+        // 'clean' was a verdict about the bytes that were scanned. Before they are handed out, they are compared with the checksum stored at upload once more, so a file
+        // changed on disk AFTER its scan is never served on the strength of that scan.
+        if (doc.Checksum.Length > 0 && !await ChecksumMatchesAsync(path, doc.Checksum, ct))
+        {
+            await audit.WriteAsync("document.download_blocked", "submission_document", doc.Id, after: new { reason = "checksum_mismatch" }, ct: ct);
+            return ApiErrors.Of(StatusCodes.Status403Forbidden, "document_not_released", "This file no longer matches what was uploaded, so it cannot be opened.");
+        }
+
         await audit.WriteAsync("document.downloaded", "submission_document", doc.Id, ct: ct);
 
         http.Response.Headers.XContentTypeOptions = "nosniff";
@@ -78,8 +87,15 @@ public sealed class DocumentEndpoints : IEndpointModule
     /// <summary>The name a browser saves as: no path or markup characters, whatever the visitor called it.</summary>
     internal static string DownloadName(string stored)
     {
-        var chars = stored.Select(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c) ? '_' : c).ToArray();
-        var name = new string(chars).Trim();
-        return name.Length == 0 ? "document" : name.Length > 100 ? name[..100] : name;
+        // The same reduction every file name gets (last path segment, no control, formatting or separator characters, at most 100), then the characters a file system refuses.
+        var name = new string(FileNames.Sanitize(stored).Select(c => "<>:\"|?*".Contains(c) ? '_' : c).ToArray()).Trim();
+        return name.Length == 0 ? "document" : name;
+    }
+
+    private static async Task<bool> ChecksumMatchesAsync(string path, string expected, CancellationToken ct)
+    {
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var hash = await System.Security.Cryptography.SHA256.HashDataAsync(file, ct);
+        return string.Equals(Convert.ToHexString(hash), expected, StringComparison.OrdinalIgnoreCase);
     }
 }
