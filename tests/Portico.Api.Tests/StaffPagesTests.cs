@@ -28,13 +28,13 @@ public sealed class StaffPagesTests(PorticoFixture fx)
         var raw = await Text(await client.GetAsync(hrefs[1]));
         var css = Regex.Replace(raw, @"/\*.*?\*/", "", RegexOptions.Singleline);   // rules, not comments
 
-        // ONE named exception, pending a one-line change to the shared sheet: it styles every input type except
-        // password. The rules for that one selector are allowed, there may be at most three (base, hover, focus),
-        // and the file must say they are temporary. Anything else shell-like fails below.
-        var pendingPassword = Regex.Matches(css, @"\.field input\[type=""password""\][^{]*\{[^}]*\}").ToList();
-        Assert.InRange(pendingPassword.Count, 0, 3);
-        if (pendingPassword.Count > 0) Assert.Contains("TEMPORARY, pending a one-line shell change", raw);
-        foreach (var rule in pendingPassword) css = css.Replace(rule.Value, "");
+        // The shared sheet styles password inputs now (it was the one gap, and staff.css carried a TEMPORARY copy).
+        // This guard has flipped: the shared sheet must cover password, and staff.css must carry no copy of it.
+        var shared = await Text(await client.GetAsync(hrefs[0]));
+        Assert.Contains(@"input[type=""password""]", shared);
+        Assert.DoesNotContain("TEMPORARY", raw);
+        Assert.DoesNotContain(@"input[type=""password""]", css);
+        Assert.DoesNotContain("aria-invalid", css);                 // invalid fields use the shared .field--error
         Assert.DoesNotMatch(@"#[0-9a-fA-F]{3,8}\b", css);
         foreach (var shellRule in new[] { ".skip-link", ".visually-hidden", ":focus-visible", "*::before", "box-sizing", ".alert", ".btn" })
             Assert.DoesNotContain(shellRule, css);

@@ -1,34 +1,43 @@
 /*
   Staff console script: sign-in (password, then TOTP code) and the split-view review queue.
 
-  It only calls the existing same-origin API (/api/auth/staff/*, /api/staff/submissions*) with the session cookie,
-  so every read and write goes through the API's role gate, row-level security and audit. It holds no copy of the
-  transition table, the role rule, the form labels or the scan rule: decision buttons come from `allowed_decisions`,
-  answer labels from `answers`, the download name from `download_name`, and whether a file can be downloaded from
-  `downloadable`, all in the detail response.
+  It only calls the existing same-origin API (/api/auth/staff/*, /api/staff/*) with the session cookie, so every read
+  and write goes through the API's role gate, row-level security and audit. It holds no copy of the transition table,
+  the role rule, the form labels, the status words or the scan rule: decision buttons come from `allowed_decisions`,
+  answers and their labels from `answers`, every status word from `status_label` / `form_statuses` / GET /api/staff/forms
+  (the form's own words, never a generic one), the download name from `download_name`, and whether a file can be
+  downloaded from `downloadable`.
 
-  Everything dynamic is built with textContent and DOM nodes, never innerHTML, and there are no inline handlers
-  (the page's Content-Security-Policy forbids them).
+  Everything dynamic is built with textContent and DOM nodes, never innerHTML, and there are no inline handlers (the
+  page's Content-Security-Policy forbids them). A status code, an error code or a server message never reaches the
+  screen: the words here are fixed and chosen by status or code.
 
-  States: every data surface has loading, empty, error and populated, and each says in words what happened and what
-  to do. A status code, an error code or a server message never reaches the screen: the words here are fixed and
-  chosen by status or code.
+  States: every data surface has loading, empty, error and populated, and each says in words what happened and what to do.
 
-  Focus and announcements (WCAG 2.4.3, 3.3.1, 4.1.3): an explicit choice (click, Enter) moves focus to the heading
-  of what opened; browsing with arrows moves nothing but the selection. A re-render after Reload, Try again, Clear
-  filter or Show more puts focus where the reader was working. Outcomes are announced through two live regions that
-  exist from the first paint (#list-status and #announce).
+  Focus and announcements (WCAG 2.4.3, 3.3.1, 4.1.3): an explicit choice (click, Enter) moves focus to the heading of
+  what opened; browsing with arrows moves nothing but the selection. A re-render the reader asked for (Reload, Try again,
+  Clear filter, Show more) puts focus where they were working, and a failure puts focus on its alert, every time.
+  Outcomes go through two live regions that exist from the first paint and sit OUTSIDE the panes (#list-status, #announce).
+
+  Unsent work: a decision the reader has started, or a note they have typed, is never lost silently. It survives a refusal
+  and a reload; if it can no longer be sent it is shown read-only to copy; leaving it (another application, back, sign out,
+  closing the tab) asks first.
 */
 (function () {
   'use strict';
 
-  var STATUS_LABEL = {
+  // The plain words for the five stored statuses, used only where a form names none of its own.
+  var DEFAULT_LABEL = {
     submitted: 'Submitted',
     in_review: 'In review',
     needs_info: 'Needs more information',
     accepted: 'Accepted',
     declined: 'Declined',
   };
+  var STATUS_ORDER = ['submitted', 'in_review', 'needs_info', 'accepted', 'declined'];
+
+  /** own-property test, so "constructor" or "__proto__" in a URL is not a status. */
+  function isStatus(value) { return typeof value === 'string' && Object.prototype.hasOwnProperty.call(DEFAULT_LABEL, value); }
 
   // The button for each decision, and how the history reads it ("Rae Reviewer asked for more information").
   var DECISION = {
@@ -57,10 +66,15 @@
     downloads_unavailable: 'File downloads aren\'t switched on yet. Nothing was changed. Ask an administrator to switch them on.',
     document_missing: 'This file is no longer in storage. Nothing was changed. Tell an administrator so it can be restored.',
     not_found: 'We couldn\'t find that file on this application. Nothing was changed. Reload the application and try again.',
+    rate_limited: 'You are making requests faster than this console allows. Wait a moment, then try again. Nothing was changed.',
   };
   var DOWNLOAD_REFUSAL_OTHER = 'We couldn\'t download this file. Nothing was changed. Try again; if it keeps happening, contact your administrator.';
 
   var SITE = document.body.getAttribute('data-site') || '';
+
+  // Set by the queue: "may the reader leave this page / this application?" Asked before sign-out, back, and so on.
+  var leaveGuard = function () { return true; };
+  var leaving = false;
 
   // ---- small helpers --------------------------------------------------------------------------
 
@@ -107,7 +121,7 @@
   }
 
   /**
-   * One request. Never throws for an HTTP status: the caller reads { status, code, data, etag }.
+   * One request. Never throws for an HTTP status: the caller reads { status, code, data, etag, fields }.
    * network is true when the server could not be reached at all.
    */
   function api(path, opts) {
@@ -132,13 +146,14 @@
       },
       function (err) {
         if (err && err.name === 'AbortError') throw err;
-        return { status: 0, network: true, data: null, code: null, etag: null };
+        return { status: 0, network: true, data: null, code: null, etag: null, fields: null };
       }
     );
   }
 
   function result(status, data, etag) {
-    return { status: status, data: data, etag: etag, code: data && data.error ? data.error.code : null, network: false };
+    var error = data && data.error ? data.error : null;
+    return { status: status, data: data, etag: etag, code: error ? error.code : null, fields: error && error.fields ? error.fields : null, network: false };
   }
 
   /** A polite announcement that is read even when the same words were said before. */
@@ -153,16 +168,19 @@
   function signOutControl() {
     var button = $('sign-out');
     if (!button) return;
+    var slot = $('signout-alert');
     button.addEventListener('click', function () {
+      if (!leaveGuard('sign out')) return;
+      slot.replaceChildren();
       button.disabled = true;
       api('/api/auth/staff/logout', { method: 'POST' }).then(function (r) {
-        if (r.status === 204 || r.status === 401) { location.assign('/staff/sign-in'); return; }
+        if (r.status === 204 || r.status === 401) { leaving = true; location.assign('/staff/sign-in'); return; }
         button.disabled = false;
-        var region = $('announce');
-        if (region) {
-          region.className = 'notice';
-          region.textContent = "We couldn't sign you out. You are still signed in. Try again.";
-        }
+        // Said beside the button, in the bar, and focus goes to it: the reader is still signed in and must know.
+        var alert = h('div', { class: 'error-summary', role: 'alert', tabindex: '-1' },
+          h('p', null, "We couldn't sign you out. You are still signed in. Try again."));
+        slot.append(alert);
+        alert.focus();
       });
     });
   }
@@ -185,6 +203,8 @@
       messages.replaceChildren();
       fields.forEach(function (f) {
         f.removeAttribute('aria-invalid');
+        var wrapper = f.closest('.field');
+        if (wrapper) wrapper.classList.remove('field--error');
         if (f.getAttribute('aria-describedby') === 'signin-alert') f.removeAttribute('aria-describedby');
         else if ((f.getAttribute('aria-describedby') || '').indexOf('signin-alert') !== -1)
           f.setAttribute('aria-describedby', f.getAttribute('aria-describedby').replace(/\s*signin-alert/, ''));
@@ -193,7 +213,7 @@
 
     /**
      * An error the reader can find and act on: an alert with an id that takes focus, a link to the field it is
-     * about, and the field itself pointing at it (aria-describedby) and marked invalid.
+     * about, and the field itself pointing at it (aria-describedby) and marked invalid (the shared .field--error).
      */
     function say(text, field) {
       clear();
@@ -205,6 +225,8 @@
         alert.append(h('p', null, link));
         field.setAttribute('aria-invalid', 'true');
         field.setAttribute('aria-describedby', ((field.getAttribute('aria-describedby') || '') + ' signin-alert').trim());
+        var wrapper = field.closest('.field');
+        if (wrapper) wrapper.classList.add('field--error');
       }
       messages.append(alert);
       alert.focus();
@@ -263,6 +285,7 @@
       var done = busy(codeStep.querySelector('button[type="submit"]'), 'Verifying…');
       api('/api/auth/staff/mfa/verify', { method: 'POST', body: { code: digits } }).then(function (r) {
         if (r.status === 204) {
+          leaving = true;
           location.assign(next);
           return;
         }
@@ -294,12 +317,16 @@
     var body = $('detail-body');
     var announce = $('announce');
     var listStatus = $('list-status');
-    var filterSelect = $('status-filter');
+    var formSelect = $('form-filter');
+    var formField = $('form-field');
+    var statusSelect = $('status-filter');
 
     var rows = [];
+    var forms = [];                // [{ key, title, statuses: [{ key, label }] }] from GET /api/staff/forms
     var nextCursor = null;
     var params = new URLSearchParams(location.search);
-    var filter = STATUS_LABEL[params.get('status')] ? params.get('status') : '';
+    var filter = isStatus(params.get('status')) ? params.get('status') : '';
+    var formFilter = params.get('form') || '';
     var selectedId = root.getAttribute('data-selected') || idFromPath();
     var current = null;            // the detail response on screen, with its ETag
     var detailRequest = null;      // AbortController of the detail load in flight
@@ -307,20 +334,23 @@
     var moveTimer = null;
     var draft = null;              // { id, status, note }: an unsent decision, kept across a refusal and a reload
 
-    filterSelect.value = filter;
-
     function idFromPath() {
       var m = /^\/staff\/submissions\/([^/]+)$/.exec(location.pathname);
       return m ? decodeURIComponent(m[1]) : '';
     }
 
-    /** The address for a selection, carrying the filter so a copied link opens the same view. */
+    /** The address for a selection, carrying both filters so a copied link opens the same view. */
     function pathFor(id) {
-      return '/staff/submissions' + (id ? '/' + encodeURIComponent(id) : '') + (filter ? '?status=' + encodeURIComponent(filter) : '');
+      var q = new URLSearchParams();
+      if (formFilter) q.set('form', formFilter);
+      if (filter) q.set('status', filter);
+      var qs = q.toString();
+      return '/staff/submissions' + (id ? '/' + encodeURIComponent(id) : '') + (qs ? '?' + qs : '');
     }
 
     function endSession() {
       var back = location.pathname.indexOf('/staff/') === 0 ? location.pathname : '/staff/submissions';
+      leaving = true;
       location.replace('/staff/sign-in?next=' + encodeURIComponent(back) + '&reason=ended');
     }
 
@@ -334,8 +364,63 @@
       return item.business_name || 'Application ' + (item.reference || String(item.id).slice(0, 8));
     }
 
-    function badge(status) {
-      return h('span', { class: 'status' }, STATUS_LABEL[status] || humanize(status));
+    // ---- the words: the form's own, never a generic one ---------------------------------------
+
+    function formByKey(key) { return forms.filter(function (f) { return f.key === key; })[0] || null; }
+
+    function formTitle(item) {
+      return item.form_title || (formByKey(item.form_key) || {}).title || humanize(item.form_key);
+    }
+
+    /** A list item's status in its form's words. */
+    function wordFor(item) { return item.status_label || DEFAULT_LABEL[item.status] || humanize(item.status); }
+
+    /** Any status, named in the words of the application on screen. */
+    function wordIn(d, status) {
+      var hit = (d.form_statuses || []).filter(function (s) { return s.key === status; })[0];
+      return hit ? hit.label : DEFAULT_LABEL[status] || humanize(status);
+    }
+
+    /** What the Status filter offers: the chosen form's words, or the plain ones across all forms. */
+    function filterWords() {
+      var out = {};
+      STATUS_ORDER.forEach(function (k) { out[k] = DEFAULT_LABEL[k]; });
+      var form = formByKey(formFilter);
+      if (form) form.statuses.forEach(function (s) { if (isStatus(s.key)) out[s.key] = s.label; });
+      return out;
+    }
+
+    function buildFilters() {
+      var wasStatus = filter;
+      formSelect.replaceChildren.apply(formSelect, [h('option', { value: '' }, 'All forms')].concat(
+        forms.map(function (f) { return h('option', { value: f.key }, f.title); })));
+      formSelect.value = formFilter;
+      formField.hidden = forms.length < 2;                   // one form needs no filter
+      var words = filterWords();
+      statusSelect.replaceChildren.apply(statusSelect, [h('option', { value: '' }, 'All')].concat(
+        STATUS_ORDER.map(function (k) { return h('option', { value: k }, words[k]); })));
+      filter = wasStatus;
+      statusSelect.value = filter;
+    }
+
+    function loadForms() {
+      return api('/api/staff/forms').then(function (r) {
+        if (r.status === 401) { endSession(); return; }
+        if (r.status === 200 && r.data && Array.isArray(r.data.items)) forms = r.data.items;
+        if (formFilter && !formByKey(formFilter) && forms.length) formFilter = '';   // a form this organisation does not have
+        buildFilters();
+      });
+    }
+
+    function filterSentence() {
+      var parts = [];
+      if (formFilter) parts.push((formByKey(formFilter) || { title: formFilter }).title);
+      if (filter) parts.push(filterWords()[filter].toLowerCase());
+      return parts;
+    }
+
+    function badge(text) {
+      return h('span', { class: 'status' }, text);
     }
 
     function rowLinks() { return Array.prototype.slice.call(list.querySelectorAll('a.row-link')); }
@@ -346,7 +431,7 @@
 
     /**
      * focusAfter: where focus goes once the list is drawn, for a re-render the reader asked for
-     * ('first' row, 'select' the status filter, or a row id). Nothing moves focus on the first load.
+     * ('first' row, or 'select' the filter). Nothing moves focus on the first load.
      */
     function loadList(append, focusAfter) {
       // A newer load (a changed filter, a retry) replaces any older one still in flight; a slow older answer
@@ -360,11 +445,19 @@
       }
       var query = new URLSearchParams({ limit: '50' });
       if (filter) query.set('status', filter);
+      if (formFilter) query.set('form', formFilter);
       if (append && nextCursor) query.set('cursor', nextCursor);
       return api('/api/staff/submissions?' + query.toString(), { signal: request.signal }).then(function (r) {
         if (request !== listRequest) return;
         list.setAttribute('aria-busy', 'false');
         if (r.status === 401) return endSession();
+        if (r.status === 400 && r.code === 'invalid_form' && formFilter) {
+          // The link named a form this organisation does not have: drop it and show everything.
+          formFilter = '';
+          buildFilters();
+          syncUrl();
+          return loadList(false, focusAfter);
+        }
         if (r.status !== 200 || !r.data) return renderListError(r, append);
         var firstNew = append ? rows.length : 0;
         rows = append ? rows.concat(r.data.items) : r.data.items;
@@ -377,22 +470,25 @@
         } else if (focusAfter === 'first' && links[0]) {
           setTabStop(links[0]); links[0].focus();
         } else if (focusAfter === 'select') {
-          filterSelect.focus();
+          statusSelect.focus();
         }
       }, function () { /* replaced by a newer load */ });
     }
 
     function listSummary() {
-      if (rows.length === 0) return filter ? 'No applications are ' + STATUS_LABEL[filter].toLowerCase() + '.' : 'No applications yet.';
+      var filtered = filterSentence();
+      if (rows.length === 0) return filtered.length ? 'No applications match: ' + filtered.join(', ') + '.' : 'No applications yet.';
       var more = nextCursor ? ', more available' : '';
-      return rows.length + (rows.length === 1 ? ' application' : ' applications') + (filter ? ', filtered by ' + STATUS_LABEL[filter].toLowerCase() : '') + more + '.';
+      return rows.length + (rows.length === 1 ? ' application' : ' applications') + (filtered.length ? ', filtered by ' + filtered.join(', ') : '') + more + '.';
     }
 
     function renderListError(r, append) {
       var what = r.status === 403
         ? "Your role can't view applications. Ask an administrator for access."
-        : "We couldn't load the applications. Nothing was changed. " +
-          (r.network ? 'Check your connection and try again.' : 'Try again; if it keeps happening, contact your administrator.');
+        : r.status === 429
+          ? 'You are making requests faster than this console allows. Wait a moment, then try again. Nothing was changed.'
+          : "We couldn't load the applications. Nothing was changed. " +
+            (r.network ? 'Check your connection and try again.' : 'Try again; if it keeps happening, contact your administrator.');
       var alert = h('div', { class: 'error-summary', role: 'alert', tabindex: '-1' }, h('p', null, what));
       if (r.status !== 403) {
         var retry = h('button', { class: 'button', type: 'button' }, 'Try again');
@@ -404,21 +500,29 @@
         var existing = list.querySelector('.error-summary');
         if (existing) existing.remove();
         list.append(alert);
-        alert.focus();
       } else {
         list.replaceChildren(alert);
         announceIn(listStatus, "We couldn't load the applications.");
       }
+      alert.focus();   // every time, including a retry that fails again: the reader must land on what happened
     }
 
     function renderList() {
       if (rows.length === 0) {
-        if (filter) {
+        var filtered = filterSentence();
+        if (filtered.length) {
           var clear = h('button', { class: 'button button--secondary', type: 'button' }, 'Clear filter');
-          clear.addEventListener('click', function () { filter = ''; filterSelect.value = ''; syncUrl(); loadList(false, 'select'); });
+          clear.addEventListener('click', function () {
+            filter = ''; formFilter = '';
+            buildFilters();
+            syncUrl();
+            loadList(false, 'select');
+          });
+          var words = filter ? filterWords()[filter].toLowerCase() : null;
+          var form = formFilter ? (formByKey(formFilter) || { title: formFilter }).title : null;
           list.replaceChildren(h('div', { class: 'state' },
-            h('p', null, 'No applications are ' + STATUS_LABEL[filter].toLowerCase() + '.'),
-            h('p', null, 'Choose a different status, or clear the filter to see every application.'),
+            h('p', null, words ? 'No applications are ' + words + (form ? ' in ' + form : '') + '.' : 'No ' + form + ' applications yet.'),
+            h('p', null, 'Choose a different filter, or clear the filter to see every application.'),
             h('div', { class: 'actions' }, clear)));
         } else {
           list.replaceChildren(h('div', { class: 'state' },
@@ -431,14 +535,18 @@
       var tbody = h('tbody');
       rows.forEach(function (item) {
         var link = h('a', { class: 'row-link', href: pathFor(item.id), 'data-id': item.id, tabindex: '-1' }, displayName(item));
-        var sub = [item.reference, humanize(item.form_key)].filter(Boolean).join(' · ');
+        var sub = [item.reference, formTitle(item)].filter(Boolean).join(' · ');
         tbody.append(h('tr', { 'data-id': item.id },
-          h('th', { scope: 'row' }, link, h('span', { class: 'row-sub' }, sub)),
-          h('td', null, badge(item.status)),
+          h('th', { scope: 'row' }, link,
+            h('span', { class: 'row-sub' }, sub),
+            // On the narrowest screens the Status and Submitted columns fold into this cell (CSS hides the columns).
+            h('span', { class: 'row-sub row-sub--narrow' }, wordFor(item)),
+            h('span', { class: 'row-sub row-sub--narrow' }, when(item.submitted_at, false))),
+          h('td', null, badge(wordFor(item))),
           h('td', null, when(item.submitted_at, false))));
       });
 
-      var table = h('table', { class: 'queue' },
+      var table = h('table', { class: 'queue', 'aria-describedby': 'list-hint' },
         h('caption', null, 'Applications, newest first'),
         h('colgroup', null, h('col', { class: 'c-business' }), h('col', { class: 'c-status' }), h('col', { class: 'c-when' })),
         h('thead', null, h('tr', null,
@@ -506,7 +614,7 @@
       // Browsing: focus stays in the list and the detail pane follows. One load for the row the reader settles on,
       // not one per row passed: each load is an audited read.
       var id = target.getAttribute('data-id');
-      if (!confirmLeave()) return;
+      if (!confirmLeave('open another application')) return;
       setTabStop(target);
       target.focus();
       selectedId = id;
@@ -515,29 +623,58 @@
       moveTimer = setTimeout(function () { select(id, { push: false, explicit: false, confirmed: true }); }, 150);
     });
 
-    filterSelect.addEventListener('change', function () {
-      filter = filterSelect.value;
+    formSelect.addEventListener('change', function () {
+      formFilter = formSelect.value;
+      buildFilters();       // the Status words are this form's
       syncUrl();
       loadList(false);
     });
 
-    // ---- selecting and the detail pane -------------------------------------------------------
+    statusSelect.addEventListener('change', function () {
+      filter = statusSelect.value;
+      syncUrl();
+      loadList(false);
+    });
 
-    /** An unsent decision is a draft. Leaving it for another application asks first. */
-    function hasOpenDraft() { return !!body.querySelector('.decision-form'); }
+    // ---- unsent work ---------------------------------------------------------------------------
 
-    function confirmLeave() {
-      if (!hasOpenDraft()) return true;
-      return window.confirm('You have a decision you have not sent. Leave it and open another application?');
+    /** A decision is "open" while its form is on screen or a note has been typed. */
+    function hasOpenDraft() {
+      return !!draft && (draft.note.trim().length > 0 || !!body.querySelector('.decision-form'));
     }
+
+    function confirmLeave(action) {
+      if (!hasOpenDraft()) return true;
+      return window.confirm('You have a decision you have not sent. Leave it and ' + action + '?');
+    }
+    leaveGuard = confirmLeave;
+
+    window.addEventListener('beforeunload', function (e) {
+      if (!leaving && draft && draft.note.trim()) { e.preventDefault(); e.returnValue = ''; }
+    });
+
+    /** A note that can no longer be sent, shown to copy. It is on the record nowhere; saying so is the point. */
+    function unsentNote(text) {
+      var area = h('textarea', { id: 'unsent-note', rows: '4', readonly: true });
+      area.value = text;
+      return h('section', { class: 'unsent-note', 'aria-labelledby': 'h-unsent' },
+        h('h3', { id: 'h-unsent' }, 'Your unsent note'),
+        h('div', { class: 'field' },
+          h('label', { for: 'unsent-note' }, 'Your unsent note'),
+          area,
+          h('p', { class: 'hint' }, 'This was not saved and can no longer be sent with a decision. Copy it now if you still need it.')));
+    }
+
+    // ---- selecting and the detail pane -------------------------------------------------------
 
     function select(id, opts) {
       clearTimeout(moveTimer);
-      if (id !== (current && current.id) && !opts.confirmed && !confirmLeave()) {
+      if (id !== (current && current.id) && !opts.confirmed && !confirmLeave('open another application')) {
         selectedId = current ? current.id : selectedId;
         markCurrent();
         return;
       }
+      if (id !== (current && current.id)) draft = null;   // left on purpose, or there was none
       selectedId = id;
       markCurrent();
       var url = pathFor(id);
@@ -546,22 +683,36 @@
       return loadDetail(id, { focus: opts.explicit ? 'title' : null });
     }
 
-    function showIdle() {
+    /** Nothing selected. focus: where the reader should land ('list' = the first row, else the filter). */
+    function showIdle(opts) {
       selectedId = '';
       current = null;
       draft = null;
       if (detailRequest) detailRequest.abort();
+      detail.setAttribute('aria-busy', 'false');          // an aborted load must not leave the pane "busy" for good
       markCurrent();
       say('', false);
       setTitle('Applications');
       body.replaceChildren(h('p', { class: 'state' }, 'Select an application from the list to review it.'));
+      if (opts && opts.focus) {
+        var first = rowLinks()[0];
+        if (first) { setTabStop(first); first.focus(); } else statusSelect.focus();
+      }
     }
 
     window.addEventListener('popstate', function () {
+      if (!confirmLeave('go back')) { history.pushState(null, '', pathFor(selectedId)); return; }   // stay where you were
       var id = idFromPath();
       params = new URLSearchParams(location.search);
-      var wanted = STATUS_LABEL[params.get('status')] ? params.get('status') : '';
-      if (wanted !== filter) { filter = wanted; filterSelect.value = wanted; loadList(false); }
+      var wantedStatus = isStatus(params.get('status')) ? params.get('status') : '';
+      var wantedForm = params.get('form') || '';
+      if (wantedStatus !== filter || wantedForm !== formFilter) {
+        filter = wantedStatus;
+        formFilter = wantedForm && formByKey(wantedForm) ? wantedForm : '';
+        buildFilters();
+        loadList(false);
+      }
+      draft = null;
       if (id) { selectedId = id; markCurrent(); loadDetail(id, { focus: null }); } else showIdle();
     });
 
@@ -569,7 +720,7 @@
      * Load one application into the pane.
      *   opts.silent  refresh in place after a decision: no loading state, and a failure leaves the old content
      *   opts.focus   'title' moves focus to the heading; 'form' to a restored decision's note; null leaves it
-     * Resolves true when the application is on screen.
+     * Resolves 'shown' (it is on screen), 'superseded' (the reader moved on, so nothing was drawn) or 'failed'.
      */
     function loadDetail(id, opts) {
       opts = opts || {};
@@ -578,30 +729,33 @@
       if (!opts.silent) {
         detail.setAttribute('aria-busy', 'true');
         body.replaceChildren(h('p', { class: 'state' }, 'Loading application…'));
-        announceIn(announce, 'Loading application…');
         announce.className = 'visually-hidden';
+        announceIn(announce, 'Loading application…');
       }
       return api('/api/staff/submissions/' + encodeURIComponent(id), { signal: request.signal }).then(
         function (r) {
-          if (selectedId !== id) return false;   // the reader has moved on
+          if (selectedId !== id) return 'superseded';   // the reader has moved on
           detail.setAttribute('aria-busy', 'false');
-          if (r.status === 401) { endSession(); return false; }
-          if (r.status === 404) { renderNotFound(); return false; }
-          if (r.status !== 200 || !r.data) {
+          if (r.status === 401) { endSession(); return 'failed'; }
+          if (r.status === 404) { renderNotFound(id); return 'failed'; }
+          // The version the reader's decision will be checked against is the ETag the server sent. There is no
+          // fallback: a response without one cannot be decided on, and saying so beats guessing.
+          if (r.status !== 200 || !r.data || !r.etag) {
             if (!opts.silent) renderDetailError(id, r);
-            return false;
+            return 'failed';
           }
           current = r.data;
-          current.etag = r.etag || '"' + r.data.version + '"';
+          current.etag = r.etag;
           renderDetail(current);
           syncRow(current);
           setTitle(displayName(current) + ' - Applications');
-          if (!opts.silent) announceIn(announce, 'Showing ' + displayName(current) + ', ' + (STATUS_LABEL[current.status] || current.status) + '.');
+          // Browsing says what is showing; choosing moves focus to the heading, which a screen reader reads itself.
+          if (!opts.silent && opts.focus !== 'title') announceIn(announce, 'Showing ' + displayName(current) + ', ' + current.status_label + '.');
           var restored = restoreDraft(current);
           if (opts.focus === 'title' || (opts.focus === 'form' && !restored)) focusTitle();
-          return true;
+          return 'shown';
         },
-        function () { return false; /* aborted by a newer selection */ }
+        function () { return 'superseded'; /* aborted by a newer selection */ }
       );
     }
 
@@ -613,22 +767,33 @@
       if (title.scrollIntoView) title.scrollIntoView({ block: 'start' });
     }
 
-    function renderNotFound() {
+    function renderNotFound(id) {
       current = null;
       setTitle('Application not found - Applications');
+      var back = h('a', { href: '/staff/submissions', id: 'to-list' }, 'Back to the applications list');
       body.replaceChildren(
         h('h2', { id: 'detail-title', tabindex: '-1' }, 'Application not found'),
         h('p', null, "We couldn't find that application. It may have been removed, or the link may be wrong."),
-        h('p', null, h('a', { href: '/staff/submissions', id: 'to-list' }, 'Back to the applications list')));
-      $('to-list').addEventListener('click', function (e) { e.preventDefault(); history.pushState({}, '', pathFor('')); showIdle(); });
+        h('p', null, back),
+        draft && draft.id === id && draft.note.trim() ? unsentNote(draft.note) : null);
+      back.addEventListener('click', function (e) {
+        e.preventDefault();
+        if (!confirmLeave('go back to the list')) return;
+        draft = null;
+        history.pushState({}, '', pathFor(''));
+        showIdle({ focus: true });
+      });
+      focusTitle();
     }
 
     function renderDetailError(id, r) {
       current = null;
       var text = r.status === 403
         ? "Your role can't view this application. Ask an administrator for access."
-        : "We couldn't load this application. Nothing was changed. " +
-          (r.network ? 'Check your connection and try again.' : 'Try again; if it keeps happening, contact your administrator.');
+        : r.status === 429
+          ? 'You are making requests faster than this console allows. Wait a moment, then try again. Nothing was changed.'
+          : "We couldn't load this application. Nothing was changed. " +
+            (r.network ? 'Check your connection and try again.' : 'Try again; if it keeps happening, contact your administrator.');
       var alert = h('div', { class: 'error-summary', role: 'alert', tabindex: '-1' }, h('p', null, text));
       if (r.status !== 403) {
         var retry = h('button', { class: 'button', type: 'button' }, 'Try again');
@@ -636,6 +801,7 @@
         alert.append(h('div', { class: 'actions' }, retry));
       }
       body.replaceChildren(alert);
+      alert.focus();   // every time: a retry that fails again lands the reader on the new alert
     }
 
     /** Keep the list row in step with what the detail now says (after a decision or a reload). */
@@ -643,8 +809,12 @@
       var item = rows.filter(function (r) { return r.id === d.id; })[0];
       if (!item) return;
       item.status = d.status;
+      item.status_label = d.status_label;
       var tr = list.querySelector('tr[data-id="' + d.id + '"]');
-      if (tr) tr.querySelector('.status').textContent = STATUS_LABEL[d.status] || d.status;
+      if (!tr) return;
+      tr.querySelector('.status').textContent = d.status_label;
+      var narrow = tr.querySelector('.row-sub--narrow');
+      if (narrow) narrow.textContent = d.status_label;
     }
 
     function renderDetail(d) {
@@ -658,7 +828,7 @@
       body.replaceChildren(
         h('p', { class: 'back-to-list' }, back),
         h('h2', { id: 'detail-title', tabindex: '-1' }, name),
-        h('p', { class: 'meta' }, badge(d.status), ' ', d.reference ? 'Reference ' + d.reference : ''),
+        h('p', { class: 'meta' }, badge(d.status_label), ' ', d.reference ? 'Reference ' + d.reference : ''),
         facts(d),
         applicationSection(d),
         documentsSection(d),
@@ -667,10 +837,10 @@
     }
 
     function facts(d) {
+      // The status is the badge above: said once.
       var dl = h('dl', { class: 'facts' },
-        h('dt', null, 'Status'), h('dd', null, STATUS_LABEL[d.status] || d.status),
         h('dt', null, 'Business'), h('dd', null, d.business_name || '—'),
-        h('dt', null, 'Form'), h('dd', null, humanize(d.form_key) + ', version ' + d.form_version),
+        h('dt', null, 'Form'), h('dd', null, d.form_title + ', version ' + d.form_version),
         h('dt', null, 'Submitted'), h('dd', null, when(d.submitted_at, true)),
         h('dt', null, 'Submitted by'), h('dd', null, d.submitter_email || '—'));
       if (d.reviewed_at) dl.append(h('dt', null, 'Decided'), h('dd', null, when(d.reviewed_at, true)));
@@ -704,8 +874,9 @@
       } else {
         action = h('span', { class: 'doc-off' }, 'Download unavailable: ' + (DOWNLOAD_OFF[doc.scan_status] || 'the file has not been cleared') + '.');
       }
+      // The name shown is the server's cleaned one, never the raw filename the visitor chose.
       item.append(
-        h('p', null, h('strong', null, doc.filename), ' — ' + doc.content_type + ', ' + size(doc.byte_size)),
+        h('p', null, h('strong', null, doc.download_name), ' — ' + doc.content_type + ', ' + size(doc.byte_size)),
         h('p', null, h('span', { class: 'status' }, SCAN_LABEL[doc.scan_status] || doc.scan_status), ' ', action));
       return item;
     }
@@ -722,7 +893,6 @@
         var alert = h('div', { class: 'error-summary', role: 'alert', tabindex: '-1' }, h('p', null, text));
         item.append(alert);
         alert.focus();
-        announceIn(announce, 'Download failed.');
       }
       announce.className = 'notice';
       announceIn(announce, 'Downloading ' + doc.download_name + '…');
@@ -740,10 +910,14 @@
             announceIn(announce, 'Downloaded ' + doc.download_name + '.');
           });
         }
+        announce.className = 'visually-hidden';
+        announceIn(announce, '');
         return res.json().then(
           function (data) { refuse(DOWNLOAD_REFUSAL[data && data.error && data.error.code] || DOWNLOAD_REFUSAL_OTHER); },
           function () { refuse(DOWNLOAD_REFUSAL_OTHER); });
       }, function () {
+        announce.className = 'visually-hidden';
+        announceIn(announce, '');
         refuse("We couldn't reach the server to download this file. Nothing was changed. Check your connection and try again.");
       });
     }
@@ -756,7 +930,7 @@
             var who = e.actor && e.actor.name ? e.actor.name : 'A staff member';
             var line = e.action === 'submission.created'
               ? 'Application received'
-              : who + ' ' + ((DECISION[e.to_status] || {}).verb || 'changed the status') + (e.from_status ? ' (was ' + (STATUS_LABEL[e.from_status] || e.from_status).toLowerCase() + ')' : '');
+              : who + ' ' + ((DECISION[e.to_status] || {}).verb || 'changed the status') + (e.from_status ? ' (was ' + wordIn(d, e.from_status).toLowerCase() + ')' : '');
             return h('li', null,
               h('p', null, h('strong', null, line), ' ', when(e.at, true)),
               e.note ? h('p', { class: 'note' }, e.note) : null);
@@ -771,7 +945,7 @@
       var allowed = d.allowed_decisions || [];
       if (allowed.length === 0) {
         section.append(h('p', null, d.status === 'accepted' || d.status === 'declined'
-          ? 'This application has been ' + d.status + '. No further decisions can be made.'
+          ? 'This application is ' + d.status_label.toLowerCase() + '. No further decisions can be made.'
           : 'You can read applications but not decide them. Ask a reviewer or an administrator to decide this one.'));
         return section;
       }
@@ -786,10 +960,20 @@
       return section;
     }
 
-    /** After a refusal and a reload, the reader's unsent decision and note come back, if it is still possible. */
+    /**
+     * After a refusal and a reload, the reader's unsent decision and note come back, if it is still possible. If the
+     * decision is no longer possible the note is shown read-only to copy, never dropped silently.
+     */
     function restoreDraft(d) {
       if (!draft || draft.id !== d.id) return false;
-      if ((d.allowed_decisions || []).indexOf(draft.status) === -1) { draft = null; return false; }
+      if ((d.allowed_decisions || []).indexOf(draft.status) === -1) {
+        if (draft.note.trim()) {
+          var section = $('h-decision') ? $('h-decision').parentNode : null;
+          if (section) section.append(unsentNote(draft.note));
+        }
+        draft = null;
+        return false;
+      }
       var trigger = document.querySelector('[data-decision="' + draft.status + '"]');
       openDecision(d, draft.status, trigger, draft.note, true);
       return true;
@@ -805,17 +989,19 @@
       var note = h('textarea', { id: 'decision-note', rows: '4', maxlength: '2000', 'aria-describedby': 'decision-note-hint' });
       note.value = text || '';
       note.addEventListener('input', function () { draft.note = note.value; });
-      var confirm = h('button', { class: 'button', type: 'submit' }, 'Confirm decision');
+      var confirmButton = h('button', { class: 'button', type: 'submit' }, 'Confirm decision');
       var cancel = h('button', { class: 'button button--secondary', type: 'button' }, 'Cancel');
-      var form = h('form', { class: 'decision-form', 'aria-labelledby': 'decision-form-title', novalidate: true },
+      var field = h('div', { class: 'field' },
+        h('label', { for: 'decision-note' }, 'Note (optional)'),
+        note,
+        h('p', { id: 'decision-note-hint', class: 'hint' }, 'Only staff can see this note. It is kept in the application history.'));
+      // A dialog region (not modal: the page stays reachable), so it has a name and a place in the structure.
+      var form = h('form', { class: 'decision-form', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': 'decision-form-title', novalidate: true },
         h('h4', { id: 'decision-form-title' }, DECISION[status].button),
         restored ? h('p', { class: 'hint' }, 'Your note was kept from before. Check it, then confirm.') : null,
-        h('p', { class: 'hint' }, 'The application will be marked “' + STATUS_LABEL[status] + '”.'),
-        h('div', { class: 'field' },
-          h('label', { for: 'decision-note' }, 'Note (optional)'),
-          note,
-          h('p', { id: 'decision-note-hint', class: 'hint' }, 'Only staff can see this note. It is kept in the application history.')),
-        h('div', { class: 'actions' }, confirm, cancel));
+        h('p', { class: 'hint' }, 'The application will be marked “' + wordIn(d, status) + '”.'),
+        field,
+        h('div', { class: 'actions' }, confirmButton, cancel));
       slot.append(form);
       note.focus();
 
@@ -826,13 +1012,23 @@
         var back = trigger && document.body.contains(trigger) ? trigger : document.querySelector('[data-decision="' + status + '"]');
         if (back) back.focus();
       }
-      cancel.addEventListener('click', close);
-      form.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+      cancel.addEventListener('click', function () {
+        if (note.value.trim() && !window.confirm('Discard the note you typed?')) { note.focus(); return; }
+        close();
+      });
+      form.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape') return;
+        // Escape closes an empty decision at once, and asks before throwing away words someone typed.
+        if (note.value.trim() && !window.confirm('Discard the note you typed?')) return;
+        close();
+      });
 
       form.addEventListener('submit', function (e) {
         e.preventDefault();
         removeAlert(slot);
-        confirm.disabled = true;
+        field.classList.remove('field--error');
+        note.removeAttribute('aria-invalid');
+        confirmButton.disabled = true;
         cancel.disabled = true;
         say('Saving your decision…', true);
         var payload = { status: status };
@@ -843,18 +1039,23 @@
           if (r.status === 401) return endSession();
           if (r.status === 200) {
             draft = null;
-            return loadDetail(d.id, { silent: true, focus: 'title' }).then(function (ok) {
-              if (ok) {
+            return loadDetail(d.id, { silent: true, focus: 'title' }).then(function (outcome) {
+              var words = 'Decision recorded: ' + wordIn(d, status) + '.';
+              if (outcome === 'shown') {
                 // After focus has settled on the heading, so the announcement is not cut off by the move.
-                setTimeout(function () { say('Decision recorded: ' + STATUS_LABEL[status] + '.', true); }, 300);
+                setTimeout(function () { say(words, true); }, 300);
+              } else if (outcome === 'superseded') {
+                say(words, true);   // the reader moved on: still tell them it was saved
+              } else if (selectedId === d.id) {
+                savedButNotRefreshed(d);
               } else {
-                savedButNotRefreshed(d, status);
+                say(words, true);
               }
             });
           }
           say('', false);
-          refuse(slot, form, d, r);
-          confirm.disabled = false;
+          refuse(slot, form, d, r, { note: note, field: field });
+          confirmButton.disabled = false;
           cancel.disabled = false;
         });
       });
@@ -866,7 +1067,7 @@
     }
 
     /** The decision went through but the page could not be refreshed: say so, because "nothing changed" would be false. */
-    function savedButNotRefreshed(d, status) {
+    function savedButNotRefreshed(d) {
       say('', false);
       var button = h('button', { class: 'button', type: 'button' }, 'Reload application');
       button.addEventListener('click', function () { loadDetail(d.id, { focus: 'title' }); });
@@ -877,8 +1078,8 @@
       alert.focus();
     }
 
-    /** A refused decision: what happened, that nothing was saved, and what to do next. The note is kept. */
-    function refuse(slot, form, d, r) {
+    /** A refused decision: what happened, that nothing was saved (or that we can't tell), and what to do. The note is kept. */
+    function refuse(slot, form, d, r, controls) {
       var text;
       var reload = true;
       var keepForm = false;
@@ -889,19 +1090,34 @@
       } else if (r.status === 403) {
         text = 'Your role doesn\'t allow decisions. Your decision wasn\'t saved. Ask an administrator if you need to decide applications.';
         reload = false;
+        keepForm = true;   // the words stay where they are, so they can be copied
       } else if (r.status === 404) {
-        return renderNotFound();
-      } else if (r.network || r.status >= 500) {
-        text = 'Something went wrong on our side. Your decision wasn\'t saved. Try again in a moment; if it keeps happening, contact your administrator.';
+        return renderNotFound(d.id);
+      } else if (r.status === 400 && r.fields && Object.prototype.hasOwnProperty.call(r.fields, 'note')) {
+        // The note is what is wrong: say so at the note, mark it, and put the cursor in it.
+        var errorId = 'decision-note-error';
+        controls.field.classList.add('field--error');
+        controls.note.setAttribute('aria-invalid', 'true');
+        controls.note.setAttribute('aria-describedby', 'decision-note-hint ' + errorId);
+        var existing = $(errorId);
+        if (existing) existing.remove();
+        controls.field.append(h('p', { class: 'field-error', id: errorId }, 'Your note must be 1 to 2000 characters of plain text. Your decision wasn\'t saved.'));
+        controls.note.focus();
+        return;
+      } else if (r.status === 429) {
+        text = 'You are making requests faster than this console allows. Your decision wasn\'t saved. Wait a moment, then try again.';
         reload = false;
         keepForm = true;
+      } else if (r.network || r.status >= 500) {
+        // The server may have saved it before the answer was lost: do not say it was not.
+        text = 'We couldn\'t confirm whether your decision was saved. Reload the application to check before you try again. Your note will be kept.';
       } else {
         text = 'We couldn\'t send your decision. Your decision wasn\'t saved. Reload the application and try again.';
       }
       var alert = h('div', { class: 'error-summary', role: 'alert', tabindex: '-1' }, h('p', null, text));
       if (reload) {
         var button = h('button', { class: 'button', type: 'button' }, 'Reload application');
-        // The draft stays in `draft`, and the reload puts it back in the form.
+        // The draft stays in `draft`, and the reload puts it back in the form (or shows the note to copy).
         button.addEventListener('click', function () { say('', false); loadDetail(d.id, { focus: 'form' }); });
         alert.append(h('div', { class: 'actions' }, button));
       }
@@ -912,7 +1128,9 @@
     // ---- start -------------------------------------------------------------------------------
 
     setTitle(selectedId ? 'Application - Applications' : 'Applications');
-    loadList(false).then(function () { if (selectedId) markCurrent(); });
+    buildFilters();
+    statusSelect.value = filter;
+    loadForms().then(function () { return loadList(false); }).then(function () { if (selectedId) markCurrent(); });
     if (selectedId) loadDetail(selectedId, { focus: null });
   }
 

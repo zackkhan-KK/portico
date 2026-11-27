@@ -30,8 +30,11 @@ export function createSubmission(opts: {
   businessName: string;
   status?: 'submitted' | 'in_review' | 'needs_info' | 'accepted' | 'declined';
   minutesAhead?: number;
+  /** The form key; the tenant must own it (lakeforest: commercial_registration and home_occupancy). */
+  form?: string;
 }): FixtureSubmission {
-  const { tenant, businessName, status = 'submitted', minutesAhead = 0 } = opts;
+  const { tenant, businessName, status = 'submitted', minutesAhead = 0, form = 'commercial_registration' } = opts;
+  if (!/^[a-z0-9_]+$/.test(form)) throw new Error(`unsafe form key: ${form}`);
   if (!/^[A-Za-z0-9 ._-]+$/.test(businessName)) throw new Error(`unsafe fixture name: ${businessName}`);
   if (!/^[a-z0-9-]+$/.test(tenant)) throw new Error(`unsafe tenant slug: ${tenant}`);
   const businessId = scalarSql(
@@ -45,9 +48,9 @@ export function createSubmission(opts: {
            jsonb_build_object('legal_name', '${businessName}', 'employees', 3), '${status}',
            'e2e-submitter@example.test', now() + interval '1 day' + interval '${minutesAhead} minutes'
     from form_definition f join tenant t on t.id = f.tenant_id
-    where t.slug = '${tenant}' and f.key = 'commercial_registration' and f.is_active
+    where t.slug = '${tenant}' and f.key = '${form}' and f.is_active
     returning id`);
-  if (!id) throw new Error(`tenant ${tenant} has no active commercial_registration form: run tests/E2eProvision first`);
+  if (!id) throw new Error(`tenant ${tenant} has no active ${form} form: run tests/E2eProvision first`);
   return { id, businessName };
 }
 
@@ -56,6 +59,11 @@ export function clearFixtures(): void {
   // Fixtures are recognised by their business name, never by a marker inside the stored answers.
   execSql(`delete from submission where business_id in (select id from business where source = 'staff' and legal_name like 'W42 %')`);
   execSql(`delete from business where source = 'staff' and legal_name like 'W42 %'`);
+}
+
+/** Change an application's status the way another reviewer's decision would, without going through the app. */
+export function setStatus(id: string, status: 'submitted' | 'in_review' | 'needs_info' | 'accepted' | 'declined'): void {
+  execSql(`update submission set status = '${status}' where id = '${id}'`);
 }
 
 /** Change the row the way a second reviewer saving a decision would, without going through the app. */

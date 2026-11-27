@@ -6,7 +6,7 @@ import { ROUTES } from './routes.ts';
 import { signInStaffUI } from './helpers.ts';
 import { freshTotp } from '../lib/totp.ts';
 import { queryRows } from '../lib/db.ts';
-import { addDocument, clearFixtures, createManySubmissions, createSubmission, touchSubmission } from '../lib/db-write.ts';
+import { addDocument, clearFixtures, createManySubmissions, createSubmission, setStatus, touchSubmission } from '../lib/db-write.ts';
 import type { Role } from '../authz/matrix.ts';
 
 /**
@@ -133,7 +133,8 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
       const url = page.url();
       expect(new URL(url).pathname).toBe('/staff/sign-in');
       expect(url).not.toMatch(/email|password|code|someone|secret/i);
-      await expect(page.getByRole('alert').first()).toContainText('needs JavaScript');
+      await expect(page.getByRole('alert')).toHaveCount(1);                              // one message, not two
+      await expect(page.getByRole('alert')).toContainText('needs JavaScript');
       expect(await page.content()).not.toContain('a-secret-passw0rd-value');   // nothing typed is sent back
       expect(await page.getByLabel('Password').inputValue()).toBe('');
     } finally {
@@ -173,7 +174,7 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}/${fx.id}$`));
     await expect(page).toHaveTitle(new RegExp(`^${fx.businessName} - Applications - `));            // the title follows the selection
     await expect(table.getByRole('link', { name: fx.businessName })).toHaveAttribute('aria-current', 'true');
-    await expect(detail.getByText('Submitted', { exact: true }).first()).toBeVisible();
+    await expect(detail.getByText('Received', { exact: true }).first()).toBeVisible();   // the form's word for 'submitted'
     await a11y('detail populated');
 
     await detail.getByRole('button', { name: 'Request more information' }).click();
@@ -182,12 +183,12 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await a11y('decision form open');
     await detail.getByRole('button', { name: 'Confirm decision' }).click();
 
-    await expect(detail.getByRole('status')).toContainText('Decision recorded: Needs more information');
+    await expect(page.locator('#announce')).toContainText('Decision recorded: More information needed');   // the form's words
     await expect(detail.getByRole('heading', { level: 2, name: fx.businessName })).toBeFocused();
     const history = detail.getByRole('list', { name: 'History' });
     await expect(history).toContainText('Rae Reviewer');
     await expect(history).toContainText('Please attach a current certificate of insurance.');
-    await expect(table.getByRole('row', { name: new RegExp(fx.businessName) })).toContainText('Needs more information');
+    await expect(table.getByRole('row', { name: new RegExp(fx.businessName) })).toContainText('More information needed');
     await a11y('decision recorded');
 
     const staffId = queryRows<{ id: string }>(`select id from staff_user where email = '${accounts.staff.staff_reviewer.email}'`)[0]!.id;
@@ -256,7 +257,7 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await page.keyboard.press('Tab');
     await expect(detail.getByRole('button', { name: 'Confirm decision' })).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(detail.getByRole('status')).toContainText('Decision recorded: Accepted');
+    await expect(page.locator('#announce')).toContainText('Decision recorded: Registered');
 
     expect(queryRows<{ status: string }>(`select status from submission where id = '${a.id}'`)[0]!.status).toBe('accepted');
   });
@@ -397,7 +398,7 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await page.goto(ROUTES.staffSubmission(fx.id));
     await expect(page.locator('#announce')).toHaveText('Loading application…');
     release();
-    await expect(page.locator('#announce')).toHaveText(`Showing ${fx.businessName}, Submitted.`);
+    await expect(page.locator('#announce')).toHaveText(`Showing ${fx.businessName}, Received.`);
   });
 
   test('rows stay one per application and the page does not scroll sideways at 320px, with a long name and a long status', async ({ page, context, as, a11y }) => {
@@ -455,14 +456,14 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(queueTable(page)).toBeVisible();
     const badges = await queueTable(page).locator('tbody td .status').allTextContents();
     expect(badges.length).toBeGreaterThan(0);
-    expect(new Set(badges)).toEqual(new Set(['Declined']));                                // the late, unfiltered answer was discarded
+    expect(new Set(badges)).toEqual(new Set(['Closed']));   // the form's word for 'declined'                                // the late, unfiltered answer was discarded
 
     await page.reload();
     await expect(page.getByLabel('Status')).toHaveValue('declined');
     await page.goto(`${ROUTES.staffQueue}?status=submitted`);                              // a copied link
     await expect(page.getByLabel('Status')).toHaveValue('submitted');
     await expect(queueTable(page)).toBeVisible();
-    expect(new Set(await queueTable(page).locator('tbody td .status').allTextContents())).toEqual(new Set(['Submitted']));
+    expect(new Set(await queueTable(page).locator('tbody td .status').allTextContents())).toEqual(new Set(['Received']));
   });
 
   test('sixty applications page as fifty then the rest, focus lands on the first new row, and a failed "Show more" keeps what is on screen', async ({ page, context, as, a11y }) => {
@@ -555,7 +556,7 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(detail.getByLabel('Note (optional)')).toBeFocused();
     await expect(detail.getByText('Your note was kept from before.')).toBeVisible();
     await detail.getByRole('button', { name: 'Confirm decision' }).click();
-    await expect(detail.getByRole('status')).toContainText('Decision recorded: Declined');
+    await expect(page.locator('#announce')).toContainText('Decision recorded: Closed');
     expect(queryRows<{ status: string }>(`select status from submission where id = '${fx.id}'`)[0]!.status).toBe('declined');
     expect(queryRows<{ body: string }>(`select body from submission_note where submission_id = '${fx.id}'`)).toEqual([{ body: 'Duplicate registration.' }]);
   });
@@ -603,13 +604,13 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
 
     await page.unroute(DETAIL(fx.id));
     await alert.getByRole('button', { name: 'Reload application' }).click();
-    await expect(detail.getByText('This application has been accepted.')).toBeVisible();
+    await expect(detail.getByText('This application is registered. No further decisions can be made.')).toBeVisible();
   });
 
   for (const [label, status, body, words, fixtureName] of [
     ['the application is no longer in that state (409)', 409, { error: { code: 'invalid_transition', message: 'x' } }, /can't be changed to that/, 'Refuse conflict'],
     ['the role may not decide (403)', 403, { error: { code: 'forbidden', message: 'x' } }, /role doesn't allow decisions/, 'Refuse role'],
-    ['the server fails (500)', 500, { error: { code: 'internal_error', message: 'x' } }, /Something went wrong on our side/, 'Refuse server'],
+    ['the server fails (500)', 500, { error: { code: 'internal_error', message: 'x' } }, /couldn't confirm whether your decision was saved/, 'Refuse server'],
   ] as const) {
     test(`a refused decision says what happened and what to do: ${label}`, async ({ page, context, as, a11y }) => {
       await sessionFor(context, as, 'staff_reviewer');
@@ -622,7 +623,8 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
 
       const alert = detail.getByRole('alert');
       await expect(alert).toContainText(words);
-      await expect(alert).toContainText("Your decision wasn't saved");
+      // a lost or failed answer cannot promise it was NOT saved; the others can
+      if (status !== 500) await expect(alert).toContainText("Your decision wasn't saved");
       await expect(page.locator('main')).not.toContainText(new RegExp(`\\b${status}\\b|${body.error.code}`));
       await a11y(`decision refused ${status}`);
     });
@@ -710,7 +712,7 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     ]);
     expect(download.suggestedFilename()).toBe('insurance.pdf');
     expect(readFileSync((await download.path())!)).toEqual(bytes);
-    await expect(detail.getByRole('status')).toHaveText('Downloaded insurance.pdf.');
+    await expect(page.locator('#announce')).toHaveText('Downloaded insurance.pdf.');
 
     await page.unroute(url);
     await page.route(url, (route) =>
@@ -724,5 +726,336 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(detail.getByRole('alert')).toBeFocused();
     await expect(page.locator('main')).not.toContainText(/\b503\b|downloads_unavailable|SERVER WORDS/);
     await a11y('document download refused');
+  });
+
+  // ===== round 2 =====================================================================================
+
+  test("a home-occupancy application is shown in its own form's words, and the Form filter narrows to it", async ({ page, context, as, a11y }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const home = createSubmission({ tenant: 'lakeforest', form: 'home_occupancy', businessName: named('Home'), minutesAhead: 60 });
+    const plain = createSubmission({ tenant: 'lakeforest', businessName: named('Commercial'), minutesAhead: 61 });
+
+    await page.goto(`${ROUTES.staffQueue}?form=home_occupancy&status=submitted`);
+
+    await expect(page.getByLabel('Form')).toHaveValue('home_occupancy');
+    await expect(page.getByLabel('Status')).toHaveValue('submitted');
+    // with a form chosen, the Status filter speaks that form's words
+    await expect(page.getByLabel('Status').locator('option', { hasText: 'Certified — letter issued' })).toHaveCount(1);
+    const table = queueTable(page);
+    await expect(table.getByRole('link', { name: home.businessName })).toBeVisible();
+    await expect(table.getByRole('link', { name: plain.businessName })).toHaveCount(0);
+    await expect(page.locator('#list-status')).toContainText('filtered by Home Occupancy Certification, received');
+    await a11y('list filtered by form and status');
+
+    await table.getByRole('link', { name: home.businessName }).click();
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Accept' }).click();
+    await detail.getByRole('dialog').getByRole('button', { name: /confirm|accept/i }).click();
+
+    // never the generic word: the form says "Certified — letter issued"
+    await expect(page.locator('#announce')).toContainText('Decision recorded: Certified — letter issued');
+    await expect(table.getByRole('row', { name: new RegExp(home.businessName) })).toContainText('Certified — letter issued');
+    await expect(detail.getByText('Certified — letter issued').first()).toBeVisible();
+    await expect(page.locator('main')).not.toContainText(/\bAccepted\b/);
+    await expect(page).toHaveURL(/form=home_occupancy/);
+  });
+
+  test('an unknown status or form in the address is ignored, never trusted, never an error', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    createSubmission({ tenant: 'lakeforest', businessName: named('Odd URL'), minutesAhead: 62 });
+
+    for (const query of ['?status=constructor', '?status=__proto__', '?status=toString', '?form=no_such_form']) {
+      await page.goto(`${ROUTES.staffQueue}${query}`);
+      await expect(queueTable(page)).toBeVisible();
+      await expect(page.getByLabel('Status')).toHaveValue('');
+      await expect(page.getByLabel('Form')).toHaveValue('');
+      await expect(page.locator('#list-status')).not.toContainText('filtered');
+      await expect(page.locator('#list').getByRole('alert')).toHaveCount(0);
+    }
+  });
+
+  // ---- unsent work is never lost silently ------------------------------------------------------
+
+  test('going back with an unsent decision asks first, and staying keeps it', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const a = createSubmission({ tenant: 'lakeforest', businessName: named('Back A'), minutesAhead: 63 });
+    await page.goto(ROUTES.staffQueue);
+    await queueTable(page).getByRole('link', { name: a.businessName }).click();
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByLabel('Note (optional)').fill('A note I would not like to lose.');
+
+    page.once('dialog', (d) => { expect(d.message()).toContain('decision you have not sent'); void d.dismiss(); });
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}/${a.id}`));            // the URL was put back
+    await expect(detail.getByLabel('Note (optional)')).toHaveValue('A note I would not like to lose.');
+
+    page.once('dialog', (d) => { void d.accept(); });
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}(\\?.*)?$`));
+    await expect(detail.getByText('Select an application from the list to review it.')).toBeVisible();
+  });
+
+  test('signing out, or closing the tab, with an unsent note asks first', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const a = createSubmission({ tenant: 'lakeforest', businessName: named('Out A'), minutesAhead: 64 });
+    await page.goto(ROUTES.staffSubmission(a.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByLabel('Note (optional)').fill('Unsent words.');
+
+    page.once('dialog', (d) => { expect(d.message()).toContain('decision you have not sent'); void d.dismiss(); });
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page).toHaveURL(new RegExp(ROUTES.staffSubmission(a.id)));               // still here, still signed in
+    await expect(detail.getByLabel('Note (optional)')).toHaveValue('Unsent words.');
+
+    const closing = new Promise<string>((resolve) => page.once('dialog', (d) => { resolve(d.type()); void d.dismiss(); }));
+    await page.close({ runBeforeUnload: true });
+    expect(await closing).toBe('beforeunload');                                           // the browser's own prompt
+  });
+
+  test('a decision whose answer was lost says it cannot confirm, offers Reload before any retry, and keeps the note', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Lost answer'), minutesAhead: 65 });
+    await page.route(DETAIL(fx.id), (route) => (route.request().method() === 'PATCH' ? route.abort('failed') : route.fallback()));
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByLabel('Note (optional)').fill('Please keep this.');
+    await detail.getByRole('button', { name: 'Confirm decision' }).click();
+
+    const alert = detail.getByRole('alert');
+    await expect(alert).toContainText("We couldn't confirm whether your decision was saved");
+    await expect(alert).not.toContainText("wasn't saved");                                // it may have been: do not say otherwise
+    await expect(alert).toBeFocused();
+    await expect(detail.getByRole('button', { name: 'Confirm decision' })).toHaveCount(0);   // no blind retry
+    await page.unroute(DETAIL(fx.id));
+    await alert.getByRole('button', { name: 'Reload application' }).click();
+    await expect(detail.getByLabel('Note (optional)')).toHaveValue('Please keep this.');
+  });
+
+  test('a saved decision whose refresh arrives after the reader has moved on is told as saved, not as a failure', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const a = createSubmission({ tenant: 'lakeforest', businessName: named('Move A'), minutesAhead: 66 });
+    const b = createSubmission({ tenant: 'lakeforest', businessName: named('Move B'), minutesAhead: 67 });
+    let patched = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    await page.route(DETAIL(a.id), async (route) => {
+      const method = route.request().method();
+      if (method === 'PATCH') { patched = true; return route.continue(); }
+      if (method === 'GET' && patched) { await gate; return route.continue(); }
+      return route.fallback();
+    });
+    await page.goto(ROUTES.staffSubmission(a.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByRole('button', { name: 'Confirm decision' }).click();
+
+    await queueTable(page).getByRole('link', { name: b.businessName }).click();            // move on while the refresh is still out
+    await expect(detail.getByRole('heading', { level: 2, name: b.businessName })).toBeVisible();
+    release();
+
+    await expect(page.locator('#announce')).toContainText('Decision recorded: Closed');
+    await expect(detail.getByRole('alert')).toHaveCount(0);                                // B's pane has no "saved, but" alert
+    await expect(detail.getByRole('heading', { level: 2, name: b.businessName })).toBeVisible();
+  });
+
+  test('a note that can no longer be sent is shown read-only to copy, never dropped', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Unsent'), minutesAhead: 68 });
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByLabel('Note (optional)').fill('Words that matter.');
+
+    setStatus(fx.id, 'accepted');   // someone else decided it first, and a decided application cannot be decided again
+
+    await detail.getByRole('button', { name: 'Confirm decision' }).click();
+    await detail.getByRole('alert').getByRole('button', { name: 'Reload application' }).click();
+
+    const unsent = detail.getByLabel('Your unsent note');
+    await expect(unsent).toHaveValue('Words that matter.');
+    await expect(unsent).toHaveAttribute('readonly', '');
+    await expect(detail.getByText('Copy it now if you still need it.')).toBeVisible();
+    await expect(detail.getByRole('button', { name: 'Confirm decision' })).toHaveCount(0);
+  });
+
+  test('a 403 keeps the form and the note; a 400 about the note is shown at the note', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Refusals'), minutesAhead: 69 });
+    let mode: 403 | 400 = 403;
+    await page.route(DETAIL(fx.id), (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      return mode === 403
+        ? json(route, 403, { error: { code: 'forbidden', message: 'SERVER WORDS' } })
+        : json(route, 400, { error: { code: 'validation_failed', message: 'SERVER WORDS', fields: { note: 'SERVER FIELD WORDS' } } });
+    });
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Accept' }).click();
+    await detail.getByLabel('Note (optional)').fill('Stay put.');
+    await detail.getByRole('button', { name: 'Confirm decision' }).click();
+
+    await expect(detail.getByRole('alert')).toContainText("Your role doesn't allow decisions");
+    await expect(detail.getByLabel('Note (optional)')).toHaveValue('Stay put.');           // the form and the words are still there
+    await expect(detail.getByRole('button', { name: 'Confirm decision' })).toBeEnabled();
+
+    mode = 400;
+    await detail.getByRole('button', { name: 'Confirm decision' }).click();
+    const note = detail.getByLabel('Note (optional)');
+    await expect(note).toHaveAttribute('aria-invalid', 'true');
+    await expect(note).toBeFocused();
+    await expect(detail.locator('#decision-note-error')).toContainText('Your note must be 1 to 2000 characters');
+    await expect(note).toHaveAttribute('aria-describedby', /decision-note-error/);
+    await expect(page.locator('main')).not.toContainText(/SERVER/);
+  });
+
+  test('Escape closes an empty decision at once and asks before discarding typed words', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Escape'), minutesAhead: 70 });
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+
+    await detail.getByRole('button', { name: 'Accept' }).click();
+    await page.keyboard.press('Escape');
+    await expect(detail.getByLabel('Note (optional)')).toHaveCount(0);                     // nothing typed: closed, no question
+    await expect(detail.getByRole('button', { name: 'Accept' })).toBeFocused();
+
+    await detail.getByRole('button', { name: 'Accept' }).click();
+    await detail.getByLabel('Note (optional)').fill('Typed words.');
+    page.once('dialog', (d) => { expect(d.message()).toContain('Discard'); void d.dismiss(); });
+    await page.keyboard.press('Escape');
+    await expect(detail.getByLabel('Note (optional)')).toHaveValue('Typed words.');         // kept
+    page.once('dialog', (d) => { void d.accept(); });
+    await page.keyboard.press('Escape');
+    await expect(detail.getByLabel('Note (optional)')).toHaveCount(0);
+  });
+
+  // ---- announcements, focus on repeated failures, sign-out failure --------------------------------
+
+  test('announcements sit outside the panes, and a pane that was left behind is not left busy', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Busy'), minutesAhead: 71 });
+    await page.goto(ROUTES.staffQueue);
+    await expect(queueTable(page)).toBeVisible();
+
+    expect(await page.locator('#detail #announce').count()).toBe(0);                      // never inside a pane that can be busy
+    expect(await page.locator('#announce[role="status"]').count()).toBe(1);
+
+    const release = await hold(page, DETAIL(fx.id));
+    await queueTable(page).getByRole('link', { name: fx.businessName }).click();
+    await expect(page.locator('#detail')).toHaveAttribute('aria-busy', 'true');
+    await page.goBack();                                                                   // back to nothing selected, request still out
+    await expect(page.locator('#detail')).toHaveAttribute('aria-busy', 'false');
+    release();
+  });
+
+  test('a retry that fails again puts focus on the new alert, in the list and in the pane, and Back from not-found lands on the list', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Again'), minutesAhead: 72 });
+    const foreign = createSubmission({ tenant: 'docscity', businessName: named('Again foreign'), minutesAhead: 72 });
+
+    await page.route(LIST, (route) => json(route, 500, serverError));
+    await page.goto(ROUTES.staffQueue);
+    const listAlert = page.locator('#list').getByRole('alert');
+    await expect(listAlert).toBeFocused();
+    await page.getByRole('button', { name: 'Try again' }).click();                          // fails again
+    await expect(page.locator('#list').getByRole('alert')).toBeFocused();
+    await page.unroute(LIST);
+
+    await page.route(DETAIL(fx.id), (route) => json(route, 500, serverError));
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    await expect(detailPane(page).getByRole('alert')).toBeFocused();
+    await detailPane(page).getByRole('button', { name: 'Try again' }).click();
+    await expect(detailPane(page).getByRole('alert')).toBeFocused();
+    await page.unroute(DETAIL(fx.id));
+
+    await page.goto(ROUTES.staffSubmission(foreign.id));
+    await detailPane(page).getByRole('link', { name: 'Back to the applications list' }).click();
+    await expect(queueTable(page).locator('a.row-link').first()).toBeFocused();
+  });
+
+  test('a sign-out that fails says so beside the button, takes focus, and leaves the reader signed in', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    await page.route('**/api/auth/staff/logout', (route) => json(route, 500, serverError));
+    await page.goto(ROUTES.staffQueue);
+    await page.getByRole('button', { name: 'Sign out' }).click();
+
+    const alert = page.locator('#signout-alert').getByRole('alert');
+    await expect(alert).toContainText("We couldn't sign you out. You are still signed in.");
+    await expect(alert).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Sign out' })).toBeEnabled();
+    await expect(page).toHaveURL(new RegExp(ROUTES.staffQueue));
+  });
+
+  test('an application the server sends with no version cannot be decided on: it is an error, not a guess', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('No etag'), minutesAhead: 73 });
+    await page.route(DETAIL(fx.id), async (route) => {
+      const response = await route.fetch();
+      const headers = { ...response.headers() };
+      delete headers.etag;
+      await route.fulfill({ response, headers });
+    });
+
+    await page.goto(ROUTES.staffSubmission(fx.id));
+
+    await expect(detailPane(page).getByRole('alert')).toContainText("We couldn't load this application");
+    await expect(detailPane(page).getByRole('button', { name: 'Accept' })).toHaveCount(0);
+  });
+
+  // ---- small screens and small things -----------------------------------------------------------
+
+  test('the code step, an open decision and an alert all fit 320px without a sideways scroll', async ({ page, context, as, accounts, a11y }) => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    const sideways = () => page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+
+    await page.goto(ROUTES.staffSignIn);
+    await page.getByLabel('Email').fill(accounts.staff.staff_viewer.email);
+    await page.getByLabel('Password').fill(accounts.staff.staff_viewer.password);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page.getByLabel('Verification code')).toBeVisible();
+    expect(await sideways(), 'the code step').toBe(false);
+    await page.getByLabel('Verification code').fill('000000');
+    await page.getByRole('button', { name: 'Verify' }).click();
+    await expect(page.getByRole('alert')).toBeVisible();
+    expect(await sideways(), 'the code step with its alert').toBe(false);
+    await a11y('code step with an alert at 320px');
+
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Narrow decision with a very long unbroken business name indeed'), minutesAhead: 74 });
+    touchSubmission(fx.id);
+    await page.route(DETAIL(fx.id), (route) => (route.request().method() === 'PATCH' ? json(route, 412, { error: { code: 'precondition_failed', message: 'x' } }) : route.fallback()));
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByLabel('Note (optional)').fill('A note, at the narrowest width.');
+    expect(await sideways(), 'the open decision').toBe(false);
+    await a11y('open decision at 320px');
+    await detail.getByRole('button', { name: 'Confirm decision' }).click();
+    await expect(detail.getByRole('alert')).toBeVisible();
+    expect(await sideways(), 'the refusal alert').toBe(false);
+    await a11y('refusal alert at 320px');
+  });
+
+  test('at the narrowest width status and date fold into the application block; a chosen heading shows its focus ring; the keyboard hint is on screen', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Fold'), status: 'in_review', minutesAhead: 75 });
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.goto(ROUTES.staffQueue);
+
+    await expect(page.getByText('Use the up and down arrow keys, or J and K, to move between applications.')).toBeVisible();
+    const row = queueTable(page).getByRole('row', { name: new RegExp(fx.businessName) });
+    await expect(row.locator('.row-sub--narrow').first()).toBeVisible();
+    await expect(row.locator('.row-sub--narrow').first()).toHaveText('In review');
+    await expect(queueTable(page).getByRole('columnheader')).toHaveCount(1);                // Status and Submitted are folded in
+
+    await queueTable(page).getByRole('link', { name: fx.businessName }).click();
+    const title = detailPane(page).getByRole('heading', { level: 2, name: fx.businessName });
+    await expect(title).toBeFocused();
+    const outline = await title.evaluate((el) => ({ style: getComputedStyle(el).outlineStyle, width: getComputedStyle(el).outlineWidth }));
+    expect(outline.style).not.toBe('none');                                                 // a focused heading shows it
+    expect(parseFloat(outline.width)).toBeGreaterThanOrEqual(2);
   });
 });
