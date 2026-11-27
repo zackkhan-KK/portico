@@ -40,7 +40,10 @@ args=(tests/Portico.Api.Tests --no-build --blame-hang-timeout 300s)
 } > "$out"
 
 if [ "$order" = "reverse" ]; then
-  PORTICO_TEST_CLASS_ORDER=reverse dotnet test "${args[@]}" >> "$out" 2>&1
+  orderlog="$(mktemp)"
+  PORTICO_TEST_CLASS_ORDER=reverse PORTICO_TEST_CLASS_ORDER_LOG="$orderlog" dotnet test "${args[@]}" >> "$out" 2>&1
+  # The order actually used, so the log shows which order it proves (the framework's own log: one class per line).
+  { echo "# class order used: $(wc -l < "$orderlog" | tr -d ' ') classes; first: $(head -n 1 "$orderlog"); last: $(tail -n 1 "$orderlog")"; } >> "$out"
 else
   dotnet test "${args[@]}" >> "$out" 2>&1
 fi
