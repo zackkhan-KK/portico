@@ -66,9 +66,9 @@ public static partial class FormValidator
             else if (value is not null) data[field.Key] = value;
         }
 
-        // A required attachment cannot be satisfied by this slice; say so rather than pass it.
-        foreach (var f in schema.Fields.Where(f => !f.IsCollected && f.Required))
-            errors.Add(new FieldError(null, $"{f.Label} is required, but attachments are not available yet."));
+        // Attachment fields are not form values: their files arrive as multipart parts and are checked by
+        // AttachmentChecker (the page) or refused outright (the JSON endpoint). A VALUE posted under a file
+        // field's name is still an unknown field, above.
 
         return new ValidationOutcome(data, Cap(errors), errors);
     }

@@ -6,6 +6,7 @@
 // The modules map through IEndpointModule, the same seam every feature uses, so Program.cs's request
 // pipeline is untouched.
 using Portico.Api.Features.Public;
+using Portico.Api.Features.Public.Attachments;
 using Portico.Api.Infrastructure;
 
 namespace Portico.Api.Web;
@@ -28,10 +29,37 @@ public static class WebServices
         services.AddScoped<TenantView>();
         services.AddScoped<PublicFormService>();
 
+        // Attachments: one storage interface, one local-disk implementation, outside the content root.
+        // Attachments:RootPath is required outside Development and Testing, and the host refuses to start
+        // without it, so a missing setting is found at deploy, not by the first visitor with a file.
+        services.AddSingleton<IAttachmentStore>(sp =>
+        {
+            var config = sp.GetRequiredService<IConfiguration>();
+            var env = sp.GetRequiredService<IHostEnvironment>();
+            var root = config["Attachments:RootPath"];
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                if (!env.IsDevelopment() && !env.IsEnvironment("Testing"))
+                    throw new InvalidOperationException("Attachments:RootPath must be configured outside Development.");
+                root = Path.Combine(Path.GetTempPath(), "portico-attachments");
+            }
+            return new LocalDiskAttachmentStore(root, env.ContentRootPath);
+        });
+        services.AddHostedService<AttachmentStoreGuard>();
+        services.AddScoped<AttachmentService>();
+
         services.AddSingleton<IEndpointModule, PublicFormsEndpoints>();
         services.AddSingleton<IEndpointModule, WebEndpoints>();
         return services;
     }
+}
+
+/// <summary>Resolves the attachment store at startup so a bad or missing root fails the deploy.</summary>
+public sealed class AttachmentStoreGuard(IAttachmentStore store) : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;   // resolving the store ran its checks
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public string Root => store.Root;
 }
 
 /// <summary>Razor Pages, plus the stylesheet and script the shell links to.</summary>

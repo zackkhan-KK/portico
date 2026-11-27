@@ -79,6 +79,9 @@ public static class PublicForms
     };
 }
 
+/// <param name="Field">The multipart part name, for example "f.documents".</param>
+public sealed record UploadPart(string Field, string FileName, byte[] Bytes, string ContentType = "application/pdf");
+
 /// <summary>A form page as a browser holds it: HTML, the antiforgery cookie, and the hidden fields.</summary>
 public sealed record RenderedForm(HttpStatusCode Status, string Html, string Cookie, string? Token, string? IdempotencyKey, string? Version)
 {
@@ -93,6 +96,29 @@ public sealed record RenderedForm(HttpStatusCode Status, string Html, string Coo
             : "";
         return new RenderedForm(response.StatusCode, html, cookie,
             Hidden(html, "__RequestVerificationToken"), Hidden(html, "idempotency_key"), Hidden(html, "form_version"));
+    }
+
+    /// <summary>
+    /// The same post as a browser makes for a form with a file input: multipart/form-data, the hidden
+    /// fields and `f.&lt;key&gt;` text parts, and file parts named `f.&lt;key&gt;`.
+    /// </summary>
+    public async Task<HttpResponseMessage> PostMultipartAsync(HttpClient client, string path, IDictionary<string, string> fields,
+        IEnumerable<UploadPart> files, string? idempotencyKey = null)
+    {
+        var content = new MultipartFormDataContent();
+        if (Token is not null) content.Add(new StringContent(Token), "__RequestVerificationToken");
+        content.Add(new StringContent(idempotencyKey ?? IdempotencyKey ?? ""), "idempotency_key");
+        content.Add(new StringContent(Version ?? ""), "form_version");
+        foreach (var (k, v) in fields) content.Add(new StringContent(v), $"f.{k}");
+        foreach (var f in files)
+        {
+            var part = new ByteArrayContent(f.Bytes);
+            part.Headers.ContentType = new(f.ContentType);
+            content.Add(part, f.Field, f.FileName);
+        }
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
+        if (Cookie.Length > 0) request.Headers.Add("Cookie", Cookie);
+        return await client.SendAsync(request);
     }
 
     /// <summary>Posts fields as `f.&lt;key&gt;`, the way the page names its controls.</summary>
