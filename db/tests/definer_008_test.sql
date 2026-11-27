@@ -46,7 +46,7 @@ delete from tenant where slug like 's008-%';
 -- Structure (privileged role)
 -- ===========================================================================
 
--- [S1] The security-definer functions in the public schema are EXACTLY these seventeen (thirteen from 008, and four from 011):
+-- [S1] The security-definer functions in the public schema are EXACTLY these eighteen (thirteen from 008, and five from 011):
 -- a set equality, so a new definer function fails here until it is listed (and then
 -- exercised below), and a listed one that disappears fails too.
 with expected(fn) as (
@@ -82,7 +82,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the seventeen expected; differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the eighteen expected; differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.

@@ -575,6 +575,29 @@ select s011_true((select has_function_privilege('portico_app', 'known_storage_ke
                   and not has_function_privilege('public', 'known_storage_keys(uuid, text[])', 'execute')),
   '[M10] known_storage_keys is executable by portico_app and not by PUBLIC');
 
+-- ===========================================================================
+-- [N] Round 3: bytes are counted over the whole 24 hour life; a submission carries at most 20 files; the old expiry index is gone
+-- ===========================================================================
+reset role;
+insert into tenant (slug, name) values (:'slug' || '-q5', 'Quota 5');
+select (select id::text from tenant where slug = :'slug' || '-q5') as tq5 \gset
+-- 19 x 10 MiB for one source, all created HOURS ago (outside the one-hour COUNT window) but still unswept: they still hold 190 MiB of disk.
+insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, ip_hash, expires_at)
+select :'tq5'::uuid, 'mq5-' || g || '-' || :'slug', 'application/pdf', 10485760, 'old-ip', now() + interval '12 hours' from generate_series(1, 19) g;
+select set_config('app.tenant_id', :'tq5', false), set_config('app.actor_type', '', false);
+set role portico_app;
+select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 10485760, %L)', :'tq5', 'old-ip')), 'ok',
+  '[N1] 190 MiB held by intents hours old plus one more 10 MiB reaches exactly 200 MiB: allowed');
+select s011_like(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''application/pdf'', 1, %L)', :'tq5', 'old-ip')), 'err=54000%',
+  '[N1] and one byte more is refused: the byte cap counts the intents'' whole 24 hour life, not only the last hour');
+select s011_like(s011_run(format('select 1 from public_submit(%L::uuid, ''f1'', ''{"q":1}''::jsonb, ''{"legal_name":"Too Many"}''::jsonb, array(select ''k'' || g from generate_series(1, 21) g), ''toomany-key-0123456789abcde'', null, 3, null)', :'tq5')),
+  'err=22023: too_many_files%', '[N2] a submission naming 21 files is refused before anything is read or locked');
+reset role;
+select s011_true(to_regclass('upload_intent_expiry_idx') is null, '[N3] the unused 003 expiry index is gone (upload_intent_sweep_idx serves the one query that reads by expiry)');
+select s011_true(to_regclass('upload_intent_sweep_idx') is not null, '[N3] and the sweep index is there');
+select s011_true((select bool_and(convalidated) from pg_constraint where conname in ('submission_payload_hash_check', 'upload_intent_checksum_check', 'upload_intent_filename_check', 'submission_document_checksum_check')),
+  '[N4] all four CHECKs were validated (the NOT VALID and VALIDATE steps ran in separate transactions)');
+
 -- Cleanup.
 delete from tenant where slug like 's011-%';
 do $post$
