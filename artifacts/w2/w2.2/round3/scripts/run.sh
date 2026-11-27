@@ -14,7 +14,7 @@ ROOT="$PWD"
 SERVE_APP="${SERVE_APP:-bin/serve-app.sh}"
 COUNT_PROBE="${COUNT_PROBE:-bin/count-probe.sh}"
 PORT="${PORT:-7444}"
-WORK="${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/portico-run.XXXXXX")}"
+WORK="${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/portico-run.XXXXXX" | sed "s,//,/,g")}"
 PW_OUTPUT="${PW_OUTPUT:-$ROOT/artifacts/w2/w2.4/final/e2e-output}"
 export APPDB="portico_run_$$"
 export PORTICO_BODY_DEADLINE_SECONDS="${PORTICO_BODY_DEADLINE_SECONDS:-20}"
@@ -46,10 +46,12 @@ export PORTICO_ATTACH_ROOT="$WORK/attachments"
 "$COUNT_PROBE" "$LOG" "$PORTICO_ATTACH_ROOT"
 echo "probe exit $?"
 grep -E "scan worker|Scan pass|scanner|Scanner" "$LOG" | head -5
+SPECS=("$@")
+[ "${#SPECS[@]}" -eq 0 ] && SPECS=(request-limits.spec.ts public-attachments.spec.ts)
 cd tests || exit 1
 PORTICO_BASE_URL="https://lakeforest.localhost:$PORT" PORTICO_STRICT_SURFACES=1 PORTICO_IGNORE_HTTPS_ERRORS=1 \
   timeout 500 npx playwright test -c ../artifacts/w2/w2.2/round1-review/e2e/playwright.local.config.ts --project=e2e \
-  --output "$PW_OUTPUT" "${@:-request-limits.spec.ts public-attachments.spec.ts}" --reporter=list
+  --output "$PW_OUTPUT" "${SPECS[@]}" --reporter=list
 status=$?
 echo "worker lines in the serve log:"; grep -cE "Scan pass|scan pass" "$LOG"
 exit $status
