@@ -570,6 +570,29 @@ select s011_eq((select count(*) from known_storage_keys(:'tb'::uuid, array[:'i_o
   '[M9] another tenant asking about the first tenant''s key learns nothing');
 select s011_like(s011_run(format('select 1 from known_storage_keys(%L::uuid, array[''x''])', :'ta')), 'err=%',
   '[M9] and asking as tenant A while the session is tenant B is refused');
+-- The function's own tenant filter, proved ALONE: make every SELECT-capable definer policy on the two tables permissive (so the policy wall is gone) inside a
+-- transaction that is rolled back, and ask again. Without the function's `tenant_id = p_tenant` this would show tenant A's key to tenant B's session.
+reset role;
+begin;
+do $p$
+declare r record;
+begin
+  for r in select tablename, policyname from pg_policies
+           where schemaname = 'public' and tablename in ('upload_intent', 'submission_document') and 'portico_definer' = any (roles) and cmd in ('SELECT', 'ALL') loop
+    execute format('alter policy %I on %I using (true)', r.policyname, r.tablename);
+  end loop;
+end $p$;
+select s011_eq((select count(*) from pg_policies where tablename in ('upload_intent', 'submission_document') and 'portico_definer' = any (roles) and cmd in ('SELECT', 'ALL') and qual = 'true'),
+               (select count(*) from pg_policies where tablename in ('upload_intent', 'submission_document') and 'portico_definer' = any (roles) and cmd in ('SELECT', 'ALL')),
+  '[M9b] (control) every SELECT policy of the definer on these tables is now permissive inside this transaction');
+set role portico_app;
+select set_config('app.tenant_id', :'tb', false), set_config('app.actor_type', '', false);
+select s011_eq((select count(*) from known_storage_keys(:'tb'::uuid, array[:'i_own']::text[])), 0,
+  '[M9b] with the policy wall gone, tenant B still learns nothing about tenant A''s key: the function''s own tenant filter holds on its own');
+reset role;
+rollback;
+select s011_eq((select count(*) from pg_policies where tablename in ('upload_intent', 'submission_document') and 'portico_definer' = any (roles) and qual = 'true' and cmd in ('SELECT', 'ALL')), 0,
+  '[M9b] and the rollback put the policies back');
 reset role;
 select s011_true((select has_function_privilege('portico_app', 'known_storage_keys(uuid, text[])', 'execute')
                   and not has_function_privilege('public', 'known_storage_keys(uuid, text[])', 'execute')),

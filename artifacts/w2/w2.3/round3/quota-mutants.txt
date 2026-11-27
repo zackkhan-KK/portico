@@ -1,0 +1,42 @@
+22c50dd32284bf02d5279fd23f7753de1d75b3fd
+command: python3 artifacts/w2/w2.3/round3/scripts/quota_mutants.py artifacts/w2/w2.3/round3/quota-mutants.txt
+runner: db/tests/submit_v2_011_test.sql against a database built from db/migrations with ONE mutated copy of 011
+
+KILLED   Q1 the per-source check is gone
+    psql:db/tests/submit_v2_011_test.sql:501: ERROR:  FAIL [M1] the 51st outstanding intent of one source in the last hour is refused with 54000 upload_quota_exceeded : expected like [err=54000: upload_quota_exceeded%], got [ok]
+    passes: 103
+KILLED   Q2 per-source count compares > instead of >= (allows 51)
+    psql:db/tests/submit_v2_011_test.sql:501: ERROR:  FAIL [M1] the 51st outstanding intent of one source in the last hour is refused with 54000 upload_quota_exceeded : expected like [err=54000: upload_quota_exceeded%], got [ok]
+    passes: 103
+KILLED   Q3 per-source bytes cap raised to 5 GiB
+    psql:db/tests/submit_v2_011_test.sql:526: ERROR:  FAIL [M5] one byte over 200 MiB is refused : expected like [err=54000:%], got [ok]
+    passes: 110
+KILLED   Q4 per-source counts consumed intents too
+    psql:db/tests/submit_v2_011_test.sql:513: ERROR:  FAIL [M4] the second freed slot is usable too : expected [ok], got [err=54000: upload_quota_exceeded]
+    passes: 107
+KILLED   Q5 per-source COUNT covers intents of any age
+    psql:db/tests/submit_v2_011_test.sql:513: ERROR:  FAIL [M4] the second freed slot is usable too : expected [ok], got [err=54000: upload_quota_exceeded]
+    passes: 107
+KILLED   Q6 the tenant cap compares > instead of >=
+    psql:db/tests/submit_v2_011_test.sql:535: ERROR:  FAIL [M6] the 2001st outstanding intent in a tenant is refused, from a source that has none : expected like [err=54000:%], got [ok]
+    passes: 111
+KILLED   Q7 the tenant byte cap raised to 50 GiB
+    psql:db/tests/submit_v2_011_test.sql:554: ERROR:  FAIL [M7] one byte over 5 GiB is refused : expected like [err=54000:%], got [ok]
+    passes: 115
+KILLED   Q8 known_storage_keys: the function drops its own tenant filter (intent side)
+    psql:db/tests/submit_v2_011_test.sql:591: ERROR:  FAIL [M9b] with the policy wall gone, tenant B still learns nothing about tenant A's key: the function's own tenant filter holds on its own : expected 0, got 1
+    passes: 123
+KILLED   Q9 known_storage_keys forgets documents
+    psql:db/tests/submit_v2_011_test.sql:564: ERROR:  FAIL [M8] a key that is ONLY a document (no intent row) is known : expected 1, got 0
+    passes: 118
+KILLED   Q10 the per-source BYTES count only the last hour
+    psql:db/tests/submit_v2_011_test.sql:615: ERROR:  FAIL [N1] and one byte more is refused: the byte cap counts the intents' whole 24 hour life, not only the last hour : expected like [err=54000%], got [ok]
+    passes: 127
+KILLED   Q11 a submission may name any number of files
+    psql:db/tests/submit_v2_011_test.sql:617: ERROR:  FAIL [N2] a submission naming 21 files is refused before anything is read or locked : expected like [err=22023: too_many_files%], got [err=22023: form_not_found]
+    passes: 128
+KILLED   Q12 the unused expiry index is not dropped
+    psql:db/tests/submit_v2_011_test.sql:619: ERROR:  FAIL [N3] the unused 003 expiry index is gone (upload_intent_sweep_idx serves the one query that reads by expiry) : condition was f
+    passes: 129
+
+result: 12 mutants, 12 killed, 0 survived
