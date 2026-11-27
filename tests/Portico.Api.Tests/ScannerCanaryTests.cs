@@ -137,6 +137,18 @@ public sealed class ScannerCanaryTests
     [Theory]
     [InlineData("Development")]
     [InlineData("Testing")]
+    public async Task Where_the_canary_is_off_a_malformed_clamd_endpoint_still_stops_the_start_by_the_endpoint_check_alone(string environment)
+    {
+        // Outside Development and Testing the canary resolves the same endpoint, so the two checks overlap there; with the canary off, this line is the only one that does it.
+        var thrown = await StartAsync(environment, "not-an-endpoint");
+
+        var ex = Assert.IsType<InvalidOperationException>(thrown);
+        Assert.Contains("Scanner:Clamd:Endpoint", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("Development")]
+    [InlineData("Testing")]
     public async Task In_Development_and_Testing_it_runs_when_asked_for_and_then_refuses_an_OK(string environment)
     {
         using var clamd = new FakeClamd { ReplyText = "stream: OK" };

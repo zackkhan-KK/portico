@@ -130,7 +130,7 @@ python3 $M $GRD 'if (user != "portico_scanner" || login != "portico_scanner")' '
 python3 $M $GRD '        "list_tenant_ids()",
         "list_tenants_with_pending()",' '        "list_tenants_with_pending()",' $O/dotnet-g21c-scanner-guard-pin-drift.txt "gap 21c: the scanner guard's expected EXECUTE set no longer matches the pin" dotnet "$SR"
 python3 $M src/Portico.Api/Features/Scanning/DocumentScanService.cs 'public void RequestScan() => wake.Wake();' 'public void RequestScan() { }' $O/dotnet-g21c-request-path-does-not-ask.txt "gap 21c: a pending download no longer asks the scanner to look" dotnet "$SR|$F~DocumentScanTests|$F~The_real_worker_loop"
-python3 $M $SCH '_ = services.GetRequiredService<ClamdEndpointProvider>();' '/* MUTANT */' $O/dotnet-g21c-explicit-clamd-check-removed.txt "gap 21c: the scanner's explicit clamd endpoint check at start is removed (the unit test of the check alone)" dotnet "$F~ScannerWakePathTests"
+python3 $M $SCH '_ = services.GetRequiredService<ClamdEndpointProvider>();' '/* MUTANT */' $O/dotnet-g21c-explicit-clamd-check-removed.txt "gap 21c: the scanner's explicit clamd endpoint check at start is removed (the unit test of the check alone; since W2.8 the canary resolves the same endpoint outside Development and Testing, so the test that kills it runs where the canary is off)" dotnet "$F~ScannerWakePathTests|$F~ScannerCanaryTests"
 
 # ---- gap 21c round 1: the wake paths, the guard's breadth, argv, keepalive ----
 WRK=src/Portico.Api/Features/Scanning/ScanWorker.cs
