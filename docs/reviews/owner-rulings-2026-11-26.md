@@ -683,11 +683,39 @@ W9 reports to the supervisor, which delegates implementation to W2 to W5. W9
 never hands work to a workstream directly. This is what the owner described and
 what §1 already requires.
 
-### 14.6 First task
+### 14.6 First task, corrected
 
-Fold `staff.css` into `portico.css` and delete it, proving the staff surfaces
-unchanged with the e2e specs and the harness. It is the live divergence, it is
-small, and it is the clearest demonstration of what the window is for.
+**Not** the `staff.css` fold. That was this ruling's first draft and it was the
+wrong call: it is cosmetic debt, flows 3 and 4 pass on main today, and touching
+the stylesheet they render through risks un-passing the only two flows that
+currently work, for zero demo value. Deferred to after 8 Dec, or taken only if
+W6's a11y-flake work is already in that area.
+
+The first task is the surface specs for what is **not yet built**: the business
+portal and claim screens (W3), and export (W5). No regression risk, and it is
+where a spec actually saves review rounds.
+
+### 14.8 Two guards on W9, because it can do damage
+
+**A shell change risks every flow at once.** `frontend-architect` writes
+`Pages/Shared/**` and `portico.css`, which every surface renders through. Flows 3
+and 4 pass on main and a shell regression un-passes them. So: no shell change
+merges without the full e2e suite green **on the served app**, not the harness
+alone, plus `sme-accessibility` on anything touching focus order or an error
+surface. Shell slices stay small enough to review in one pass; a large one is
+unreviewable and risks all six flows simultaneously.
+
+**A spec never blocks a builder who is ready.** W9 works ahead, not in the way.
+W3.2 is mid-rework with 11 open blockers; it finishes on its current list and
+does not wait for a spec. Specs apply to surfaces not yet built. If the
+supervisor ever has to choose between dispatching a ready slice and waiting for a
+spec, it dispatches the slice and W9 specs the next one. A design stream that
+gates the critical path has inverted its own purpose.
+
+**W9's review output is capped like W8's.** `design-lead` reviewing built
+surfaces against specs is a round-producing activity. Same rule as ruling 13.5:
+at most ten findings per cycle, ranked by what a buyer sees in the demo, and no
+findings is a valid report.
 
 ### 14.7 Sequencing
 

@@ -22,13 +22,23 @@ build the component; they wire it.
 Load `zizi-skills:frontend` for structure and state patterns and
 `design-skills:design-systems` for the component inventory.
 
-## First task, and it is already overdue
+## Not your first task
 
-`src/Portico.Api/Web/Assets/staff.css` exists beside `portico.css`. That is the
-divergence the shell consolidation was fighting, still live. Fold it into
-`portico.css` behind whatever scoping the staff console needs, delete it, and
-prove the staff surfaces unchanged with the e2e specs and the harness. Do it as
-one reviewable slice, red first where a test can express it.
+`src/Portico.Api/Web/Assets/staff.css` sits beside `portico.css` and it is real
+divergence, but folding it is **deferred to after 8 Dec** (ruling 14.6). Flows 3
+and 4 pass on main through that stylesheet, and a cosmetic consolidation that
+un-passes the only two working flows is a bad trade eleven days out. Do not start
+it unless the supervisor dispatches it.
+
+Your first work is the components the unbuilt surfaces need: the business portal
+and claim screens (W3), and export (W5). Build against the specs W9 produces.
+
+## Every shell change gates on the served app
+
+What you write renders on every surface, so a regression hits all six flows at
+once. No shell change merges without the full e2e suite green on the **served**
+app, not the harness alone, and `sme-accessibility` reviews anything touching
+focus order or an error surface. Keep slices small enough to review in one pass.
 
 ## The contract you maintain
 
