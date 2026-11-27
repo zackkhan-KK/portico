@@ -23,6 +23,11 @@ const asApp = (tenant: string, actor: string, staff = '', account = '') =>
   db.exec(`set role portico_app;
     select set_config('app.tenant_id', '${tenant}', false), set_config('app.actor_type', '${actor}', false),
            set_config('app.staff_id', '${staff}', false), set_config('app.account_id', '${account}', false);`);
+// Sign-in and claim run as portico_auth since round 2: the only role that can execute session_create and token_issue.
+const asAuth = (tenant: string, actor: string, staff = '', account = '') =>
+  db.exec(`set role portico_auth;
+    select set_config('app.tenant_id', '${tenant}', false), set_config('app.actor_type', '${actor}', false),
+           set_config('app.staff_id', '${staff}', false), set_config('app.account_id', '${account}', false);`);
 const refused = async (sql: string) => {
   try { await db.exec(sql); return '(accepted)'; } catch (e) { return (e as Error).message; }
 };
@@ -57,9 +62,17 @@ test.afterEach(async () => { await db.exec('reset role'); });
 test.afterAll(async () => { await db?.close(); });
 
 test('portico_app can read but not write the session, token and login-attempt tables', async () => {
+  // One row in each table, written by the privileged role, so that "select is still granted" is a count of real rows.
+  await db.exec(`reset role;
+    insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at) values ('${ta}', 'staff', '${st}', repeat('f', 64), now() + interval '1 hour');
+    insert into auth_token (tenant_id, purpose, email, token_hash, expires_at) values ('${ta}', 'password_reset', 'x@s.test', repeat('e', 64), now() + interval '1 hour');
+    insert into login_attempt (tenant_id, actor_type, email, succeeded) values ('${ta}', 'staff', 'x@s.test', false);
+    insert into claim_token (tenant_id, business_id, token_hash, recipient_email, expires_at) values ('${ta}', '${bizA}', repeat('9', 64), 'invited@s.test', now() + interval '1 hour');`);
   await asApp(ta, 'staff', st);
-  for (const t of ['app_session', 'auth_token', 'login_attempt']) {
-    expect((await db.query(`select count(*) from ${t}`)).rows.length).toBe(1);   // select is still granted
+  for (const t of ['app_session', 'auth_token', 'login_attempt', 'claim_token']) {
+    // select is still granted: the COUNT value is asserted (a result with one row of any count would pass `rows.length`)
+    const { rows } = await db.query<{ count: string | number }>(`select count(*) from ${t}`);
+    expect(Number(rows[0].count)).toBeGreaterThanOrEqual(1);
   }
   const msg = await refused(`insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
     values ('${ta}', 'staff', '${st}', repeat('a', 64), now() + interval '1 hour')`);
@@ -70,28 +83,37 @@ test('portico_app can read but not write the session, token and login-attempt ta
     values ('${ta}', 'password_reset', 'x@y.test', repeat('b', 64), now() + interval '1 hour')`)).toMatch(/permission denied/);
 });
 
-test('session_create issues a session for the context actor only, refuses a locked person, and audits', async () => {
+test('portico_app cannot mint: with a staff identity it set itself, session_create and token_issue are 42501', async () => {
   await asApp(ta, 'staff', st);
+  expect(await refused(`select 1 from session_create('${ta}', ${hex('mint1')}, null, null)`)).toMatch(/permission denied for function session_create/);
+  expect(await refused(`select 1 from token_issue('${ta}', 'claim_invitation', ${hex('mint2')}, '${bizA}', null)`)).toMatch(/permission denied for function token_issue/);
+  await db.exec('reset role');
+  expect((await one<{ n: number }>(`select count(*)::int n from app_session where token_hash = ${hex('mint1')}`)).n).toBe(0);
+  expect((await one<{ n: number }>(`select count(*)::int n from claim_token where token_hash = ${hex('mint2')}`)).n).toBe(0);
+});
+
+test('session_create issues a session for the context actor only, refuses a locked person, and audits', async () => {
+  await asAuth(ta, 'staff', st);
   const created = await one<{ n: number }>(`select count(*)::int n from session_create('${ta}', ${hex('s1')}, null, 'agent')`);
   expect(created.n).toBe(1);
   await db.exec('reset role');
   expect((await one<{ n: number }>(`select count(*)::int n from app_session where staff_id = '${st}' and token_hash = ${hex('s1')}`)).n).toBe(1);
-  expect((await one<{ n: number }>(`select count(*)::int n from audit_event where action = 'auth.session_created' and after->>'staff_id' = '${st}'`)).n).toBe(1);
+  expect((await one<{ n: number }>(`select count(*)::int n from audit_event where action = 'auth.login_succeeded' and actor_type = 'staff' and actor_id = '${st}'`)).n).toBe(1);
 
-  await asApp(ta, 'staff', stLocked);
+  await asAuth(ta, 'staff', stLocked);
   expect(await refused(`select 1 from session_create('${ta}', ${hex('s2')}, null, null)`)).toMatch(/not_authenticated/);
-  await asApp(ta, '', '', '');
+  await asAuth(ta, '', '', '');
   expect(await refused(`select 1 from session_create('${ta}', ${hex('s3')}, null, null)`)).toMatch(/not_authenticated/);
-  await asApp(ta, 'staff', st);
+  await asAuth(ta, 'staff', st);
   expect(await refused(`select 1 from session_create('${tb}', ${hex('s4')}, null, null)`)).toMatch(/tenant_mismatch/);
   await db.exec('reset role');
   expect((await one<{ n: number }>(`select count(*)::int n from app_session where token_hash in (${hex('s2')}, ${hex('s3')}, ${hex('s4')})`)).n).toBe(0);
 });
 
 test('token_issue needs an active reviewer, binds the recipient, and one open token per business', async () => {
-  await asApp(ta, 'staff', stViewer);
+  await asAuth(ta, 'staff', stViewer);
   expect(await refused(`select 1 from token_issue('${ta}', 'claim_invitation', ${hex('t1')}, '${bizA}', null)`)).toMatch(/insufficient_role/);
-  await asApp(ta, 'staff', st);
+  await asAuth(ta, 'staff', st);
   await db.exec(`select 1 from token_issue('${ta}', 'claim_invitation', ${hex('t1')}, '${bizA}', null)`);
   await db.exec(`select 1 from token_issue('${ta}', 'claim_invitation', ${hex('t2')}, '${bizA}', null)`);
   await db.exec('reset role');
@@ -103,13 +125,13 @@ test('token_issue needs an active reviewer, binds the recipient, and one open to
 });
 
 test('a leaked link in another verified account\'s hands binds nothing; the invited account binds', async () => {
-  await asApp(ta, 'business', '', acctOther);
+  await asAuth(ta, 'business', '', acctOther);
   expect(await refused(`select 1 from claim_business('${ta}', ${hex('t2')})`)).toMatch(/claim_token_invalid/);
   await db.exec('reset role');
   expect((await one<{ a: string | null }>(`select account_id::text a from business where id = '${bizA}'`)).a).toBeNull();
   expect((await one<{ open: boolean }>(`select consumed_at is null open from claim_token where token_hash = ${hex('t2')}`)).open).toBe(true);
 
-  await asApp(ta, 'business', '', acct);
+  await asAuth(ta, 'business', '', acct);
   expect((await one<{ n: number }>(`select count(*)::int n from claim_business('${ta}', ${hex('t2')})`)).n).toBe(1);
   await db.exec('reset role');
   expect((await one<{ a: string }>(`select account_id::text a from business where id = '${bizA}'`)).a).toBe(acct);
@@ -119,13 +141,13 @@ test('a leaked link in another verified account\'s hands binds nothing; the invi
 test('changing the contact email burns the open claim tokens and kills the old link', async () => {
   await db.exec(`insert into business (tenant_id, legal_name, contact_email, source) values ('${ta}', 'Moving Co', 'old@s.test', 'migration');`);
   const biz = (await one<{ id: string }>(`select id::text from business where legal_name = 'Moving Co'`)).id;
-  await asApp(ta, 'staff', st);
+  await asAuth(ta, 'staff', st);
   await db.exec(`select 1 from token_issue('${ta}', 'claim_invitation', ${hex('t3')}, '${biz}', null)`);
   expect((await one<{ n: number }>(`select count(*)::int n from token_consume('${ta}', 'claim_invitation', ${hex('t3')}, false)`)).n).toBe(1);
   await db.exec('reset role');
   await db.exec(`select set_config('app.tenant_id', '${ta}', false); update business set contact_email = 'new@s.test' where id = '${biz}'`);
   expect((await one<{ burned: boolean }>(`select consumed_at is not null burned from claim_token where token_hash = ${hex('t3')}`)).burned).toBe(true);
-  await asApp(ta, '', '', '');
+  await asAuth(ta, '', '', '');
   expect(await refused(`select 1 from token_consume('${ta}', 'claim_invitation', ${hex('t3')}, false)`)).toMatch(/token_invalid/);
 });
 
@@ -161,7 +183,7 @@ test('session_revoke_all takes the actor from the context, and a fresh sign-in r
   await db.exec('reset role');
   await db.exec(`insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at) values
     ('${ta}', 'staff', '${stViewer}', ${hex('v1')}, now() + interval '1 hour')`);
-  await asApp(ta, 'staff', stViewer);
+  await asAuth(ta, 'staff', stViewer);
   await db.exec(`select 1 from session_create('${ta}', ${hex('v2')}, null, null, ${hex('v1')})`);   // replaces v1
   await db.exec('reset role');
   expect((await one<{ r: boolean }>(`select revoked_at is not null r from app_session where token_hash = ${hex('v1')}`)).r).toBe(true);
