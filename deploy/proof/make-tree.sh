@@ -10,5 +10,8 @@ mkdir -p "$dest"
 [[ -z "$(ls -A "$dest")" ]] || { echo "$dest is not empty" >&2; exit 1; }
 git archive "$ref" | tar -x -C "$dest"
 git archive HEAD deploy tests/fixtures/serve-othercity.sql | tar -x -C "$dest"
-printf 'git archive %s (%s), with deploy/ and tests/fixtures/serve-othercity.sql from %s\n' "$ref" "$(git rev-parse "$ref")" "$(git rev-parse HEAD)" > "$dest/.proof-source"
+note=""
+# The Dockerfile copies design/ (main's csproj embeds design/portico-tokens.json). An older line has no such directory and no csproj reference to it: give it an empty one.
+if [[ ! -d "$dest/design" ]]; then mkdir "$dest/design"; note="; $ref has no design/ (its csproj does not use it): an empty one added"; fi
+printf 'git archive %s (%s), with deploy/ and tests/fixtures/serve-othercity.sql from %s%s\n' "$ref" "$(git rev-parse "$ref")" "$(git rev-parse HEAD)" "$note" > "$dest/.proof-source"
 cat "$dest/.proof-source"
