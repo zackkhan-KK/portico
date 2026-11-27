@@ -17,7 +17,10 @@ for f in db/tests/rollback_012_deficient/*.sql; do
   out="$(ROLLBACK_FILE_012="$f" db/tests/rollback_012_check.sh "$db" 2>&1)"; status=$?
   [[ $status -ne 0 ]] || fail "rollback_012_check.sh PASSED against the deficient rollback $f"
   grep -q "not the database before 012" <<< "$out" || fail "it failed against $f, but not on the snapshot comparison: $(head -c 300 <<< "$out")"
-  grep -q "pin|" <<< "$out" || fail "it failed against $f, but the difference named is not the pin rows: $(head -c 400 <<< "$out")"
+  # The red must NAME ONLY the pin rows the deficient file leaves behind: exactly the two pins 012 added, nothing else.
+  named="$(grep -o 'left its pin rows behind: .*' <<< "$out" | sed 's/^left its pin rows behind: //' | tr -d '\r')"
+  expected="pin|portico_app|export_download_open(uuid,uuid,integer) pin|portico_app|export_request(uuid,text,text,integer)"
+  [[ "$named" == "$expected" ]] || fail "it failed against $f, but the rows it names are not exactly the two pin rows. Named: [$named] Expected: [$expected]"
   echo "red as required: $(basename "$f")"
   psql -X -q -c "drop database if exists $db" postgres
 done

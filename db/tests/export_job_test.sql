@@ -93,16 +93,23 @@ end $fn$;
 delete from tenant where slug like 'ej-ctl-%';
 
 select 'ej-ctl-' || substr(md5(random()::text), 1, 10) as slug \gset
-insert into tenant (slug, name) values (:'slug' || '-a', 'EJ A'), (:'slug' || '-b', 'EJ B'), (:'slug' || '-c', 'EJ C'), (:'slug' || '-d', 'EJ D');
+insert into tenant (slug, name) values (:'slug' || '-a', 'EJ A'), (:'slug' || '-b', 'EJ B'), (:'slug' || '-c', 'EJ C'), (:'slug' || '-d', 'EJ D'),
+  (:'slug' || '-e', 'EJ E'), (:'slug' || '-f', 'EJ F'), (:'slug' || '-g', 'EJ G');
 select (select id::text from tenant where slug = :'slug' || '-a') as ta,
        (select id::text from tenant where slug = :'slug' || '-b') as tb,
        (select id::text from tenant where slug = :'slug' || '-c') as tc,
-       (select id::text from tenant where slug = :'slug' || '-d') as td \gset
+       (select id::text from tenant where slug = :'slug' || '-d') as td,
+       (select id::text from tenant where slug = :'slug' || '-e') as te,
+       (select id::text from tenant where slug = :'slug' || '-f') as tf,
+       (select id::text from tenant where slug = :'slug' || '-g') as tg \gset
 insert into staff_user (tenant_id, email, password_hash, display_name, role) values
   (:'ta'::uuid, 'sa@ej.test', 'HASH', 'SA', 'staff_admin'),
   (:'tb'::uuid, 'sb@ej.test', 'HASH', 'SB', 'staff_admin'),
   (:'tc'::uuid, 'sc@ej.test', 'HASH', 'SC', 'staff_admin'),
   (:'td'::uuid, 'sd@ej.test', 'HASH', 'SD', 'staff_admin'),
+  (:'te'::uuid, 'se@ej.test', 'HASH', 'SE', 'staff_admin'),
+  (:'tf'::uuid, 'sf@ej.test', 'HASH', 'SF', 'staff_admin'),
+  (:'tg'::uuid, 'sg@ej.test', 'HASH', 'SG', 'staff_admin'),
   (:'ta'::uuid, 'viewer@ej.test', 'HASH', 'SV', 'staff_viewer'),
   (:'ta'::uuid, 'reviewer@ej.test', 'HASH', 'SR', 'staff_reviewer');
 insert into staff_user (tenant_id, email, password_hash, display_name, role, status) values
@@ -113,6 +120,9 @@ select (select id::text from staff_user where email = 'sa@ej.test') as sa,
        (select id::text from staff_user where email = 'viewer@ej.test') as sv,
        (select id::text from staff_user where email = 'sc@ej.test') as sc,
        (select id::text from staff_user where email = 'sd@ej.test') as sd,
+       (select id::text from staff_user where email = 'se@ej.test') as se,
+       (select id::text from staff_user where email = 'sf@ej.test') as sf,
+       (select id::text from staff_user where email = 'sg@ej.test') as sg,
        (select id::text from staff_user where email = 'reviewer@ej.test') as srev,
        (select id::text from staff_user where email = 'suspended@ej.test') as ssusp,
        (select id::text from business_account where email = 'acct@ej.test') as acct \gset
@@ -488,8 +498,58 @@ reset role;
 select ej_assert_eq((select opens::bigint from export_job where id = :'op_job'::uuid), 2, '[D14] the job records exactly the two opens that happened (a refusal opens nothing)');
 select ej_assert_eq((select count(*) from audit_event where action = 'export.downloaded' and entity_id = :'op_job'::uuid), 2, '[D14b] and exactly two audit rows');
 
+-- ================================================================ THE CEILINGS ARE THE DATABASE'S TOO (round 3)
+-- The API clamps what it sends, but the function does not trust its caller: least(p_max_per_24h, 20) and least(p_max_opens, 50).
+-- Tenant E: 19 jobs in the last day, all failed. A cap of a million still allows the 20th new export and refuses the 21st.
+insert into export_job (tenant_id, requested_by, scope, format, status, created_at)
+  select :'te'::uuid, :'se'::uuid, 'full', 'csv', 'failed', now() - make_interval(mins => g) from generate_series(1, 19) g;
+set role portico_app;
+select ej_ctx(:'te', 'staff', '', :'se');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv', 1000000)$q$, :'te')) as r \gset
+select ej_assert_text(:'r', 'rows=1', '[X19] a cap of a million still allows the 20th new export in a day (the ceiling is 20, not the caller''s number)');
+reset role;
+update export_job set status = 'failed' where tenant_id = :'te'::uuid and status = 'queued';
+set role portico_app;
+select ej_ctx(:'te', 'staff', '', :'se');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv', 1000000)$q$, :'te')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_rate_limited', '[X19b] and refuses the 21st whatever cap the caller names: the database''s own ceiling');
+reset role;
+
+-- Tenant F: 25 jobs, all made 25 hours ago. They are outside the 24 h window, so none of them counts: a cap of 1 still allows a new export.
+insert into export_job (tenant_id, requested_by, scope, format, status, created_at)
+  select :'tf'::uuid, :'sf'::uuid, 'full', 'csv', 'failed', now() - interval '25 hours' - make_interval(mins => g) from generate_series(1, 25) g;
+set role portico_app;
+select ej_ctx(:'tf', 'staff', '', :'sf');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv', 1)$q$, :'tf')) as r \gset
+select ej_assert_text(:'r', 'rows=1', '[X21] jobs made more than 24 hours ago do not count against the cap (25 of them, cap 1, a new export is made)');
+reset role;
+
+-- Tenant G: three jobs made 20 h, 10 h and 1 h ago, cap 2. Made 3, so TWO must leave the window before a new export is allowed: Retry-After is the
+-- time until the (made - cap + 1)th oldest job (the 10 h one: 14 h = 50400 s) leaves it, not the oldest (20 h: 4 h = 14400 s).
+insert into export_job (tenant_id, requested_by, scope, format, status, created_at) values
+  (:'tg'::uuid, :'sg'::uuid, 'full', 'csv', 'failed', now() - interval '20 hours'),
+  (:'tg'::uuid, :'sg'::uuid, 'full', 'csv', 'failed', now() - interval '10 hours'),
+  (:'tg'::uuid, :'sg'::uuid, 'full', 'csv', 'failed', now() - interval '1 hour');
+set role portico_app;
+select ej_ctx(:'tg', 'staff', '', :'sg');
+select ej_detail(format($q$select * from export_request(%L::uuid, 'full', 'csv', 2)$q$, :'tg')) as d \gset
+select ej_assert_eq((:'d' ~ '^[0-9]+$' and :'d'::bigint between 50300 and 50400)::int, 1, '[X20] the wait is until the (made - cap + 1)th oldest job leaves the window (about 14 h), not the oldest''s (4 h)');
+reset role;
+
+-- The open ceiling: a job already opened 49 times allows one more with a cap of a million, then the 50th-open ceiling refuses.
+select gen_random_uuid()::text as oc_job \gset
+insert into export_job (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, completed_at, opens) values
+  (:'oc_job'::uuid, :'tb'::uuid, :'sb'::uuid, 'full', 'csv', 'complete', 'exports/' || :'tb' || '/' || :'oc_job' || '.csv', 3, now() - interval '5 minutes', 49);
+set role portico_app;
+select ej_ctx(:'tb', 'staff', '', :'sb');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid, 1000000)$q$, :'tb', :'oc_job')) as r \gset
+select ej_assert_text(:'r', 'rows=1', '[D15] a cap of a million still allows the 50th open');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid, 1000000)$q$, :'tb', :'oc_job')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_open_limit', '[D15b] and refuses the 51st whatever cap the caller names: the database''s own ceiling is 50');
+reset role;
+
 -- ---------------------------------------------------------------- cleanup (superuser)
-delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b', :'slug' || '-c', :'slug' || '-d');
+delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b', :'slug' || '-c', :'slug' || '-d', :'slug' || '-e', :'slug' || '-f', :'slug' || '-g');
 drop function ej_detail(text);
 drop function ej_run(text);
 drop function ej_ctx(text, text, text, text);

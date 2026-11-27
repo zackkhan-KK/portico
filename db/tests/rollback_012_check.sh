@@ -5,7 +5,7 @@
 #   db/tests/rollback_012_check.sh <database>
 #
 # <database> must already exist and be EMPTY. Connection comes from the standard PG* env vars; superuser required.
-#   1. migrate everything BEFORE 012 (001-010), apply db/rollback/990_before_012.sql (990 as it was before 012), and snapshot every
+#   1. migrate everything BEFORE 012 (001-011: the check skips every file after 011, so 012 and 990 are the ones under test), apply db/rollback/990_before_012.sql (990 as it was before 012), and snapshot every
 #      fact 012 changes: portico_app's and portico_definer's privileges on export_job (table and column level), export_job's columns,
 #      constraints and indexes, the export functions, and the role_execute_pin rows;
 #   2. apply 012 and the CURRENT 990 TWICE, and run export_job_test green (control, and "migrate twice stays green");
@@ -13,7 +13,8 @@
 #   4. the snapshot taken again must be IDENTICAL: the 002 grants are back, no export function, none of 012's columns, no index, no
 #      check, and the pin rows are the old ones; and the guard's own question has a clean answer (every pinned signature exists, and
 #      portico_app's EXECUTE set equals its pin);
-#   5. re-apply 012 and 990 and the suite is green again with the same pass count.
+#   5. re-apply 012 and 990: the one-shot legacy cleanup RUNS AGAIN (the down dropped its marker, so a row planted now is cleaned and the marker
+#      is back), and the suite is green again with the same pass count.
 # ROLLBACK_FILE_012 overrides 012_down.sql; it exists only to prove this check goes red against a deficient rollback
 # (db/tests/rollback_012_deficient_check.sh).
 set -euo pipefail
@@ -100,8 +101,16 @@ diff -u "$SNAP/before.txt" "$SNAP/after.txt" > "$SNAP/diff.txt" || fail "the dat
 [[ "$(q "select (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_app', p.oid, 'execute')) is not distinct from (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_app')")" == t ]] \
   || fail "portico_app's EXECUTE set is not its pin after the rollback"
 
-# 5. reversible
+# 5. reversible. The down dropped the cleanup's marker, so the one-shot cleanup must run AGAIN on a re-apply: plant a legacy-shaped row (the table
+# is back to its 002 shape, so anything can be written), re-apply, and it must be closed, with the marker back.
+quiet -c "insert into tenant (slug, name) values ('rb-legacy', 'RB legacy')"
+quiet -c "insert into staff_user (tenant_id, email, password_hash, display_name, role) select id, 'admin@rb-legacy.test', 'HASH', 'Admin', 'staff_admin' from tenant where slug = 'rb-legacy'"
+quiet -c "insert into export_job (tenant_id, requested_by, scope, format, status, storage_key, completed_at) select t.id, u.id, 'full', 'csv', 'complete', 'exports/' || t.id || '/rb.csv', now() from tenant t join staff_user u on u.tenant_id = t.id where t.slug = 'rb-legacy'"
 quiet -f db/migrations/012_export.sql
+[[ "$(q "select count(*) from export_job where failure_code = 'legacy' and status = 'failed' and storage_key is null")" == 1 ]] \
+  || fail "the one-shot cleanup did not run again after a down and a re-apply (the down must reset it by dropping its marker)"
+[[ "$(q "select count(*) from export_migration_marker where name = 'legacy_cleanup'")" == 1 ]] || fail "the cleanup's marker is not back after the re-apply"
+quiet -c "delete from tenant where slug = 'rb-legacy'"
 quiet -f db/migrations/990_role_grants.sql
 after="$(suite_passes 'after re-applying 012 and 990')"
 [[ "$before" == "$after" ]] || fail "pass count differs after re-applying ($before before, $after after)"

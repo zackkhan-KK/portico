@@ -74,7 +74,7 @@ public sealed class StaffExportsEndpoints : IEndpointModule
     };
 
     /// <summary>Maps a refusal the export functions raise. Null when it is not one of theirs.</summary>
-    private static IResult? Refusal(HttpContext ctx, PostgresException ex) => ex.MessageText switch
+    internal static IResult? Refusal(HttpContext ctx, PostgresException ex) => ex.MessageText switch
     {
         "insufficient_role" => ApiErrors.Forbidden(),
         "not_authenticated" or "tenant_mismatch" => ApiErrors.Unauthenticated(),

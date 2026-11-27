@@ -1,13 +1,17 @@
-// The export API, request half (W5.1 round 1, item 12 contract; W5 prerequisites items 1-5).
-//   POST /api/staff/exports                     staff_admin: calls export_request; idempotent; 202 { id, status, already_open }
-//   GET  /api/staff/exports/{id}                any staff: status columns only (never a storage key, attempts or lease)
-//   POST /api/staff/exports/{id}/download       staff_admin: calls export_download_open, commits BEFORE it streams, audits refusals itself
+// The export API, request half (W5.1 rounds 1 to 3; W5 prerequisites items 1-5).
+//   POST /api/staff/exports                     staff_admin, same-origin: calls export_request; idempotent; 202 { id, status, already_open }
+//   GET  /api/staff/exports                     any staff: the latest five jobs
+//   GET  /api/staff/exports/{id}                any staff: status columns and expires_at only (never a storage key, attempts, lease or opens)
+//   GET  /api/staff/exports/{id}/download       staff_admin, same-origin or a plain navigation: calls export_download_open, commits BEFORE it streams,
+//                                               audits refusals itself
 // The streaming itself is real (a planted file is served) but nothing writes a file until the worker half exists (after 011).
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Dapper;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Portico.Api.Tests.Infrastructure;
 
 namespace Portico.Api.Tests;
@@ -206,7 +210,7 @@ public sealed class StaffExportsTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.Unauthorized, (await StaffLogin.GetAsync(lake, $"/api/staff/exports/{lakeJob}", null)).StatusCode);
     }
 
-    // ---------------------------------------------------------------- POST /api/staff/exports/{id}/download
+    // ---------------------------------------------------------------- GET /api/staff/exports/{id}/download
 
     [Fact]
     public async Task An_admin_downloads_a_complete_export_as_an_attachment_and_the_download_is_audited_and_the_key_is_never_in_the_response()
@@ -518,6 +522,173 @@ public sealed class StaffExportsTests(PorticoFixture fx)
         await using var db = await fx.OpenPrivilegedAsync();
         Assert.Equal(1, await db.ExecuteScalarAsync<long>("select count(*) from audit_event where action = 'export.download_refused' and entity_id = @unknown", new { unknown }));
     }
+
+    // ---------------------------------------------------------------- round 3
+
+    private async Task<(Guid Id, string Path)> PlantAsync(string root, TimeSpan age)
+    {
+        var (id, key) = await PlantCompleteJobAsync(fx.LakeForestId, fx.LakeAdmin.Id, root, "id\n1\n", age);
+        return (id, Path.Combine(root, key.Replace('/', Path.DirectorySeparatorChar)));
+    }
+
+    [Fact]
+    public async Task A_file_the_service_cannot_read_is_a_503_with_Retry_After_audited_as_unreadable_and_not_counted()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = Path.Combine(Path.GetTempPath(), "portico-exports-" + Guid.NewGuid().ToString("N"));
+        using var host = Host(storage: root);
+        var client = Client(host);
+        var (id, path) = await PlantAsync(root, TimeSpan.FromMinutes(5));
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        try
+        {
+            try { File.OpenRead(path).Dispose(); return; }   // running as root: a mode of 000 does not stop it, so there is nothing to prove here
+            catch (UnauthorizedAccessException) { }
+            var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+
+            var response = await StaffLogin.GetAsync(client, $"/api/staff/exports/{id}/download", cookie);
+
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);   // not a 500: an unreadable object is a temporary condition like a missing one
+            Assert.True(response.Headers.RetryAfter?.Delta is { } wait && wait > TimeSpan.Zero, "the 503 says when to try again");
+            await using var db = await fx.OpenPrivilegedAsync();
+            Assert.Equal(0, await db.ExecuteScalarAsync<int>("select opens from export_job where id = @id", new { id }));
+            Assert.Equal(1, await db.ExecuteScalarAsync<long>("select count(*) from audit_event where action = 'export.download_failed' and entity_id = @id and (after->>'reason') = 'object_unreadable'", new { id }));
+        }
+        finally { File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+    }
+
+    [Fact]
+    public async Task A_missing_files_503_carries_Retry_After_and_repeating_it_inside_a_minute_is_audited_once_per_job_and_reason()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "portico-exports-" + Guid.NewGuid().ToString("N"));
+        using var host = Host(storage: root);
+        var client = Client(host);
+        var (id, path) = await PlantAsync(root, TimeSpan.FromMinutes(5));
+        var (other, otherPath) = await PlantAsync(root, TimeSpan.FromMinutes(6));
+        File.Delete(path);
+        File.Delete(otherPath);
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+
+        for (var i = 0; i < 4; i++)
+        {
+            var response = await StaffLogin.GetAsync(client, $"/api/staff/exports/{id}/download", cookie);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.True(response.Headers.RetryAfter?.Delta is { } wait && wait > TimeSpan.Zero, "the 503 says when to try again");
+        }
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await StaffLogin.GetAsync(client, $"/api/staff/exports/{other}/download", cookie)).StatusCode);
+
+        await using var db = await fx.OpenPrivilegedAsync();
+        Assert.Equal(1, await db.ExecuteScalarAsync<long>("select count(*) from audit_event where action = 'export.download_failed' and entity_id = @id", new { id }));      // four tries, one row
+        Assert.Equal(1, await db.ExecuteScalarAsync<long>("select count(*) from audit_event where action = 'export.download_failed' and entity_id = @other", new { other }));  // another job has its own
+    }
+
+    [Fact]
+    public async Task A_prefetch_is_refused_on_the_counted_routes_and_counts_nothing()
+    {
+        await ClearOpenJobsAsync(fx.LakeForestId);
+        var root = Path.Combine(Path.GetTempPath(), "portico-exports-" + Guid.NewGuid().ToString("N"));
+        using var host = Host(storage: root);
+        var client = Client(host);
+        var (id, _) = await PlantAsync(root, TimeSpan.FromMinutes(5));
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+        var jobsBefore = await JobsAsync(fx.LakeForestId);
+
+        var download = await SendAsync(client, HttpMethod.Get, $"/api/staff/exports/{id}/download", cookie, [("Sec-Purpose", "prefetch")]);
+        var create = await SendAsync(client, HttpMethod.Post, "/api/staff/exports", cookie, [("Sec-Purpose", "prefetch")], JsonContent.Create(new { }));
+
+        Assert.Equal(HttpStatusCode.Forbidden, download.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, create.StatusCode);
+        await using var db = await fx.OpenPrivilegedAsync();
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>("select opens from export_job where id = @id", new { id }));
+        Assert.Equal(jobsBefore, await JobsAsync(fx.LakeForestId));
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Get, $"/api/staff/exports/{id}/download", cookie, [("Sec-Purpose", "navigate")])).StatusCode);   // anything else is an ordinary request
+    }
+
+    [Fact]
+    public async Task The_status_expiry_and_the_410_boundary_are_the_same_hour()
+    {
+        // The window lives twice (the status computes expires_at, export_download_open decides 410). This pins them together at the boundary.
+        var root = Path.Combine(Path.GetTempPath(), "portico-exports-" + Guid.NewGuid().ToString("N"));
+        using var host = Host(storage: root);
+        var client = Client(host);
+        var (inside, _) = await PlantAsync(root, TimeSpan.FromMinutes(59));
+        var (outside, _) = await PlantAsync(root, TimeSpan.FromMinutes(61));
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+
+        async Task<(DateTimeOffset Completed, DateTimeOffset Expires)> StatusAsync(Guid job)
+        {
+            var json = JsonDocument.Parse(await (await StaffLogin.GetAsync(client, $"/api/staff/exports/{job}", cookie)).Content.ReadAsStringAsync()).RootElement;
+            return (json.GetProperty("completed_at").GetDateTimeOffset(), json.GetProperty("expires_at").GetDateTimeOffset());
+        }
+        var a = await StatusAsync(inside);
+        var b = await StatusAsync(outside);
+
+        Assert.Equal(a.Completed.AddHours(1), a.Expires);
+        Assert.Equal(b.Completed.AddHours(1), b.Expires);
+        Assert.True(a.Expires > DateTimeOffset.UtcNow, "an export 59 minutes old has not expired");
+        Assert.True(b.Expires < DateTimeOffset.UtcNow, "an export 61 minutes old has");
+        Assert.Equal(HttpStatusCode.OK, (await StaffLogin.GetAsync(client, $"/api/staff/exports/{inside}/download", cookie)).StatusCode);
+        Assert.Equal(HttpStatusCode.Gone, (await StaffLogin.GetAsync(client, $"/api/staff/exports/{outside}/download", cookie)).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_429_Retry_After_is_the_seconds_until_the_job_that_must_leave_the_window_does()
+    {
+        await ClearOpenJobsAsync(fx.OtherCityId);
+        await using var priv = await fx.OpenPrivilegedAsync();
+        // Jobs made 20 h, 10 h and 1 h ago (all failed), so with the cap below they are the oldest ones counted.
+        await priv.ExecuteAsync("insert into export_job (tenant_id, requested_by, scope, format, status, created_at) select @t, @s, 'full', 'csv', 'failed', now() - h::interval from unnest(array['20 hours', '10 hours', '1 hour']) h",
+            new { t = fx.OtherCityId, s = fx.OtherAdmin.Id });
+        var made = await priv.ExecuteScalarAsync<long>("select count(*) from export_job where tenant_id = @t and created_at > now() - interval '24 hours'", new { t = fx.OtherCityId });
+        var cap = (int)made - 1;                                                    // so TWO jobs must leave the window, not one
+        using var host = Host(maxPerDay: cap.ToString());
+        var client = Client(host, "othercity");
+        var cookie = await StaffLogin.SignInAsync(client, fx.OtherAdmin);
+
+        var refused = await PostAsync(client, "/api/staff/exports", cookie);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, refused.StatusCode);
+        var expected = await priv.ExecuteScalarAsync<double>(
+            "select extract(epoch from (created_at + interval '24 hours' - now())) from export_job where tenant_id = @t and created_at > now() - interval '24 hours' order by created_at offset @skip limit 1",
+            new { t = fx.OtherCityId, skip = (int)made - cap });
+        var seconds = refused.Headers.RetryAfter!.Delta!.Value.TotalSeconds;
+        Assert.InRange(seconds, expected - 5, expected + 5);                        // exactly the (made - cap + 1)th oldest job's time, not the oldest's (10 h apart here)
+    }
+
+    [Fact]
+    public async Task A_tenant_with_no_exports_gets_an_empty_list_and_a_404_for_any_id()
+    {
+        await using var priv = await fx.OpenPrivilegedAsync();
+        await priv.ExecuteAsync("delete from export_job where tenant_id = @t", new { t = fx.OtherCityId });
+        using var host = Host();
+        var client = Client(host, "othercity");
+        var cookie = await StaffLogin.SignInAsync(client, fx.OtherViewer);
+
+        var list = await StaffLogin.GetAsync(client, "/api/staff/exports", cookie);
+
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        Assert.Equal("{\"items\":[]}", (await list.Content.ReadAsStringAsync()).Replace(" ", ""));
+        Assert.Equal(HttpStatusCode.NotFound, (await StaffLogin.GetAsync(client, $"/api/staff/exports/{Guid.NewGuid()}", cookie)).StatusCode);
+    }
+}
+
+public sealed class ExportRefusalMappingTests
+{
+    [Fact]
+    public async Task export_busy_the_database_asking_the_caller_to_retry_is_a_503_with_Retry_After_and_not_a_500()
+    {
+        var ctx = new DefaultHttpContext { RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider() };
+        ctx.Response.Body = new MemoryStream();
+
+        var result = Portico.Api.Features.Staff.StaffExportsEndpoints.Refusal(ctx, new Npgsql.PostgresException("export_busy", "ERROR", "ERROR", "40001"));
+
+        Assert.NotNull(result);
+        await result!.ExecuteAsync(ctx);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, ctx.Response.StatusCode);
+        Assert.True(ctx.Response.Headers.ContainsKey("Retry-After"));
+        ctx.Response.Body.Position = 0;
+        Assert.Contains("temporarily_unavailable", await new StreamReader(ctx.Response.Body).ReadToEndAsync());
+    }
 }
 
 [Collection(PorticoCollection.Name)]
@@ -550,6 +721,20 @@ public sealed class ExportStoreTests
 
         using (var stream = store.OpenRead(mine, key)) Assert.NotNull(stream);
         Assert.Null(store.OpenRead(mine, foreign));   // another tenant's key, even though the file exists
+    }
+
+    [Fact]
+    public void A_storage_path_written_with_a_trailing_slash_opens_files_like_one_without()
+    {
+        var (_, root) = Make();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Export:StoragePath"] = root + Path.DirectorySeparatorChar }).Build();
+        var store = new Portico.Api.Infrastructure.Export.LocalExportStore(config, new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { EnvironmentName = "Testing", ContentRootPath = root });
+        var t = Guid.NewGuid();
+        var key = Plant(root, t, Guid.NewGuid());
+
+        using var stream = store.OpenRead(t, key);
+
+        Assert.NotNull(stream);   // the root with a trailing separator must not make every download a miss
     }
 
     [Fact]
