@@ -24,6 +24,14 @@ DefaultTypeMap.MatchNamesWithUnderscores = true;
 var builder = WebApplication.CreateBuilder(args);
 var services = builder.Services;
 
+// The socket itself: a client has 10 s to finish its headers and must deliver a body at 240 B/s or better after a 5 s grace.
+// (RequestBodyGuardMiddleware bounds the body in the request pipeline; these bound it on the wire.)
+builder.WebHost.ConfigureKestrel(o =>
+{
+    o.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10);
+    o.Limits.MinRequestBodyDataRate = new Microsoft.AspNetCore.Server.Kestrel.Core.MinDataRate(bytesPerSecond: 240, gracePeriod: TimeSpan.FromSeconds(5));
+});
+
 // Database: the request connection is portico_app. The guard refuses to boot on anything that bypasses RLS.
 services.AddPorticoDataSource();
 services.AddPorticoAuthDataSource();   // the second login: portico_auth (sign-in and claim only)
@@ -92,6 +100,7 @@ app.UseExceptionHandler(e => e.Run(ctx =>
     var error = ctx.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
     return (ApiErrors.IsOutOfConnections(error) ? ApiErrors.TemporarilyUnavailable(ctx) : ApiErrors.Internal()).ExecuteAsync(ctx);
 }));
+app.UseMiddleware<RequestBodyGuardMiddleware>();   // before ANY connection is opened: a slow body costs a socket, not a pool slot
 app.UseMiddleware<AuthRateLimitMiddleware>();
 app.UseMiddleware<SessionContextMiddleware>();
 

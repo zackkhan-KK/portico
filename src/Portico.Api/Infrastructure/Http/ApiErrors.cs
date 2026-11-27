@@ -21,6 +21,12 @@ public static class ApiErrors
     public static IResult Forbidden() =>
         Of(StatusCodes.Status403Forbidden, "forbidden", "Your role does not allow this.");
 
+    public static IResult PayloadTooLarge() =>
+        Of(StatusCodes.Status413PayloadTooLarge, "payload_too_large", "That request is too large.");
+
+    public static IResult RequestTimeout() =>
+        Of(StatusCodes.Status408RequestTimeout, "request_timeout", "The request took too long to arrive.");
+
     /// <summary>The Host header is not one label under the configured base domain (see PublicUrls). No tenant was looked up.</summary>
     public static IResult InvalidHost() =>
         Of(StatusCodes.Status400BadRequest, "invalid_host", "This address is not served here.");
