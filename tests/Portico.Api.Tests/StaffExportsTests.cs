@@ -670,6 +670,110 @@ public sealed class StaffExportsTests(PorticoFixture fx)
         Assert.Equal("{\"items\":[]}", (await list.Content.ReadAsStringAsync()).Replace(" ", ""));
         Assert.Equal(HttpStatusCode.NotFound, (await StaffLogin.GetAsync(client, $"/api/staff/exports/{Guid.NewGuid()}", cookie)).StatusCode);
     }
+
+    // ---------------------------------------------------------------- gap 23: a role-denied request is audited too
+
+    private async Task<long> CountAsync(string action, string? reason = null, Guid? entity = null, Guid? actor = null)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<long>(
+            "select count(*) from audit_event where tenant_id = @t and action = @action and (@reason::text is null or (after->>'reason') = @reason) " +
+            "and (@entity::uuid is null or entity_id = @entity) and (@actor::uuid is null or actor_id = @actor)",
+            new { t = fx.LakeForestId, action, reason, entity, actor });
+    }
+
+    [Fact]
+    public async Task A_viewer_and_a_reviewer_refused_on_the_export_request_are_audited_with_their_own_id_and_the_reason_and_it_creates_nothing()
+    {
+        await ClearOpenJobsAsync(fx.LakeForestId);
+        using var host = Host();
+        var client = Client(host);
+        var viewer = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+        var reviewer = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+        var viewerBefore = await CountAsync("export.request_refused", "insufficient_role", actor: fx.LakeViewer.Id);
+        var reviewerBefore = await CountAsync("export.request_refused", "insufficient_role", actor: fx.LakeReviewer.Id);
+        var jobsBefore = await JobsAsync(fx.LakeForestId);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(client, "/api/staff/exports", viewer)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(client, "/api/staff/exports", reviewer)).StatusCode);
+
+        Assert.Equal(viewerBefore + 1, await CountAsync("export.request_refused", "insufficient_role", actor: fx.LakeViewer.Id));
+        Assert.Equal(reviewerBefore + 1, await CountAsync("export.request_refused", "insufficient_role", actor: fx.LakeReviewer.Id));
+        Assert.Equal(jobsBefore, await JobsAsync(fx.LakeForestId));
+    }
+
+    [Fact]
+    public async Task A_role_denied_download_is_audited_against_the_job_and_nothing_is_counted_or_streamed()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "portico-exports-" + Guid.NewGuid().ToString("N"));
+        using var host = Host(storage: root);
+        var client = Client(host);
+        var (id, _) = await PlantCompleteJobAsync(fx.LakeForestId, fx.LakeAdmin.Id, root, "id\n", TimeSpan.FromMinutes(5));
+        var reviewer = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+
+        var response = await StaffLogin.GetAsync(client, $"/api/staff/exports/{id}/download", reviewer);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(1, await CountAsync("export.download_refused", "insufficient_role", entity: id, actor: fx.LakeReviewer.Id));
+        await using var db = await fx.OpenPrivilegedAsync();
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>("select opens from export_job where id = @id", new { id }));
+        Assert.Equal(0, await CountAsync("export.downloaded", entity: id));
+    }
+
+    [Fact]
+    public async Task Repeating_a_role_denied_request_inside_a_minute_is_audited_once_per_staff_job_and_reason()
+    {
+        using var host = Host();
+        var client = Client(host);
+        var viewer = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+        var job = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(client, "/api/staff/exports", viewer)).StatusCode);
+        var afterFirst = await CountAsync("export.request_refused", "insufficient_role", actor: fx.LakeViewer.Id);   // the first one may or may not write (an earlier test in the same minute may have)
+
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(client, "/api/staff/exports", viewer)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await StaffLogin.GetAsync(client, $"/api/staff/exports/{job}/download", viewer)).StatusCode);
+        }
+
+        Assert.True(afterFirst >= 1, "the first refusal is audited");
+        Assert.Equal(afterFirst, await CountAsync("export.request_refused", "insufficient_role", actor: fx.LakeViewer.Id));   // four more inside the minute: no new row
+        Assert.Equal(1, await CountAsync("export.download_refused", "insufficient_role", entity: job, actor: fx.LakeViewer.Id));   // four tries, one row
+    }
+
+    [Fact]
+    public async Task A_caller_who_is_not_staff_is_401_and_is_not_audited_because_there_is_no_actor_to_name()
+    {
+        using var host = Host();
+        var client = Client(host);
+        var account = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("acct"));
+        var (_, business) = await BusinessLogin.LoginAsync(client, account.Email, PorticoFixture.BusinessPassword);
+        var before = await CountAsync("export.request_refused");
+        var job = Guid.NewGuid();
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await PostAsync(client, "/api/staff/exports", business)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await PostAsync(client, "/api/staff/exports", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await StaffLogin.GetAsync(client, $"/api/staff/exports/{job}/download", null)).StatusCode);
+
+        Assert.Equal(before, await CountAsync("export.request_refused"));
+        Assert.Equal(0, await CountAsync("export.download_refused", entity: job));
+    }
+
+    [Fact]
+    public async Task An_admin_is_not_audited_as_role_denied_and_the_viewer_status_routes_are_not_gated()
+    {
+        await ClearOpenJobsAsync(fx.LakeForestId);
+        using var host = Host();
+        var client = Client(host);
+        var admin = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+        var viewer = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+        var before = await CountAsync("export.request_refused", "insufficient_role", actor: fx.LakeAdmin.Id);
+
+        Assert.Equal(HttpStatusCode.Accepted, (await PostAsync(client, "/api/staff/exports", admin)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await StaffLogin.GetAsync(client, "/api/staff/exports", viewer)).StatusCode);   // a viewer may read the list: not a denial
+
+        Assert.Equal(before, await CountAsync("export.request_refused", "insufficient_role", actor: fx.LakeAdmin.Id));
+    }
 }
 
 public sealed class ExportRefusalMappingTests
