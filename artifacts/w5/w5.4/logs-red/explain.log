@@ -1,0 +1,157 @@
+1f59f2296e529ab32e84379770552c7bbd70b4ca
+$ /Users/zackkhan/Downloads/portico-build/.claude/worktrees/agent-a579236892cfbea36/.proof-red3/artifacts/w5/w5.2/explain-pages.sh w52_ex_1795798791
+pgserver: 127.0.0.1:56168
+1f59f2296e529ab32e84379770552c7bbd70b4ca
+              set_config              | set_config 
+--------------------------------------+------------
+ 1794a534-0a1b-4d8d-a789-3434e6fdffb9 | 
+(1 row)
+
+=== businesses, first page (500 of 4000 rows of one tenant, among 120000)
+                                               QUERY PLAN                                               
+--------------------------------------------------------------------------------------------------------
+ Limit (actual rows=500 loops=1)
+   Buffers: shared hit=506
+   ->  Result (actual rows=500 loops=1)
+         One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = $1)
+         Buffers: shared hit=506
+         ->  Index Scan using business_tenant_id_idx on business b (actual rows=500 loops=1)
+               Index Cond: ((tenant_id = $1) AND (id > $2))
+               Buffers: shared hit=506
+ Planning:
+   Buffers: shared hit=79
+ Planning Time: 0.153 ms
+ Execution Time: 0.302 ms
+(12 rows)
+
+=== businesses, a page 2000 rows in
+                                               QUERY PLAN                                               
+--------------------------------------------------------------------------------------------------------
+ Limit (actual rows=500 loops=1)
+   Buffers: shared hit=507
+   ->  Result (actual rows=500 loops=1)
+         One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = $1)
+         Buffers: shared hit=507
+         ->  Index Scan using business_tenant_id_idx on business b (actual rows=500 loops=1)
+               Index Cond: ((tenant_id = $1) AND (id > $2))
+               Buffers: shared hit=507
+ Planning Time: 0.005 ms
+ Execution Time: 0.321 ms
+(10 rows)
+
+=== submissions, first page
+                                                      QUERY PLAN                                                      
+----------------------------------------------------------------------------------------------------------------------
+ Limit (actual rows=500 loops=1)
+   Buffers: shared hit=498
+   ->  Result (actual rows=500 loops=1)
+         One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = $1)
+         Buffers: shared hit=498
+         ->  Nested Loop (actual rows=500 loops=1)
+               Join Filter: (f.id = s.form_definition_id)
+               Buffers: shared hit=498
+               ->  Index Scan using submission_tenant_id_idx on submission s (actual rows=500 loops=1)
+                     Index Cond: ((tenant_id = $1) AND (id > $2))
+                     Buffers: shared hit=496
+               ->  Materialize (actual rows=1 loops=500)
+                     Buffers: shared hit=2
+                     ->  Bitmap Heap Scan on form_definition f (actual rows=1 loops=1)
+                           Recheck Cond: (tenant_id = $1)
+                           Heap Blocks: exact=1
+                           Buffers: shared hit=2
+                           ->  Bitmap Index Scan on form_definition_tenant_id_key_version_key (actual rows=1 loops=1)
+                                 Index Cond: (tenant_id = $1)
+                                 Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=33 read=1
+ Planning Time: 0.188 ms
+ Execution Time: 0.309 ms
+(24 rows)
+
+=== submissions, a page 2000 rows in
+                                                      QUERY PLAN                                                      
+----------------------------------------------------------------------------------------------------------------------
+ Limit (actual rows=500 loops=1)
+   Buffers: shared hit=506
+   ->  Result (actual rows=500 loops=1)
+         One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = $1)
+         Buffers: shared hit=506
+         ->  Nested Loop (actual rows=500 loops=1)
+               Join Filter: (f.id = s.form_definition_id)
+               Buffers: shared hit=506
+               ->  Index Scan using submission_tenant_id_idx on submission s (actual rows=500 loops=1)
+                     Index Cond: ((tenant_id = $1) AND (id > $2))
+                     Buffers: shared hit=504
+               ->  Materialize (actual rows=1 loops=500)
+                     Buffers: shared hit=2
+                     ->  Bitmap Heap Scan on form_definition f (actual rows=1 loops=1)
+                           Recheck Cond: (tenant_id = $1)
+                           Heap Blocks: exact=1
+                           Buffers: shared hit=2
+                           ->  Bitmap Index Scan on form_definition_tenant_id_key_version_key (actual rows=1 loops=1)
+                                 Index Cond: (tenant_id = $1)
+                                 Buffers: shared hit=1
+ Planning Time: 0.006 ms
+ Execution Time: 0.251 ms
+(22 rows)
+explain-pages: every page plan is an index range scan (tenant_id = and id > as index conditions) on its (tenant_id, id) index, with no sort and no rows thrown away
+              set_config              | set_config 
+--------------------------------------+------------
+ 1794a534-0a1b-4d8d-a789-3434e6fdffb9 | 
+(1 row)
+
+=== retention candidates, first page (twelve unpurged rows of one tenant, among 90000)
+                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual rows=9 loops=1)
+   Buffers: shared hit=2
+   ->  Sort (actual rows=9 loops=1)
+         Sort Key: id
+         Sort Method: quicksort  Memory: 25kB
+         Buffers: shared hit=2
+         ->  Result (actual rows=9 loops=1)
+               One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = $1)
+               Buffers: shared hit=2
+               ->  Bitmap Heap Scan on export_job j (actual rows=9 loops=1)
+                     Recheck Cond: ((tenant_id = $1) AND (purged_at IS NULL))
+                     Filter: ((id > $2) AND ((COALESCE(NULLIF(current_setting('app.actor_type'::text, true), ''::text), 'none'::text) = 'staff'::text) OR (COALESCE(NULLIF(current_setting('app.actor_type'::text, true), ''::text), 'none'::text) = 'none'::text)) AND (((status = 'complete'::text) AND (completed_at < (now() - '01:00:00'::interval))) OR ((status = 'failed'::text) AND (created_at < (now() - '01:00:00'::interval)))))
+                     Rows Removed by Filter: 3
+                     Heap Blocks: exact=1
+                     Buffers: shared hit=2
+                     ->  Bitmap Index Scan on export_job_unpurged_idx (actual rows=12 loops=1)
+                           Index Cond: (tenant_id = $1)
+                           Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=32
+ Planning Time: 0.119 ms
+ Execution Time: 0.031 ms
+(22 rows)
+
+=== retention candidates, a page after the third unpurged id
+                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual rows=6 loops=1)
+   Buffers: shared hit=2
+   ->  Sort (actual rows=6 loops=1)
+         Sort Key: id
+         Sort Method: quicksort  Memory: 25kB
+         Buffers: shared hit=2
+         ->  Result (actual rows=6 loops=1)
+               One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = $1)
+               Buffers: shared hit=2
+               ->  Bitmap Heap Scan on export_job j (actual rows=6 loops=1)
+                     Recheck Cond: ((tenant_id = $1) AND (purged_at IS NULL))
+                     Filter: ((id > $2) AND ((COALESCE(NULLIF(current_setting('app.actor_type'::text, true), ''::text), 'none'::text) = 'staff'::text) OR (COALESCE(NULLIF(current_setting('app.actor_type'::text, true), ''::text), 'none'::text) = 'none'::text)) AND (((status = 'complete'::text) AND (completed_at < (now() - '01:00:00'::interval))) OR ((status = 'failed'::text) AND (created_at < (now() - '01:00:00'::interval)))))
+                     Rows Removed by Filter: 6
+                     Heap Blocks: exact=1
+                     Buffers: shared hit=2
+                     ->  Bitmap Index Scan on export_job_unpurged_idx (actual rows=12 loops=1)
+                           Index Cond: (tenant_id = $1)
+                           Buffers: shared hit=1
+ Planning Time: 0.004 ms
+ Execution Time: 0.020 ms
+(20 rows)
+NOT AN INDEX SCAN ON export_job_unpurged_idx: found in 0 plans of 2
+A SORT NODE IS IN A CANDIDATES PLAN: the index is not in the query's order
+THE TENANT AND THE CURSOR ARE NOT BOTH INDEX CONDITIONS IN BOTH CANDIDATES PLANS
+exit: 1
