@@ -4,7 +4,7 @@ import { test, expect } from '../fixtures/test.ts';
 import { assertNoBlockingViolations } from '../fixtures/a11y.ts';
 import { ROUTES } from './routes.ts';
 import { readFormDefinitions } from '../lib/forms.ts';
-import { REPO_ROOT } from '../lib/paths.ts';
+import { ignoreTls, REPO_ROOT } from '../lib/paths.ts';
 
 /**
  * The public form in its FAILED-SUBMIT state (flow 6, the form under a screen reader). The a11y sweep
@@ -92,7 +92,7 @@ for (const f of forms) {
       // Same server HTML, script enabled, axe on it.
       const html = await page.content();
       // javaScriptEnabled must be explicit: Playwright applies this describe's test.use() to new contexts too.
-      const ctx = await browser.newContext({ baseURL, ignoreHTTPSErrors: true, javaScriptEnabled: true });
+      const ctx = await browser.newContext({ baseURL, ignoreHTTPSErrors: ignoreTls(), javaScriptEnabled: true });
       try {
         const copy = await ctx.newPage();
         await copy.route('**/__failed-state-snapshot', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html }));

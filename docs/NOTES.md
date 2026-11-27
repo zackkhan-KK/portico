@@ -101,14 +101,15 @@ these mutants SURVIVE. You can turn the control off and every suite stays green:
 | Control | Mutants surviving |
 | --- | --- |
 | `contact_segment.staff_only` and RLS on `contact_segment` | 2 |
-| `export_job.staff_only` and RLS on `export_job` | 2 |
 | `outreach_message.staff_only` and RLS on `outreach_message` | 2 |
 | `outreach_recipient.staff_only` and RLS on `outreach_recipient` | 2 |
 
-8 mutants in total, all on post-v1 surfaces: segments, export jobs and outreach. All are cut from the Dec 8 scope.
+6 mutants in total, all on post-v1 surfaces: segments and outreach. They are cut from the Dec 8 scope by the owner (charter cut list: features outside the six flows are cut), and
+are listed, each with its reason, owner and date, in `db/tests/mutation-survivors.json`, which CI compares with the survivor set exactly: a new survivor fails, and a listed one that
+is now killed fails too, so the list only shrinks. `export_job` was in the first baseline (8 mutants); the W7 export-job suite now kills both of its mutants.
 
-A green suite says nothing about these four tables. Their tenant isolation is asserted by policy text only, and
-no test would notice its loss. Do not build on these tables until a suite kills all 8 mutants. Re-run the gate to
+A green suite says nothing about these three tables. Their tenant isolation is asserted by policy text only, and
+no test would notice its loss. Do not build on these tables until a suite kills all 6 mutants and the ledger entries are removed. Re-run the gate to
 confirm the count before relying on this note.
 
 The other survivors on the baseline are assigned, not deferred:
