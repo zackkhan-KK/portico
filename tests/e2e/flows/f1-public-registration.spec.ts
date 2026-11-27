@@ -3,7 +3,7 @@ import type { Page, Request } from '@playwright/test';
 import { FLOWS } from '../flows.ts';
 import { ROUTES } from '../routes.ts';
 import { queryRows } from '../../lib/db.ts';
-import { disguisedExe, fillForm, liveForm, rowsForLegalName, submissionBody, syntheticValues, tinyPdf } from '../helpers.ts';
+import { disguisedExe, fillForm, liveForm, postRegistration, rowsForLegalName, submissionBody, syntheticValues, tinyPdf } from '../helpers.ts';
 
 const FORM = 'commercial_registration';
 
@@ -115,6 +115,11 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     const docs = queryRows<{ tenant_id: string; submission_id: string; content_type: string; scan_status: string; byte_size: number }>(
       `select d.tenant_id, d.submission_id, d.content_type, d.scan_status, d.byte_size from submission_document d join submission s on s.id = d.submission_id where s.data->>'legal_name' = '${lit}' order by d.byte_size`,
     );
+    // And absent for the other tenant: a row made on this host must not exist under othercity.
+    const [other] = queryRows<{ id: string }>(`select id from tenant where slug = 'othercity'`);
+    expect(other, 'othercity is seeded in the served database (tests/fixtures/serve-othercity.sql)').toBeDefined();
+    expect(queryRows(`select id from business where legal_name = '${lit}' and tenant_id = '${other!.id}'`), 'business under othercity').toEqual([]);
+    expect(queryRows(`select id from submission where data->>'legal_name' = '${lit}' and tenant_id = '${other!.id}'`), 'submission under othercity').toEqual([]);
     expect(business!.tenant_id, 'business tenant').toBe(tenant!.id);
     expect(submission!.tenant_id, 'submission tenant').toBe(tenant!.id);
     for (const d of docs) expect(d.tenant_id, 'document tenant').toBe(tenant!.id);
@@ -180,6 +185,70 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
       expect(rowsForLegalName(String(values.legal_name))).toEqual({ businesses: 0, submissions: 0, documents: 0 });
     });
   }
+
+  // Tenant isolation is never on trust. The served database holds TWO tenants (tests/fixtures/serve-othercity.sql seeds the second, with
+  // its own active form); the tenant is the first label of the HOST. A registration posted on othercity's host must be othercity's, and
+  // must not exist for lakeforest, and the reverse.
+  test('a registration posted on the OTHER tenant\'s host belongs to that tenant, and is absent for this one', async ({ page, request, surfaces, baseURL }) => {
+    await surfaces.require(PUBLIC_WITH_DB);
+    const here = new URL(baseURL!);
+    const there = new URL(baseURL!);
+    there.hostname = 'othercity.localhost';
+    const tenantId = (slug: string) => queryRows<{ id: string }>(`select id from tenant where slug = '${slug}'`)[0]?.id;
+    const mine = tenantId(here.hostname.split('.')[0]!);
+    const theirs = tenantId('othercity');
+    expect(theirs, 'othercity is seeded in the served database (tests/fixtures/serve-othercity.sql)').toBeDefined();
+    expect(mine).not.toBe(theirs);
+
+    const form = await liveForm(request, FORM);
+    const fields = form.fields.filter((f) => f.type !== 'file_multi');
+    const values = syntheticValues(fields);
+    await page.goto(new URL(ROUTES.publicForm(FORM), there).toString());
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Other City Business Registration');   // the OTHER tenant's form
+    await fillForm(page, fields, values);
+    await submitButton(page).click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(/received|thank you|submitted/i);
+
+    const lit = String(values.legal_name).replace(/'/g, "''");
+    const countFor = (table: 'business' | 'submission', tenant: string) =>
+      queryRows(`select id from ${table} where ${table === 'business' ? 'legal_name' : "data->>'legal_name'"} = '${lit}' and tenant_id = '${tenant}'`).length;
+    expect({ business: countFor('business', theirs!), submission: countFor('submission', theirs!) }, 'rows for othercity').toEqual({ business: 1, submission: 1 });
+    expect({ business: countFor('business', mine!), submission: countFor('submission', mine!) }, 'rows for this tenant').toEqual({ business: 0, submission: 0 });
+  });
+
+  // The same registration through the page's own POST, twice, with the same idempotency key: one business, one submission, and the
+  // visitor is told the same reference both times. (The browser double-click above is a UI check; this is the proof.)
+  test('two POSTs to the form with the same idempotency key give one registration and the same reference', async ({ request, surfaces }) => {
+    await surfaces.require(PUBLIC_WITH_DB);
+    const form = await liveForm(request, FORM);
+    const fields = form.fields.filter((f) => f.type !== 'file_multi');
+    const values = syntheticValues(fields);
+    const key = `idem-${Date.now()}-${Math.random().toString(36).slice(2)}-form`;
+    const first = await postRegistration(request, FORM, values, { idempotencyKey: key });
+    const second = await postRegistration(request, FORM, values, { idempotencyKey: key });
+    expect([first.status, second.status], 'statuses').toEqual([200, 200]);
+    expect(first.reference, 'first reference').toMatch(/[A-Z0-9][A-Z0-9-]{5,}/);
+    expect(second.reference, 'the replay shows the same reference').toBe(first.reference);
+    expect(rowsForLegalName(String(values.legal_name))).toEqual({ businesses: 1, submissions: 1, documents: 0 });
+  });
+
+  // Antiforgery is real: the SAME complete body is accepted with the token the page issued and refused without it, and the refusal
+  // writes nothing. (The authz matrix pins the token-less side for every role; this pins the accepted side.)
+  test('a complete body is accepted WITH its antiforgery token and refused WITHOUT it', async ({ request, surfaces }) => {
+    await surfaces.require(PUBLIC_WITH_DB);
+    const form = await liveForm(request, FORM);
+    const fields = form.fields.filter((f) => f.type !== 'file_multi');
+    const withToken = syntheticValues(fields);
+    const withoutToken = syntheticValues(fields, `${Date.now().toString(36)}x`);
+    const ok = await postRegistration(request, FORM, withToken);
+    expect(ok.status, 'with the token').toBeGreaterThanOrEqual(200);
+    expect(ok.status, 'with the token').toBeLessThan(400);
+    expect(ok.reference).toMatch(/[A-Z0-9][A-Z0-9-]{5,}/);
+    const refused = await postRegistration(request, FORM, withoutToken, { token: false });
+    expect(refused.status, 'without the token').toBe(400);
+    expect(rowsForLegalName(String(withoutToken.legal_name))).toEqual({ businesses: 0, submissions: 0, documents: 0 });
+    expect(rowsForLegalName(String(withToken.legal_name))).toEqual({ businesses: 1, submissions: 1, documents: 0 });
+  });
 
   test('a double submit with the same Idempotency-Key creates one registration', async ({ request, surfaces }) => {
     await surfaces.require(PUBLIC);

@@ -88,6 +88,38 @@ export function rowsForLegalName(legalName: string): { businesses: number; submi
   };
 }
 
+/**
+ * A registration POSTed straight to the page's URL, the way the browser does it, without a browser: GET the page (which sets the
+ * antiforgery cookie on this context and issues the token, the form version and an idempotency key), then POST the form as multipart.
+ * `token: false` leaves the antiforgery token out. `idempotencyKey` overrides the key the page issued.
+ */
+export async function postRegistration(
+  request: APIRequestContext,
+  formKey: string,
+  values: Record<string, string | boolean>,
+  opts: { token?: boolean; idempotencyKey?: string; path?: string } = {},
+): Promise<{ status: number; html: string; reference: string | null }> {
+  const path = opts.path ?? ROUTES.publicForm(formKey);
+  const page = await request.get(path);
+  expect(page.status(), `GET ${path}`).toBe(200);
+  const html = await page.text();
+  const hidden = (name: string): string => {
+    const tag = [...html.matchAll(/<input\b[^>]*>/gi)].map((m) => m[0]).find((t) => new RegExp(`name="${name}"`).test(t));
+    const value = tag?.match(/\bvalue="([^"]*)"/)?.[1];
+    if (value === undefined) throw new Error(`the page has no hidden input ${name}`);
+    return value;
+  };
+  const multipart: Record<string, string> = { form_version: hidden('form_version'), idempotency_key: opts.idempotencyKey ?? hidden('idempotency_key') };
+  if (opts.token !== false) multipart.__RequestVerificationToken = hidden('__RequestVerificationToken');
+  for (const [k, v] of Object.entries(values)) {
+    if (v === false) continue;
+    multipart[`f.${k}`] = v === true ? 'on' : String(v);
+  }
+  const res = await request.post(path, { multipart, maxRedirects: 0, failOnStatusCode: false });
+  const body = await res.text();
+  return { status: res.status(), html: body, reference: body.match(/class="reference">([^<]+)</)?.[1] ?? null };
+}
+
 /** A minimal, valid PDF (correct magic bytes) for upload tests. */
 export const tinyPdf = (name: string, extraBytes = 0) => ({
   name,
