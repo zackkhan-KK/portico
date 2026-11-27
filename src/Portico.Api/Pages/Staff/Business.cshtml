@@ -1,0 +1,53 @@
+@page "/staff/businesses/{id}"
+@model Portico.Api.Pages.Staff.BusinessModel
+@inject StaffAssets Assets
+@inject TenantView Tenant
+@{
+    ViewData["Title"] = Model.Business is null ? "Business not found" : Model.Business.LegalName;
+    ViewData["Shell"] = Model.Shell;
+}
+<link rel="stylesheet" href="@Assets.CssUrl">
+@if (Model.Business is null)
+{
+    <h1>Business not found</h1>
+    <p>There is no such business record in this organisation.</p>
+    <p class="actions"><a class="button" href="/staff/submissions">Back to applications</a></p>
+}
+else
+{
+    var b = Model.Business;
+    <div id="business" data-id="@b.Id" data-site="@Tenant.PortalTitle">
+        <h1>@b.LegalName</h1>
+        <p class="meta">@(b.Claimed ? "Claimed by its owner" : "Not yet claimed") · record source: @b.Source</p>
+
+        <dl class="facts">
+            <dt>Doing business as</dt><dd>@(b.Dba ?? "Not given")</dd>
+            <dt>Contact name</dt><dd>@(b.ContactName ?? "Not given")</dd>
+            <dt>Contact email</dt><dd id="contact-email">@(b.ContactEmail ?? "Not given")</dd>
+            <dt>Contact phone</dt><dd>@(b.ContactPhone ?? "Not given")</dd>
+            <dt>Address</dt><dd>@string.Join(", ", new[] { b.AddressLine1, b.AddressLine2, b.City, b.State, b.PostalCode }.Where(x => !string.IsNullOrWhiteSpace(x)))</dd>
+            <dt>Website</dt><dd>@(b.Website ?? "Not given")</dd>
+        </dl>
+
+        @if (Model.InviteServed)
+        {
+            <section aria-labelledby="invite-heading" class="card">
+                <h2 id="invite-heading">Claim invitation</h2>
+                @* A polite live region from the first paint, outside whatever changes, so the outcome is announced. *@
+                <p id="invite-status" class="notice" role="status" aria-atomic="true"></p>
+                <div id="invite-alert"></div>
+                @if (Model.CanInvite)
+                {
+                    <p>Send the owner a one-time link, valid for 24 hours, to <strong>@b.ContactEmail</strong>. It lets them confirm the business, set a password and keep the record up to date. A new link replaces the last one.</p>
+                    <noscript><p>Sending an invitation needs JavaScript, and it isn't running. Turn it on in your browser, then reload this page.</p></noscript>
+                    <p class="actions"><button type="button" class="button" id="send-invitation">Send claim invitation</button></p>
+                }
+                else
+                {
+                    <p>@Model.WhyNotInvite</p>
+                }
+            </section>
+            @if (Model.CanInvite) { <script src="@Assets.Pages["staff-business"].Url" defer></script> }
+        }
+    </div>
+}

@@ -39,12 +39,20 @@ public sealed class StaffAssets
     public string CssUrl { get; }
     public string JsUrl { get; }
 
+    /// <summary>The small scripts of the staff pages that are not the review queue (the business page, the exports page), by name.</summary>
+    public IReadOnlyDictionary<string, (string Body, string Url)> Pages { get; }
+
     public StaffAssets()
     {
         Css = $"/* Web/Assets/staff.css: the console's own layout; everything else is the shared portico.css */\n{Read("Portico.Web.staff.css")}";
         Js = Read("Portico.Web.staff.js");
         CssUrl = $"/assets/staff.css?v={Hash(Css)}";
         JsUrl = $"/assets/staff.js?v={Hash(Js)}";
+        Pages = new[] { "staff-business", "staff-exports" }.ToDictionary(n => n, n =>
+        {
+            var body = Read($"Portico.Web.{n}.js");
+            return (body, $"/assets/{n}.js?v={Hash(body)}");
+        });
     }
 
     private static string Read(string name)
@@ -64,6 +72,8 @@ public sealed class StaffUiEndpoints(StaffAssets assets) : IEndpointModule
     {
         app.MapGet("/assets/staff.css", (HttpContext http) => Asset(http, assets.Css, "text/css; charset=utf-8"));
         app.MapGet("/assets/staff.js", (HttpContext http) => Asset(http, assets.Js, "text/javascript; charset=utf-8"));
+        foreach (var (name, page) in assets.Pages)
+            app.MapGet($"/assets/{name}.js", (HttpContext http) => Asset(http, page.Body, "text/javascript; charset=utf-8"));
     }
 
     private static IResult Asset(HttpContext http, string body, string contentType)
@@ -115,6 +125,22 @@ public abstract class StaffPageModel : PublicPageModel
         var db = HttpContext.RequestServices.GetRequiredService<RequestDb>();
         var tenantId = HttpContext.RequestServices.GetRequiredService<SessionContext>().TenantId;
         var validated = await SessionContextMiddleware.EstablishAsync(HttpContext, db, tenantId, HttpContext.RequestAborted);
-        return validated is { ActorType: "staff" };
+        if (validated is not { ActorType: "staff", StaffId: { } staffId }) return false;
+        StaffId = staffId;
+        Role = StaffRoles.Parse(validated.StaffRole);
+        return Role is not null;
     }
+
+    /// <summary>Who is signed in, once <see cref="HasStaffSessionAsync"/> has said yes. Used to decide what a page OFFERS, never what is allowed.</summary>
+    protected Guid? StaffId { get; private set; }
+    public StaffRole? Role { get; private set; }
+
+    /// <summary>
+    /// Whether this app serves a route: the surface check that keeps a control hidden until the endpoint behind it exists, so a page
+    /// never offers something that would answer 404. Asked of the router itself, not of a setting.
+    /// </summary>
+    protected bool Serves(string method, string pattern) =>
+        HttpContext.RequestServices.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
+            .Any(e => string.Equals(e.RoutePattern.RawText, pattern, StringComparison.OrdinalIgnoreCase)
+                      && e.Metadata.GetMetadata<HttpMethodMetadata>() is { } m && m.HttpMethods.Contains(method, StringComparer.OrdinalIgnoreCase));
 }
