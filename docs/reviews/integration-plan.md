@@ -69,7 +69,12 @@ Each step regenerates the skip ledger, and the diff is reviewed.
    - Merged-tree forwarded-headers tests: an untrusted peer's XFF is ignored; a trusted peer's changes both `ip_hash` and the W1.1e key; both keys agree on IPv4, IPv6 /64, mapped and null.
    - W1.1e's order test re-run with W2's startup filter.
 5. **Flow 2** (w3.2 = W3.1 on w1.1c), after its review. Flow 2 runs end to end served.
-6. **Flow 5**: W5.1 (012) rebased onto step 4, per `W5.1-round3.md`'s merge plan:
+6. **Flow 5**: W5.1 (w5.1 895b78e; api, security and database APPROVE).
+   - Condition: a **full setup.sh run on the rebased merge head**, not on 895b78e.
+   - The worker half must re-check the cap in its claim and complete path. Once a worker exists, the cap-1 residual window lets the loser of a concurrent request pass after the winner's job finishes (database closure, finding 9).
+   - Optional: raise the O1 hold in the race check to about 5 s.
+
+   Rebase onto step 4, per `W5.1-round3.md`'s merge plan:
    - 990 portico_app 12, auth 14, scanner 6;
    - S1a 33, S4c 34, S5c 18 plus the definer column pin on export_job;
    - E2 12;
