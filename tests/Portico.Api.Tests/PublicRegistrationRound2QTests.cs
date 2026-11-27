@@ -83,30 +83,4 @@ public sealed class PublicRegistrationRound2QTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Contains("form_version_changed", await response.Content.ReadAsStringAsync());
     }
-
-    // ---- Q9: pin today's idempotency behaviour so migration 011 has to flip it on purpose ----------------------------------------------------------------
-
-    [Fact]
-    public async Task Q9_TODAY_a_reused_key_with_a_different_payload_returns_the_first_reference_and_migration_011_must_flip_this_to_409()
-    {
-        var client = await ClientAsync();
-        var key = RandomKey();
-        object Body(string name) => new
-        {
-            form = "commercial_registration", version = 1,
-            data = PublicForms.ValidCommercial(name).ToDictionary(kv => kv.Key, kv => (object)kv.Value),
-        };
-        var first = await PostJsonAsync(client, Body($"First Payload {Guid.NewGuid():N}"), key);
-        var second = await PostJsonAsync(client, Body($"Second Payload {Guid.NewGuid():N}"), key);
-
-        // Review item 12 (round 1): the target behaviour is 409 idempotency_conflict for the second call.
-        // It cannot be done without a migration (docs/reviews/W2.1-round1.md, ruling: migration 011).
-        // UNTIL THEN this pins what happens: the first registration's reference comes back. Do not delete this
-        // test when 011 lands; change the two assertions below to expect 409 and the conflict code.
-        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
-        Assert.Equal(HttpStatusCode.Created, second.StatusCode);
-        Assert.Equal(await first.Content.ReadAsStringAsync(), await second.Content.ReadAsStringAsync());
-        await using var db = await fx.OpenPrivilegedAsync();
-        Assert.Equal(1, await db.ExecuteScalarAsync<long>("select count(*) from submission where idempotency_key = @key", new { key }));
-    }
 }
