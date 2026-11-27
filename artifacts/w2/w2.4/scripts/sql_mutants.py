@@ -46,9 +46,9 @@ def run_suite(db, migration):
     # The suite's probe role is cluster-wide: a database left with grants to it (a run that stopped before its own revoke) would make the NEXT run's `drop role`
     # fail. Release them here, so one mutant's failure can never be mistaken for another's result.
     subprocess.run(['psql', '-X', '-q', '-d', db, '-c', RELEASE], capture_output=True, text=True)
-    out = r.stdout.splitlines()
-    passes = next((int(l.split(':')[1]) for l in out if l.startswith('passes:')), -1)
-    return out, passes
+    lines_out = r.stdout.splitlines()
+    passes = next((int(l.split(':')[1]) for l in lines_out if l.startswith('passes:')), -1)
+    return lines_out, passes
 
 # CONTROL: the unmutated migration must pass the whole suite, so a mutant that stops early for any OTHER reason cannot be read as a survivor.
 control_file = '%s/011_control_%d.sql' % (os.environ.get('TMPDIR', '/tmp'), os.getpid())
@@ -64,8 +64,8 @@ for name, old, new in mutants:
     mutated = '%s/011_mutant_%d.sql' % (os.environ.get('TMPDIR', '/tmp'), os.getpid())
     open(mutated, 'w').write(src.replace(old, new, 1))
     db = 'w24_m_%s_%d' % (name.split()[0].lower(), os.getpid())
-    out, passes = run_suite(db, mutated)
-    res = [l for l in out if 'FAIL' in l or 'passes' in l or 'failed to apply' in l or 'ERROR' in l]
+    suite_out, passes = run_suite(db, mutated)
+    res = [l for l in suite_out if 'FAIL' in l or 'passes' in l or 'failed to apply' in l or 'ERROR' in l]
     if any('FAIL' in l or 'failed to apply' in l for l in res): verdict = 'KILLED   '
     elif passes == expected and not any('ERROR' in l for l in res): verdict = 'SURVIVED '; survived += 1
     else: verdict = 'INFRA    '; infra += 1                       # stopped early for a reason that is not an assertion: NOT a result either way
