@@ -32,6 +32,20 @@ Each spec declares the surfaces it needs (`e2e/flows.ts`). A surface is probed l
 
 `PORTICO_STRICT_SURFACES=1` turns every skip into a failure. CI does not set it: it serves the app itself (`bin/serve-app.sh`) and runs in ledger mode, where the skipped set must equal `expected-skips.json` exactly (`npm run skips:check`). A test that regresses into skipping fails; a test that starts passing while still listed fails too, so the ledger shrinks as surfaces land. `npm run skips:write -- test-results/results.json` re-measures it (run it under CI conditions: app served, no accounts, no mail sink). When the ledger is empty, strict runs everywhere.
 
+## Provisioning the accounts the specs sign in with
+
+`tests/E2eProvision` writes the staff and business accounts (with the app's own password hasher and TOTP service, so the app accepts them
+by construction) and the fixture rows, and the JSON that `PORTICO_TEST_ACCOUNTS` names. Against an app served by `bin/serve-app.sh`:
+
+    PORTICO_E2E_DB="Host=127.0.0.1;Port=5432;Database=<the database serve-app.sh printed>;Username=<superuser>;Password=..." \
+      dotnet run --project tests/E2eProvision -- --keys <serve work dir>/keys --port <app port> --out <accounts.json>
+
+It refuses unless the server is on this machine and the database carries the marker comment `portico:e2e-throwaway`, which only whoever
+CREATES a throwaway database puts there (`setup.sh` for `portico_e2e` or with `PORTICO_THROWAWAY=1`, `bin/serve-app.sh` for the database
+it serves). No variable set when the tool runs can stand in for it. `--keys` must be the directory the app was given as
+`DataProtection:KeysPath` (serve-app.sh: `<work dir>/keys`), because the TOTP secrets are protected with that key ring. For a local run
+with its own app, `tests/scripts/e2e-local.sh` does all of this.
+
 ## Environment
 
 | Variable | Used for |
