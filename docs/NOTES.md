@@ -115,3 +115,16 @@ confirm the count before relying on this note.
 The other survivors on the baseline are assigned, not deferred:
 - W7 owns `app_session`, `auth_token`, `login_attempt`, `claim_token`, `submission_document` and `upload_intent`;
 - W1's migration 008 owns the security-definer functions.
+
+## 7. Post-v1 debt from the W8 cycle 1 audit (27 Nov)
+
+These are outside the six flows, or deferred in docs/reviews/W8-cycle1-triage.md. None is dispatched.
+- **Staff MFA:** there is no enrolment UI. MFA works only for pre-seeded secrets, so a new reviewer has no path to set it up.
+- **Tenant host root:** no page is mapped at `/`. Nothing links the public form or the received page to business sign-in.
+- **Staff business page:** it shows raw `record source: portal|migration|staff`, which is internal vocabulary.
+- **Home-occupancy form:** the submit button reads only "Submit".
+- **Export page copy:** "requesting one is always available to administrators" is confusing.
+- **Staff search:** the command bar has no global search (DESIGN-DIRECTION §7).
+- **Error-summary pattern:** there are three (public form, business pages, staff). Unify them on the public form's pattern.
+- **Malformed-JSON error codes:** there are three vocabularies (`invalid_body`, `invalid_json`/`invalid_request`, `validation_failed`), and bounded-body reading is hand-copied five times.
+- **Export refusal audit:** `AuditRefusalAsync` (w5.1) is check-then-insert, not atomic, so two concurrent refusals write two rows. The staff limiter bounds it after the merge.

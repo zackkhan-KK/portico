@@ -50,7 +50,7 @@ Each step regenerates the skip ledger, and the diff is reviewed.
    Database's merge mechanics:
    - 990: keep W2's static `roles := array[...]`, and delete line 87 (`array_append`); `grep -c array_append` gives 0. `990_before_011.sql` stays W1's 212465d file, sha-pinned. If W1.1b lands at another commit, refresh the copy and the constant together.
    - `grants_990_scanner_check.sh`: take W2's rewrite, and W2's wording in setup.sh and CI.
-   - `TenantPageModel.cs`: take W2's whole file, a superset with `DeleteTrackedAsync`.
+   - `TenantPageModel.cs`: **corrected 27 Nov (W8 code F6).** Do NOT take W2's whole file: it calls `SessionContextMiddleware.TenantSlug`, which W1.1c removed. Keep W1.1c's `PublicUrls.TenantSlug`, take ONLY W2's `DeleteTrackedAsync` hunk, and add a test that the page and API tenant resolvers agree on an odd Host.
    - `git rm tests/.../OrderedTestFramework.cs`. `final.sh` uses `PORTICO_TEST_CLASS_ORDER`. Re-run the three-order dotnet evidence on the merged tree.
    - SUITES, CI and `bin/status.sh`: 11 suites (sessions_010 189, control_coverage 187, submit_v2_011 167, export_job 35), identical in all three places. Run `bin/check-registration.sh`.
    - The CI env block is main's (W6's). `bin/serve-app.sh` takes W2's scanner patch (via W6's `w6/serve-roles`).
@@ -65,9 +65,15 @@ Each step regenerates the skip ledger, and the diff is reviewed.
      - Ruling: ONE route and ONE refusal survives. Main's W4.2 route and console links win. W2's scan gate, worker wake and audit move behind it, and the refusal code is the one main's openapi and console already use.
      - W2's endpoint is deleted, not kept as an alias. F1's assertion (w6/serve-roles 4f9c855) moves to the surviving route.
      - The authz matrix and openapi carry one entry.
+     - **The bytes seam (W8 code F1, 27 Nov).** Main's route answers 503 `downloads_unavailable` unless an `IStaffDocumentSource` is registered, and no branch implements one. Without it, every clean file is 503 after this step.
+       - W2 builds the production `IStaffDocumentSource` over `IAttachmentStore.OpenRead`, with the tenant from the session, per the DB-issued key contract.
+       - W2's pre-serve SHA-256 recheck ("a file changed after its scan is never served") MOVES into that source; it is not dropped.
+       - Test: no fake registered, a clean file downloads with 200, and a file altered after its scan is refused.
+     - **One audit vocabulary (W8 code F4).** Every action on this entity is `submission_document.*`: `downloaded`, `download_refused`, `scan_status_set`, `scan_failed`, `scan_status_rejected`. Rename W2's `document.*` names, including in 011. Add a closed-list test like `AuthAuditClosedListTests`. A refused pending, infected or skipped download writes a row.
    - Run main's F1, F6 and a11y-sweep served. Flow 1 passes only then.
    - Merged-tree forwarded-headers tests: an untrusted peer's XFF is ignored; a trusted peer's changes both `ip_hash` and the W1.1e key; both keys agree on IPv4, IPv6 /64, mapped and null.
    - W1.1e's order test re-run with W2's startup filter.
+   - `appsettings.json` (not only test config) carries `Http:BodyLimits:/api/public/submissions=262144`. Otherwise the body guard's 64 KB default undercuts the endpoint's 256 KB (W8 code note).
 5. **Flow 2** (w3.2 = W3.1 on w1.1c), after its review. Flow 2 runs end to end served.
 6. **Flow 5**: W5.1 (w5.1 895b78e; api, security and database APPROVE).
    - Condition: a **full setup.sh run on the rebased merge head**, not on 895b78e.
@@ -83,5 +89,8 @@ Each step regenerates the skip ledger, and the diff is reviewed.
    - `990_before_012.sql` generated from the merged 990 minus the export pins (don't touch the 011 sha pin);
    - SUITES export_job 115.
 
-   Then the W5 worker half.
+   - **One same-origin rule (W8 code F5).** `w5.1`'s `SameOrigin.cs` is deleted only AFTER main's `SameOriginWrites` refuses `Sec-Purpose: prefetch` on reads (W1 slice W1.2, on main). Its prefetch test (`StaffExportsTests.cs:586`) carries over. The refusal is 403 `cross_site_request`, and w5.1's openapi `forbidden` changes to it.
+   - An empty-body POST to `/api/staff/exports` gets 415 under main's JSON content-type rule. Document `{}` as the default body in openapi, and keep w5.1's matrix rows (scope `full` only).
+
+   Then the W5 worker half: **W5.2**, dispatched 27 Nov on `w5.2` (w5.1 plus w2.4-scanner). Its `MERGE-RESOLUTIONS.md` is compared against this plan at integration.
 7. **gate-grants** (w6/gate-grants c3bd4f2), re-baselined after 990 lands: the 11 EXECUTE-to-PUBLIC survivors must die.
