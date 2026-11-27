@@ -97,7 +97,7 @@ with expected(sig) as (values
   ('list_unconsumed_upload_keys(uuid,interval)'),
   ('delete_unconsumed_upload_keys(uuid,text[],interval)'),
   ('known_storage_keys(uuid,text[])'),
- ('list_pending_documents(uuid,timestamptz,uuid)'),
+ ('list_pending_documents(uuid,timestamp with time zone,uuid)'),
  ('delete_own_unconsumed_upload_keys(uuid,text[])'),
   ('set_document_scan_status(uuid,text,text)'))
 select s011_true(
@@ -115,7 +115,7 @@ select s011_true(
 select s011_true(
   (select count(*) from pg_proc p where p.oid in (to_regprocedure('list_tenant_ids()'), to_regprocedure('list_unconsumed_upload_keys(uuid,interval)'),
          to_regprocedure('delete_unconsumed_upload_keys(uuid,text[],interval)'), to_regprocedure('known_storage_keys(uuid,text[])'),
-         to_regprocedure('list_pending_documents(uuid,timestamptz,uuid)'), to_regprocedure('set_document_scan_status(uuid,text,text)'))
+         to_regprocedure('list_pending_documents(uuid,timestamp with time zone,uuid)'), to_regprocedure('set_document_scan_status(uuid,text,text)'))
      and has_function_privilege('portico_scanner', p.oid, 'execute') and not has_function_privilege('portico_app', p.oid, 'execute')) = 6,
   '[A6] the scan and sweep functions are executable by portico_scanner ONLY: the request path cannot record a verdict or run the sweep');
 select s011_true(
@@ -740,7 +740,7 @@ select s011_true((select bool_and(uploaded_at is not null) from list_pending_doc
 :to_priv
 select s011_true((select indpred is not null from pg_index where indexrelid = 'submission_document_pending_idx'::regclass),
   '[R4] submission_document_pending_idx exists and is PARTIAL (only the pending documents)');
-select s011_text((select string_agg(a.attname, ',' order by k.n) from pg_index i, unnest(i.indkey) with ordinality k(attnum, n) join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
+select s011_text((select string_agg(a.attname, ',' order by k.n) from pg_index i cross join lateral unnest(i.indkey) with ordinality k(attnum, n) join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
                   where i.indexrelid = 'submission_document_pending_idx'::regclass), 'tenant_id,uploaded_at,id', '[R4] on (tenant_id, uploaded_at, id), the order the queue reads');
 
 -- ===========================================================================

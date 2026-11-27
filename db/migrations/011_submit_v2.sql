@@ -534,8 +534,10 @@ end $fn$;
 
 -- The scan worker's queue: the documents of the session tenant still waiting for a verdict, oldest first, with what the worker needs to
 -- find and read the file and to check it is the file that was uploaded (the SHA-256 stored at upload). Executable by portico_scanner only (990), and it checks that itself.
-create or replace function list_pending_documents(p_tenant uuid)
-returns table (id uuid, storage_key text, byte_size bigint, checksum text)
+-- PAGED BY A KEYSET: a page is at most 200 rows; the next page starts after the (uploaded_at, id) of the last row the caller saw. The worker skips the documents
+-- that failed a moment ago and asks for the next page, so a page full of documents that clamd cannot scan (an outage) never hides the newer ones behind it.
+create or replace function list_pending_documents(p_tenant uuid, p_after_uploaded_at timestamptz default null, p_after_id uuid default null)
+returns table (id uuid, storage_key text, byte_size bigint, checksum text, uploaded_at timestamptz)
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $fn$
 begin
   if not pg_has_role(session_user, 'portico_scanner', 'member') then
@@ -543,12 +545,16 @@ begin
   end if;
   perform assert_session_tenant(p_tenant);
   return query
-    select d.id, d.storage_key, d.byte_size, d.checksum
+    select d.id, d.storage_key, d.byte_size, d.checksum, d.uploaded_at
     from submission_document d
     where d.tenant_id = p_tenant and d.scan_status = 'pending'
+      and (p_after_uploaded_at is null or (d.uploaded_at, d.id) > (p_after_uploaded_at, coalesce(p_after_id, '00000000-0000-0000-0000-000000000000'::uuid)))
     order by d.uploaded_at, d.id
     limit 200;
 end $fn$;
+
+-- The pending documents of a tenant, in the order the queue reads them (the only query that reads submission_document by scan_status).
+create index if not exists submission_document_pending_idx on submission_document (tenant_id, uploaded_at, id) where scan_status = 'pending';
 
 -- A refused request (a replay, a conflict, a stale form) removes the intents IT JUST ISSUED. Only rows inserted by the calling
 -- transaction qualify (created_at = now(), and now() is the transaction's start), so it can never touch an older intent, a consumed one, or another request's.
@@ -579,7 +585,7 @@ begin
     'list_unconsumed_upload_keys(uuid, interval)'::regprocedure,
     'delete_unconsumed_upload_keys(uuid, text[], interval)'::regprocedure,
     'known_storage_keys(uuid, text[])'::regprocedure,
-    'list_pending_documents(uuid)'::regprocedure,
+    'list_pending_documents(uuid,timestamptz,uuid)'::regprocedure,
     'delete_own_unconsumed_upload_keys(uuid, text[])'::regprocedure,
     'set_document_scan_status(uuid, text, text)'::regprocedure
   ] loop

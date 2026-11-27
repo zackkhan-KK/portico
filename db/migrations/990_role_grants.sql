@@ -85,7 +85,7 @@ declare
 
     ['portico_scanner', 'delete_unconsumed_upload_keys(uuid,text[],interval)'],
     ['portico_scanner', 'known_storage_keys(uuid,text[])'],
-    ['portico_scanner', 'list_pending_documents(uuid)'],
+    ['portico_scanner', 'list_pending_documents(uuid,timestamp with time zone,uuid)'],
     ['portico_scanner', 'list_tenant_ids()'],
     ['portico_scanner', 'list_unconsumed_upload_keys(uuid,interval)'],
     ['portico_scanner', 'set_document_scan_status(uuid,text,text)']
