@@ -223,3 +223,82 @@ Installed is not running. Homebrew's clamav ships sample configs only, has no
 signature database until `freshclam` runs, and clamd will not start without one.
 Before W2.2 depends on it, confirm `clamd` is running with a current database and an
 endpoint the app can reach. This is config, not spend.
+
+---
+
+## 9. CI run 2 triaged. One job of four is vacuous, and it is the one that matters.
+
+Evidence: `gh run view 45923693736`, run 2 on `70a9e91`.
+
+| Job | Time | What it actually did |
+| --- | --- | --- |
+| Harness, contrast, axe gate, seed (PGlite) | 38s | **88 passed, 1 skipped.** Real work. Matches the local figure exactly. |
+| API unit and integration tests (.NET, Testcontainers) | 1m7s | Ran. Test count not in the summary; see 9.3. |
+| Migrations, synthetic seed and isolation on PostgreSQL 16 | 33s | Reported success with no suite output in the summary; see 9.3. |
+| Demo flows (axe-gated) and role x endpoint matrix | 33s | **185 skipped, 0 executed, reported success.** |
+
+### 9.1 Correction to the earlier reading
+
+The 78-second total was not evidence of a fake run. Jobs run in parallel and the
+longest was 1m7s, so wall-clock elapsed was never a measure of total work done. The
+harness job's 88 passed in 13.8s is real and matches local. Three of the four jobs
+appear to have done genuine work. The earlier claim that the whole run was vacuous
+was wrong and is withdrawn.
+
+### 9.2 What is genuinely broken
+
+The `app` job. It skipped all 185 specs, executed nothing, and reported success.
+That job carries the authz matrix and every one of the six demo flows. It is the
+single job whose green would mean the product works, and its green means nothing.
+
+Root cause is exactly line 167 as predicted: `vars.PORTICO_WEB_SERVER_CMD` is unset,
+so `PORTICO_STRICT_SURFACES` resolves empty, so every missing surface skips rather
+than failing.
+
+But the fix is not simply to turn strict on, and this is the part the earlier ruling
+had wrong. **CI serves no app at all.** `PORTICO_BASE_URL` and
+`PORTICO_WEB_SERVER_CMD` are both unset, so with strict on, all 185 would fail on
+"no surface" rather than on the handful that are genuinely unbuilt. The 185 is not a
+skip ledger. W2's local strict run over HTTPS produced 11 failures against a served
+app, and 11 is the shape a real ledger takes.
+
+Two changes, in this order:
+
+1. **Move the condition from `env` to the job, so a missing server cannot green.**
+   Put `if: vars.PORTICO_WEB_SERVER_CMD != ''` on the `app` job itself. With no
+   server configured the job does not run, and ruling 4's aggregate `gate` sees a
+   non-success and reports red. A job that did not run must look like a job that did
+   not run. The current shape reports success for the same condition, which is the
+   defect.
+   This makes the aggregate gate red until CI can serve the app. That is correct and
+   it costs nothing, because protection is deliberately not enabled yet.
+2. **Then make CI serve the app** (Kestrel against the existing `postgres` service
+   in the same job), set the repository variables, drop the condition entirely, and
+   run strict unconditionally with ruling 5's ledger measured under app-served
+   conditions. Only at that point does the `app` job become a gate.
+
+Today's single legitimate ledger entry is the harness job's 1 skip, the colour-token
+spec waiting on the design file.
+
+### 9.3 Still unverified
+
+The `postgres16` job reported success in 33s and the summary shows no suite output.
+Its step prints `SUITE <name>: <passes>/<expected> ok` for each of nine suites, 468
+expected pass notices in total, so the log either confirms the DB layer is genuinely
+validated in CI or shows the suites never ran. 33s is plausible against a native
+Linux Postgres service, where the local equivalent runs through Docker Desktop's VM,
+so this is a question to answer rather than an accusation. Same for the .NET job's
+148 tests. Until both are confirmed, "CI green" is not claimable and PILOT-READINESS
+gap 10 is reworded, not closed.
+
+### 9.4 Two cheap fixes while in that file
+
+- Four actions are being forced onto Node 24 because they target the deprecated Node
+  20: `actions/checkout@v4`, `actions/setup-node@v4`, `actions/setup-dotnet@v4`,
+  `actions/upload-artifact@v4`. A warning now, a failure when the shim is removed.
+  Pin each to the current major that targets Node 24, verifying the version rather
+  than assuming it.
+- The `app` job uploads `app-report` under `if: always()`, so it uploaded a report
+  for a run that tested nothing. Make it failure-only and cut retention from 14 days
+  to 3. The repository is private as of tonight, so artifact storage now bills
+  against the 500 MB included allowance.
