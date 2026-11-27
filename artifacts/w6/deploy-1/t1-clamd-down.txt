@@ -1,0 +1,30 @@
+8c48756f1cb0bbef7d88c235b3d99c98e18f258b
+step: clamd-down; source tree: git archive w2.2-attachments (e97029f1e39436d72df62d17657d3aac32301987), with deploy/ and tests/fixtures/serve-othercity.sql from ec991cff3b271c1df20396d1af93e6e55d11d6c8; project portico-w6proof; app 127.0.0.1:7870; db 127.0.0.1:55876; 2026-11-27T10:09:48Z
+
+### clamd up: the app is healthy
+clamd: healthy; app: healthy
+
+### an anonymous visitor registers a business with ONE attached PDF
+{"status":200,"reference":"2026-000001","bytes":2087,"sha256":"14f582eebf1011735f7f44b35ea88bc42fbd9080205bc4bff784c6956a887c9c"}
+document id: a5bc9ade-9528-4da7-8f80-a93fcba2e9a1
+scan_status right after the upload: pending
+
+### clamd KILLED (docker compose stop clamd)
+ Container portico-w6proof-clamd-1 Stopping 
+app container health: unhealthy (the health check needs clamd to answer PING)
+download attempt 1 with clamd down: 403 document_not_released (application/json; charset=utf-8), bytes served: 143, the uploaded file: false
+  scan_status in the database: pending
+download attempt 2 with clamd down: 403 document_not_released (application/json; charset=utf-8), bytes served: 143, the uploaded file: false
+  scan_status in the database: pending
+
+### clamd back (docker compose start clamd)
+ Container portico-w6proof-clamd-1 Starting 
+clamd: healthy
+app container health: healthy again
+  +0s: download 403 (scan_status pending)
+  +10s: download 200 (scan_status clean)
+download after clamd returned: 200 (application/pdf), bytes: 2087, the uploaded file: true
+  scan_status in the database: clean
+  audit rows for this document: document.scan_failed, document.scan_status_set, document.downloaded
+
+CLAMD DOWN: PASS (never served while clamd was down; scanned clean and served once it returned)
