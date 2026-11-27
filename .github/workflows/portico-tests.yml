@@ -182,6 +182,9 @@ jobs:
       PORTICO_BASE_URL: https://lakeforest.localhost:7443
       # The certificate is self-signed. The switch only works against a loopback base URL (tests/lib/paths.ts refuses anything else).
       PORTICO_IGNORE_HTTPS_ERRORS: '1'
+      # tests/e2e/request-limits.spec.ts (W2.2) drips a body at the app's deadline, so CI runs the app with a short one. bin/serve-app.sh turns this
+      # into the app's Intake:BodyDeadlineSeconds (one number, two readers) and bin/count-probe.sh checks they agree. Harmless before W2.2 lands.
+      PORTICO_BODY_DEADLINE_SECONDS: '20'
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/portico_ci_app
       # Ledger mode by default (surfaces that are not built yet skip, and the skipped set must equal the ledger). A manual run with
       # strict=true turns every skip into a failure instead and does not check the ledger.
@@ -214,6 +217,8 @@ jobs:
           pid=$!
           # The tests read the mail the app writes to its file outbox (W1.1c, W3 contract): same directory as Mail:OutboxPath.
           echo "PORTICO_OUTBOX_PATH=$RUNNER_TEMP/app/outbox" >> "$GITHUB_ENV"
+          # The request-limits spec counts files under the app's attachment root and rows in DATABASE_URL (tests/lib/raw-http.ts).
+          echo "PORTICO_ATTACH_ROOT=$RUNNER_TEMP/app/attachments" >> "$GITHUB_ENV"
           # Ready = the probe answers 2xx, 3xx, 401 or 403 (bin/ready-status.sh; its table is pinned by tests/harness/ready-status.spec.ts).
           # 000 is "nothing listening yet", 5xx is a broken start, and a 404 or 400 is a wrong route, a wrong host or another server on the
           # port, none of which is the app up. /api/staff/submissions answers 401: the app up and refusing an anonymous caller.
@@ -230,6 +235,10 @@ jobs:
           echo "::error::the app did not answer within 240 s (last status ${code:-none})"
           tail -60 "$RUNNER_TEMP/app.log"
           exit 1
+      # The "stores nothing" assertions of request-limits.spec.ts count files and rows. This proves, before any spec runs, that they count what the
+      # app writes: the same database, the same owner-only attachment root, the same body deadline (bin/count-probe.sh, pinned by tests/harness).
+      - name: Count probe (the specs count what the app writes)
+        run: bin/count-probe.sh "$RUNNER_TEMP/app.log" "$PORTICO_ATTACH_ROOT"
       # STUB until W4.2 merges: tests/E2eProvision is W4.2's account provisioner (loopback and an allow-listed database only). The step is
       # OPT-IN, behind two conditions: the project exists AND the repository variable PORTICO_PROVISION_ACCOUNTS is '1'. That variable is
       # the one deliberate switch left in this job; it is not a missing server and not a surface, so it cannot turn a run green by being
