@@ -97,7 +97,7 @@ with expected(sig) as (values
   ('list_unconsumed_upload_keys(uuid,interval)'),
   ('delete_unconsumed_upload_keys(uuid,text[],interval)'),
   ('known_storage_keys(uuid,text[])'),
- ('list_pending_documents(uuid)'),
+ ('list_pending_documents(uuid,timestamptz,uuid)'),
  ('delete_own_unconsumed_upload_keys(uuid,text[])'),
   ('set_document_scan_status(uuid,text,text)'))
 select s011_true(
@@ -115,7 +115,7 @@ select s011_true(
 select s011_true(
   (select count(*) from pg_proc p where p.oid in (to_regprocedure('list_tenant_ids()'), to_regprocedure('list_unconsumed_upload_keys(uuid,interval)'),
          to_regprocedure('delete_unconsumed_upload_keys(uuid,text[],interval)'), to_regprocedure('known_storage_keys(uuid,text[])'),
-         to_regprocedure('list_pending_documents(uuid)'), to_regprocedure('set_document_scan_status(uuid,text,text)'))
+         to_regprocedure('list_pending_documents(uuid,timestamptz,uuid)'), to_regprocedure('set_document_scan_status(uuid,text,text)'))
      and has_function_privilege('portico_scanner', p.oid, 'execute') and not has_function_privilege('portico_app', p.oid, 'execute')) = 6,
   '[A6] the scan and sweep functions are executable by portico_scanner ONLY: the request path cannot record a verdict or run the sweep');
 select s011_true(
@@ -353,13 +353,13 @@ select s011_like(s011_run($q$select * from list_pending_documents(current_settin
 :to_priv
 do $probe$ begin if not exists (select 1 from pg_roles where rolname = 's011_probe') then create role s011_probe nologin; end if; end $probe$;
 grant usage on schema public to s011_probe;
-grant execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid) to s011_probe;
+grant execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid, timestamptz, uuid) to s011_probe;
 set session authorization s011_probe;
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', 'staff', false);
 select s011_like(s011_run($q$select * from set_document_scan_status(gen_random_uuid(), 'clean')$q$), 'err=42501: scanner_only%', '[F17] a session that logged in as anything but portico_scanner is refused INSIDE the function too (session_user, which set_config cannot change), even holding EXECUTE and with a staff actor');
 select s011_like(s011_run($q$select * from list_pending_documents(current_setting('app.tenant_id')::uuid)$q$), 'err=42501: scanner_only%', '[F17] and so is the scan queue');
 :to_priv
-revoke execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid) from s011_probe;
+revoke execute on function set_document_scan_status(uuid, text, text), list_pending_documents(uuid, timestamptz, uuid) from s011_probe;
 revoke usage on schema public from s011_probe;
 drop role s011_probe;
 :to_scanner
@@ -719,6 +719,29 @@ select s011_text(s011_run(format('select 1 from issue_upload_intent(%L::uuid, ''
 select s011_true((select 'lock_timeout=3s' = any (proconfig) from pg_proc where oid = 'issue_upload_intent(uuid, text, bigint, text, text, text)'::regprocedure),
   '[Q4] issue_upload_intent waits for its tenant lock at most 3 seconds (55P03, which the application answers as "try again later"), never for ever');
 select s011_true(to_regclass('upload_intent_quota_idx') is not null, '[Q5] the quota counts are served by an index on (tenant_id, created_at)');
+
+-- ===========================================================================
+-- [R] Round 4 (database 4, security 8): the scan queue is paged by a keyset, so a page of stuck documents cannot hide the newer ones behind it;
+-- and a partial index serves the one query that reads it.
+-- ===========================================================================
+:to_priv
+insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum, scan_status)
+select :'ta'::uuid, :'sid_d'::uuid, 'q.pdf', 'application/pdf', 1, 'r-q-' || g || '-' || :'slug', repeat('c', 64), 'pending' from generate_series(1, 250) g;
+select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false);
+:to_scanner
+select s011_eq((select count(*) from list_pending_documents(:'ta'::uuid)), 200, '[R1] the first page of the queue is 200 documents, however many wait');
+select (select uploaded_at from (select * from list_pending_documents(:'ta'::uuid)) q order by uploaded_at desc, id desc limit 1) as r_at,
+       (select id from (select * from list_pending_documents(:'ta'::uuid)) q order by uploaded_at desc, id desc limit 1) as r_id \gset
+select s011_true((select count(*) from list_pending_documents(:'ta'::uuid, :'r_at'::timestamptz, :'r_id'::uuid)) >= 50,
+  '[R2] a page after the last one of the first lists the documents beyond it (the 250 are all reachable, none is hidden)');
+select s011_eq((select count(*) from list_pending_documents(:'ta'::uuid, :'r_at'::timestamptz, :'r_id'::uuid) where (uploaded_at, id) <= (:'r_at'::timestamptz, :'r_id'::uuid)), 0,
+  '[R2] and a page never repeats what it was told it had seen');
+select s011_true((select bool_and(uploaded_at is not null) from list_pending_documents(:'ta'::uuid)), '[R3] each row carries its uploaded_at, the cursor for the next page');
+:to_priv
+select s011_true((select indpred is not null from pg_index where indexrelid = 'submission_document_pending_idx'::regclass),
+  '[R4] submission_document_pending_idx exists and is PARTIAL (only the pending documents)');
+select s011_text((select string_agg(a.attname, ',' order by k.n) from pg_index i, unnest(i.indkey) with ordinality k(attnum, n) join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
+                  where i.indexrelid = 'submission_document_pending_idx'::regclass), 'tenant_id,uploaded_at,id', '[R4] on (tenant_id, uploaded_at, id), the order the queue reads');
 
 -- ===========================================================================
 -- [O] Round 3 amendment (docs/reviews/W2.2-round3.md item 1): the scanner-only functions refuse what only a bug or a hostile caller would send.

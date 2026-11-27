@@ -81,7 +81,7 @@ with expected(fn) as (
     'list_unconsumed_upload_keys(uuid,interval)',
     'delete_unconsumed_upload_keys(uuid,text[],interval)',
     'known_storage_keys(uuid,text[])',
-    'list_pending_documents(uuid)',
+    'list_pending_documents(uuid,timestamptz,uuid)',
     'delete_own_unconsumed_upload_keys(uuid,text[])',
     'set_document_scan_status(uuid,text,text)',
     -- 010 (exercised in db/tests/sessions_010_test.sql)
