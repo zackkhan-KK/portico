@@ -74,9 +74,11 @@ with expected(fn) as (
     'begin_staff_login(uuid,citext)',
     'record_staff_login_failure(uuid,uuid)',
     -- 010 (exercised in db/tests/sessions_010_test.sql)
-    'session_create(uuid,text,inet,text)',
+    'session_create(uuid,text,inet,text,text)',
     'session_validate(uuid,text)',
     'session_revoke(uuid,text)',
+    'session_revoke_all(uuid,text)',
+    'invalidate_claim_tokens_on_email_change()',
     'begin_business_login(uuid,citext)',
     'record_business_login_failure(uuid,uuid)',
     'token_issue(uuid,text,text,uuid,citext)',
@@ -94,7 +96,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the twenty-one expected (thirteen from 008, eight from 010); differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the twenty-three expected (thirteen from 008, ten from 010); differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.
@@ -276,12 +278,13 @@ select pg_temp.s008_assert_true(
 select pg_temp.s008_assert_eq(
   (select count(*) from unnest(array[
      'app_tenant()', 'app_actor_type()', 'app_account()', 'assert_session_tenant(uuid)',
-     'next_reference(uuid)', 'digest(text,text)']) as f
+     'next_reference(uuid)', 'digest(text,text)', 'app_staff()']) as f
    where exists (select 1 from pg_proc p cross join lateral aclexplode(p.proacl) a
-                 where p.oid = f::regprocedure
+                 where p.oid = to_regprocedure(f)
                    and a.grantee = (select oid from pg_roles where rolname = 'portico_definer')
-                   and a.privilege_type = 'EXECUTE')), 6,
-  '[S10] portico_definer has an explicit EXECUTE grant on all six helper functions');
+                   and a.privilege_type = 'EXECUTE')),
+  6 + (case when to_regprocedure('app_staff()') is not null then 1 else 0 end),
+  '[S10] portico_definer has an explicit EXECUTE grant on every helper function (six from 008, app_staff from 010)');
 
 -- ===========================================================================
 -- Fixture (privileged role). Two tenants. Every lookup is scoped to a tenant created
@@ -309,9 +312,10 @@ insert into form_definition (tenant_id, key, version, title, schema, is_active)
 values (:'ta'::uuid, 'reg008',  1, 'S008 Registration A', '{"fields":[]}'::jsonb, true),
        (:'tb'::uuid, 'regb008', 1, 'S008 Registration B', '{"fields":[]}'::jsonb, true);
 
-insert into business (tenant_id, legal_name, source)
-values (:'ta'::uuid, 'Claimable 008',   'migration'),
-       (:'tb'::uuid, 'Victim Biz 008',  'migration');
+insert into business (tenant_id, legal_name, contact_email, source)
+values (:'ta'::uuid, 'Claimable 008',    'acct@s008.test',     'migration'),
+       (:'tb'::uuid, 'Victim Biz 008',   'victimb@s008.test',  'migration'),
+       (:'tb'::uuid, 'Victim Biz 2 008', 'victimb2@s008.test', 'migration');
 
 select (select id::text from staff_user      where tenant_id = :'ta'::uuid and email = 'login@s008.test')   as login_id,
        (select id::text from staff_user      where tenant_id = :'ta'::uuid and email = 'lock@s008.test')    as lock_id,
@@ -328,12 +332,21 @@ select (select id::text from staff_user      where tenant_id = :'ta'::uuid and e
        (select id::text from form_definition  where tenant_id = :'tb'::uuid and key = 'regb008')  as fdb_id \gset
 
 insert into claim_token (tenant_id, business_id, token_hash, expires_at)
-values (:'ta'::uuid, :'claim_biz_id'::uuid, 'tok-a-' || :'slug', now() + interval '1 day'),
-       (:'tb'::uuid, :'bizb_id'::uuid,      'tok-b-' || :'slug', now() + interval '1 day');
+values (:'ta'::uuid, :'claim_biz_id'::uuid, (md5('tok-a-' || :'slug') || md5('xtok-a-' || :'slug')), now() + interval '1 day'),
+       (:'tb'::uuid, :'bizb_id'::uuid,      (md5('tok-b-' || :'slug') || md5('xtok-b-' || :'slug')), now() + interval '1 day');
+
+-- 010 binds a claim token to the email it was issued for. When it is applied, record the recipient (the
+-- business's contact email) on the fixture tokens; on a database without 010 there is no such column.
+do $t$ begin
+  if exists (select 1 from information_schema.columns
+             where table_schema = 'public' and table_name = 'claim_token' and column_name = 'recipient_email') then
+    execute 'update claim_token set recipient_email = (select b.contact_email from business b where b.id = claim_token.business_id) where recipient_email is null';
+  end if;
+end $t$;
 
 insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
-values (:'ta'::uuid, 'staff', :'login_id'::uuid,  'sess-'   || :'slug', now() + interval '1 hour'),
-       (:'tb'::uuid, 'staff', :'victim_id'::uuid, 'sess-b-' || :'slug', now() + interval '1 hour');
+values (:'ta'::uuid, 'staff', :'login_id'::uuid,  (md5('sess-' || :'slug') || md5('xsess-' || :'slug')), now() + interval '1 hour'),
+       (:'tb'::uuid, 'staff', :'victim_id'::uuid, (md5('sess-b-' || :'slug') || md5('xsess-b-' || :'slug')), now() + interval '1 hour');
 
 -- Tenant B rows in every table the definer role can read, so "reads zero of B" is not vacuous.
 insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, expires_at)
@@ -369,19 +382,19 @@ do $t$ begin
     insert into auth_token (tenant_id, purpose, staff_id, account_id, token_hash, expires_at)
     values (current_setting('t008.ta')::uuid, 'password_reset',
             current_setting('t008.login_id')::uuid, current_setting('t008.acct_id')::uuid,
-            'both-' || current_setting('t008.slug'), now() + interval '1 hour');
+            (md5('both-' || current_setting('t008.slug')) || md5('xboth-' || current_setting('t008.slug'))), now() + interval '1 hour');
     raise exception 'FAIL [S9] a token with both staff_id and account_id was accepted';
   exception when check_violation then raise notice 'pass  [S9] a token with both actors is refused';
   end;
   insert into auth_token (tenant_id, purpose, staff_id, token_hash, expires_at)
   values (current_setting('t008.ta')::uuid, 'password_reset', current_setting('t008.login_id')::uuid,
-          'staff-' || current_setting('t008.slug'), now() + interval '1 hour');
+          (md5('staff-' || current_setting('t008.slug')) || md5('xstaff-' || current_setting('t008.slug'))), now() + interval '1 hour');
   insert into auth_token (tenant_id, purpose, account_id, token_hash, expires_at)
   values (current_setting('t008.ta')::uuid, 'password_reset', current_setting('t008.acct_id')::uuid,
-          'acct-' || current_setting('t008.slug'), now() + interval '1 hour');
+          (md5('acct-' || current_setting('t008.slug')) || md5('xacct-' || current_setting('t008.slug'))), now() + interval '1 hour');
   insert into auth_token (tenant_id, purpose, email, token_hash, expires_at)
   values (current_setting('t008.ta')::uuid, 'staff_invitation', 'invitee@s008.test',
-          'none-' || current_setting('t008.slug'), now() + interval '1 hour');
+          (md5('none-' || current_setting('t008.slug')) || md5('xnone-' || current_setting('t008.slug'))), now() + interval '1 hour');
   raise notice 'pass  [S9] a token with one actor, or none, is accepted';
 end $t$;
 
@@ -446,7 +459,7 @@ select pg_temp.s008_assert_true(:'direct_staff_n' = '0' and :'ctl_staff_n' = '3'
 set role portico_app;
 select count(*) as n, coalesce(max(id::text), '') as rid from resolve_business_login(:'ta'::uuid, 'acct@s008.test') \gset rb_
 select count(*) as n, coalesce(max(staff_id::text), '') as sid, coalesce(max(staff_role), '') as srole
-from resolve_session(:'ta'::uuid, 'sess-' || :'slug') \gset rn_
+from resolve_session(:'ta'::uuid, (md5('sess-' || :'slug') || md5('xsess-' || :'slug'))) \gset rn_
 reset role;
 select pg_temp.s008_assert_true(:'rb_n' = '1' and :'rb_rid' = :'acct_id',
   '[F3] resolve_business_login returns the account');
@@ -456,7 +469,7 @@ select pg_temp.s008_assert_true(:'rn_n' = '1' and :'rn_sid' = :'login_id' and :'
 -- [F3x] Cross-tenant negatives, as portico_app in tenant A, each for a row that EXISTS in
 -- tenant B. The definer functions must return nothing (or raise), not another tenant's data.
 set role portico_app;
-select count(*) as n from resolve_session(:'ta'::uuid, 'sess-b-' || :'slug') \gset x1_
+select count(*) as n from resolve_session(:'ta'::uuid, (md5('sess-b-' || :'slug') || md5('xsess-b-' || :'slug'))) \gset x1_
 select count(*) as n from resolve_business_login(:'ta'::uuid, 'acctb@s008.test') \gset x2_
 select count(*) as n from get_active_form(:'ta'::uuid, 'regb008') \gset x3_
 select count(*) as n from list_active_forms(:'ta'::uuid) where key = 'regb008' \gset x4_
@@ -647,7 +660,7 @@ declare r text := 'accepted';
 begin
   begin
     execute format('select claim_business(%L::uuid, %L, %L::uuid)',
-                   current_setting('t008.ta'), 'tok-a-' || current_setting('t008.slug'), current_setting('t008.acct2_id'));
+                   current_setting('t008.ta'), (md5('tok-a-' || current_setting('t008.slug')) || md5('xtok-a-' || current_setting('t008.slug'))), current_setting('t008.acct2_id'));
   exception when undefined_function then r := 'undefined_function';
             when others then r := 'refused: ' || sqlerrm;
   end;
@@ -683,7 +696,7 @@ begin
     perform set_config('app.account_id', c.app_acct, false);
     msg := null;
     begin
-      perform claim_business(current_setting('t008.ta')::uuid, 'tok-a-' || current_setting('t008.slug'));
+      perform claim_business(current_setting('t008.ta')::uuid, (md5('tok-a-' || current_setting('t008.slug')) || md5('xtok-a-' || current_setting('t008.slug'))));
     exception when others then msg := sqlerrm;
     end;
     if msg is distinct from c.expected then
@@ -696,7 +709,7 @@ begin
   perform set_config('app.actor_type', 'business', false);
   perform set_config('app.account_id', current_setting('t008.acct_id'), false);
   msg := null;
-  begin perform claim_business(gen_random_uuid(), 'tok-a-' || current_setting('t008.slug'));
+  begin perform claim_business(gen_random_uuid(), (md5('tok-a-' || current_setting('t008.slug')) || md5('xtok-a-' || current_setting('t008.slug'))));
   exception when others then msg := sqlerrm; end;
   if msg is distinct from 'tenant_mismatch' then
     raise exception 'FAIL [F11] a foreign tenant: expected tenant_mismatch, got %', coalesce(msg, '(accepted)');
@@ -707,7 +720,7 @@ begin
 end $t$;
 reset role;
 select pg_temp.s008_assert_true(
-  (select consumed_at is null from claim_token where token_hash = 'tok-a-' || :'slug')
+  (select consumed_at is null from claim_token where token_hash = (md5('tok-a-' || :'slug') || md5('xtok-a-' || :'slug')))
   and (select account_id is null from business where id = :'claim_biz_id'::uuid)
   and not exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'claim.consumed'),
   '[F11] none of the refusals consumed the token, claimed the business, or wrote an audit row');
@@ -741,12 +754,12 @@ select set_config('app.actor_type', 'business', false);
 select set_config('app.account_id', :'acct_id', false);
 set role portico_app;
 select count(*) as n, coalesce(max(business_id::text), '') as bid
-from claim_business(:'ta'::uuid, 'tok-a-' || :'slug') \gset cb_
+from claim_business(:'ta'::uuid, (md5('tok-a-' || :'slug') || md5('xtok-a-' || :'slug'))) \gset cb_
 reset role;
 select pg_temp.s008_assert_true(
   :'cb_n' = '1' and :'cb_bid' = :'claim_biz_id'
   and (select account_id = :'acct_id'::uuid from business where id = :'claim_biz_id'::uuid)
-  and (select consumed_at is not null from claim_token where token_hash = 'tok-a-' || :'slug'),
+  and (select consumed_at is not null from claim_token where token_hash = (md5('tok-a-' || :'slug') || md5('xtok-a-' || :'slug'))),
   '[F11] claim_business bound the session''s own account and consumed the token');
 select pg_temp.s008_assert_true(
   (select count(*) = 1 and bool_and(actor_type = 'business') and bool_and(actor_id = :'acct_id'::uuid)
@@ -755,19 +768,25 @@ select pg_temp.s008_assert_true(
 
 -- A second token for the now-claimed business, a consumed token, another tenant's token.
 insert into claim_token (tenant_id, business_id, token_hash, expires_at)
-values (:'ta'::uuid, :'claim_biz_id'::uuid, 'tok-a2-' || :'slug', now() + interval '1 day'),
+values (:'ta'::uuid, :'claim_biz_id'::uuid, (md5('tok-a2-' || :'slug') || md5('xtok-a2-' || :'slug')), now() + interval '1 day'),
        -- tenant A's token pointing at tenant B's business: the business is not in this tenant
-       (:'ta'::uuid, :'bizb_id'::uuid,      'tok-orphan-' || :'slug', now() + interval '1 day');
+       (:'ta'::uuid, (select id from business where tenant_id = :'tb'::uuid and legal_name = 'Victim Biz 2 008'), (md5('tok-orphan-' || :'slug') || md5('xtok-orphan-' || :'slug')), now() + interval '1 day');
+do $t$ begin
+  if exists (select 1 from information_schema.columns
+             where table_schema = 'public' and table_name = 'claim_token' and column_name = 'recipient_email') then
+    execute 'update claim_token set recipient_email = (select b.contact_email from business b where b.id = claim_token.business_id) where recipient_email is null';
+  end if;
+end $t$;
 select set_config('app.account_id', :'acct2_id', false);
 set role portico_app;
 do $t$
 declare c record; msg text;
 begin
   for c in select * from (values
-    ('a business that is already claimed',        'tok-a2-' || current_setting('t008.slug'), 'business_already_claimed'),
-    ('a consumed claim token',                    'tok-a-'  || current_setting('t008.slug'), 'claim_token_invalid'),
-    ('another tenant''s claim token',             'tok-b-'  || current_setting('t008.slug'), 'claim_token_invalid'),
-    ('a token whose business is not in the tenant', 'tok-orphan-' || current_setting('t008.slug'), 'claim_token_invalid')
+    ('a business that is already claimed',        (md5('tok-a2-' || current_setting('t008.slug')) || md5('xtok-a2-' || current_setting('t008.slug'))), 'business_already_claimed'),
+    ('a consumed claim token',                    (md5('tok-a-' || current_setting('t008.slug')) || md5('xtok-a-' || current_setting('t008.slug'))), 'claim_token_invalid'),
+    ('another tenant''s claim token',             (md5('tok-b-' || current_setting('t008.slug')) || md5('xtok-b-' || current_setting('t008.slug'))), 'claim_token_invalid'),
+    ('a token whose business is not in the tenant', (md5('tok-orphan-' || current_setting('t008.slug')) || md5('xtok-orphan-' || current_setting('t008.slug'))), 'claim_token_invalid')
   ) as v(label, token, expected)
   loop
     msg := null;

@@ -204,7 +204,7 @@ public sealed class BusinessAuthTests(PorticoFixture fx)
     }
 
     [Theory]
-    [InlineData("update app_session set expires_at = now() - interval '1 minute' where token_hash = @h")]
+    [InlineData("update app_session set issued_at = now() - interval '9 hours', expires_at = now() - interval '1 minute' where token_hash = @h")]
     [InlineData("update app_session set last_seen_at = now() - interval '31 minutes' where token_hash = @h")]
     [InlineData("update app_session set revoked_at = now() where token_hash = @h")]
     [InlineData("update business_account set status = 'suspended' where id = (select account_id from app_session where token_hash = @h)")]
@@ -234,6 +234,72 @@ public sealed class BusinessAuthTests(PorticoFixture fx)
         var actorType = await db.ExecuteScalarAsync<string>(
             "select actor_type from audit_event where tenant_id = @t and action = 'auth.login_succeeded' and actor_id = @id", new { t = fx.LakeForestId, id = account.Id });
         Assert.Equal("business", actorType);
+    }
+
+    [Fact]
+    public async Task A_fresh_sign_in_revokes_the_session_the_browser_presented()
+    {
+        var account = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail());
+        var client = Lake();
+        var first = await BusinessLogin.SignInAsync(client, account);
+
+        var response = await BusinessLogin.PostAsync(client, "/api/auth/business/login",
+            new { email = account.Email, password = PorticoFixture.BusinessPassword }, first);
+        var second = StaffLogin.CookieHeader(response);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.NotNull(second);
+        Assert.NotEqual(first, second);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await StaffLogin.GetAsync(client, "/api/business/me", first)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await StaffLogin.GetAsync(client, "/api/business/me", second)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_password_change_ends_every_older_session()
+    {
+        var account = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail());
+        var client = Lake();
+        var cookie = await BusinessLogin.SignInAsync(client, account);
+        Assert.Equal(HttpStatusCode.OK, (await StaffLogin.GetAsync(client, "/api/business/me", cookie)).StatusCode);
+
+        await using (var db = await fx.OpenPrivilegedAsync())
+            await db.ExecuteAsync("update business_account set password_changed_at = now() where id = @id", new { id = account.Id });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await StaffLogin.GetAsync(client, "/api/business/me", cookie)).StatusCode);
+        var fresh = await BusinessLogin.SignInAsync(client, account);   // a session issued after the change is fine
+        Assert.Equal(HttpStatusCode.OK, (await StaffLogin.GetAsync(client, "/api/business/me", fresh)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_sign_in_that_waits_more_than_three_seconds_behind_another_attempt_is_the_ordinary_401_and_is_audited()
+    {
+        var account = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("contended"));
+        var client = Lake();
+        var (reference, _) = await BusinessLogin.LoginAsync(client, account.Email, "not the password");
+        var referenceBody = await reference.Content.ReadAsStringAsync();
+        var timeoutsBefore = await AuthAuditQueries.CountAsync(fx, "auth.login_failed", account.Email, "lock_timeout");
+
+        // Hold the per-account advisory lock (begin_business_login's key) from another connection.
+        await using var blocker = await fx.OpenPrivilegedAsync();
+        await using var tx = await blocker.BeginTransactionAsync();
+        await blocker.ExecuteAsync("select pg_advisory_xact_lock(hashtextextended(@key, 0))",
+            new { key = $"business:{fx.LakeForestId}:{account.Email.ToLowerInvariant()}" }, tx);
+        System.Diagnostics.Stopwatch clock;
+        HttpResponseMessage response;
+        try
+        {
+            clock = System.Diagnostics.Stopwatch.StartNew();
+            response = (await BusinessLogin.LoginAsync(client, account.Email, PorticoFixture.BusinessPassword)).Response;
+            clock.Stop();
+        }
+        finally { await tx.RollbackAsync(); }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(referenceBody, await response.Content.ReadAsStringAsync());
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+        Assert.InRange(clock.Elapsed, TimeSpan.FromSeconds(2.5), TimeSpan.FromSeconds(9));
+        // Unlike staff sign-in (a later slice), the business sign-in audits the timeout.
+        Assert.Equal(timeoutsBefore + 1, await AuthAuditQueries.CountAsync(fx, "auth.login_failed", account.Email, "lock_timeout"));
     }
 
     [Fact]

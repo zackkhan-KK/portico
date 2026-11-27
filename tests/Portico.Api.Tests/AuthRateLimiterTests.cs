@@ -31,21 +31,77 @@ public sealed class AuthRateLimiterUnitTests
     [InlineData("Production")]
     [InlineData("Staging")]
     [InlineData("")]
-    public void Turning_the_limiter_off_outside_development_and_testing_refuses_to_start(string environment)
+    public void Turning_the_limiter_off_outside_development_and_testing_refuses_to_start_even_with_the_opt_in_flag(string environment)
     {
-        var ex = Assert.Throws<InvalidOperationException>(() =>
-            new AuthRateLimiter(Config(("Enabled", "false")), new Env(environment), TimeProvider.System));
-        Assert.Contains("only honoured in Development and Testing", ex.Message);
+        foreach (var config in new[] { Config(("Enabled", "false")), Config(("Enabled", "false"), ("AllowDisable", "true")) })
+        {
+            var ex = Assert.Throws<InvalidOperationException>(() => new AuthRateLimiter(config, new Env(environment), TimeProvider.System));
+            Assert.Contains("AllowDisable", ex.Message);
+        }
     }
 
     [Theory]
     [InlineData("Development")]
     [InlineData("Testing")]
-    public void The_off_switch_is_honoured_in_development_and_testing(string environment)
+    public void The_environment_name_alone_does_not_turn_the_limiter_off(string environment)
     {
-        var limiter = new AuthRateLimiter(Config(("Enabled", "false")), new Env(environment), TimeProvider.System);
+        // Enabled=false without the explicit opt-in is refused even where the environment would allow it.
+        Assert.Throws<InvalidOperationException>(() => new AuthRateLimiter(Config(("Enabled", "false")), new Env(environment), TimeProvider.System));
+    }
+
+    [Theory]
+    [InlineData("Development")]
+    [InlineData("Testing")]
+    public void The_off_switch_needs_both_the_flag_and_a_development_or_testing_environment(string environment)
+    {
+        using var limiter = new AuthRateLimiter(Config(("Enabled", "false"), ("AllowDisable", "true")), new Env(environment), TimeProvider.System);
         Assert.False(limiter.Enabled);
         for (var i = 0; i < 1000; i++) Assert.True(limiter.TryAcquireIp("1.2.3.4", out _));
+    }
+
+    [Fact]
+    public void Past_the_key_cap_new_keys_share_one_overflow_counter_instead_of_growing_memory()
+    {
+        using var limiter = new AuthRateLimiter(Config(("PerIpPerMinute", "2"), ("MaxKeys", "3")), new Env("Production"), new Clock());
+
+        Assert.True(limiter.TryAcquireIp("10.0.0.1", out _));
+        Assert.True(limiter.TryAcquireIp("10.0.0.2", out _));
+        Assert.True(limiter.TryAcquireIp("10.0.0.3", out _));
+        Assert.Equal(3, limiter.TrackedKeys);
+        // Every further new address lands in the shared overflow bucket (2 per minute), and nothing new is tracked.
+        Assert.True(limiter.TryAcquireIp("10.0.0.4", out _));
+        Assert.True(limiter.TryAcquireIp("10.0.0.5", out _));
+        Assert.False(limiter.TryAcquireIp("10.0.0.6", out _));
+        Assert.Equal(4, limiter.TrackedKeys);   // the three + the one overflow key
+        // A key that was tracked before the cap keeps its OWN counter: one used, one left, then the limit.
+        Assert.True(limiter.TryAcquireIp("10.0.0.1", out _));
+        Assert.False(limiter.TryAcquireIp("10.0.0.1", out _));
+    }
+
+    [Fact]
+    public void Purge_drops_ended_windows_and_runs_off_the_request_path()
+    {
+        var clock = new Clock();
+        using var limiter = new AuthRateLimiter(Config(), new Env("Production"), clock);
+        for (var i = 0; i < 50; i++) limiter.TryAcquireIp($"10.1.0.{i}", out _);
+        Assert.Equal(50, limiter.TrackedKeys);
+
+        limiter.Purge();
+        Assert.Equal(50, limiter.TrackedKeys);        // windows still open
+        clock.Now += TimeSpan.FromSeconds(61);
+        limiter.Purge();
+        Assert.Equal(0, limiter.TrackedKeys);
+    }
+
+    [Fact]
+    public void Emails_are_keyed_like_citext_lowercased_and_not_trimmed()
+    {
+        using var limiter = new AuthRateLimiter(Config(("PerEmailPerMinute", "1")), new Env("Production"), new Clock());
+        var tenant = Guid.NewGuid();
+
+        Assert.True(limiter.TryAcquireEmail(tenant, "Person@Example.TEST", out _));
+        Assert.False(limiter.TryAcquireEmail(tenant, "person@example.test", out _));    // same address to the database
+        Assert.True(limiter.TryAcquireEmail(tenant, "person@example.test ", out _));    // a trailing space is a different citext value
     }
 
     [Fact]

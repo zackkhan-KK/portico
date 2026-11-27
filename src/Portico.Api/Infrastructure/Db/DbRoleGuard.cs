@@ -8,8 +8,8 @@
 // must be owned by the NOLOGIN portico_definer role (not a superuser), pin their search_path, and not
 // be executable by PUBLIC. Whether 008 is applied is decided PER DATABASE, by whether any definer
 // function in `public` is owned by portico_definer (a role is cluster-wide, so its mere existence says
-// nothing about THIS database). Outside Development and Testing a database without 008 is a refusal
-// to start; Database:RequireDefinerRole overrides the default either way.
+// nothing about THIS database). A database without 008 is a refusal to start EVERYWHERE, unless
+// Database:AllowMissingDefinerRole=true is set AND the environment is Development or Testing (both, never one).
 //
 // Adapted from KynexOne: backend-dotnet/Zayra.Api/Infrastructure/Boot/
 // TenantOwnershipBootAssertion.cs took the idea of a boot-time assertion that
@@ -63,7 +63,9 @@ public sealed class DbRoleGuard(
             select exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                            where n.nspname = 'public' and p.prosecdef and pg_get_userbyid(p.proowner) = 'portico_definer')
             """);
-        var required = config.GetValue("Database:RequireDefinerRole", !(env.IsDevelopment() || env.IsEnvironment("Testing")));
+        // Required everywhere. A database without 008 is allowed only with Database:AllowMissingDefinerRole=true AND a
+        // Development or Testing environment: the flag alone, or the environment name alone, relaxes nothing.
+        var required = !(config.GetValue("Database:AllowMissingDefinerRole", false) && (env.IsDevelopment() || env.IsEnvironment("Testing")));
 
         if (!deployed)
         {
@@ -71,7 +73,7 @@ public sealed class DbRoleGuard(
                 throw new InvalidOperationException(
                     "Refusing to start: migration 008 is not applied in this database (no security-definer function is owned by " +
                     "portico_definer), so the sign-in functions still run as whoever owns them, usually a superuser. " +
-                    "Apply db/migrations through 008, or set Database:RequireDefinerRole=false for a throwaway database.");
+                    "Apply db/migrations through 008, or set Database:AllowMissingDefinerRole=true in Development or Testing for a throwaway database.");
             log.LogWarning("Migration 008 is not applied in this database; the security-definer functions are not hardened. Allowed in {Environment}.", env.EnvironmentName);
         }
         else

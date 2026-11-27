@@ -1,7 +1,8 @@
--- Proves 010: server-side sessions, one-time tokens and business sign-in, through narrow definer
--- functions. Every function is exercised AS portico_app against real fixture rows and its EFFECT is
--- asserted; every definer policy 010 adds is exercised AS portico_definer with tenant A in the session
--- (reads, inserts and unfiltered updates of tenant B rows), each denial with a tenant A control.
+-- Proves 010: server-side sessions, one-time tokens, the claim email binding and business sign-in, through
+-- narrow definer functions. Every function is exercised AS portico_app against real fixture rows and its
+-- EFFECT is asserted (rows, audit rows, counters); every definer policy 010 adds is exercised AS
+-- portico_definer with tenant A in the session (reads, inserts and unfiltered updates of tenant B rows),
+-- each denial with a tenant A control.
 --
 -- NOT YET RUN: written while Docker was down. The pass count registered in setup.sh, CI and bin/status.sh
 -- is a static count and must be confirmed on the first run.
@@ -23,87 +24,214 @@ insert into tenant (slug, name) values (:'slug' || '-a', 'S010 A'), (:'slug' || 
 select (select id::text from tenant where slug = :'slug' || '-a') as ta,
        (select id::text from tenant where slug = :'slug' || '-b') as tb \gset
 
-insert into staff_user (tenant_id, email, password_hash, display_name, role, failed_logins, locked_until)
-values (:'ta'::uuid, 'staff1@s010.test', 'H', 'Staff One', 'staff_reviewer', 4, now() + interval '5 minutes'),
-       (:'ta'::uuid, 'staff2@s010.test', 'H', 'Staff Two', 'staff_viewer', 0, null),
-       (:'tb'::uuid, 'staffb@s010.test', 'H', 'Staff B',   'staff_admin',  0, null);
-update staff_user set status = 'suspended' where tenant_id = :'ta'::uuid and email = 'staff2@s010.test';
+insert into staff_user (tenant_id, email, password_hash, display_name, role, failed_logins, locked_until, status)
+values (:'ta'::uuid, 'staff1@s010.test', 'H', 'Staff One',  'staff_reviewer', 4, null, 'active'),
+       (:'ta'::uuid, 'staff2@s010.test', 'H', 'Staff Two',  'staff_viewer',   0, null, 'suspended'),
+       (:'ta'::uuid, 'staffv@s010.test', 'H', 'Staff View', 'staff_viewer',   0, null, 'active'),
+       (:'ta'::uuid, 'staffl@s010.test', 'H', 'Staff Lock', 'staff_reviewer', 0, now() + interval '10 minutes', 'active'),
+       (:'tb'::uuid, 'staffb@s010.test', 'H', 'Staff B',    'staff_admin',    0, null, 'active');
 
-insert into business_account (tenant_id, email, password_hash, status, email_verified_at, failed_logins)
-values (:'ta'::uuid, 'ok@s010.test',   '$argon2id$x', 'active',    now(), 3),
-       (:'ta'::uuid, 'unv@s010.test',  '$argon2id$x', 'pending',   null,  0),
-       (:'ta'::uuid, 'sus@s010.test',  '$argon2id$x', 'suspended', now(), 0),
-       (:'ta'::uuid, 'lock@s010.test', '$argon2id$x', 'active',    now(), 9),
-       (:'ta'::uuid, 'nine@s010.test', '$argon2id$x', 'active',    now(), 8),
-       (:'tb'::uuid, 'b@s010.test',    '$argon2id$x', 'active',    now(), 0);
+insert into business_account (tenant_id, email, password_hash, status, email_verified_at, failed_logins, locked_until)
+values (:'ta'::uuid, 'ok@s010.test',    '$argon2id$x', 'active',    now(), 3, null),
+       (:'ta'::uuid, 'unv@s010.test',   '$argon2id$x', 'pending',   null,  0, null),
+       (:'ta'::uuid, 'sus@s010.test',   '$argon2id$x', 'suspended', now(), 0, null),
+       (:'ta'::uuid, 'lock@s010.test',  '$argon2id$x', 'active',    now(), 9, null),
+       (:'ta'::uuid, 'nine@s010.test',  '$argon2id$x', 'active',    now(), 8, null),
+       (:'ta'::uuid, 'acl@s010.test',   '$argon2id$x', 'active',    now(), 0, now() + interval '10 minutes'),
+       (:'tb'::uuid, 'b@s010.test',     '$argon2id$x', 'active',    now(), 0, null);
 
 insert into business (tenant_id, legal_name, contact_email, source)
-values (:'ta'::uuid, 'Claim Co A',   'owner-a@s010.test', 'migration'),
-       (:'ta'::uuid, 'Claim Co A2',  'owner-a2@s010.test', 'migration'),
-       (:'ta'::uuid, 'Claimed Co',   'owner-c@s010.test', 'migration'),
-       (:'tb'::uuid, 'Claim Co B',   'owner-b@s010.test', 'migration');
+values (:'ta'::uuid, 'Claim Co A',  'owner-a@s010.test',  'migration'),
+       (:'ta'::uuid, 'Claim Co A2', 'owner-a2@s010.test', 'migration'),
+       (:'ta'::uuid, 'Claimed Co',  'owner-c@s010.test',  'migration'),
+       (:'ta'::uuid, 'Claim Co E',  'owner-e@s010.test',  'migration'),
+       (:'ta'::uuid, 'Claim Co F',  'owner-f@s010.test',  'migration'),
+       (:'ta'::uuid, 'Claim Co G',  'owner-g@s010.test',  'migration'),
+       (:'tb'::uuid, 'Claim Co B',  'owner-b@s010.test',  'migration');
 
 select (select id::text from staff_user where tenant_id = :'ta'::uuid and email = 'staff1@s010.test') as st1,
        (select id::text from staff_user where tenant_id = :'ta'::uuid and email = 'staff2@s010.test') as st2,
+       (select id::text from staff_user where tenant_id = :'ta'::uuid and email = 'staffv@s010.test') as stv,
+       (select id::text from staff_user where tenant_id = :'ta'::uuid and email = 'staffl@s010.test') as stl,
        (select id::text from staff_user where tenant_id = :'tb'::uuid and email = 'staffb@s010.test') as stb,
        (select id::text from business_account where tenant_id = :'ta'::uuid and email = 'ok@s010.test')   as acc_ok,
        (select id::text from business_account where tenant_id = :'ta'::uuid and email = 'unv@s010.test')  as acc_unv,
        (select id::text from business_account where tenant_id = :'ta'::uuid and email = 'sus@s010.test')  as acc_sus,
        (select id::text from business_account where tenant_id = :'ta'::uuid and email = 'lock@s010.test') as acc_lock,
        (select id::text from business_account where tenant_id = :'ta'::uuid and email = 'nine@s010.test') as acc_nine,
+       (select id::text from business_account where tenant_id = :'ta'::uuid and email = 'acl@s010.test')  as acc_acl,
        (select id::text from business_account where tenant_id = :'tb'::uuid and email = 'b@s010.test')    as acc_b,
        (select id::text from business where tenant_id = :'ta'::uuid and legal_name = 'Claim Co A')  as biz_a,
        (select id::text from business where tenant_id = :'ta'::uuid and legal_name = 'Claim Co A2') as biz_a2,
        (select id::text from business where tenant_id = :'ta'::uuid and legal_name = 'Claimed Co')  as biz_c,
+       (select id::text from business where tenant_id = :'ta'::uuid and legal_name = 'Claim Co E')  as biz_e,
+       (select id::text from business where tenant_id = :'ta'::uuid and legal_name = 'Claim Co F')  as biz_f,
+       (select id::text from business where tenant_id = :'ta'::uuid and legal_name = 'Claim Co G')  as biz_g,
        (select id::text from business where tenant_id = :'tb'::uuid and legal_name = 'Claim Co B')  as biz_b \gset
 update business set account_id = :'acc_ok'::uuid where id = :'biz_c'::uuid;
 
--- Hashes (64 hex), all derived from the slug so reruns never collide.
-select encode(digest('h1-'  || :'slug', 'sha256'), 'hex') as h_staff,
-       encode(digest('h2-'  || :'slug', 'sha256'), 'hex') as h_biz,
-       encode(digest('h3-'  || :'slug', 'sha256'), 'hex') as h_staffb,
-       encode(digest('h4-'  || :'slug', 'sha256'), 'hex') as h_tok1,
-       encode(digest('h5-'  || :'slug', 'sha256'), 'hex') as h_tok2,
-       encode(digest('h6-'  || :'slug', 'sha256'), 'hex') as h_tok_b,
-       encode(digest('h7-'  || :'slug', 'sha256'), 'hex') as h_tok_exp,
-       encode(digest('h8-'  || :'slug', 'sha256'), 'hex') as h_ver,
-       encode(digest('h9-'  || :'slug', 'sha256'), 'hex') as h_tok_c,
-       encode(digest('h10-' || :'slug', 'sha256'), 'hex') as h_sess_exp,
-       encode(digest('h11-' || :'slug', 'sha256'), 'hex') as h_sess_idle \gset
+-- Token hashes (64 hex), derived from the slug so reruns never collide.
+select encode(digest('h-staff-'   || :'slug', 'sha256'), 'hex') as h_staff,
+       encode(digest('h-biz-'     || :'slug', 'sha256'), 'hex') as h_biz,
+       encode(digest('h-staffb-'  || :'slug', 'sha256'), 'hex') as h_staffb,
+       encode(digest('h-tok1-'    || :'slug', 'sha256'), 'hex') as h_tok1,
+       encode(digest('h-tok2-'    || :'slug', 'sha256'), 'hex') as h_tok2,
+       encode(digest('h-tokb-'    || :'slug', 'sha256'), 'hex') as h_tok_b,
+       encode(digest('h-tokexp-'  || :'slug', 'sha256'), 'hex') as h_tok_exp,
+       encode(digest('h-tokc-'    || :'slug', 'sha256'), 'hex') as h_tok_c,
+       encode(digest('h-toke-'    || :'slug', 'sha256'), 'hex') as h_tok_e,
+       encode(digest('h-tokf-'    || :'slug', 'sha256'), 'hex') as h_tok_f,
+       encode(digest('h-tokg-'    || :'slug', 'sha256'), 'hex') as h_tok_g,
+       encode(digest('h-tokleak-' || :'slug', 'sha256'), 'hex') as h_tok_leak,
+       encode(digest('h-ver-'     || :'slug', 'sha256'), 'hex') as h_ver,
+       encode(digest('h-rv1-'     || :'slug', 'sha256'), 'hex') as h_rv1,
+       encode(digest('h-rv2-'     || :'slug', 'sha256'), 'hex') as h_rv2,
+       encode(digest('h-rv3-'     || :'slug', 'sha256'), 'hex') as h_rv3,
+       encode(digest('h-sessexp-' || :'slug', 'sha256'), 'hex') as h_sess_exp,
+       encode(digest('h-sessidle-'|| :'slug', 'sha256'), 'hex') as h_sess_idle,
+       encode(digest('h-pw1-'     || :'slug', 'sha256'), 'hex') as h_pw1,
+       encode(digest('h-pw2-'     || :'slug', 'sha256'), 'hex') as h_pw2,
+       encode(digest('h-rep0-'    || :'slug', 'sha256'), 'hex') as h_rep0,
+       encode(digest('h-rep1-'    || :'slug', 'sha256'), 'hex') as h_rep1,
+       encode(digest('h-rep2-'    || :'slug', 'sha256'), 'hex') as h_rep2,
+       encode(digest('h-x1-'      || :'slug', 'sha256'), 'hex') as h_x1,
+       encode(digest('h-x2-'      || :'slug', 'sha256'), 'hex') as h_x2,
+       encode(digest('h-xv-'      || :'slug', 'sha256'), 'hex') as h_xv,
+       encode(digest('h-fresh-'   || :'slug', 'sha256'), 'hex') as h_fresh,
+       encode(digest('h-refuse-'  || :'slug', 'sha256'), 'hex') as h_refuse \gset
 
--- Tenant B rows in every table the walls are tested on, so "reads zero of B" is not vacuous.
+-- Tenant B rows, so "reads zero of B" is not vacuous; and the tokens the cases below need.
 insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
 values (:'tb'::uuid, 'staff', :'stb'::uuid, :'h_staffb', now() + interval '1 hour');
-insert into auth_token (tenant_id, purpose, account_id, token_hash, expires_at)
-values (:'ta'::uuid, 'email_verification', :'acc_unv'::uuid, :'h_ver', now() + interval '1 day'),
-       (:'tb'::uuid, 'email_verification', :'acc_b'::uuid, encode(digest('hb-' || :'slug', 'sha256'), 'hex'), now() + interval '1 day');
-insert into claim_token (tenant_id, business_id, token_hash, expires_at)
-values (:'tb'::uuid, :'biz_b'::uuid, :'h_tok_b', now() + interval '1 day'),
-       (:'ta'::uuid, :'biz_a2'::uuid, :'h_tok_exp', now() - interval '1 hour'),
-       (:'ta'::uuid, :'biz_c'::uuid, :'h_tok_c', now() + interval '1 day');
+insert into auth_token (tenant_id, purpose, account_id, email, token_hash, expires_at)
+values (:'ta'::uuid, 'email_verification', :'acc_unv'::uuid, 'unv@s010.test', :'h_ver', now() + interval '1 day'),
+       (:'tb'::uuid, 'email_verification', :'acc_b'::uuid, 'b@s010.test', encode(digest('h-verb-' || :'slug', 'sha256'), 'hex'), now() + interval '1 day');
+-- Claim tokens inserted directly, as a legacy or foreign token would be: with the recipient they were
+-- issued to where there is one. h_tok_exp is created in the past so that it can be expired.
+insert into claim_token (tenant_id, business_id, token_hash, recipient_email, created_at, expires_at)
+values (:'tb'::uuid, :'biz_b'::uuid,  :'h_tok_b',   'owner-b@s010.test',  now(), now() + interval '1 day'),
+       (:'ta'::uuid, :'biz_a2'::uuid, :'h_tok_exp', 'owner-a2@s010.test', now() - interval '2 hours', now() - interval '1 hour'),
+       (:'ta'::uuid, :'biz_c'::uuid,  :'h_tok_c',   'owner-c@s010.test',  now(), now() + interval '1 day'),
+       (:'ta'::uuid, :'biz_g'::uuid,  :'h_tok_g',   null,                 now(), now() + interval '1 day');
 
-select set_config('t010.ta', :'ta', false), set_config('t010.tb', :'tb', false), set_config('t010.slug', :'slug', false),
-       set_config('t010.st1', :'st1', false), set_config('t010.st2', :'st2', false), set_config('t010.stb', :'stb', false),
-       set_config('t010.acc_ok', :'acc_ok', false), set_config('t010.acc_unv', :'acc_unv', false),
-       set_config('t010.acc_sus', :'acc_sus', false), set_config('t010.acc_lock', :'acc_lock', false),
-       set_config('t010.acc_nine', :'acc_nine', false), set_config('t010.acc_b', :'acc_b', false),
-       set_config('t010.biz_a', :'biz_a', false), set_config('t010.biz_a2', :'biz_a2', false),
-       set_config('t010.biz_c', :'biz_c', false), set_config('t010.biz_b', :'biz_b', false),
-       set_config('t010.h_staff', :'h_staff', false), set_config('t010.h_biz', :'h_biz', false),
-       set_config('t010.h_tok1', :'h_tok1', false), set_config('t010.h_tok2', :'h_tok2', false),
-       set_config('t010.h_tok_b', :'h_tok_b', false), set_config('t010.h_tok_exp', :'h_tok_exp', false),
-       set_config('t010.h_ver', :'h_ver', false), set_config('t010.h_tok_c', :'h_tok_c', false),
-       set_config('t010.h_staffb', :'h_staffb', false);
+select set_config('t010.' || k, v, false)
+from (values
+  ('ta', :'ta'), ('tb', :'tb'), ('slug', :'slug'),
+  ('st1', :'st1'), ('st2', :'st2'), ('stv', :'stv'), ('stl', :'stl'), ('stb', :'stb'),
+  ('acc_ok', :'acc_ok'), ('acc_unv', :'acc_unv'), ('acc_sus', :'acc_sus'), ('acc_lock', :'acc_lock'),
+  ('acc_nine', :'acc_nine'), ('acc_acl', :'acc_acl'), ('acc_b', :'acc_b'),
+  ('biz_a', :'biz_a'), ('biz_a2', :'biz_a2'), ('biz_c', :'biz_c'), ('biz_e', :'biz_e'),
+  ('biz_f', :'biz_f'), ('biz_g', :'biz_g'), ('biz_b', :'biz_b'),
+  ('h_staff', :'h_staff'), ('h_biz', :'h_biz'), ('h_staffb', :'h_staffb'), ('h_tok1', :'h_tok1'),
+  ('h_tok2', :'h_tok2'), ('h_tok_b', :'h_tok_b'), ('h_tok_exp', :'h_tok_exp'), ('h_tok_c', :'h_tok_c'),
+  ('h_tok_e', :'h_tok_e'), ('h_tok_f', :'h_tok_f'), ('h_tok_g', :'h_tok_g'), ('h_tok_leak', :'h_tok_leak'),
+  ('h_ver', :'h_ver'), ('h_rv1', :'h_rv1'), ('h_refuse', :'h_refuse')) as t(k, v);
 
 select set_config('app.tenant_id', :'ta', false), set_config('app.actor_type', '', false),
        set_config('app.account_id', '', false), set_config('app.staff_id', '', false);
+
+-- ===========================================================================
+-- Structure
+-- ===========================================================================
+
+-- [P] portico_app can READ the three tables (under staff_only) and WRITE none of them.
+select pg_temp.s010_true(
+  has_table_privilege('portico_app', 'app_session', 'select')
+  and not has_table_privilege('portico_app', 'app_session', 'insert')
+  and not has_table_privilege('portico_app', 'app_session', 'update')
+  and not has_table_privilege('portico_app', 'app_session', 'delete')
+  and not has_table_privilege('portico_app', 'app_session', 'truncate'),
+  '[P1] portico_app may select app_session and may not insert, update, delete or truncate it');
+select pg_temp.s010_true(
+  has_table_privilege('portico_app', 'auth_token', 'select')
+  and not has_table_privilege('portico_app', 'auth_token', 'insert')
+  and not has_table_privilege('portico_app', 'auth_token', 'update')
+  and not has_table_privilege('portico_app', 'auth_token', 'delete')
+  and not has_table_privilege('portico_app', 'auth_token', 'truncate'),
+  '[P2] portico_app may select auth_token and may not insert, update, delete or truncate it');
+select pg_temp.s010_true(
+  has_table_privilege('portico_app', 'login_attempt', 'select')
+  and not has_table_privilege('portico_app', 'login_attempt', 'insert')
+  and not has_table_privilege('portico_app', 'login_attempt', 'update')
+  and not has_table_privilege('portico_app', 'login_attempt', 'delete')
+  and not has_table_privilege('portico_app', 'login_attempt', 'truncate'),
+  '[P3] portico_app may select login_attempt and may not insert, update, delete or truncate it');
+
+-- [E] No definer function is executable by PUBLIC; portico_app can execute every one 010 added.
+select pg_temp.s010_true(
+  not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+              where n.nspname = 'public' and p.prosecdef and has_function_privilege('public', p.oid, 'execute')),
+  '[E1] PUBLIC may execute no security definer function');
+select pg_temp.s010_true(
+  (select bool_and(has_function_privilege('portico_app', f::regprocedure, 'execute'))
+   from unnest(array['session_create(uuid,text,inet,text,text)', 'session_validate(uuid,text)', 'session_revoke(uuid,text)',
+                     'session_revoke_all(uuid,text)', 'begin_business_login(uuid,citext)', 'record_business_login_failure(uuid,uuid)',
+                     'token_issue(uuid,text,text,uuid,citext)', 'token_consume(uuid,text,text,boolean)',
+                     'register_business_account(uuid,text,text)', 'claim_business(uuid,text)']) as f)
+  and not has_function_privilege('portico_app', 'invalidate_claim_tokens_on_email_change()', 'execute'),
+  '[E2] portico_app may execute the ten session, token and claim functions, and not the trigger function');
+
+-- [C] Integrity: a malformed hash, an expiry not after creation, a second open token, and the indexes.
+do $t$
+declare c record; msg text;
+begin
+  for c in select * from (values
+    ('app_session', format('insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at) values (%L, ''staff'', %L, ''NOT-HEX'', now() + interval ''1 hour'')', current_setting('t010.ta'), current_setting('t010.st1'))),
+    ('auth_token',  format('insert into auth_token (tenant_id, purpose, email, token_hash, expires_at) values (%L, ''staff_invitation'', ''x@y.test'', ''NOT-HEX'', now() + interval ''1 hour'')', current_setting('t010.ta'))),
+    ('claim_token', format('insert into claim_token (tenant_id, business_id, token_hash, expires_at) values (%L, %L, ''NOT-HEX'', now() + interval ''1 hour'')', current_setting('t010.ta'), current_setting('t010.biz_e')))
+  ) as v(tbl, stmt)
+  loop
+    msg := null;
+    begin execute c.stmt; exception when check_violation then msg := sqlerrm; end;
+    if msg is null or msg not like '%hash_hex%' then
+      raise exception 'FAIL [C1] % accepted a token hash that is not 64 lowercase hex: %', c.tbl, coalesce(msg, '(accepted)');
+    end if;
+    raise notice 'pass  [C1] % refuses a token hash that is not 64 lowercase hex', c.tbl;
+  end loop;
+
+  for c in select * from (values
+    ('app_session', format('insert into app_session (tenant_id, actor_type, staff_id, token_hash, issued_at, expires_at) values (%L, ''staff'', %L, repeat(''a'', 64), now(), now() - interval ''1 hour'')', current_setting('t010.ta'), current_setting('t010.st1'))),
+    ('auth_token',  format('insert into auth_token (tenant_id, purpose, email, token_hash, created_at, expires_at) values (%L, ''staff_invitation'', ''x@y.test'', repeat(''b'', 64), now(), now() - interval ''1 hour'')', current_setting('t010.ta'))),
+    ('claim_token', format('insert into claim_token (tenant_id, business_id, token_hash, created_at, expires_at) values (%L, %L, repeat(''c'', 64), now(), now() - interval ''1 hour'')', current_setting('t010.ta'), current_setting('t010.biz_e')))
+  ) as v(tbl, stmt)
+  loop
+    msg := null;
+    begin execute c.stmt; exception when check_violation then msg := sqlerrm; end;
+    if msg is null or msg not like '%expiry_after%' then
+      raise exception 'FAIL [C2] % accepted an expiry that is not after creation: %', c.tbl, coalesce(msg, '(accepted)');
+    end if;
+    raise notice 'pass  [C2] % refuses an expiry that is not after creation', c.tbl;
+  end loop;
+end $t$;
+
+do $t$
+declare msg text;
+begin
+  begin
+    insert into claim_token (tenant_id, business_id, token_hash, expires_at)
+    values (current_setting('t010.tb')::uuid, current_setting('t010.biz_b')::uuid, repeat('d', 64), now() + interval '1 hour');
+  exception when unique_violation then msg := sqlerrm; end;
+  if msg is null then raise exception 'FAIL [C3] a second open claim token for one business was accepted'; end if;
+  raise notice 'pass  [C3] a business cannot hold two open claim tokens';
+  msg := null;
+  begin
+    insert into auth_token (tenant_id, purpose, account_id, email, token_hash, expires_at)
+    values (current_setting('t010.ta')::uuid, 'email_verification', current_setting('t010.acc_unv')::uuid, 'unv@s010.test', repeat('e', 64), now() + interval '1 hour');
+  exception when unique_violation then msg := sqlerrm; end;
+  if msg is null then raise exception 'FAIL [C3] a second open verification token for one account was accepted'; end if;
+  raise notice 'pass  [C3] an account cannot hold two open tokens for one purpose';
+end $t$;
+select pg_temp.s010_true(
+  exists (select 1 from pg_indexes where tablename = 'app_session' and indexdef like '%(expires_at)%')
+  and exists (select 1 from pg_indexes where tablename = 'login_attempt' and indexdef like '%(attempted_at)%'),
+  '[C4] app_session(expires_at) and login_attempt(attempted_at) are indexed');
 
 -- ===========================================================================
 -- session_create: identity comes from the verified context the app set, never a parameter
 -- ===========================================================================
 select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
 set role portico_app;
-select count(*) as n from session_create(:'ta'::uuid, :'h_staff', '10.1.0.1', 'agent') \gset sc1_
+select count(*) as n, coalesce(max(session_id::text), '') as sid from session_create(:'ta'::uuid, :'h_staff', '10.1.0.1', 'agent') \gset sc1_
 reset role;
 select pg_temp.s010_true(:'sc1_n' = '1'
   and exists (select 1 from app_session where tenant_id = :'ta'::uuid and token_hash = :'h_staff' and actor_type = 'staff'
@@ -112,10 +240,14 @@ select pg_temp.s010_true(:'sc1_n' = '1'
 select pg_temp.s010_true(
   (select failed_logins = 0 and locked_until is null and last_login_at is not null from staff_user where id = :'st1'::uuid),
   '[SC1] session_create reset the staff sign-in counters');
+select pg_temp.s010_true(
+  exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.session_created'
+            and entity_id = :'sc1_sid'::uuid and actor_type = 'system' and after->>'staff_id' = :'st1'),
+  '[SC1] session_create wrote its audit row in the same transaction');
 
 select set_config('app.actor_type', 'business', false), set_config('app.staff_id', '', false), set_config('app.account_id', :'acc_ok', false);
 set role portico_app;
-select count(*) as n from session_create(:'ta'::uuid, :'h_biz', null, null) \gset sc2_
+select count(*) as n, coalesce(max(session_id::text), '') as sid from session_create(:'ta'::uuid, :'h_biz', null, null) \gset sc2_
 reset role;
 select pg_temp.s010_true(:'sc2_n' = '1'
   and exists (select 1 from app_session where tenant_id = :'ta'::uuid and token_hash = :'h_biz' and actor_type = 'business'
@@ -124,25 +256,30 @@ select pg_temp.s010_true(:'sc2_n' = '1'
 select pg_temp.s010_true(
   (select failed_logins = 0 and last_login_at is not null from business_account where id = :'acc_ok'::uuid),
   '[SC2] session_create reset the business sign-in counters');
+select pg_temp.s010_true(
+  exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.session_created'
+            and entity_id = :'sc2_sid'::uuid and actor_type = 'business' and actor_id = :'acc_ok'::uuid),
+  '[SC2] session_create audited the business session as that business actor');
 
 -- Refusals, by exact message. The context is the ONLY identity input.
 set role portico_app;
 do $t$
 declare c record; msg text;
-  ta text := current_setting('t010.ta'); slug text := current_setting('t010.slug');
-  good text := encode(digest('refuse-' || current_setting('t010.slug'), 'sha256'), 'hex');
+  ta text := current_setting('t010.ta'); good text := current_setting('t010.h_refuse');
 begin
   for c in select * from (values
-    ('no actor',                        '',         '',                              '',                              ta, good,   'not_authenticated'),
-    ('staff actor without a staff id',  'staff',    '',                              '',                              ta, good,   'not_authenticated'),
-    ('suspended staff',                 'staff',    current_setting('t010.st2'),     '',                              ta, good,   'not_authenticated'),
-    ('another tenant''s staff id',      'staff',    current_setting('t010.stb'),     '',                              ta, good,   'not_authenticated'),
-    ('business actor without account',  'business', '',                              '',                              ta, good,   'not_authenticated'),
-    ('unverified business account',     'business', '',                              current_setting('t010.acc_unv'), ta, good,   'not_authenticated'),
-    ('suspended business account',      'business', '',                              current_setting('t010.acc_sus'), ta, good,   'not_authenticated'),
-    ('another tenant''s account',       'business', '',                              current_setting('t010.acc_b'),   ta, good,   'not_authenticated'),
-    ('a foreign tenant argument',       'staff',    current_setting('t010.st1'),     '',                              gen_random_uuid()::text, good, 'tenant_mismatch'),
-    ('a token hash that is not hex',    'staff',    current_setting('t010.st1'),     '',                              ta, 'NOT-HEX', 'session_token_invalid')
+    ('no actor',                        '',         '',                             '',                              ta, good,      'not_authenticated'),
+    ('staff actor without a staff id',  'staff',    '',                             '',                              ta, good,      'not_authenticated'),
+    ('suspended staff',                 'staff',    current_setting('t010.st2'),    '',                              ta, good,      'not_authenticated'),
+    ('another tenant''s staff id',      'staff',    current_setting('t010.stb'),    '',                              ta, good,      'not_authenticated'),
+    ('LOCKED staff',                    'staff',    current_setting('t010.stl'),    '',                              ta, good,      'not_authenticated'),
+    ('business actor without account',  'business', '',                             '',                              ta, good,      'not_authenticated'),
+    ('unverified business account',     'business', '',                             current_setting('t010.acc_unv'), ta, good,      'not_authenticated'),
+    ('suspended business account',      'business', '',                             current_setting('t010.acc_sus'), ta, good,      'not_authenticated'),
+    ('another tenant''s account',       'business', '',                             current_setting('t010.acc_b'),   ta, good,      'not_authenticated'),
+    ('LOCKED business account',         'business', '',                             current_setting('t010.acc_acl'), ta, good,      'not_authenticated'),
+    ('a foreign tenant argument',       'staff',    current_setting('t010.st1'),    '',                              gen_random_uuid()::text, good, 'tenant_mismatch'),
+    ('a token hash that is not hex',    'staff',    current_setting('t010.st1'),    '',                              ta, 'NOT-HEX', 'session_token_invalid')
   ) as v(label, actor, staff, acct, tenant, hash, expected)
   loop
     perform set_config('app.actor_type', c.actor, false);
@@ -161,17 +298,31 @@ begin
   perform set_config('app.account_id', '', false);
 end $t$;
 reset role;
-select pg_temp.s010_true(not exists (select 1 from app_session where token_hash = encode(digest('refuse-' || :'slug', 'sha256'), 'hex')),
+select pg_temp.s010_true(not exists (select 1 from app_session where token_hash = :'h_refuse'),
   '[SC3] none of the refusals created a session');
+
+-- A fresh sign-in revokes the session the browser presented, and only within the tenant.
+insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
+values (:'ta'::uuid, 'staff', :'st1'::uuid, :'h_rep0', now() + interval '1 hour');
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
+set role portico_app;
+select count(*) as n from session_create(:'ta'::uuid, :'h_rep1', null, null, :'h_rep0') \gset sc4_
+select count(*) as n from session_create(:'ta'::uuid, :'h_rep2', null, null, :'h_staffb') \gset sc5_
+reset role;
+select pg_temp.s010_true(:'sc4_n' = '1'
+  and (select revoked_at is not null from app_session where token_hash = :'h_rep0')
+  and (select revoked_at is null from app_session where token_hash = :'h_rep1'),
+  '[SC4] a fresh sign-in revokes the session that was presented and issues a new one');
+select pg_temp.s010_true(:'sc5_n' = '1' and (select revoked_at is null from app_session where token_hash = :'h_staffb'),
+  '[SC4] presenting another tenant''s session token revokes nothing');
 
 -- ===========================================================================
 -- session_validate / session_revoke (no actor: this is the middleware, before anyone is established)
 -- ===========================================================================
 select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false), set_config('app.account_id', '', false);
--- Two sessions to age by hand.
-insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at, issued_at, last_seen_at)
-values (:'ta'::uuid, 'staff', :'st1'::uuid, :'h_sess_exp',  now() - interval '1 minute', now() - interval '9 hours', now()),
-       (:'ta'::uuid, 'staff', :'st1'::uuid, :'h_sess_idle', now() + interval '1 hour',   now() - interval '2 hours', now() - interval '31 minutes');
+insert into app_session (tenant_id, actor_type, staff_id, token_hash, issued_at, expires_at, last_seen_at)
+values (:'ta'::uuid, 'staff', :'st1'::uuid, :'h_sess_exp',  now() - interval '9 hours', now() - interval '1 minute', now()),
+       (:'ta'::uuid, 'staff', :'st1'::uuid, :'h_sess_idle', now() - interval '2 hours', now() + interval '1 hour',   now() - interval '31 minutes');
 set role portico_app;
 select count(*) as n, coalesce(max(staff_role), '') as r, coalesce(max(display_name), '') as d, coalesce(max(actor_type), '') as a
 from session_validate(:'ta'::uuid, :'h_staff') \gset v1_
@@ -207,6 +358,37 @@ select max(staff_role) as r from session_validate(:'ta'::uuid, :'h_staff') \gset
 reset role;
 select pg_temp.s010_true(:'v9_r' = 'staff_admin', '[SV8] a role change shows on the very next validation (the cookie carries no role)');
 
+-- A password change ends every older session, and a session issued after it is fine.
+insert into app_session (tenant_id, actor_type, staff_id, token_hash, issued_at, expires_at)
+values (:'ta'::uuid, 'staff', :'stv'::uuid, :'h_pw1', now() - interval '1 hour', now() + interval '1 hour');
+update staff_user set password_changed_at = now() where id = :'stv'::uuid;
+insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
+values (:'ta'::uuid, 'staff', :'stv'::uuid, :'h_pw2', now() + interval '1 hour');
+set role portico_app;
+select count(*) as n from session_validate(:'ta'::uuid, :'h_pw1') \gset pw1_
+select count(*) as n from session_validate(:'ta'::uuid, :'h_pw2') \gset pw2_
+reset role;
+select pg_temp.s010_true(:'pw1_n' = '0', '[SV9] a session issued before the last password change validates to nothing');
+select pg_temp.s010_true(:'pw2_n' = '1', '[SV9] a session issued after the password change validates');
+
+-- Idle refresh: last_seen_at moves forward when it is more than a minute old, and not before.
+update app_session set last_seen_at = now() - interval '10 minutes' where token_hash = :'h_biz';
+set role portico_app;
+select count(*) as n from session_validate(:'ta'::uuid, :'h_biz') \gset idle1_
+reset role;
+select pg_temp.s010_true(:'idle1_n' = '1' and (select last_seen_at > now() - interval '1 minute' from app_session where token_hash = :'h_biz'),
+  '[SV10] a validation refreshes a stale last_seen_at');
+update app_session set last_seen_at = now() - interval '10 seconds' where token_hash = :'h_biz';
+select last_seen_at as before_fresh from app_session where token_hash = :'h_biz' \gset
+set role portico_app;
+select count(*) as n from session_validate(:'ta'::uuid, :'h_biz') \gset idle2_
+reset role;
+select pg_temp.s010_true(:'idle2_n' = '1' and (select last_seen_at = :'before_fresh'::timestamptz from app_session where token_hash = :'h_biz'),
+  '[SV11] a validation within a minute of the last one writes nothing');
+
+-- ===========================================================================
+-- session_revoke / session_revoke_all
+-- ===========================================================================
 set role portico_app;
 select session_revoke(:'ta'::uuid, :'h_staff') as r1 \gset
 select session_revoke(:'ta'::uuid, :'h_staff') as r2 \gset
@@ -215,16 +397,48 @@ select session_revoke(:'ta'::uuid, :'h_staffb') as r3 \gset
 reset role;
 select pg_temp.s010_true(:'r1' = 't' and :'r2' = 'f' and :'v10_n' = '0',
   '[SR1] session_revoke revokes once, is idempotent, and the revoked cookie validates to nothing');
+select pg_temp.s010_true(
+  (select count(*) = 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.session_revoked'
+     and entity_id = (select id from app_session where token_hash = :'h_staff')),
+  '[SR1] the revocation was audited exactly once, in the same transaction');
 select pg_temp.s010_true(:'r3' = 'f' and (select revoked_at is null from app_session where token_hash = :'h_staffb'),
   '[SR2] session_revoke cannot revoke another tenant''s session');
+
+-- "Sign out everywhere" takes the actor from the context, and can spare the session in use.
+insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at)
+values (:'ta'::uuid, 'staff', :'st1'::uuid, :'h_x1', now() + interval '1 hour'),
+       (:'ta'::uuid, 'staff', :'st1'::uuid, :'h_x2', now() + interval '1 hour'),
+       (:'ta'::uuid, 'staff', :'stv'::uuid, :'h_xv', now() + interval '1 hour');
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
+set role portico_app;
+select session_revoke_all(:'ta'::uuid, :'h_x1') as ra1 \gset
+select session_revoke_all(:'ta'::uuid) as ra2 \gset
+reset role;
+select pg_temp.s010_true(:'ra1'::bigint >= 3
+  and (select count(*) = 0 from app_session where staff_id = :'st1'::uuid and revoked_at is null and token_hash <> :'h_x1' and tenant_id = :'ta'::uuid)
+  and (select revoked_at is null from app_session where token_hash = :'h_xv'),
+  '[SR3] session_revoke_all revokes the context staff member''s other sessions and nobody else''s');
+select pg_temp.s010_true(:'ra2' = '1' and (select revoked_at is not null from app_session where token_hash = :'h_x1'),
+  '[SR3] without an exception it revokes the rest, and reports how many');
+select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
 do $t$ declare msg text; begin
-  begin perform session_validate(gen_random_uuid(), 'x'); exception when sqlstate '42501' then msg := sqlerrm; end;
-  if msg is distinct from 'tenant_mismatch' then raise exception 'FAIL [SR3] session_validate foreign tenant: %', coalesce(msg, '(accepted)'); end if;
-  msg := null;
-  begin perform session_revoke(gen_random_uuid(), 'x'); exception when sqlstate '42501' then msg := sqlerrm; end;
-  if msg is distinct from 'tenant_mismatch' then raise exception 'FAIL [SR3] session_revoke foreign tenant: %', coalesce(msg, '(accepted)'); end if;
-  raise notice 'pass  [SR3] session_validate and session_revoke refuse a foreign tenant argument';
+  set role portico_app;
+  begin perform session_revoke_all(current_setting('t010.ta')::uuid);
+  exception when others then msg := sqlerrm; end;
+  reset role;
+  if msg is distinct from 'not_authenticated' then raise exception 'FAIL [SR4] no actor: %', coalesce(msg, '(accepted)'); end if;
+  raise notice 'pass  [SR4] session_revoke_all refuses a caller with no actor in the context';
 end $t$;
+select pg_temp.s010_true(
+  exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.session_revoked' and after->>'scope' = 'all'),
+  '[SR5] session_revoke_all audited the sign-out-everywhere');
+select set_config('app.actor_type', 'business', false), set_config('app.account_id', :'acc_ok', false);
+set role portico_app;
+select session_revoke_all(:'ta'::uuid) as rab \gset
+reset role;
+select pg_temp.s010_true(:'rab' = '1' and (select revoked_at is not null from app_session where token_hash = :'h_biz'),
+  '[SR6] session_revoke_all for a business actor revokes that account''s sessions');
+select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
 
 -- ===========================================================================
 -- business sign-in lock and lockout
@@ -242,7 +456,6 @@ reset role;
 select pg_temp.s010_true(:'held' = '1' and :'after' = '0',
   '[BL2] begin_business_login holds an advisory lock until the transaction ends');
 
--- 9 failures with failed_logins 9: the count side decides. Then the tenth lock.
 update business_account set failed_logins = 9 where id = :'acc_lock'::uuid;
 set role portico_app;
 select record_login_attempt(:'ta'::uuid, 'business', 'lock@s010.test', false, null) from generate_series(1, 9);
@@ -262,7 +475,6 @@ select coalesce(record_business_login_failure(:'ta'::uuid, :'acc_b'::uuid)::text
 reset role;
 select pg_temp.s010_true(:'fb' = 'none' and (select failed_logins = 0 and locked_until is null from business_account where id = :'acc_b'::uuid),
   '[BL5] another tenant''s account is untouched');
--- failed_logins 8 plus 10 window failures: the consecutive side decides (the 9th does not lock, the 10th does)
 set role portico_app;
 select record_login_attempt(:'ta'::uuid, 'business', 'nine@s010.test', false, null) from generate_series(1, 10);
 select coalesce(record_business_login_failure(:'ta'::uuid, :'acc_nine'::uuid)::text, 'none') as n9 \gset
@@ -277,19 +489,21 @@ select pg_temp.s010_true((select locked_until > now() + interval '14 minutes' fr
   '[BL7] the next failure, making it 10 consecutive, locks');
 
 -- ===========================================================================
--- token_issue / token_consume / register_business_account
+-- claim_invitation: issue (staff reviewer or above, from the context), consume, register, claim
 -- ===========================================================================
--- Issuing a claim invitation is staff-only; the identity is the context's.
 set role portico_app;
 do $t$
 declare c record; msg text;
 begin
   for c in select * from (values
-    ('an anonymous caller',          '',         '',                              current_setting('t010.biz_a'), 'not_authenticated'),
-    ('a business actor',             'business', '',                              current_setting('t010.biz_a'), 'not_authenticated'),
-    ('staff without a staff id',     'staff',    '',                              current_setting('t010.biz_a'), 'not_authenticated'),
-    ('a business that is claimed',   'staff',    current_setting('t010.st1'),     current_setting('t010.biz_c'), 'claim_not_available'),
-    ('another tenant''s business',   'staff',    current_setting('t010.st1'),     current_setting('t010.biz_b'), 'claim_not_available')
+    ('an anonymous caller',          '',         '',                           current_setting('t010.biz_a'), 'not_authenticated'),
+    ('a business actor',             'business', '',                           current_setting('t010.biz_a'), 'not_authenticated'),
+    ('staff without a staff id',     'staff',    '',                           current_setting('t010.biz_a'), 'not_authenticated'),
+    ('a staff VIEWER',               'staff',    current_setting('t010.stv'),  current_setting('t010.biz_a'), 'insufficient_role'),
+    ('suspended staff',              'staff',    current_setting('t010.st2'),  current_setting('t010.biz_a'), 'not_authenticated'),
+    ('another tenant''s staff id',   'staff',    current_setting('t010.stb'),  current_setting('t010.biz_a'), 'not_authenticated'),
+    ('a business that is claimed',   'staff',    current_setting('t010.st1'),  current_setting('t010.biz_c'), 'claim_not_available'),
+    ('another tenant''s business',   'staff',    current_setting('t010.st1'),  current_setting('t010.biz_b'), 'claim_not_available')
   ) as v(label, actor, staff, biz, expected)
   loop
     perform set_config('app.actor_type', c.actor, false);
@@ -313,38 +527,69 @@ select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', 
 set role portico_app;
 select count(*) as n, coalesce(max(email::text), '') as e from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok1', :'biz_a'::uuid, null) \gset ti2_
 reset role;
-select pg_temp.s010_true(:'ti2_n' = '1' and :'ti2_e' = 'owner-a@s010.test'
-  and (select count(*) = 1 and bool_and(expires_at > now() + interval '23 hours') from claim_token where token_hash = :'h_tok1' and tenant_id = :'ta'::uuid and consumed_at is null),
-  '[TI2] staff issued a 24 hour claim invitation for the business''s contact email, stored hashed');
+select pg_temp.s010_true(:'ti2_n' = '1' and :'ti2_e' = 'owner-a@s010.test',
+  '[TI2] staff issued a claim invitation and the function returned the recipient address');
+select pg_temp.s010_true(
+  (select count(*) = 1 and bool_and(expires_at > now() + interval '23 hours') and bool_and(recipient_email = 'owner-a@s010.test')
+   from claim_token where token_hash = :'h_tok1' and tenant_id = :'ta'::uuid and consumed_at is null),
+  '[TI2] the token is stored hashed, for 24 hours, bound to the recipient email it was issued for');
+select pg_temp.s010_true(
+  exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'claim.invited' and entity_id = :'biz_a'::uuid
+            and after->>'invited_by_staff_id' = :'st1' and after::text not like '%owner-a@%'),
+  '[TI2] token_issue audited the invitation (by staff id, recipient hashed) in the same transaction');
 set role portico_app;
 select count(*) as n from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok2', :'biz_a'::uuid, null) \gset ti3_
 reset role;
 select pg_temp.s010_true(:'ti3_n' = '1'
   and (select consumed_at is not null from claim_token where token_hash = :'h_tok1')
-  and (select consumed_at is null from claim_token where token_hash = :'h_tok2'),
-  '[TI3] a new invitation retires the previous one for the same business');
+  and (select consumed_at is null from claim_token where token_hash = :'h_tok2')
+  and (select count(*) = 1 from claim_token where business_id = :'biz_a'::uuid and consumed_at is null),
+  '[TI3] a new invitation retires the previous one: exactly one open token per business');
 do $t$ declare msg text; begin
+  set role portico_app;
   begin perform * from token_issue(current_setting('t010.ta')::uuid, 'claim_invitation', 'NOT-HEX', current_setting('t010.biz_a')::uuid, null);
   exception when others then msg := sqlerrm; end;
   if msg is distinct from 'token_hash_invalid' then raise exception 'FAIL [TI4] bad hash: %', coalesce(msg, '(accepted)'); end if;
   msg := null;
-  begin perform * from token_issue(current_setting('t010.ta')::uuid, 'password_reset', current_setting('t010.h_tok1'), null, null);
+  begin perform * from token_issue(current_setting('t010.ta')::uuid, 'password_reset', current_setting('t010.h_refuse'), null, null);
   exception when others then msg := sqlerrm; end;
+  reset role;
   if msg is distinct from 'token_purpose_invalid' then raise exception 'FAIL [TI4] bad purpose: %', coalesce(msg, '(accepted)'); end if;
   raise notice 'pass  [TI4] token_issue refuses a malformed hash and an unknown purpose';
 end $t$;
 
--- email_verification resend: anonymous, and silent about whether an account exists.
+-- Email verification resend: anonymous, silent about whether an account exists, retires the open token.
 select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
 set role portico_app;
-select count(*) as n from token_issue(:'ta'::uuid, 'email_verification', encode(digest('rv1-' || :'slug', 'sha256'), 'hex'), null, 'unv@s010.test') \gset ev1_
-select count(*) as n from token_issue(:'ta'::uuid, 'email_verification', encode(digest('rv2-' || :'slug', 'sha256'), 'hex'), null, 'nobody@s010.test') \gset ev2_
-select count(*) as n from token_issue(:'ta'::uuid, 'email_verification', encode(digest('rv3-' || :'slug', 'sha256'), 'hex'), null, 'sus@s010.test') \gset ev3_
+select count(*) as n from token_issue(:'ta'::uuid, 'email_verification', :'h_rv1', null, 'unv@s010.test') \gset ev1_
+select count(*) as n from token_issue(:'ta'::uuid, 'email_verification', encode(digest('h-rv2-' || :'slug', 'sha256'), 'hex'), null, 'nobody@s010.test') \gset ev2_
+select count(*) as n from token_issue(:'ta'::uuid, 'email_verification', encode(digest('h-rv3-' || :'slug', 'sha256'), 'hex'), null, 'sus@s010.test') \gset ev3_
 reset role;
 select pg_temp.s010_true(:'ev1_n' = '1' and :'ev2_n' = '0' and :'ev3_n' = '0',
   '[TI5] an email verification is issued only for a pending, unverified account, and returns nothing otherwise');
+select pg_temp.s010_true(
+  (select consumed_at is not null from auth_token where token_hash = :'h_ver')
+  and (select consumed_at is null from auth_token where token_hash = :'h_rv1')
+  and exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'auth.email_verification_sent' and entity_id = :'acc_unv'::uuid),
+  '[TI5] the resend retired the earlier verification token and was audited');
 
--- token_consume: claim invitation
+-- Two more invitations for the cases below, issued by staff.
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
+set role portico_app;
+select count(*) as n from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok_e', :'biz_e'::uuid, null) \gset te_
+select count(*) as n from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok_f', :'biz_f'::uuid, null) \gset tf_
+reset role;
+select pg_temp.s010_true(:'te_n' = '1' and :'tf_n' = '1'
+  and (select recipient_email = 'owner-e@s010.test' from claim_token where token_hash = :'h_tok_e')
+  and (select recipient_email = 'owner-f@s010.test' from claim_token where token_hash = :'h_tok_f'),
+  '[TI6] each invitation carries its own business''s contact email');
+-- Change F's address WITHOUT the trigger, so only the recipient comparison stands in the way.
+set session_replication_role = replica;
+update business set contact_email = 'changed-f@s010.test' where id = :'biz_f'::uuid;
+set session_replication_role = origin;
+select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
+
+-- token_consume
 set role portico_app;
 select count(*) as n, coalesce(max(legal_name), '') as l, coalesce(bool_or(account_exists)::text, '') as ae
 from token_consume(:'ta'::uuid, 'claim_invitation', :'h_tok2', false) \gset tc1_
@@ -357,11 +602,13 @@ do $t$
 declare c record; msg text;
 begin
   for c in select * from (values
-    ('an unknown token',               encode(digest('nope', 'sha256'), 'hex')),
-    ('an expired token',               current_setting('t010.h_tok_exp')),
-    ('another tenant''s token',        current_setting('t010.h_tok_b')),
-    ('a token whose business is claimed', current_setting('t010.h_tok_c')),
-    ('a retired token',                current_setting('t010.h_tok1'))
+    ('an unknown token',                        encode(digest('nope', 'sha256'), 'hex')),
+    ('an expired token',                        current_setting('t010.h_tok_exp')),
+    ('another tenant''s token',                 current_setting('t010.h_tok_b')),
+    ('a token whose business is claimed',       current_setting('t010.h_tok_c')),
+    ('a retired token',                         current_setting('t010.h_tok1')),
+    ('a token whose recipient is no longer the business''s email', current_setting('t010.h_tok_f')),
+    ('a token with no recorded recipient',      current_setting('t010.h_tok_g'))
   ) as v(label, hash)
   loop
     msg := null;
@@ -375,24 +622,43 @@ begin
 end $t$;
 reset role;
 
--- register_business_account: only through a valid token; creates a verified active account; does not burn the token
+-- Changing a business's contact email burns its outstanding claim tokens (the trigger). The session
+-- tenant is set (as it always is in the application) so the definer function's own policy admits the update.
+update business set contact_email = 'changed-e@s010.test' where id = :'biz_e'::uuid;
+select pg_temp.s010_true((select consumed_at is not null from claim_token where token_hash = :'h_tok_e'),
+  '[TC3] changing the contact email burned the outstanding claim token');
+set role portico_app;
+do $t$ declare msg text; begin
+  begin perform * from token_consume(current_setting('t010.ta')::uuid, 'claim_invitation', current_setting('t010.h_tok_e'), false);
+  exception when others then msg := sqlerrm; end;
+  if msg is distinct from 'token_invalid' then raise exception 'FAIL [TC3] the old link after an email change: %', coalesce(msg, '(accepted)'); end if;
+  raise notice 'pass  [TC3] the old link after an email change is refused';
+end $t$;
+reset role;
+
+-- register_business_account: only through a valid, address-matching token; verified, active; token left for claim_business.
 set role portico_app;
 select register_business_account(:'ta'::uuid, :'h_tok2', '$argon2id$v=19$fake') as new_acc \gset
 reset role;
 select pg_temp.s010_true(
   exists (select 1 from business_account where id = :'new_acc'::uuid and tenant_id = :'ta'::uuid and email = 'owner-a@s010.test'
-            and status = 'active' and email_verified_at is not null and password_hash like '$argon2id$%')
+            and status = 'active' and email_verified_at is not null and password_hash like '$argon2id$%' and password_changed_at is not null)
   and (select consumed_at is null from claim_token where token_hash = :'h_tok2'),
   '[RA1] register_business_account created a verified account for the invited email and left the token for claim_business');
+select pg_temp.s010_true(
+  exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'business_account.created' and entity_id = :'new_acc'::uuid),
+  '[RA1] register_business_account audited the account creation in the same transaction');
 set role portico_app;
 do $t$
 declare c record; msg text;
 begin
   for c in select * from (values
-    ('the same token again (account exists)', current_setting('t010.h_tok2'), '$argon2id$v=19$fake', 'account_exists'),
-    ('a password hash that is not argon2id',  current_setting('t010.h_tok2'), 'plain',               'password_hash_invalid'),
+    ('the same token again (account exists)', current_setting('t010.h_tok2'),    '$argon2id$v=19$fake', 'account_exists'),
+    ('a password hash that is not argon2id',  current_setting('t010.h_tok2'),    'plain',               'password_hash_invalid'),
     ('an expired token',                      current_setting('t010.h_tok_exp'), '$argon2id$v=19$fake', 'token_invalid'),
-    ('another tenant''s token',               current_setting('t010.h_tok_b'),   '$argon2id$v=19$fake', 'token_invalid')
+    ('another tenant''s token',               current_setting('t010.h_tok_b'),   '$argon2id$v=19$fake', 'token_invalid'),
+    ('a token whose recipient changed',       current_setting('t010.h_tok_f'),   '$argon2id$v=19$fake', 'token_invalid'),
+    ('a token with no recorded recipient',    current_setting('t010.h_tok_g'),   '$argon2id$v=19$fake', 'token_invalid')
   ) as v(label, hash, pw, expected)
   loop
     msg := null;
@@ -406,32 +672,88 @@ begin
 end $t$;
 reset role;
 
--- End to end: the new account claims the business through claim_business (008), as the business actor.
+-- The leaked link: a valid invitation for A2 in the hands of ANOTHER verified, signed-in account.
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
+set role portico_app;
+select count(*) as n from token_issue(:'ta'::uuid, 'claim_invitation', :'h_tok_leak', :'biz_a2'::uuid, null) \gset tl_
+reset role;
+select set_config('app.actor_type', 'business', false), set_config('app.staff_id', '', false), set_config('app.account_id', :'acc_ok', false);
+do $t$ declare msg text; begin
+  set role portico_app;
+  begin perform * from claim_business(current_setting('t010.ta')::uuid, current_setting('t010.h_tok_leak'));
+  exception when others then msg := sqlerrm; end;
+  reset role;
+  if msg is distinct from 'claim_token_invalid' then raise exception 'FAIL [LK1] leaked link in another account''s hands: %', coalesce(msg, '(accepted)'); end if;
+  raise notice 'pass  [LK1] a leaked link is refused for a signed-in account that is not the invited address';
+end $t$;
+select pg_temp.s010_true(
+  (select consumed_at is null from claim_token where token_hash = :'h_tok_leak')
+  and (select account_id is null from business where id = :'biz_a2'::uuid),
+  '[LK1] the refusal burned nothing and bound nothing');
+
+-- End to end: the account created above claims the business it was invited for.
 select set_config('app.actor_type', 'business', false), set_config('app.account_id', :'new_acc', false);
 set role portico_app;
 select count(*) as n from claim_business(:'ta'::uuid, :'h_tok2') \gset cl_
 reset role;
 select pg_temp.s010_true(:'cl_n' = '1'
   and (select account_id = :'new_acc'::uuid from business where id = :'biz_a'::uuid)
-  and (select consumed_at is not null from claim_token where token_hash = :'h_tok2')
-  and exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'claim.consumed' and actor_id = :'new_acc'::uuid),
-  '[RA3] claim_business bound the new account, burned the token, and audited the account as the actor');
+  and (select consumed_at is not null from claim_token where token_hash = :'h_tok2'),
+  '[RA3] claim_business bound the invited account and burned the token');
+select pg_temp.s010_true(
+  exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'claim.consumed' and actor_id = :'new_acc'::uuid and actor_type = 'business'),
+  '[RA3] claim_business audited the account as the actor');
 
--- token_consume: email verification burns the token and verifies the account
+-- Email verification consumption, with the token the resend issued.
 select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
 set role portico_app;
-select count(*) as n from token_consume(:'ta'::uuid, 'email_verification', :'h_ver', true) \gset ev_
+select count(*) as n from token_consume(:'ta'::uuid, 'email_verification', :'h_rv1', true) \gset ev_
 reset role;
 select pg_temp.s010_true(:'ev_n' = '1'
   and (select status = 'active' and email_verified_at is not null from business_account where id = :'acc_unv'::uuid)
-  and (select consumed_at is not null from auth_token where token_hash = :'h_ver'),
-  '[TC3] consuming an email verification token verifies and activates the account');
+  and (select consumed_at is not null from auth_token where token_hash = :'h_rv1'),
+  '[TV1] consuming an email verification token verifies and activates the account');
 set role portico_app;
 do $t$ declare msg text; begin
-  begin perform * from token_consume(current_setting('t010.ta')::uuid, 'email_verification', current_setting('t010.h_ver'), true);
+  begin perform * from token_consume(current_setting('t010.ta')::uuid, 'email_verification', current_setting('t010.h_rv1'), true);
   exception when others then msg := sqlerrm; end;
-  if msg is distinct from 'token_invalid' then raise exception 'FAIL [TC4] reuse: %', coalesce(msg, '(accepted)'); end if;
-  raise notice 'pass  [TC4] an email verification token cannot be used twice';
+  if msg is distinct from 'token_invalid' then raise exception 'FAIL [TV2] reuse: %', coalesce(msg, '(accepted)'); end if;
+  msg := null;
+  begin perform * from token_consume(current_setting('t010.ta')::uuid, 'password_reset', current_setting('t010.h_rv1'), true);
+  exception when others then msg := sqlerrm; end;
+  if msg is distinct from 'token_purpose_invalid' then raise exception 'FAIL [TV2] purpose: %', coalesce(msg, '(accepted)'); end if;
+  raise notice 'pass  [TV2] a verification token cannot be reused, and an unknown purpose is refused';
+end $t$;
+reset role;
+
+-- ===========================================================================
+-- Every function refuses a tenant that is not the session's, as portico_app
+-- ===========================================================================
+set role portico_app;
+do $t$
+declare c record; msg text;
+begin
+  for c in select * from (values
+    ('session_create',                'select 1 from session_create(%L::uuid, repeat(''a'', 64), null, null)'),
+    ('session_validate',              'select 1 from session_validate(%L::uuid, ''x'')'),
+    ('session_revoke',                'select session_revoke(%L::uuid, ''x'')'),
+    ('session_revoke_all',            'select session_revoke_all(%L::uuid)'),
+    ('begin_business_login',          'select begin_business_login(%L::uuid, ''x@y.test'')'),
+    ('record_business_login_failure', 'select record_business_login_failure(%L::uuid, gen_random_uuid())'),
+    ('token_issue',                   'select 1 from token_issue(%L::uuid, ''claim_invitation'', repeat(''a'', 64), null, null)'),
+    ('token_consume',                 'select 1 from token_consume(%L::uuid, ''claim_invitation'', ''x'', false)'),
+    ('register_business_account',     'select register_business_account(%L::uuid, ''x'', ''x'')'),
+    ('claim_business',                'select 1 from claim_business(%L::uuid, ''x'')')
+  ) as v(fn, stmt)
+  loop
+    msg := null;
+    begin execute format(c.stmt, gen_random_uuid()::text);
+    exception when sqlstate '42501' then msg := sqlerrm; end;
+    if msg is distinct from 'tenant_mismatch' then
+      raise exception 'FAIL [TM] % with a foreign tenant: expected tenant_mismatch, got %', c.fn, coalesce(msg, '(accepted)');
+    end if;
+    raise notice 'pass  [TM] % refuses a foreign tenant with tenant_mismatch', c.fn;
+  end loop;
 end $t$;
 reset role;
 
@@ -462,17 +784,17 @@ declare c record; msg text;
 begin
   for c in select * from (values
     ('app_session',
-      format('insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at) values (%L, ''staff'', %L, %L, now())', tb, current_setting('t010.stb'), repeat('c', 64)),
-      format('insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at) values (%L, ''staff'', %L, %L, now())', ta, current_setting('t010.st2'), repeat('d', 64))),
+      format('insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at) values (%L, ''staff'', %L, %L, now() + interval ''1 hour'')', tb, current_setting('t010.stb'), repeat('c', 64)),
+      format('insert into app_session (tenant_id, actor_type, staff_id, token_hash, expires_at) values (%L, ''staff'', %L, %L, now() + interval ''1 hour'')', ta, current_setting('t010.st2'), repeat('d', 64))),
     ('business_account',
       format('insert into business_account (tenant_id, email) values (%L, %L)', tb, 'w-b@' || slug || '.test'),
       format('insert into business_account (tenant_id, email) values (%L, %L)', ta, 'w-a@' || slug || '.test')),
     ('claim_token',
-      format('insert into claim_token (tenant_id, business_id, token_hash, expires_at) values (%L, %L, %L, now())', tb, current_setting('t010.biz_b'), repeat('e', 64)),
-      format('insert into claim_token (tenant_id, business_id, token_hash, expires_at) values (%L, %L, %L, now())', ta, current_setting('t010.biz_a'), repeat('f', 64))),
+      format('insert into claim_token (tenant_id, business_id, token_hash, expires_at) values (%L, %L, %L, now() + interval ''1 hour'')', tb, current_setting('t010.biz_b'), repeat('e', 64)),
+      format('insert into claim_token (tenant_id, business_id, token_hash, expires_at) values (%L, %L, %L, now() + interval ''1 hour'')', ta, current_setting('t010.biz_a'), repeat('f', 64))),
     ('auth_token',
-      format('insert into auth_token (tenant_id, purpose, email, token_hash, expires_at) values (%L, ''staff_invitation'', ''x@y.test'', %L, now())', tb, repeat('1', 64)),
-      format('insert into auth_token (tenant_id, purpose, email, token_hash, expires_at) values (%L, ''staff_invitation'', ''x@y.test'', %L, now())', ta, repeat('2', 64)))
+      format('insert into auth_token (tenant_id, purpose, email, token_hash, expires_at) values (%L, ''staff_invitation'', ''x@y.test'', %L, now() + interval ''1 hour'')', tb, repeat('1', 64)),
+      format('insert into auth_token (tenant_id, purpose, email, token_hash, expires_at) values (%L, ''staff_invitation'', ''x@y.test'', %L, now() + interval ''1 hour'')', ta, repeat('2', 64)))
   ) as v(tbl, other_tenant_sql, own_tenant_sql)
   loop
     msg := null;
@@ -510,4 +832,3 @@ select pg_temp.s010_true(
 
 -- Cleanup (privileged): tenants cascade to every fixture row.
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');
-

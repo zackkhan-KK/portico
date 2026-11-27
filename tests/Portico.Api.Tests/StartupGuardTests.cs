@@ -129,14 +129,18 @@ public sealed class StartupGuardTests(PorticoFixture fx)
         }
         var appCs = new NpgsqlConnectionStringBuilder(fx.AppConnectionString) { Database = name }.ConnectionString;
 
-        using (var required = new PorticoApiFactory(appCs, new Dictionary<string, string> { ["Database:RequireDefinerRole"] = "true" }))
+        // Required by default, even in the Testing environment: the environment name alone relaxes nothing.
+        using (var required = new PorticoApiFactory(appCs))
         {
             var ex = Assert.ThrowsAny<Exception>(() => required.CreateClient());
             Assert.Contains("migration 008 is not applied", Flatten(ex));
         }
-        // Testing (and Development) default to "not required"; the flag can also be set either way.
-        using (var testingDefault = new PorticoApiFactory(appCs)) using (testingDefault.CreateClient()) { }
-        using (var optedOut = new PorticoApiFactory(appCs, new Dictionary<string, string> { ["Database:RequireDefinerRole"] = "false" })) using (optedOut.CreateClient()) { }
+        // The relaxation is an explicit opt-in flag (and only honoured in Development and Testing).
+        using (var optedOut = new PorticoApiFactory(appCs, new Dictionary<string, string> { ["Database:AllowMissingDefinerRole"] = "true" }))
+        using (optedOut.CreateClient()) { }
+        // The flag set to false is the default, not an override.
+        using (var flagOff = new PorticoApiFactory(appCs, new Dictionary<string, string> { ["Database:AllowMissingDefinerRole"] = "false" }))
+            Assert.ThrowsAny<Exception>(() => flagOff.CreateClient());
     }
 
     [Fact]

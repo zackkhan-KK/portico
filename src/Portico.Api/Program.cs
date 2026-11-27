@@ -36,8 +36,10 @@ services.AddHttpContextAccessor();
 var dp = services.AddDataProtection().SetApplicationName("portico");
 var keysPath = builder.Configuration["DataProtection:KeysPath"];
 if (!string.IsNullOrWhiteSpace(keysPath)) dp.PersistKeysToFileSystem(new DirectoryInfo(keysPath));
-else if (!builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("Testing"))
-    throw new InvalidOperationException("DataProtection:KeysPath must be configured outside Development.");
+else if (!(builder.Configuration.GetValue("DataProtection:AllowEphemeralKeys", false)
+           && (builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing"))))
+    throw new InvalidOperationException(
+        "DataProtection:KeysPath must be configured. Ephemeral keys need DataProtection:AllowEphemeralKeys=true AND a Development or Testing environment.");
 
 services.AddSingleton<IPasswordHasher, Argon2idPasswordHasher>();
 services.AddSingleton<DummyPasswordHash>();

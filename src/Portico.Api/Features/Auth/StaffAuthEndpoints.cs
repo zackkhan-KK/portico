@@ -231,13 +231,14 @@ public sealed class StaffAuthEndpoints : IEndpointModule
 
         var token = SessionCookie.NewToken();
         await db.ExecuteScalarAsync<Guid>(
-            "select session_id from session_create(@tenantId, @hash, @ip::inet, @userAgent)",
+            "select session_id from session_create(@tenantId, @hash, @ip::inet, @userAgent, @replace::text)",
             new
             {
                 tenantId = session.TenantId,
                 hash = SessionCookie.Hash(token),
                 ip = ctx.Connection.RemoteIpAddress?.ToString(),
                 userAgent = ctx.Request.Headers.UserAgent.ToString(),
+                replace = SessionCookie.Read(ctx.Request) is { } presented ? SessionCookie.Hash(presented) : null,   // a fresh sign-in ends the session the browser presented
             }, ct);
 
         await ctx.SignOutAsync(AuthSchemes.StaffMfaPending);
@@ -297,10 +298,10 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
         await audit.WriteAuthEventAsync(action, email, new { reason }, ct);
 
-        if (staffId is null) return;
+        // An unknown email makes the same database call, against a random id that matches nothing.
         var lockedUntil = await db.ExecuteScalarAsync<DateTime?>(
-            "select record_staff_login_failure(@tenantId, @staffId)", new { tenantId, staffId }, ct);
-        if (lockedUntil > DateTime.UtcNow)
+            "select record_staff_login_failure(@tenantId, @staffId)", new { tenantId, staffId = staffId ?? Guid.NewGuid() }, ct);
+        if (staffId is not null && lockedUntil > DateTime.UtcNow)
             await audit.WriteAuthEventAsync(AuthAuditAction.Locked, email,
                 new { minutes = Math.Round((lockedUntil.Value - DateTime.UtcNow).TotalMinutes) }, ct);
     }

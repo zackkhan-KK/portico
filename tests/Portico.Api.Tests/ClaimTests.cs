@@ -140,8 +140,9 @@ public sealed class ClaimTests(PorticoFixture fx)
     [Fact]
     public async Task A_signed_in_business_binds_its_own_account_and_the_audit_row_names_it()
     {
-        var owner = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("signedin"));
-        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Signed In Co", BusinessLogin.NewEmail("someone-else"));
+        var email = BusinessLogin.NewEmail("signedin");
+        var owner = await fx.SeedBusinessAccountAsync(fx.LakeForestId, email);
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Signed In Co", email);   // invited at the account's own address
         var client = Lake();
         var cookie = await BusinessLogin.SignInAsync(client, owner);
 
@@ -151,6 +152,51 @@ public sealed class ClaimTests(PorticoFixture fx)
         Assert.Equal(owner.Id, await BoundAccountAsync(claim.BusinessId));
         Assert.Equal(1, await BusinessLogin.AuditCountAsync(fx, "claim.consumed", owner.Id));
         Assert.False(response.Headers.Contains("Set-Cookie"));   // it already had a session
+    }
+
+    [Fact]
+    public async Task A_leaked_link_in_the_hands_of_another_verified_account_is_a_410_and_binds_nothing()
+    {
+        // The invitation was issued to owner@; the person holding the link is signed in as someone else.
+        var thief = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("thief"));
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Leaked Co", BusinessLogin.NewEmail("owner"));
+        var client = Lake();
+        var cookie = await BusinessLogin.SignInAsync(client, thief);
+
+        var response = await BusinessLogin.PostAsync(client, Complete, new { token = claim.Token }, cookie);
+
+        Assert.Equal(HttpStatusCode.Gone, response.StatusCode);
+        Assert.Equal("claim_token_invalid", await BusinessLogin.ErrorCodeAsync(response));
+        Assert.Null(await BoundAccountAsync(claim.BusinessId));
+        Assert.Null(await ConsumedAsync(claim.Token));
+        Assert.Equal(0, await BusinessLogin.AuditCountAsync(fx, "claim.consumed", thief.Id));
+    }
+
+    [Fact]
+    public async Task An_old_link_after_the_contact_email_changed_is_a_410_for_verify_and_complete_and_the_token_is_burned()
+    {
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Moved Address Co", BusinessLogin.NewEmail("owner"));
+        var client = Lake();
+        Assert.Equal(HttpStatusCode.OK, (await BusinessLogin.PostAsync(client, Verify, new { token = claim.Token })).StatusCode);
+
+        // The record's address changes (with the tenant in the session, as the application always has it, so the
+        // trigger's own policy admits the burn).
+        await using (var db = await fx.OpenPrivilegedAsync())
+        {
+            await using var tx = await db.BeginTransactionAsync();
+            await db.ExecuteAsync("select set_config('app.tenant_id', @t, true)", new { t = fx.LakeForestId.ToString() }, tx);
+            await db.ExecuteAsync("update business set contact_email = @e where id = @id",
+                new { e = BusinessLogin.NewEmail("new-owner"), id = claim.BusinessId }, tx);
+            await tx.CommitAsync();
+        }
+
+        var verify = await BusinessLogin.PostAsync(client, Verify, new { token = claim.Token });
+        var complete = await BusinessLogin.PostAsync(client, Complete, new { token = claim.Token, password = GoodPassword });
+
+        Assert.Equal(HttpStatusCode.Gone, verify.StatusCode);
+        Assert.Equal(HttpStatusCode.Gone, complete.StatusCode);
+        Assert.NotNull(await ConsumedAsync(claim.Token));   // burned by the trigger, not merely refused
+        Assert.Null(await BoundAccountAsync(claim.BusinessId));
     }
 
     [Fact]

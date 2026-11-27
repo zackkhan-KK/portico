@@ -103,7 +103,7 @@ public sealed class StaffSessionTests(PorticoFixture fx)
     }
 
     [Theory]
-    [InlineData("update app_session set expires_at = now() - interval '1 minute' where staff_id = @id")]
+    [InlineData("update app_session set issued_at = now() - interval '9 hours', expires_at = now() - interval '1 minute' where staff_id = @id")]
     [InlineData("update app_session set last_seen_at = now() - interval '31 minutes' where staff_id = @id")]
     [InlineData("update staff_user set status = 'suspended' where id = @id")]
     public async Task An_expired_idle_or_suspended_session_is_a_401(string change)
@@ -124,6 +124,20 @@ public sealed class StaffSessionTests(PorticoFixture fx)
         var cookie = await StaffLogin.SignInAsync(Lake(), staff);
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await StaffLogin.GetAsync(fx.ClientFor("othercity"), "/api/staff/me", cookie)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_password_change_ends_every_older_staff_session()
+    {
+        var staff = await NewStaffAsync();
+        var client = Lake();
+        var cookie = await StaffLogin.SignInAsync(client, staff);
+        Assert.Equal(HttpStatusCode.OK, (await StaffLogin.GetAsync(client, "/api/staff/me", cookie)).StatusCode);
+
+        await using (var db = await fx.OpenPrivilegedAsync())
+            await db.ExecuteAsync("update staff_user set password_changed_at = now() where id = @id", new { id = staff.Id });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await StaffLogin.GetAsync(client, "/api/staff/me", cookie)).StatusCode);
     }
 
     [Fact]

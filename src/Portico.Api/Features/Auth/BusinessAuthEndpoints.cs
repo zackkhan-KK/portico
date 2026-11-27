@@ -180,10 +180,11 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
     {
         await RecordAttemptAsync(ctx, db, tenantId, email, succeeded: false, ct);
         await audit.WriteAuthEventAsync(AuthAuditAction.LoginFailed, email, new { reason }, ct);
-        if (accountId is null) return;
+        // An unknown email makes the same database call, against a random id that matches nothing, so the
+        // work done (and the time it takes) does not say whether the account exists.
         var lockedUntil = await db.ExecuteScalarAsync<DateTime?>(
-            "select record_business_login_failure(@tenantId, @accountId)", new { tenantId, accountId }, ct);
-        if (lockedUntil > DateTime.UtcNow)
+            "select record_business_login_failure(@tenantId, @accountId)", new { tenantId, accountId = accountId ?? Guid.NewGuid() }, ct);
+        if (accountId is not null && lockedUntil > DateTime.UtcNow)
             await audit.WriteAuthEventAsync(AuthAuditAction.Locked, email,
                 new { minutes = Math.Round((lockedUntil.Value - DateTime.UtcNow).TotalMinutes) }, ct);
     }
@@ -193,13 +194,14 @@ public sealed class BusinessAuthEndpoints : IEndpointModule
     {
         var token = SessionCookie.NewToken();
         await db.ExecuteScalarAsync<Guid>(
-            "select session_id from session_create(@tenantId, @hash, @ip::inet, @userAgent)",
+            "select session_id from session_create(@tenantId, @hash, @ip::inet, @userAgent, @replace::text)",
             new
             {
                 tenantId,
                 hash = SessionCookie.Hash(token),
                 ip = ctx.Connection.RemoteIpAddress?.ToString(),
                 userAgent = ctx.Request.Headers.UserAgent.ToString(),
+                replace = SessionCookie.Read(ctx.Request) is { } presented ? SessionCookie.Hash(presented) : null,   // a fresh sign-in ends the session the browser presented
             }, ct);
         SessionCookie.Append(ctx.Response, token);
     }

@@ -157,10 +157,13 @@ public sealed class PorticoFixture : IAsyncLifetime
             insert into business (tenant_id, legal_name, contact_email, source)
             values (@tenantId, @legalName, @contactEmail, 'migration') returning id
             """, new { tenantId, legalName, contactEmail });
+        // The invitation is bound to the address it was issued for (recipient_email), and an expired one is
+        // created in the past: the table requires expires_at > created_at.
+        var life = lifetime ?? TimeSpan.FromHours(24);
         await db.ExecuteAsync("""
-            insert into claim_token (tenant_id, business_id, token_hash, expires_at)
-            values (@tenantId, @businessId, @hash, now() + @lifetime)
-            """, new { tenantId, businessId, hash = TokenHash.Of(token), lifetime = lifetime ?? TimeSpan.FromHours(24) });
+            insert into claim_token (tenant_id, business_id, token_hash, recipient_email, created_at, expires_at)
+            values (@tenantId, @businessId, @hash, @contactEmail, least(now(), now() + @life - interval '1 minute'), now() + @life)
+            """, new { tenantId, businessId, hash = TokenHash.Of(token), contactEmail, life });
         return new ClaimSeed(businessId, token, legalName, contactEmail);
     }
 
@@ -221,6 +224,8 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
         // one address); a test that is about the limiter turns it back on through `settings`. The switch is
         // honoured only in Development and Testing: AuthRateLimiter refuses to start with it off elsewhere.
         builder.UseSetting("RateLimit:Auth:Enabled", "false");
+        builder.UseSetting("RateLimit:Auth:AllowDisable", "true");        // needed IN ADDITION to the Testing environment
+        builder.UseSetting("DataProtection:AllowEphemeralKeys", "true");  // ditto: no key ring in a test host
         foreach (var (key, value) in settings ?? new Dictionary<string, string>()) builder.UseSetting(key, value);
         builder.ConfigureTestServices(services =>
             services.AddSingleton<IEndpointModule, ProbeEndpoints>());

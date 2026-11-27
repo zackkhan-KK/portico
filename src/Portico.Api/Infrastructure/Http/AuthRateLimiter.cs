@@ -7,25 +7,37 @@
 // than one instance.
 //
 // Configuration (appsettings or environment, section RateLimit:Auth):
-//   Enabled         true by default.
-//   PerIpPerMinute  default 60.
+//   Enabled           true by default.
+//   AllowDisable      false by default. See below.
+//   PerIpPerMinute    default 60.
 //   PerEmailPerMinute default 10.
+//   MaxKeys           hard cap on tracked keys, default 100000.
 //
-// The "off" switch exists for the test host and local development only. It is honoured ONLY in the
-// Development and Testing environments; anywhere else, Enabled=false makes the host refuse to start, so
-// a test override cannot reach production by accident. The client address is the TCP peer
-// (Connection.RemoteIpAddress); X-Forwarded-For is never trusted here.
+// Turning the limiter OFF takes THREE things at once: Enabled=false, AllowDisable=true, and an environment
+// that is Development or Testing. Any other combination that has Enabled=false refuses to start, so a test
+// override that leaks into a production configuration (or an environment variable set by mistake) cannot
+// silently remove the limiter. The client address is the TCP peer (Connection.RemoteIpAddress);
+// X-Forwarded-For is never trusted here (a known proxy list is a deployment slice).
+//
+// Memory: expired windows are purged by a timer, not on the request path, and the key table has a hard cap.
+// Past the cap, a new key does not get its own counter: it shares one overflow counter per kind, so a flood
+// of unique addresses or emails cannot grow memory, and costs only the flood's own budget.
+//
+// Emails are keyed the way the database's citext compares them (lower-cased, NOT trimmed), because the
+// per-account lock and the lockout use the same comparison; the handlers trim before they get here.
 using System.Collections.Concurrent;
 
 namespace Portico.Api.Infrastructure.Http;
 
-public sealed class AuthRateLimiter
+public sealed class AuthRateLimiter : IDisposable
 {
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(60);
-    private const int PurgeAbove = 20_000;
+    private static readonly TimeSpan PurgeEvery = TimeSpan.FromSeconds(30);
 
     private readonly ConcurrentDictionary<string, Counter> _counters = new();
     private readonly TimeProvider _time;
+    private readonly ITimer? _purger;
+    private readonly int _maxKeys;
 
     public bool Enabled { get; }
     public int PerIpPerMinute { get; }
@@ -38,29 +50,37 @@ public sealed class AuthRateLimiter
         Enabled = section.GetValue("Enabled", true);
         PerIpPerMinute = section.GetValue("PerIpPerMinute", 60);
         PerEmailPerMinute = section.GetValue("PerEmailPerMinute", 10);
+        _maxKeys = section.GetValue("MaxKeys", 100_000);
 
-        if (!Enabled && !(env.IsDevelopment() || env.IsEnvironment("Testing")))
-            throw new InvalidOperationException(
-                $"RateLimit:Auth:Enabled=false is only honoured in Development and Testing (environment is '{env.EnvironmentName}'). " +
-                "Refusing to start with the sign-in rate limiter off.");
-        if (PerIpPerMinute < 1 || PerEmailPerMinute < 1)
+        if (!Enabled)
+        {
+            var allowed = section.GetValue("AllowDisable", false) && (env.IsDevelopment() || env.IsEnvironment("Testing"));
+            if (!allowed)
+                throw new InvalidOperationException(
+                    "RateLimit:Auth:Enabled=false needs RateLimit:Auth:AllowDisable=true AND a Development or Testing environment " +
+                    $"(environment is '{env.EnvironmentName}'). Refusing to start with the sign-in rate limiter off.");
+        }
+        if (PerIpPerMinute < 1 || PerEmailPerMinute < 1 || _maxKeys < 1)
             throw new InvalidOperationException("RateLimit:Auth limits must be at least 1.");
+
+        if (Enabled) _purger = _time.CreateTimer(_ => Purge(), null, PurgeEvery, PurgeEvery);
     }
 
     public bool TryAcquireIp(string? ip, out int retryAfterSeconds) =>
-        TryAcquire("ip:" + (ip ?? "unknown"), PerIpPerMinute, out retryAfterSeconds);
+        TryAcquire("ip", ip ?? "unknown", PerIpPerMinute, out retryAfterSeconds);
 
     public bool TryAcquireEmail(Guid tenantId, string email, out int retryAfterSeconds) =>
-        TryAcquire($"email:{tenantId:N}:{email.Trim().ToLowerInvariant()}", PerEmailPerMinute, out retryAfterSeconds);
+        TryAcquire("email", $"{tenantId:N}:{email.ToLowerInvariant()}", PerEmailPerMinute, out retryAfterSeconds);
 
-    private bool TryAcquire(string key, int limit, out int retryAfterSeconds)
+    private bool TryAcquire(string kind, string subject, int limit, out int retryAfterSeconds)
     {
         retryAfterSeconds = 0;
         if (!Enabled) return true;
 
-        var now = _time.GetUtcNow();
-        if (_counters.Count > PurgeAbove) Purge(now);
+        var key = kind + ":" + subject;
+        if (!_counters.ContainsKey(key) && _counters.Count >= _maxKeys) key = "overflow:" + kind;
 
+        var now = _time.GetUtcNow();
         var counter = _counters.GetOrAdd(key, _ => new Counter());
         lock (counter)
         {
@@ -75,11 +95,22 @@ public sealed class AuthRateLimiter
         }
     }
 
-    private void Purge(DateTimeOffset now)
+    /// <summary>Drops windows that have ended. Runs on the timer; public so a test can drive it with a fake clock.</summary>
+    public void Purge()
     {
+        var now = _time.GetUtcNow();
         foreach (var (key, counter) in _counters)
-            if (now - counter.WindowStart >= Window) _counters.TryRemove(key, out _);
+        {
+            bool expired;
+            lock (counter) expired = now - counter.WindowStart >= Window;
+            if (expired) _counters.TryRemove(key, out _);
+        }
     }
+
+    /// <summary>How many keys are tracked (for tests).</summary>
+    public int TrackedKeys => _counters.Count;
+
+    public void Dispose() => _purger?.Dispose();
 
     private sealed class Counter
     {
