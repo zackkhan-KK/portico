@@ -13,6 +13,7 @@
 //  - a macro project (word/vbaProject.bin, anywhere) is refused;
 //  - every exception is caught and means "not this type".
 using System.IO.Compression;
+using System.Xml;
 using System.Text;
 
 namespace Portico.Api.Features.Public.Attachments;
@@ -76,15 +77,17 @@ public static class FileSniffer
             if (!names.Contains("word/document.xml", StringComparer.Ordinal)) return false;
             if (names.Any(n => n.EndsWith("vbaProject.bin", StringComparison.OrdinalIgnoreCase))) return false;
 
+            // Embedded objects and ActiveX controls are a way to carry code or another file inside the document: refused by name, at any depth.
+            if (names.Any(IsEmbeddedObjectPath)) return false;
+
             var rels = zip.Entries.Where(e => e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)).ToList();
             if (rels.Count > MaxRelationshipParts) return false;
             foreach (var entry in rels)
             {
                 if (entry.Length > MaxRelationshipBytes) return false;
                 using var part = entry.Open();
-                var text = ReadBounded(part, MaxRelationshipBytes);
-                if (text is null || text.Contains("TargetMode=\"External\"", StringComparison.OrdinalIgnoreCase)
-                                 || text.Contains("TargetMode='External'", StringComparison.OrdinalIgnoreCase)) return false;
+                var bytes = ReadBounded(part, MaxRelationshipBytes);
+                if (bytes is null || !RelationshipsStayInside(bytes)) return false;
             }
             return true;
         }
@@ -94,13 +97,52 @@ public static class FileSniffer
         }
     }
 
-    /// <summary>The text of a part, or null if it is longer than the bound (never reads past it).</summary>
-    private static string? ReadBounded(Stream part, int max)
+    /// <summary>The bytes of a part, or null if it is longer than the bound (never reads past it).</summary>
+    private static byte[]? ReadBounded(Stream part, int max)
     {
         var buffer = new byte[max + 1];
         var read = 0;
         int n;
         while (read < buffer.Length && (n = part.Read(buffer, read, buffer.Length - read)) > 0) read += n;
-        return read > max ? null : Encoding.UTF8.GetString(buffer, 0, read);
+        return read > max ? null : buffer[..read];
     }
+
+    /// <summary>
+    /// True when no relationship in this part reaches outside the file. The XML is PARSED (an XmlReader decodes the encoding, the character
+    /// references, the quoting and the white space), never searched as text, and a DTD or anything not well formed refuses the part.
+    /// </summary>
+    private static bool RelationshipsStayInside(byte[] bytes)
+    {
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = MaxRelationshipBytes,
+            CloseInput = true,
+        };
+        try
+        {
+            using var reader = XmlReader.Create(new MemoryStream(bytes, writable: false), settings);
+            while (reader.Read())
+            {
+                if (reader.NodeType != XmlNodeType.Element || !reader.LocalName.Equals("Relationship", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!reader.HasAttributes) continue;
+                for (var i = 0; i < reader.AttributeCount; i++)
+                {
+                    reader.MoveToAttribute(i);
+                    if (reader.LocalName.Equals("TargetMode", StringComparison.OrdinalIgnoreCase)
+                        && reader.Value.Trim().Equals("External", StringComparison.OrdinalIgnoreCase)) return false;
+                }
+                reader.MoveToElement();
+            }
+            return true;
+        }
+        catch (XmlException) { return false; }          // not well formed, a DTD, or past the character bound: not a document we vouch for
+        catch (InvalidOperationException) { return false; }
+        catch (ArgumentException) { return false; }
+    }
+
+    private static bool IsEmbeddedObjectPath(string name) =>
+        name.Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Any(segment => segment.Equals("embeddings", StringComparison.OrdinalIgnoreCase) || segment.Equals("activeX", StringComparison.OrdinalIgnoreCase));
 }
