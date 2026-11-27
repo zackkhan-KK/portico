@@ -52,6 +52,7 @@ for (const op of loadOperations()) {
       const expected = row?.expect[role as Role];
       test(`${role} -> ${expected === 'allow' ? 'allowed' : expected}`, async ({ as }) => {
         test.info().annotations.push({ type: 'waits-on', description: `API: ${op.key}` });
+        if (row!.unproven?.includes(role as Role)) test.info().annotations.push({ type: 'unproven', description: 'needs PORTICO_TEST_ACCOUNTS: nothing provisions the test accounts yet' });
         const gate = (msg: string) => {
           if (strictSurfaces()) throw new Error(`[strict] ${msg}`);
           test.skip(true, msg);
@@ -78,6 +79,25 @@ for (const op of loadOperations()) {
           expect(json.error!.code as string).toMatch(/^[a-z0-9_.]+$/);
         }
         expect(body).not.toMatch(/\bat [\w.<>]+\(|Exception:|Npgsql|SQLSTATE|stack/i);
+      });
+    }
+
+    // Extra probes on the same route, anonymous (they need no accounts): e.g. a complete valid body that still lacks the token.
+    for (const extra of row?.also ?? []) {
+      test(`anonymous, ${extra.label} -> ${extra.expect}`, async ({ playwright, baseURL }) => {
+        test.info().annotations.push({ type: 'waits-on', description: `API: ${op.key}` });
+        if (!probe!.present) {
+          if (strictSurfaces()) throw new Error(`[strict] waiting on API: ${op.key} - ${probe!.detail}`);
+          test.skip(true, `waiting on API: ${op.key} - ${probe!.detail}`);
+        }
+        const anon = await playwright.request.newContext({ baseURL, ignoreHTTPSErrors: ignoreTls() });
+        try {
+          const res = await send(anon, op.method, resolvePath(op.path, row!), { ...row!, multipart: extra.multipart });
+          expect(res.status(), `${extra.label} on ${op.key}`).toBe(extra.expect);
+          expect(await res.text()).not.toMatch(/\bat [\w.<>]+\(|Exception:|Npgsql|SQLSTATE|stack/i);
+        } finally {
+          await anon.dispose();
+        }
       });
     }
   });

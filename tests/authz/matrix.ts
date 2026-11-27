@@ -37,6 +37,10 @@ export type MatrixRow = {
   multipart?: Record<string, string>;
   /** The error body is an HTML page, not the JSON error envelope. Internals must still not leak. */
   html?: boolean;
+  /** Further probes on the same route: label, body, expected status for the anonymous caller (same envelope rules). */
+  also?: { label: string; multipart: Record<string, string>; expect: number }[];
+  /** Roles whose cells are not yet proven because they need PORTICO_TEST_ACCOUNTS (nothing provisions them yet). */
+  unproven?: Role[];
 };
 
 const all = (e: Expectation) => Object.fromEntries(ROLES.map((r) => [r, e])) as Record<Role, Expectation>;
@@ -61,7 +65,19 @@ export const MATRIX: Record<string, MatrixRow> = {
     multipart: { 'f.legal_name': 'authz probe, not a registration' },
     html: true,
     expect: all(400),
-    why: 'no antiforgery token: open route, refused for every caller, nothing created',
+    why: 'route exists and refuses a bare POST: no antiforgery token, so every caller is refused and nothing is created',
+    // A COMPLETE, otherwise valid body still gets 400 without the token: the refusal is the token check, not the field validation.
+    also: [{
+      label: 'a complete valid body with no token',
+      multipart: {
+        'f.legal_name': 'authz probe complete body', 'f.business_type': 'Retail', 'f.address_line1': '1 Probe Way', 'f.city': 'Lake Forest',
+        'f.state': 'CA', 'f.postal_code': '92630', 'f.contact_name': 'Authz Probe', 'f.contact_email': 'authz-probe@portico-e2e.example',
+        form_version: '1', idempotency_key: 'authz-probe-complete-body-0001',
+      },
+      expect: 400,
+    }],
+    // Only the anonymous cell is proven. Every other role needs a signed-in session, and nothing provisions PORTICO_TEST_ACCOUNTS yet.
+    unproven: ROLES.filter((r) => r !== 'anonymous'),
   },
   'POST /api/public/submissions': { body: {}, expect: all(400), why: 'empty body: open route, validation rejects, nothing created' },
 

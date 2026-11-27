@@ -138,7 +138,7 @@ flow(){ printf "  %-34s %s\n" "$1" "$2"; }
 EP(){ grep -q "$1" api/openapi.yaml 2>/dev/null && echo yes || echo no; }
 # Numbered as docs/SUPERVISOR-CHARTER.md section 2 and tests/e2e/flows.ts: F1 registration with an attachment,
 # F2 claim and update, F3 staff review with MFA and audit, F4 second form type, F5 full export, F6 screen reader.
-F1=$(EP 'public/submissions'); F2=$(EP 'claim');              F3=$(EP 'staff/mfa')
+F1=$(EP 'register/'); F2=$(EP 'claim');              F3=$(EP 'staff/mfa')
 # F4 is the SECOND form type: it needs the public forms endpoint AND both seeded form keys (a contract entry for the endpoint alone
 # says nothing about the second form). F6 is the same public form read by a screen reader, so it shares F1's page and endpoint.
 SEED=db/seed/001_lakeforest.sql

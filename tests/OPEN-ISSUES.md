@@ -23,8 +23,9 @@ On a fixture-only database all ten pass (`tests/db/isolation.spec.ts`, CI job `p
 Fix: run the isolation suite in its own database, and drop `|| true`.
 
 **3. Rate limits will 429 the matrix and e2e** (owner: API, Platform)
-The contract sets 5 submissions/hour and 20 per day per IP. The matrix alone
-sends 8 submissions from one CI IP. A test-environment override is needed
+The contract sets 5 submissions/hour and 20 per day per IP, on both `POST /api/public/submissions` and
+`POST /register/{key}`. The matrix alone sends 8 + 8 + 1 probes (17) at those two routes from one CI IP, before any
+e2e spec submits. A test-environment override is needed
 (config, not a code path that ships enabled).
 
 **4. Test accounts and fixture reset** (owner: API, Platform)
