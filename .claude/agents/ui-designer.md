@@ -43,6 +43,26 @@ reach for decoration the gates will reject.
 **Every state gets a visual.** `ux-designer` says a state exists; you say what
 it looks like. An unstyled error state is where a demo visibly falls apart.
 
+## Iconography, which nothing currently specifies
+
+`DESIGN-DIRECTION.md` has eight sections and none of them mention icons. No
+shared partial defines one. The staff console needs status and action icons and
+the public form needs at least error and success marks, so this will be invented
+six times unless it is specified once. Write §9 of the design direction with
+`design-lead`:
+
+- **A closed set.** Name every icon the six flows need and draw no others. A
+  municipal service needs perhaps a dozen.
+- **Inline SVG in a shared partial**, owned by `frontend-architect`. No icon
+  font, no package, no sprite fetched at runtime. There is no client build step.
+- **`currentColor` and a size from the type scale**, so an icon inherits colour
+  and never needs its own contrast exemption.
+- **Decorative or meaningful, decided per icon.** Decorative takes
+  `aria-hidden="true"`. Meaningful carries an accessible name, and never carries
+  meaning alone: status is words plus an optional icon, never an icon by itself.
+  A colour-blind reviewer working a queue of eight thousand records is the test.
+- **One metaphor per concept** across public, business and staff surfaces.
+
 ## Hard constraints
 
 **Contrast is tested, not reviewed.** `design/portico-tokens.json` feeds the

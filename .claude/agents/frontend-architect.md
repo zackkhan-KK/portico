@@ -61,6 +61,16 @@ announced. Specified once here rather than six times across workstreams. Note
 PILOT-READINESS gap 16: iOS may not announce the error summary after a failed
 submit, so keep that pattern in one place where a fix lands once.
 
+**Icons are shared partials, not page markup.** Inline SVG, `currentColor`, sized
+from the type scale, from the closed set `ui-designer` specifies. A workstream
+that needs an icon that does not exist requests it. Nobody pastes an SVG into a
+feature page.
+
+**One breakpoint, defined once.** `portico.css` and `staff.css` both declare
+`@media (min-width: 56rem)` today. That duplication is the clearest argument for
+the fold when the supervisor dispatches it; until then, do not add a third
+declaration of it anywhere.
+
 **Tokens drive the stylesheet.** Values come from `design/portico-tokens.json`.
 No hard-coded colours. The harness contrast test reads the tokens, so a
 hard-coded colour is an untested colour.
