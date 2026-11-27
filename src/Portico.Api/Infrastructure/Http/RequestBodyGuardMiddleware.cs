@@ -78,8 +78,10 @@ public sealed class RequestBodyGuardMiddleware
 
         // Memory only: the threshold is the limit, so no byte of an unauthenticated body is written to disk. The buffer's own
         // limit sits one read above ours, so it never fires first: the byte count below decides.
+        // The server's own cut-off, in front of ours. It may be LOWERED to our limit, never RAISED: a stage in front of this one (W2.2's
+        // public routes set 256 KB) may already have set a lower one, and a configured override must not lift it.
         if (ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } maxSize)
-            maxSize.MaxRequestBodySize = limit;   // the server's own cut-off, in front of ours
+            maxSize.MaxRequestBodySize = maxSize.MaxRequestBodySize is { } existing ? Math.Min(existing, limit) : limit;
         request.EnableBuffering(bufferThreshold: limit + ReadSize, bufferLimit: limit + ReadSize);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         deadline.CancelAfter(_timeout);
