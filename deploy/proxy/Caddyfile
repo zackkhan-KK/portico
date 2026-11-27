@@ -1,0 +1,57 @@
+# REFERENCE TLS proxy for Portico (Caddy 2). It runs on the VM, outside the Compose stack, and forwards to the app's published loopback port.
+# Nothing here is a secret. Every environment-specific value is an environment variable, so the same file is what the proofs run (deploy/proof/prove.sh proxy):
+#   PORTICO_BASE_DOMAIN   the base domain: tenants are the FIRST label, https://<tenant>.<base domain>            e.g. portico.example
+#   PORTICO_CERT_FILE     the WILDCARD certificate (*.<base domain>), PEM chain                                    e.g. /etc/portico/tls/wildcard.pem
+#   PORTICO_KEY_FILE      its private key                                                                           e.g. /etc/portico/tls/wildcard.key
+#   PORTICO_UPSTREAM      where the app listens: 127.0.0.1:8080 on the VM (the published port of deploy/compose.yaml)
+#   PORTICO_BODY_SECONDS  how long a request body may take to arrive. SET IT TO INTAKE_BODY_DEADLINE_SECONDS in deploy/.env: the proxy cuts a slow body at the same moment the app does
+#   PORTICO_BODY_MAX      the largest request body the proxy passes on. 56MB: the public form's post limit (FormModel.PostLimitBytes, 5 files of at most 10 MB plus the fields)
+#
+# WHY A WILDCARD CERTIFICATE SUPPLIED BY FILE. Tenants are subdomains, so the certificate must cover *.<base domain>. A wildcard cannot be issued over the HTTP challenge; obtain it
+# by DNS challenge with your DNS provider's tooling (certbot, lego, acme.sh) and renew it there. Caddy then serves the file; reload it after a renewal (`caddy reload`).
+#
+# WHAT THIS PROXY MUST DO, and what deploy/proof/prove.sh proxy checks of it:
+#   HSTS                 Strict-Transport-Security on every HTTPS response
+#   TLS 1.2 and up       1.0 and 1.1 are refused
+#   port 80              a permanent redirect to https, never a response served over HTTP
+#   OVERWRITE forwarded headers: whatever a client sends in X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host or Forwarded is REPLACED, never appended to. The app believes
+#                        X-Forwarded-For from this proxy only (Http__TrustedProxies__0), so a header a client invented must not survive the hop.
+#   body cap + timeouts  a body past PORTICO_BODY_MAX is refused (413); a body that does not arrive within PORTICO_BODY_SECONDS is cut
+{
+	# The certificate is supplied, and port 80 is handled below: nothing is obtained or redirected automatically.
+	auto_https off
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body {$PORTICO_BODY_SECONDS}s
+			idle 120s
+		}
+	}
+}
+
+# Port 80: redirect, nothing else.
+http:// {
+	redir https://{host}{uri} permanent
+}
+
+https://*.{$PORTICO_BASE_DOMAIN} {
+	tls {$PORTICO_CERT_FILE} {$PORTICO_KEY_FILE} {
+		protocols tls1.2 tls1.3
+	}
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	request_body {
+		max_size {$PORTICO_BODY_MAX}
+	}
+	reverse_proxy {$PORTICO_UPSTREAM} {
+		# header_up with a value REPLACES the header the client sent.
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		# The standard Forwarded header is not used by the app; a client-supplied one is removed, not passed on.
+		header_up -Forwarded
+		transport http {
+			response_header_timeout 90s
+		}
+	}
+}

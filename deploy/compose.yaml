@@ -2,21 +2,46 @@
 #   cp deploy/.env.example deploy/.env      # fill in the secrets (git-ignored)
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build --wait
 #
-#   db       Postgres 16. Self-managed, so migrations can run as the real `postgres` superuser. Not published: only the stack reaches it.
+#   db       Postgres 16. Self-managed, so migrations can run as the real `postgres` superuser. On an internal network: nothing outside the stack reaches it.
 #   migrate  One-shot. The ordered chain (db/migrations/*.sql, 990_role_grants.sql last once it exists), then one password per role.
 #   clamd    ClamAV sidecar. Malware scanning FAILS CLOSED: the app is unhealthy until clamd answers, and a file is never served unscanned.
-#   app      The Portico web app and API. Non-root, read-only root filesystem; writes only /tmp and the three mounted volumes.
+#   app      The Portico web app and API. Non-root, read-only root filesystem; writes only /tmp (noexec) and the three mounted volumes.
+# The dedicated scanner process (W2.4 gap 21c: `--role scanner`, the only holder of the scanner login) is deploy/compose.scanner.yaml, added when that slice is in the build.
 # ONE app instance: the invitation throttle is in memory, so N instances multiply its limits (gap 9a), and the three pools (30 + 10 + 4 = 44) stay inside
 # Postgres' max_connections=100 minus a reserve of 20 (gap 22; deploy/README.md has the arithmetic).
-name: portico
-
+#
+# NETWORKS (deploy/README.md, "Segmentation"). Three, so a compromise of one service reaches only what that service needs:
+#   dbnet    internal: no route out, no published port. app, db, migrate. Postgres is reachable from nothing else.
+#   scannet  app and clamd. NOT internal: clamd must reach the signature mirrors (freshclam). Nothing else is on it.
+#   edge     app only, with a PINNED subnet (172.28.0.0/24, gateway .1). The app's port is published on 127.0.0.1; a TLS proxy on the VM forwards to it, so the app sees
+#            the proxy as the bridge gateway, 172.28.0.1. Http__TrustedProxies__0 names exactly that address and nothing wider: X-Forwarded-For is believed from it and from
+#            nothing else, so a client cannot choose its own address. Change the subnet and the setting together (PORTICO_EDGE_SUBNET, PORTICO_TRUSTED_PROXY).
+#
+# PINS. Images are pinned by digest (the tag is kept for the reader). deploy/README.md, "Updating a pin", says how to move one.
 x-restart: &restart
   restart: unless-stopped
 
+# Every service rotates its log: json-file, 10 MB x 5 files, so no container can fill the VM's disk with its own output.
+x-logging: &logging
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+# What a service needs and nothing else (deploy/README.md, "Resource limits"). mem_limit = memswap_limit: no swap, so an out-of-memory container is killed, not slowed.
 services:
   db:
-    <<: *restart
-    image: postgres:16
+    <<: [*restart, *logging]
+    image: postgres:16@sha256:e17e86066e5ef83e0952a9347f5c792b7ece00972e2aa787a6986f471b3dd3d5
+    mem_limit: ${DB_MEM_LIMIT:-2g}
+    memswap_limit: ${DB_MEM_LIMIT:-2g}
+    pids_limit: 1024
+    oom_score_adj: -500          # the last to be chosen when the VM runs out of memory
+    # The image's entrypoint starts as root, fixes ownership of the data directory and drops to `postgres`; these are the capabilities that takes, and no others.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in deploy/.env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
@@ -32,17 +57,24 @@ services:
       timeout: 5s
       retries: 20
       start_period: 10s
-    networks: [internal]
+    networks: [dbnet]
 
   migrate:
+    <<: *logging
     image: portico-migrate:${PORTICO_TAG:-local}
     build:
       context: ${PORTICO_SRC:-..}
       dockerfile: deploy/Dockerfile
       target: migrate
     restart: "no"
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     depends_on:
       db: { condition: service_healthy }
+    # No seed variable here: a production database is never seeded by this job. The proof overlay (deploy/compose.proof.yaml) sets PORTICO_SEED_FILES.
     environment:
       PGHOST: db
       PGUSER: postgres
@@ -51,15 +83,23 @@ services:
       PORTICO_APP_PASSWORD: ${PORTICO_APP_PASSWORD:?set PORTICO_APP_PASSWORD in deploy/.env}
       PORTICO_AUTH_PASSWORD: ${PORTICO_AUTH_PASSWORD:?set PORTICO_AUTH_PASSWORD in deploy/.env}
       PORTICO_SCANNER_PASSWORD: ${PORTICO_SCANNER_PASSWORD:?set PORTICO_SCANNER_PASSWORD in deploy/.env}
-      PORTICO_SEED_FILES: ${PORTICO_SEED_FILES:-}
-    networks: [internal]
+    networks: [dbnet]
 
   clamd:
-    <<: *restart
-    image: clamav/clamav-debian:stable
+    <<: [*restart, *logging]
+    image: clamav/clamav-debian:stable@sha256:cce3e1a43ae2bb40e11335c52c0e1e98273b12fa3d587e617f63a6907cc4b70b
+    mem_limit: ${CLAMD_MEM_LIMIT:-3g}
+    memswap_limit: ${CLAMD_MEM_LIMIT:-3g}
+    pids_limit: 256
+    oom_score_adj: 500           # the first to be chosen when the VM runs out of memory: it restarts, and the app fails closed while it is gone
+    # The image starts as root, fixes ownership of /var/lib/clamav and runs clamd and freshclam as `clamav`; these are the capabilities that takes, and no others.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - clamav:/var/lib/clamav
-      # StreamMaxLength equals the attachment cap (10 MB), so a file the app accepts is never one clamd cuts off.
+      # StreamMaxLength equals the attachment cap (10 MB), so a file the app accepts is never one clamd cuts off. AlertEncrypted yes is in this file: without it clamd answers OK
+      # for a password-protected PDF and the scanner would release a file nobody looked inside (W2.7). deploy/check-scanner.sh fails when it is off.
       - ./clamd.conf:/etc/clamav/clamd.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
@@ -67,15 +107,18 @@ services:
       timeout: 10s
       retries: 30
       start_period: 120s      # the first start downloads the signature database
-    networks: [internal]
+    networks: [scannet]
 
   app:
-    <<: *restart
+    <<: [*restart, *logging]
     image: portico-app:${PORTICO_TAG:-local}
     build:
       context: ${PORTICO_SRC:-..}
       dockerfile: deploy/Dockerfile
       target: app
+    mem_limit: ${APP_MEM_LIMIT:-1g}
+    memswap_limit: ${APP_MEM_LIMIT:-1g}
+    pids_limit: 512
     depends_on:
       migrate: { condition: service_completed_successfully }
       clamd: { condition: service_healthy }
@@ -85,8 +128,9 @@ services:
     # process in front it exits (code 134), `restart` retries, and a bad configuration is visible instead of a hung container.
     init: true
     read_only: true
+    # noexec,nosuid: nothing written to /tmp can be run from there (a dropped binary or script), and no setuid bit means anything.
     tmpfs:
-      - /tmp:size=64m,mode=1777
+      - /tmp:size=64m,mode=1777,noexec,nosuid
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     ports:
@@ -108,16 +152,26 @@ services:
       Attachments__IpHashKey: ${ATTACHMENTS_IP_HASH_KEY:?set ATTACHMENTS_IP_HASH_KEY in deploy/.env}
       Scanner__Clamd__Endpoint: tcp://clamd:3310
       Intake__BodyDeadlineSeconds: ${INTAKE_BODY_DEADLINE_SECONDS:?set INTAKE_BODY_DEADLINE_SECONDS in deploy/.env}
+      # The one proxy whose X-Forwarded-For the app believes: the bridge gateway of `edge`, which is what the app sees when the VM's TLS proxy connects to the published port.
+      # Never empty in a proxied deployment (deploy/proof/check-config.sh fails the build when it is), never a wildcard (the app refuses one).
+      Http__TrustedProxies__0: ${PORTICO_TRUSTED_PROXY:?set PORTICO_TRUSTED_PROXY in deploy/.env (the edge network's gateway, 172.28.0.1)}
       # Read by the container health check only.
       PORTICO_HEALTH_HOST: ${PORTICO_HEALTH_HOST:?set PORTICO_HEALTH_HOST in deploy/.env}
       PORTICO_REQUIRE_SCANNER: "1"
+      # Signature freshness (deploy/healthcheck.sh): the app is unhealthy when clamd's newest signature database is older than this many hours. The owner sets the number
+      # and whether a stale database FAILS CLOSED (fail, the default) or only reports (warn).
+      PORTICO_SIGNATURE_MAX_AGE_HOURS: ${PORTICO_SIGNATURE_MAX_AGE_HOURS:-72}
+      PORTICO_SIGNATURE_STALE: ${PORTICO_SIGNATURE_STALE:-fail}
     healthcheck:
       test: ["CMD", "/usr/local/bin/healthcheck.sh"]
       interval: 15s
       timeout: 8s
       retries: 3
       start_period: 60s
-    networks: [internal]
+    networks:
+      edge: { priority: 100 }     # the default route and the published port go through the pinned network
+      dbnet: {}
+      scannet: {}
 
 volumes:
   pgdata:
@@ -127,4 +181,11 @@ volumes:
   clamav:
 
 networks:
-  internal:
+  dbnet:
+    internal: true
+  scannet:
+  edge:
+    ipam:
+      config:
+        - subnet: ${PORTICO_EDGE_SUBNET:-172.28.0.0/24}
+          gateway: ${PORTICO_EDGE_GATEWAY:-172.28.0.1}

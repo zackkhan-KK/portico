@@ -1,0 +1,59 @@
+# OVERLAY: the scan worker as a service of its own (W2.4 gap 21c). Use it WHEN the build contains that slice (`--role scanner`, src/Portico.Api/Features/Scanning/ScannerHost.cs):
+#   docker compose -f deploy/compose.yaml -f deploy/compose.scanner.yaml --env-file deploy/.env up -d --build --wait
+# Why: portico_scanner is the only login that may mark a file `clean`. If the web process held it, a compromise of the web process could release any file. So the web service
+# gets neither the scanner connection string nor clamd's address (it refuses to start with the scanner credential), and the scanner is a SEPARATE CONTAINER, which is a
+# separate PID namespace and user (a shared one would let the web process read /proc/<scanner>/environ, docs/RUN-THE-BUILD.md on w2.4-scanner).
+# The scanner serves no HTTP. It is supervised by Compose (restart: unless-stopped), and it should be alerted on: it logs `Scan pass N finished` every
+# Scanner:Worker:IntervalSeconds, and silence is the alarm (deploy/README.md, "Monitoring").
+services:
+  scanner:
+    image: portico-app:${PORTICO_TAG:-local}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+    # `--role scanner` is the ONLY argument: a credential on argv is visible to every process on the machine, and the scanner refuses any other.
+    command: ["--role", "scanner"]
+    user: "10001:10001"
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${SCANNER_MEM_LIMIT:-512m}
+    memswap_limit: ${SCANNER_MEM_LIMIT:-512m}
+    pids_limit: 256
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      clamd: { condition: service_healthy }
+    volumes:
+      - attachments:/data/attachments:ro     # it reads the stored files and hashes exactly what clamd sees; it never writes them
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__Scanner: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_scanner;Password=${PORTICO_SCANNER_PASSWORD};Keepalive=30;Maximum Pool Size=${PORTICO_SCANNER_POOL:-4}"
+      Scanner__Clamd__Endpoint: tcp://clamd:3310
+      Attachments__RootPath: /data/attachments
+      # The scanner serves no HTTP, so its health is clamd's: it answers PING and its signatures are fresh (healthcheck.sh with the app part switched off).
+      PORTICO_HEALTH_APP: "0"
+      PORTICO_REQUIRE_SCANNER: "1"
+      PORTICO_SIGNATURE_MAX_AGE_HOURS: ${PORTICO_SIGNATURE_MAX_AGE_HOURS:-72}
+      PORTICO_SIGNATURE_STALE: ${PORTICO_SIGNATURE_STALE:-fail}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
+    networks: [dbnet, scannet]
+
+  app:
+    environment:
+      ConnectionStrings__Scanner: !reset null
+      Scanner__Clamd__Endpoint: !reset null
+      PORTICO_REQUIRE_SCANNER: "0"
+    depends_on:
+      clamd: !reset null
+      scanner: { condition: service_healthy }
+    networks:
+      scannet: !reset null

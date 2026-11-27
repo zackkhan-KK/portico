@@ -1,6 +1,11 @@
-# PROOF OVERLAY, never used in a deployment: it publishes the database, serves the app over HTTPS with a throwaway self-signed certificate (the
-# __Host- cookies and the antiforgery cookie need HTTPS, so the served Playwright specs cannot run over plain HTTP), and loads the same two tenants CI
-# serves (db/seed/001_lakeforest.sql and tests/fixtures/serve-othercity.sql). deploy/proof/prove.sh drives it:
+# PROOF OVERLAY, never used in a deployment. It makes the stack look like production from the outside and adds what a proof needs:
+#   * the app serves PLAIN HTTP and a TLS proxy (deploy/proxy/Caddyfile, the reference config itself) terminates TLS in front of it, as in production. The browser-facing HTTPS
+#     port is the proxy's. A browser write through this hop is refused with 403 while the app ignores X-Forwarded-Proto (PILOT-READINESS gap 24, W1): the served specs
+#     show that truthfully instead of serving HTTPS from the app itself, which production never does.
+#   * the database is published on loopback (the proof reads it), and the same two tenants CI serves are loaded (db/seed/001_lakeforest.sql, tests/fixtures/serve-othercity.sql).
+#     PORTICO_SEED_FILES lives here and ONLY here: the production compose file never seeds.
+#   * the proxy sits at a fixed address on `edge`, 172.28.0.2, and the app trusts that address (and the gateway, which is what a proxy running on the VM would be).
+# deploy/proof/prove.sh drives it:
 #   docker compose -p <name> -f deploy/compose.yaml -f deploy/compose.proof.yaml --env-file <env> up -d --wait
 services:
   db:
@@ -10,14 +15,45 @@ services:
     environment:
       PORTICO_SEED_FILES: 001_lakeforest.sql:serve-othercity.sql
     volumes:
+      - ${PORTICO_SRC:-..}/db/seed:/seed:ro
       - ../tests/fixtures/serve-othercity.sql:/seed/serve-othercity.sql:ro
   app:
     environment:
-      ASPNETCORE_URLS: https://+:8080
-      ASPNETCORE_Kestrel__Certificates__Default__Path: /certs/cert.pfx
-      ASPNETCORE_Kestrel__Certificates__Default__Password: proof
-      PORTICO_HEALTH_SCHEME: https
+      # The proxy (172.28.0.2) and the bridge gateway (172.28.0.1, a proxy on the VM) are the proxies. Two entries are an explicit list, never a range.
+      Http__TrustedProxies__1: ${PORTICO_PROOF_PROXY_ADDRESS:-172.28.0.2}
       # As bin/serve-app.sh does for the app served in CI: the specs sign the same three staff accounts in for every test and exceed the 60 a minute the staff API allows.
       Limits__StaffRequestsPerMinute: "5000"
+  proxy:
+    image: caddy:2@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+    mem_limit: 256m
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /config:size=8m,mode=1777
+      - /data:size=8m,mode=1777
+    depends_on:
+      app: { condition: service_healthy }
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    environment:
+      PORTICO_BASE_DOMAIN: localhost
+      PORTICO_CERT_FILE: /certs/cert.pem
+      PORTICO_KEY_FILE: /certs/key.pem
+      PORTICO_UPSTREAM: app:8080
+      PORTICO_BODY_SECONDS: ${INTAKE_BODY_DEADLINE_SECONDS:?set INTAKE_BODY_DEADLINE_SECONDS in deploy/.env}
+      PORTICO_BODY_MAX: 56MB
     volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${PROOF_CERT_DIR:?set PROOF_CERT_DIR}:/certs:ro
+    ports:
+      - "127.0.0.1:${PROOF_TLS_PORT:?set PROOF_TLS_PORT}:443"
+      - "127.0.0.1:${PROOF_HTTP_PORT:?set PROOF_HTTP_PORT}:80"
+    networks:
+      edge:
+        ipv4_address: ${PORTICO_PROOF_PROXY_ADDRESS:-172.28.0.2}
