@@ -31,7 +31,7 @@ public sealed class RequestDbPromotionTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task The_claim_failed_row_written_after_a_rollback_is_the_anonymous_caller_not_the_promoted_account()
+    public async Task A_rolled_back_identity_cannot_mint()
     {
         var account = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("promote-audit"));
         await using var db = await fx.OpenPrivilegedAsync();
@@ -48,9 +48,12 @@ public sealed class RequestDbPromotionTests(PorticoFixture fx)
             new { h = doc.RootElement.GetProperty("mint_hash").GetString() }));
 
         var fresh = (await db.QueryAsync<long>(Sql, new { t = fx.LakeForestId })).Where(id => !existing.Contains(id)).ToList();
+        // INCIDENTAL, not the proof: record_auth_event writes 'system' rows whatever identity the connection holds, so this
+        // audit assertion cannot tell a resurrected identity from a dropped one. What kills the _promoted.Clear() mutant is
+        // the refused mint above and the identity states in the first test.
         var row = await db.QuerySingleAsync<(string ActorType, Guid? ActorId)>(
             "select actor_type, actor_id from audit_event where id = @id", new { id = Assert.Single(fresh) });
         Assert.Equal("system", row.ActorType);
-        Assert.Null(row.ActorId);   // not the account that was promoted (and rolled back) a moment earlier
+        Assert.Null(row.ActorId);
     }
 }

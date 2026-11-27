@@ -6,6 +6,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Dapper;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Portico.Api.Tests.Infrastructure;
 
 namespace Portico.Api.Tests;
@@ -73,6 +75,22 @@ public sealed class ClaimTests(PorticoFixture fx)
         return await db.ExecuteScalarAsync<long>(
             "select count(*) from audit_event where tenant_id = @t and action = 'claim.failed' and after->>'reason' = @reason",
             new { t = fx.LakeForestId, reason });
+    }
+
+    [Fact]
+    public void The_log_capture_sees_every_level_so_a_secret_in_a_debug_or_trace_line_could_not_hide()
+    {
+        // The "never logged" assertions are only worth anything if the capture would SEE a line at the lowest levels.
+        using var factory = new PorticoApiFactory(fx.AppConnectionString);
+        using var client = factory.CreateClient();   // starts the host
+        var probe = "probe-" + Guid.NewGuid().ToString("N");
+        var logger = factory.Services.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>().CreateLogger("probe");
+        logger.LogTrace("trace {Probe}", probe + "-trace");
+        logger.LogDebug("debug {Probe}", probe + "-debug");
+
+        var captured = string.Join("\n", factory.CapturedLogs());
+        Assert.Contains(probe + "-trace", captured);
+        Assert.Contains(probe + "-debug", captured);
     }
 
     [Fact]

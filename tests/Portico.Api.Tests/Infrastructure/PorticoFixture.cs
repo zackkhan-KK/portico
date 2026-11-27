@@ -178,6 +178,22 @@ public sealed class PorticoFixture : IAsyncLifetime
         return new ClaimSeed(businessId, token, legalName, contactEmail);
     }
 
+    /// <summary>
+    /// The active form definition of this key in this tenant, created if the seed gave the tenant none. Idempotent, and the
+    /// ONE helper for it (W4.2 uses it too): a test must never build a submission on a definition that is not there.
+    /// </summary>
+    public async Task<Guid> EnsureFormDefinitionAsync(Guid tenantId, string key)
+    {
+        await using var db = await OpenPrivilegedAsync();
+        await db.ExecuteAsync("""
+            insert into form_definition (tenant_id, key, version, title, schema, is_active)
+            select @tenantId, @key, 1, 'Test form', '{"fields":[]}'::jsonb, true
+            where not exists (select 1 from form_definition where tenant_id = @tenantId and key = @key and is_active)
+            """, new { tenantId, key });
+        return await db.ExecuteScalarAsync<Guid>(
+            "select id from form_definition where tenant_id = @tenantId and key = @key and is_active order by version desc limit 1", new { tenantId, key });
+    }
+
     public async Task DisposeAsync()
     {
         if (Factory is not null) await Factory.DisposeAsync();
@@ -251,7 +267,15 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
-        builder.ConfigureLogging(l => l.AddProvider(new CapturingProvider(_logs)));
+        // Capture EVERY level: a "the token is never logged" assertion means nothing if Debug and Trace lines were filtered
+        // out before the capture saw them (the host's own defaults drop them).
+        builder.ConfigureLogging(l =>
+        {
+            l.ClearProviders();
+            l.SetMinimumLevel(LogLevel.Trace);
+            l.AddFilter(null, LogLevel.Trace);
+            l.AddProvider(new CapturingProvider(_logs));
+        });
         builder.UseSetting("ConnectionStrings:App", appConnectionString);
         // The sign-in login: same server and database as whatever app connection the test uses, as portico_auth.
         // A test about the Auth connection overrides ConnectionStrings:Auth through `settings`.
