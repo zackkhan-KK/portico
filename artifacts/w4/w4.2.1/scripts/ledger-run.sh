@@ -30,6 +30,8 @@ trap cleanup EXIT
 PGPORT=$(docker port "$NAME" 5432/tcp | head -1 | awk -F: '{print $NF}')
 export PGPORT
 for i in $(seq 1 60); do psql -X -q -d postgres -c 'select 1' >/dev/null 2>&1 && break; sleep 1; done
+# This run created the cluster, so it is the one to mark it (bin/serve-app.sh refuses a server that was not marked as a throwaway: bin/throwaway-guard.sh).
+bin/mark-throwaway-cluster.sh || exit 3
 export APPDB=portico_ledger
 
 {

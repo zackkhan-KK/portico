@@ -46,6 +46,11 @@ it serves). No variable set when the tool runs can stand in for it. `--keys` mus
 `DataProtection:KeysPath` (serve-app.sh: `<work dir>/keys`), because the TOTP secrets are protected with that key ring. For a local run
 with its own app, `tests/scripts/e2e-local.sh` does all of this.
 
+`bin/serve-app.sh` itself creates a database and sets the role passwords, so it applies the same rule one level up (`bin/throwaway-guard.sh`): it refuses a connection that is not to this machine
+(PGHOST a loopback address, `localhost` or a socket directory; a PGHOSTADDR, PGSERVICE or host list is refused) and a CLUSTER that was not marked as a throwaway by whoever created it:
+`PGHOST=127.0.0.1 PGPORT=... PGUSER=postgres PGPASSWORD=... bin/mark-throwaway-cluster.sh`, once, on a Postgres you just started to be thrown away (it sets the comment `portico:e2e-throwaway-cluster`
+on that server's `postgres` database; CI's app job does it in its own step). No variable overrides the refusal. Never mark a server that holds real data.
+
 ## Environment
 
 | Variable | Used for |
