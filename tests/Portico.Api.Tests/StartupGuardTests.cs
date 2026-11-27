@@ -131,6 +131,8 @@ public sealed class StartupGuardTests(PorticoFixture fx)
     [InlineData("grant insert on claim_token to portico_app", "revoke insert on claim_token from portico_app", "claim_token")]
     [InlineData("grant insert on app_session to portico_app", "revoke insert on app_session from portico_app", "app_session")]
     [InlineData("grant update on business_account to portico_app", "revoke update on business_account from portico_app", "business_account")]
+    [InlineData("grant update on staff_user to portico_app", "revoke update on staff_user from portico_app", "staff_user")]
+    [InlineData("grant insert on staff_user to portico_app", "revoke insert on staff_user from portico_app", "staff_user")]
     [InlineData("alter role portico_auth bypassrls", "alter role portico_auth nobypassrls", "BYPASSRLS")]
     [InlineData("grant portico_definer to portico_auth", "revoke portico_definer from portico_auth", "portico_definer")]
     public async Task App_refuses_to_start_when_the_two_login_split_of_migration_010_has_drifted(

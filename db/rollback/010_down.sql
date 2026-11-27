@@ -195,7 +195,7 @@ alter policy definer_insert_actor_type on audit_event to portico_definer
 
 -- 9. portico_app's writes on the session, token and account tables, as 002-003 left them.
 grant insert, update on app_session, auth_token, login_attempt to portico_app;
-grant insert, update, delete on claim_token, business_account to portico_app;
+grant insert, update, delete on claim_token, business_account, staff_user to portico_app;
 
 -- 10. EXECUTE as 005-009 left it: the sign-in functions go back to portico_app (010 moved them to portico_auth),
 -- and the definer loses the one non-definer function 010 let it call. The two retention indexes are KEPT on

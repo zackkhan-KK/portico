@@ -150,6 +150,11 @@ revoke insert, update, delete on app_session, auth_token, login_attempt, claim_t
 -- Accounts exist only through register_business_account, and change only through the definer functions
 -- (the application issues no direct write to business_account; it only reads its own row).
 revoke insert, update, delete on business_account from portico_app;
+-- Staff members are never written by the request path. 002 granted portico_app insert, update and delete here, which
+-- let an injection that sets a staff identity for itself rewrite an administrator's password hash and MFA secret, or
+-- raise its own role, and then SIGN IN normally: a login made by data rather than minted by a function. SELECT stays
+-- (under the tenant policy). Nothing in src writes staff_user; anything that needs to later goes through a definer function.
+revoke insert, update, delete, truncate on staff_user from portico_app;
 
 -- ---------------------------------------------------------------------------
 -- 2. Schema: recipient email, integrity constraints, indexes.

@@ -506,6 +506,18 @@ begin
   end loop;
 end $t$;
 
+-- [SU] staff_user is write-denied to portico_app like the session and token tables: every write is "permission denied"
+-- (raised before any policy is consulted), for the strongest actor there is, staff of the row's own tenant.
+set role portico_app;
+select cc_ctx(current_setting('cc.ta'), 'staff', '');
+select cc_expect_refused('update staff_user set role = ''staff_admin'' where tenant_id = current_setting(''cc.ta'')::uuid',
+  '[SU1] staff of tenant A cannot update a staff_user row (no UPDATE grant)', 'permission denied%');
+select cc_expect_refused('insert into staff_user (tenant_id, email, password_hash, display_name, role) values (current_setting(''cc.ta'')::uuid, ''cc-su@cc.test'', ''H'', ''x'', ''staff_admin'')',
+  '[SU2] staff of tenant A cannot insert a staff_user row (no INSERT grant)', 'permission denied%');
+select cc_expect_refused('delete from staff_user where tenant_id = current_setting(''cc.ta'')::uuid',
+  '[SU3] staff of tenant A cannot remove a staff_user row (no DELETE grant)', 'permission denied%');
+reset role;
+
 -- [PL] The write-denied tables are protected by TWO things, and the behavioural assertions above only see the
 -- first through reads: portico_app has no write grant (privileges), and the staff_only policy still gates every
 -- read. They also depend on the definer policies that let the functions write. List them, so a dropped or

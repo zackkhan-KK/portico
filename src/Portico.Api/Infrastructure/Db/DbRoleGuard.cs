@@ -43,7 +43,7 @@ public sealed class DbRoleGuard(
     ];
 
     /// <summary>Tables the request-path role may only read (every write is a definer function, executed by portico_auth).</summary>
-    internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account"];
+    internal static readonly string[] WriteRevokedFromApp = ["app_session", "auth_token", "login_attempt", "claim_token", "business_account", "staff_user"];
 
     public async Task StartAsync(CancellationToken ct)
     {
