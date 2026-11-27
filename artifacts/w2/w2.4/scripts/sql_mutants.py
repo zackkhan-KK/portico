@@ -39,18 +39,38 @@ mutants = [
     ('R4 the quota index is not created', "create index if not exists upload_intent_quota_idx on upload_intent (tenant_id, created_at);", "-- MUTANT: no quota index"),
 ]
 lines = [head, 'command: python3 artifacts/w2/w2.4/scripts/sql_mutants.py ' + out, 'runner: db/tests/submit_v2_011_test.sql against a database built from db/migrations with ONE mutated copy of 011', '']
-survived = 0
+RELEASE = ("do $$ begin if exists (select 1 from pg_roles where rolname = 's011_probe') then execute 'drop owned by s011_probe'; end if; end $$")
+
+def run_suite(db, migration):
+    r = subprocess.run(['sh', root + '/artifacts/w2/w2.4/scripts/sqlsuite.sh', db, migration], capture_output=True, text=True, cwd=root)
+    # The suite's probe role is cluster-wide: a database left with grants to it (a run that stopped before its own revoke) would make the NEXT run's `drop role`
+    # fail. Release them here, so one mutant's failure can never be mistaken for another's result.
+    subprocess.run(['psql', '-X', '-q', '-d', db, '-c', RELEASE], capture_output=True, text=True)
+    out = r.stdout.splitlines()
+    passes = next((int(l.split(':')[1]) for l in out if l.startswith('passes:')), -1)
+    return out, passes
+
+# CONTROL: the unmutated migration must pass the whole suite, so a mutant that stops early for any OTHER reason cannot be read as a survivor.
+control_file = '%s/011_control_%d.sql' % (os.environ.get('TMPDIR', '/tmp'), os.getpid())
+open(control_file, 'w').write(src)
+c_out, expected = run_suite('w24_m_control_%d' % os.getpid(), control_file)
+assert expected > 0 and not any('ERROR' in l or 'FAIL' in l for l in c_out), 'the control (unmutated) run is not green: ' + ' | '.join(c_out)
+lines.append('control: the unmutated migration passes the whole suite (%d passes)' % expected)
+lines.append('')
+
+survived = infra = 0
 for name, old, new in mutants:
     assert src.count(old) == 1, (name, src.count(old))
     mutated = '%s/011_mutant_%d.sql' % (os.environ.get('TMPDIR', '/tmp'), os.getpid())
     open(mutated, 'w').write(src.replace(old, new, 1))
     db = 'w24_m_%s_%d' % (name.split()[0].lower(), os.getpid())
-    r = subprocess.run(['sh', root + '/artifacts/w2/w2.4/scripts/sqlsuite.sh', db, mutated], capture_output=True, text=True, cwd=root)
-    res = [l for l in r.stdout.splitlines() if 'FAIL' in l or 'passes' in l or 'failed to apply' in l]
-    killed = any('FAIL' in l or 'failed to apply' in l for l in res)
-    survived += 0 if killed else 1
-    lines.append(('KILLED   ' if killed else 'SURVIVED ') + name + '\n    ' + '\n    '.join(l[:230] for l in res))
+    out, passes = run_suite(db, mutated)
+    res = [l for l in out if 'FAIL' in l or 'passes' in l or 'failed to apply' in l or 'ERROR' in l]
+    if any('FAIL' in l or 'failed to apply' in l for l in res): verdict = 'KILLED   '
+    elif passes == expected and not any('ERROR' in l for l in res): verdict = 'SURVIVED '; survived += 1
+    else: verdict = 'INFRA    '; infra += 1                       # stopped early for a reason that is not an assertion: NOT a result either way
+    lines.append(verdict + name + '\n    ' + '\n    '.join(l[:230] for l in res))
 lines.append('')
-lines.append('result: %d mutants, %d killed, %d survived' % (len(mutants), len(mutants) - survived, survived))
+lines.append('result: %d mutants, %d killed, %d survived, %d infra' % (len(mutants), len(mutants) - survived - infra, survived, infra))
 open(root + '/' + out, 'w').write('\n'.join(lines) + '\n')
-print('\n'.join(l for l in lines if l.startswith(('KILLED', 'SURVIVED', 'result'))))
+print('\n'.join(l for l in lines if l.startswith(('KILLED', 'SURVIVED', 'INFRA', 'control', 'result'))))
