@@ -104,7 +104,7 @@ M = [
     ('rate-overflow-not-shared', RATE, sub('key = $"overflow:{(uint)StringComparer.Ordinal.GetHashCode(key) % OverflowShards}";', 'key = $"overflow:{key}";   // MUTANT: every overflow client its own entry'),
      'A_flood_of_live_distinct_clients_keeps_the_table_within_the_ceiling_and_sweeps_at_most_once_in_the_interval'),
     ('rate-lock-removed', RATE, sub('        lock (_gate)\n        {\n            if (_clients.Count > PruneAbove', '        // MUTANT: no lock\n        {\n            if (_clients.Count > PruneAbove'),
-     'Two_hundred_parallel_requests_from_one_client_admit_exactly_the_limit'),
+     'Hammered_by_dedicated_threads_the_limiter_admits_exactly_the_limit_in_every_round'),
     ('rate-boundary-exclusive', RATE, sub('SecondsSince(client.Admitted.Peek(), now) >= Window.TotalSeconds) client.Admitted.Dequeue();', 'SecondsSince(client.Admitted.Peek(), now) > Window.TotalSeconds) client.Admitted.Dequeue();'),
      'A_slot_frees_at_exactly_sixty_seconds_and_not_a_millisecond_before'),
     ('advisory-silent-about-uploads', CAP, sub('ONE upload budget of {UploadsPerMinute} per minute', 'ONE budget of {UploadsPerMinute}'),
