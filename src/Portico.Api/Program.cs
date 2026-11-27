@@ -17,6 +17,7 @@ using Portico.Api.Infrastructure.Auth;
 using Portico.Api.Infrastructure.Db;
 using Portico.Api.Infrastructure.Http;
 using Portico.Api.Infrastructure.Session;
+using Portico.Api.Web;
 
 DefaultTypeMap.MatchNamesWithUnderscores = true;
 
@@ -64,6 +65,11 @@ services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
     o.SerializerOptions.DictionaryKeyPolicy = JsonNamingPolicy.SnakeCaseLower;
 });
+
+// Server-rendered pages and the public intake slice. Pages map through IEndpointModule, so the
+// request pipeline below is unchanged.
+services.AddRazorPages();
+services.AddPorticoWeb();
 
 services.AddSingleton<IEndpointModule, StaffAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();

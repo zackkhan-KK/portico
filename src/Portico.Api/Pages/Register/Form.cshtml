@@ -1,0 +1,86 @@
+@page "/register/{formKey:regex(^[a-z][a-z0-9_]*$)}"
+@model FormModel
+@{
+    var form = Model.Form;
+    ViewData["Title"] = Model.View switch
+    {
+        RegisterView.Received => "Submission received",
+        RegisterView.NotFound => "Form not found",
+        RegisterView.Unavailable => "Form unavailable",
+        _ => form?.Title,
+    };
+}
+
+@switch (Model.View)
+{
+    case RegisterView.NotFound:
+        <h1>Form not found</h1>
+        <p>There is no open form at this address. Check the link you were given, or contact us using the details below.</p>
+        break;
+
+    case RegisterView.Unavailable:
+        <h1>This form is temporarily unavailable</h1>
+        <p>Nothing you entered could be saved correctly right now. Please try again later, or contact us using the details below.</p>
+        break;
+
+    case RegisterView.Received:
+        <h1>Submission received</h1>
+        <p>Your reference number is <strong class="reference">@Model.Reference</strong></p>
+        <p>Keep this number. You will need it if you contact us about this submission.</p>
+        break;
+
+    default:
+        <h1>@form!.Title</h1>
+        @if (!string.IsNullOrWhiteSpace(form.Schema.Description))
+        {
+            <p class="lede">@form.Schema.Description</p>
+        }
+        @if (Model.Notice is not null)
+        {
+            <p class="notice" role="status">@Model.Notice</p>
+        }
+        @if (Model.Errors.Count > 0)
+        {
+            <div id="error-summary" class="error-summary" role="alert" tabindex="-1" aria-labelledby="error-summary-title">
+                <h2 id="error-summary-title">There is a problem</h2>
+                <ul>
+                    @foreach (var error in Model.Errors)
+                    {
+                        <li>
+                            @if (error.FieldKey is not null)
+                            {
+                                <a href="#field-@error.FieldKey">@error.Message</a>
+                            }
+                            else
+                            {
+                                @error.Message
+                            }
+                        </li>
+                    }
+                </ul>
+            </div>
+        }
+        <form method="post" novalidate>
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="idempotency_key" value="@Model.IdempotencyKey">
+            <input type="hidden" name="form_version" value="@form.Version">
+            @foreach (var part in form.Schema.Sections)
+            {
+                var fields = part.Fields.Where(f => f.IsCollected).ToList();
+                if (fields.Count == 0) { continue; }
+                <div class="form-section">
+                    @if (!string.IsNullOrWhiteSpace(part.Title))
+                    {
+                        <h2>@part.Title</h2>
+                    }
+                    @foreach (var field in fields)
+                    {
+                        Model.Values.TryGetValue(field.Key, out var value);
+                        @await Html.PartialAsync("_Field", new FieldViewModel(field, value, Model.ErrorFor(field.Key)))
+                    }
+                </div>
+            }
+            <button type="submit" class="button">Submit</button>
+        </form>
+        break;
+}

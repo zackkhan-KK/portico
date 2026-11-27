@@ -1,0 +1,69 @@
+@model FieldViewModel
+@{
+    var f = Model.Field;
+    var id = "field-" + f.Key;
+    var hintId = id + "-hint";
+    var errorId = id + "-error";
+    var hasHint = !string.IsNullOrWhiteSpace(f.Help) || !f.Required;
+    var invalid = Model.Error is not null;
+    var describedBy = string.Join(' ', new[] { hasHint ? hintId : null, invalid ? errorId : null }.Where(x => x is not null));
+    string? described = describedBy.Length > 0 ? describedBy : null;
+    string? required = f.Required ? "true" : null;
+    string? invalidAttr = invalid ? "true" : null;
+    var name = "f." + f.Key;
+    var inputType = f.Type switch
+    {
+        FieldTypes.Email => "email",
+        FieldTypes.Phone => "tel",
+        FieldTypes.Url => "url",
+        FieldTypes.Number => "number",
+        FieldTypes.Date => "date",
+        _ => "text",
+    };
+    string? autocomplete = f.Type switch { FieldTypes.Email => "email", FieldTypes.Phone => "tel", FieldTypes.Url => "url", _ => null };
+    string? step = f.Type == FieldTypes.Number ? "any" : null;
+    int? maxLength = f.Type == FieldTypes.Number || f.Type == FieldTypes.Date ? null : f.MaxLength;
+}
+<div class="field@(invalid ? " field--error" : "")">
+    @if (f.Type == FieldTypes.Checkbox)
+    {
+        <div class="check">
+            <input type="checkbox" id="@id" name="@name" checked="@Model.Checked"
+                   aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">
+            <label for="@id">@f.Label</label>
+        </div>
+    }
+    else
+    {
+        <label for="@id">@f.Label</label>
+    }
+    @if (hasHint)
+    {
+        <p class="hint" id="@hintId">@f.Help@if (!f.Required) {<text> Optional.</text>}</p>
+    }
+    @if (f.Type == FieldTypes.Select)
+    {
+        <select id="@id" name="@name" aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">
+            <option value="">Select an option</option>
+            @foreach (var option in f.Options)
+            {
+                <option value="@option" selected="@string.Equals(option, Model.Value, StringComparison.Ordinal)">@option</option>
+            }
+        </select>
+    }
+    else if (f.Type == FieldTypes.Textarea)
+    {
+        <textarea id="@id" name="@name" rows="5" maxlength="@maxLength"
+                  aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">@Model.Value</textarea>
+    }
+    else if (f.Type != FieldTypes.Checkbox)
+    {
+        <input type="@inputType" id="@id" name="@name" value="@Model.Value"
+               min="@f.Min" max="@f.Max" step="@step" maxlength="@maxLength" autocomplete="@autocomplete"
+               aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">
+    }
+    @if (invalid)
+    {
+        <p class="field-error" id="@errorId"><span class="visually-hidden">Error: </span>@Model.Error</p>
+    }
+</div>
