@@ -21,6 +21,20 @@ if [[ -n "${PORTICO_TESTS_DIR_FOR_SELFTEST:-}" ]]; then
 fi
 PSQL="psql -v ON_ERROR_STOP=1 -q"
 
+# The two login passwords. They must DIFFER (a leak of one connection string must not be a leak of the other, or the
+# portico_auth / portico_app split is decoration), and neither ever goes on a command line: psql reads each from the
+# environment with \getenv, so it is not in argv (which every user of the host can read with ps).
+# `./setup.sh --check-env` validates this and exits without touching any database (db/tests/setup_env_check.sh).
+if [[ -n "${PORTICO_APP_PASSWORD:-}" && -n "${PORTICO_AUTH_PASSWORD:-}" && "$PORTICO_APP_PASSWORD" == "$PORTICO_AUTH_PASSWORD" ]]; then
+  echo "REFUSING: PORTICO_AUTH_PASSWORD equals PORTICO_APP_PASSWORD. The two logins must use different passwords, held by different secrets." >&2
+  exit 2
+fi
+if [[ -z "${PORTICO_AUTH_PASSWORD:-}" ]]; then
+  echo "WARNING: PORTICO_AUTH_PASSWORD is not set. portico_auth stays NOLOGIN, so sign-in cannot work: the API refuses to start without ConnectionStrings:Auth." >&2
+fi
+export PORTICO_APP_PASSWORD PORTICO_AUTH_PASSWORD 2>/dev/null || true
+if [[ "${1:-}" == "--check-env" ]]; then echo "environment ok"; exit 0; fi
+
 # Migrations and database housekeeping run at WARNING so "does not exist, skipping"
 # notices do not bury real output. The test runs below keep NOTICE: the suites report
 # their passes through it.
@@ -80,14 +94,14 @@ echo "    Lake Forest tenant and both form definitions loaded"
 
 if [[ -n "${PORTICO_APP_PASSWORD:-}" ]]; then
   # Environment provisioning, not schema: 002_rls.sql creates portico_app as NOLOGIN.
-  echo "alter role portico_app login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -v pw="$PORTICO_APP_PASSWORD" -d "$DB"
+  printf '%s\n' '\getenv pw PORTICO_APP_PASSWORD' "alter role portico_app login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -d "$DB"
   echo "    portico_app may now log in (password from PORTICO_APP_PASSWORD)"
 fi
 if [[ -n "${PORTICO_AUTH_PASSWORD:-}" ]]; then
   # 010 creates portico_auth as NOLOGIN. It is the login-only role behind ConnectionStrings:Auth: no table
   # privileges, and the only role that may execute session_create and token_issue. Use a DIFFERENT password
   # from portico_app's, held by a different secret, so a leak of one connection string does not mint sessions.
-  echo "alter role portico_auth login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -v pw="$PORTICO_AUTH_PASSWORD" -d "$DB"
+  printf '%s\n' '\getenv pw PORTICO_AUTH_PASSWORD' "alter role portico_auth login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -d "$DB"
   echo "    portico_auth may now log in (password from PORTICO_AUTH_PASSWORD)"
 fi
 

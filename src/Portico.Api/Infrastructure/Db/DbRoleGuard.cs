@@ -145,17 +145,22 @@ public sealed class DbRoleGuard(
                     $"portico_definer ({string.Join(", ", bad)}). See migration 010.");
         }
 
-        // portico_auth reaches data only through functions: no table, view or column privilege of any kind.
+        // portico_auth reaches data only through functions: no table, view, column or SEQUENCE privilege of any kind
+        // (a sequence privilege would let it advance or read the audit log's id counter).
         var withPrivilege = (await auth.QueryAsync<string>("""
             select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
-            where n.nspname = 'public' and c.relkind in ('r', 'v', 'm', 'p', 'f')
-              and (has_table_privilege(current_user, c.oid, 'select, insert, update, delete, truncate, references, trigger')
-                   or has_any_column_privilege(current_user, c.oid, 'select, insert, update, references'))
+            where n.nspname = 'public'
+              and case when c.relkind = 'S'
+                       then has_sequence_privilege(current_user, c.oid, 'usage, select, update')
+                       when c.relkind in ('r', 'v', 'm', 'p', 'f')
+                       then has_table_privilege(current_user, c.oid, 'select, insert, update, delete, truncate, references, trigger')
+                            or has_any_column_privilege(current_user, c.oid, 'select, insert, update, references')
+                       else false end
             order by 1
             """)).ToList();
         if (withPrivilege.Count > 0)
             throw new InvalidOperationException(
-                $"Refusing to start: portico_auth holds table privileges ({string.Join(", ", withPrivilege)}). It must hold none (migration 010).");
+                $"Refusing to start: portico_auth holds table or sequence privileges ({string.Join(", ", withPrivilege)}). It must hold none (migration 010).");
 
         // The request path may not write the tables the sign-in functions own.
         var writable = (await app.QueryAsync<string>("""
