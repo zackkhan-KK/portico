@@ -1,9 +1,11 @@
 // PILOT-READINESS gap 18: a per-client cap on requests IN FLIGHT. Unit-level behaviour of the middleware and of the client key; the
 // concurrency itself is proven on real Kestrel in ConcurrencyCapKestrelTests.
 using System.Net;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Portico.Api.Infrastructure.Db;
 using Portico.Api.Infrastructure.Http;
 using Xunit;
 
@@ -22,12 +24,13 @@ public sealed class ConcurrencyCapUnitTests
         return new ConcurrencyCapMiddleware(next, new ConfigurationBuilder().AddInMemoryCollection(data).Build());
     }
 
-    private static DefaultHttpContext Request(string ip, string path = "/api/x", Stream? body = null)
+    private static DefaultHttpContext Request(string ip, string path = "/api/x", Stream? body = null, string protocol = "HTTP/1.1")
     {
         var ctx = new DefaultHttpContext { RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider() };
         ctx.Connection.RemoteIpAddress = IPAddress.Parse(ip);
         ctx.Request.Path = path;
         ctx.Request.Method = "POST";
+        ctx.Request.Protocol = protocol;
         ctx.Request.Body = body ?? Stream.Null;
         ctx.Response.Body = new MemoryStream();
         return ctx;
@@ -90,11 +93,14 @@ public sealed class ConcurrencyCapUnitTests
         await cap.InvokeAsync(over).WaitAsync(Bound);
 
         Assert.Equal(StatusCodes.Status429TooManyRequests, over.Response.StatusCode);
-        Assert.True(over.Response.Headers.ContainsKey("Retry-After"));
+        Assert.Equal("1", over.Response.Headers["Retry-After"].ToString());
+        Assert.Equal("close", over.Response.Headers.Connection.ToString());   // HTTP/1.x: do not keep the connection open to drain a body nobody will use
+        over.Response.Body.Position = 0;
+        Assert.Contains("retry_later", await new StreamReader(over.Response.Body).ReadToEndAsync());
         Assert.False(body.Touched, "nothing is read from the body of a refused request");
         Assert.Equal(2, Volatile.Read(ref reached));
         gate.SetResult();
-        await Task.WhenAll(held);
+        await Task.WhenAll(held).WaitAsync(Bound);
     }
 
     [Fact]
@@ -204,6 +210,236 @@ public sealed class ConcurrencyCapUnitTests
         Assert.Equal(order.OrderBy(i => i), order);   // a refused request must never reach the body guard, the auth limiter or a database connection
     }
 
+    // ---- the defaults are a fraction of the app pool (security 1) ----
+
+    [Fact]
+    public void The_defaults_leave_most_of_the_app_pool_to_everyone_else()
+    {
+        var cap = new ConcurrencyCapMiddleware(_ => Task.CompletedTask, new ConfigurationBuilder().Build());
+
+        var api = cap.LimitFor("/api/staff/me");
+        var register = cap.LimitFor("/register/business");
+
+        Assert.Equal(PoolDefaults.AppMaxPoolSize / 4, api);          // 10 of 40: the session middleware opens a connection for every admitted /api request
+        Assert.Equal(PoolDefaults.AppMaxPoolSize / 2, register);     // a larger budget for the public pages, still only half of the pool
+        Assert.True(api < register && register < PoolDefaults.AppMaxPoolSize, "no single client may be allowed the whole pool");
+    }
+
+    [Fact]
+    public void A_limit_can_be_set_per_prefix_and_the_longest_matching_prefix_wins()
+    {
+        var cfg = new Dictionary<string, string?>
+        {
+            ["Http:Concurrency:PerClient"] = "5", ["Http:Concurrency:Prefixes:0"] = "/api", ["Http:Concurrency:Prefixes:1"] = "/api/staff",
+            ["Http:Concurrency:Limits:/api/staff"] = "2",
+        };
+        var cap = new ConcurrencyCapMiddleware(_ => Task.CompletedTask, new ConfigurationBuilder().AddInMemoryCollection(cfg).Build());
+
+        Assert.Equal(5, cap.LimitFor("/api/public/forms"));
+        Assert.Equal(2, cap.LimitFor("/api/staff/me"));
+        Assert.Null(cap.LimitFor("/healthz"));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("lots")]
+    public void A_per_prefix_limit_that_is_not_a_positive_number_refuses_to_start(string value)
+    {
+        var cfg = new Dictionary<string, string?> { ["Http:Concurrency:Limits:/api"] = value };
+        var ex = Assert.Throws<InvalidOperationException>(() => new ConcurrencyCapMiddleware(_ => Task.CompletedTask, new ConfigurationBuilder().AddInMemoryCollection(cfg).Build()));
+        Assert.Contains("Http:Concurrency:Limits", ex.Message);
+    }
+
+    // ---- exactly the budget, under parallel load (qa 5) ----
+
+    [Fact]
+    public async Task Hold_N_refuse_several_release_one_and_exactly_one_more_is_admitted()
+    {
+        const int n = 3;
+        var gates = new TaskCompletionSource[n + 2];
+        for (var i = 0; i < gates.Length; i++) gates[i] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = 0;
+        var cap = Make(async ctx => { var id = Interlocked.Increment(ref entered) - 1; await gates[id].Task; }, perClient: n, "/api");
+        var held = Enumerable.Range(0, n).Select(_ => cap.InvokeAsync(Request("203.0.113.7"))).ToArray();
+        while (Volatile.Read(ref entered) < n) await Task.Delay(5);
+
+        for (var i = 0; i < 4; i++)   // several refusals: a REFUSED request must not free a slot
+        {
+            var refused = Request("203.0.113.7");
+            await cap.InvokeAsync(refused).WaitAsync(Bound);
+            Assert.Equal(StatusCodes.Status429TooManyRequests, refused.Response.StatusCode);
+        }
+
+        gates[0].SetResult();          // release ONE
+        await held[0].WaitAsync(Bound);
+        var admitted = Request("203.0.113.7");
+        var admittedTask = cap.InvokeAsync(admitted);                     // takes the freed slot and waits on its own gate
+        while (Volatile.Read(ref entered) < n + 1) await Task.Delay(5);
+        var extra = Request("203.0.113.7");
+        await cap.InvokeAsync(extra).WaitAsync(Bound);
+
+        Assert.Equal(n + 1, Volatile.Read(ref entered));                  // exactly one more got in...
+        Assert.Equal(StatusCodes.Status429TooManyRequests, extra.Response.StatusCode);   // ...and the next is refused again
+        foreach (var g in gates) g.TrySetResult();
+        await Task.WhenAll(held.Append(admittedTask)).WaitAsync(Bound);
+    }
+
+    [Fact]
+    public async Task Under_a_few_hundred_parallel_requests_the_observed_concurrency_never_exceeds_the_cap_and_the_budget_is_whole_afterwards()
+    {
+        const int cap8 = 8;
+        var current = 0;
+        var max = 0;
+        var admitted = 0;
+        var cap = Make(async _ =>
+        {
+            var now = Interlocked.Increment(ref current);
+            int seen;
+            while (now > (seen = Volatile.Read(ref max))) Interlocked.CompareExchange(ref max, now, seen);
+            Interlocked.Increment(ref admitted);
+            await Task.Delay(2);
+            await Task.Yield();
+            Interlocked.Decrement(ref current);
+        }, perClient: cap8, "/api");
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 400).Select(_ => Task.Run(async () =>
+        {
+            var ctx = Request("203.0.113.7");
+            await cap.InvokeAsync(ctx);
+            return ctx.Response.StatusCode;
+        }))).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(Volatile.Read(ref max) <= cap8, $"observed {max} requests in flight at once with a cap of {cap8}");
+        Assert.Equal(400, results.Length);
+        Assert.Equal(results.Count(r => r != StatusCodes.Status429TooManyRequests), Volatile.Read(ref admitted));   // every non-refused request really ran
+        Assert.Contains(StatusCodes.Status429TooManyRequests, results);                                            // and the load really did exceed the cap
+
+        // Afterwards nothing leaked: 8 fresh requests are all admitted together, and the 9th is refused.
+        var gate = new TaskCompletionSource();
+        var fresh = Make(async _ => await gate.Task, perClient: cap8, "/api");
+        var eight = Enumerable.Range(0, cap8).Select(_ => fresh.InvokeAsync(Request("203.0.113.9"))).ToArray();
+        await Task.Delay(30);
+        var ninth = Request("203.0.113.9");
+        await fresh.InvokeAsync(ninth).WaitAsync(Bound);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, ninth.Response.StatusCode);
+        gate.SetResult();
+        await Task.WhenAll(eight).WaitAsync(Bound);
+
+        // The same cap instance that took the load is whole too: nothing leaked in IT.
+        var after = new List<DefaultHttpContext>();
+        var again = Enumerable.Range(0, cap8).Select(_ => { var c = Request("203.0.113.7"); after.Add(c); return cap.InvokeAsync(c); }).ToArray();
+        await Task.WhenAll(again).WaitAsync(Bound);
+        Assert.All(after, c => Assert.NotEqual(StatusCodes.Status429TooManyRequests, c.Response.StatusCode));
+    }
+
+    // ---- HTTP/2 has no Connection header ----
+
+    [Fact]
+    public async Task A_refusal_on_an_HTTP2_request_does_not_set_the_connection_specific_Connection_header()
+    {
+        var gate = new TaskCompletionSource();
+        var cap = Make(async _ => await gate.Task, perClient: 1, "/api");
+        var held = cap.InvokeAsync(Request("203.0.113.7", protocol: "HTTP/2"));
+        await Task.Delay(30);
+
+        var over = Request("203.0.113.7", protocol: "HTTP/2");
+        await cap.InvokeAsync(over).WaitAsync(Bound);
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, over.Response.StatusCode);
+        Assert.Equal("1", over.Response.Headers["Retry-After"].ToString());
+        Assert.False(over.Response.Headers.ContainsKey("Connection"));
+        gate.SetResult();
+        await held.WaitAsync(Bound);
+    }
+
+    // ---- scope: path segments (qa 6) ----
+
+    [Theory]
+    [InlineData("/api/x", true)]
+    [InlineData("/api", true)]
+    [InlineData("/API/x", true)]            // paths are case-insensitive, like routing
+    [InlineData("/Register/page", true)]
+    [InlineData("/apiary", false)]          // a segment boundary, not a string prefix
+    [InlineData("/apiary/x", false)]
+    [InlineData("/registered", false)]
+    [InlineData("/assets/site.css", false)]
+    public void A_prefix_matches_whole_path_segments_only(string path, bool capped)
+    {
+        var cap = new ConcurrencyCapMiddleware(_ => Task.CompletedTask, new ConfigurationBuilder().Build());
+
+        Assert.Equal(capped, cap.LimitFor(path).HasValue);
+    }
+
+    [Fact]
+    public async Task A_trailing_slash_in_a_configured_prefix_is_ignored()
+    {
+        var gate = new TaskCompletionSource();
+        var cap = Make(async _ => await gate.Task, perClient: 1, "/api/");
+        var held = cap.InvokeAsync(Request("203.0.113.7", "/api/a"));
+        await Task.Delay(30);
+
+        var over = Request("203.0.113.7", "/api/b");
+        await cap.InvokeAsync(over).WaitAsync(Bound);
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, over.Response.StatusCode);
+        gate.SetResult();
+        await held.WaitAsync(Bound);
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("api")]
+    public void A_prefix_that_is_the_whole_site_or_has_no_leading_slash_refuses_to_start(string prefix)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => Make(_ => Task.CompletedTask, 1, prefix));
+        Assert.Contains("Http:Concurrency:Prefixes", ex.Message);
+    }
+
+    // ---- the forwarded-headers settings (security 2, 6) ----
+
+    private static void Forwarded(params (string key, string value)[] settings)
+    {
+        var data = settings.ToDictionary(s => s.key, s => (string?)s.value);
+        var app = new ApplicationBuilder(new ServiceCollection().BuildServiceProvider());
+        app.UsePorticoForwardedHeaders(new ConfigurationBuilder().AddInMemoryCollection(data).Build());
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0/0")]
+    [InlineData("128.0.0.0/1")]
+    [InlineData("10.0.0.0/7")]
+    [InlineData("::/0")]
+    [InlineData("2000::/3")]
+    [InlineData("2001::/31")]
+    public void A_range_broader_than_slash_8_or_slash_32_is_refused(string range) =>
+        Assert.Contains("Http:TrustedProxies", Assert.Throws<InvalidOperationException>(() => Forwarded(("Http:TrustedProxies:0", range))).Message);
+
+    [Theory]
+    [InlineData("10.0.0.0/8")]
+    [InlineData("10.1.2.3")]
+    [InlineData("10.1.2.3/32")]
+    [InlineData("2001:db8::/32")]
+    [InlineData("2001:db8::1")]
+    public void The_broadest_allowed_ranges_and_single_addresses_are_accepted(string range) =>
+        Forwarded(("Http:TrustedProxies:0", range));
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("many")]
+    [InlineData("11")]
+    public void The_number_of_trusted_hops_must_be_a_small_positive_number(string value) =>
+        Assert.Contains("Http:ForwardedHeaders:ForwardLimit", Assert.Throws<InvalidOperationException>(() => Forwarded(("Http:TrustedProxies:0", "10.1.2.3"), ("Http:ForwardedHeaders:ForwardLimit", value))).Message);
+
+    [Fact]
+    public void The_number_of_trusted_hops_defaults_to_one_and_can_be_raised_for_a_chain_of_proxies()
+    {
+        Forwarded(("Http:TrustedProxies:0", "10.1.2.3"));
+        Forwarded(("Http:TrustedProxies:0", "10.1.2.3"), ("Http:ForwardedHeaders:ForwardLimit", "2"));
+        Assert.Equal(1, TrustedProxies.DefaultForwardLimit);
+    }
+
     // ---- scope ----
 
     [Fact]
@@ -233,7 +469,7 @@ public sealed class ConcurrencyCapUnitTests
         await defaults.InvokeAsync(apiAgain).WaitAsync(Bound);
         await defaults.InvokeAsync(regAgain).WaitAsync(Bound);
         Assert.Equal(StatusCodes.Status429TooManyRequests, apiAgain.Response.StatusCode);          // no configuration: /api is capped
-        Assert.Equal(StatusCodes.Status429TooManyRequests, regAgain.Response.StatusCode);          // and so is /register
+        Assert.NotEqual(StatusCodes.Status429TooManyRequests, regAgain.Response.StatusCode);       // /register has twice the budget when the defaults are used: ONE held request is not its limit
     }
 
     [Theory]

@@ -1,6 +1,8 @@
 // The concurrency cap on REAL Kestrel (loopback), not TestServer: the claim is about sockets and in-flight requests, which TestServer does
-// not model. Two distinct clients are the IPv4 loopback and the IPv6 loopback (different keys: 127.0.0.1 and ::/64).
+// not model. Two distinct clients are the IPv4 loopback and the IPv6 loopback (different keys: 127.0.0.1 and ::1/64); the tests that need two
+// clients FAIL LOUDLY, naming the reason, if the machine cannot give them (see RequireTwoClientsAsync).
 // Also the forwarded-headers rules (W2.2 security finding 12): X-Forwarded-For is believed ONLY from a configured trusted proxy.
+// These tests need the real network stack: run them outside a restrictive sandbox (artifacts/w1/w1.1e/README.md says why).
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -10,6 +12,7 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -21,6 +24,9 @@ namespace Portico.Api.Tests;
 
 public sealed class ConcurrencyCapKestrelTests
 {
+    // Every await on the network is bounded: a failing assertion must fail, never wait for a gate that nobody opens.
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
     private sealed class Loopback : IAsyncDisposable
     {
         public WebApplication App = null!;
@@ -28,32 +34,46 @@ public sealed class ConcurrencyCapKestrelTests
         public TaskCompletionSource Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Reached;
 
-        public static async Task<Loopback> StartAsync(IDictionary<string, string?> config)
+        public static async Task<Loopback> StartAsync(IDictionary<string, string?> config, HttpProtocols protocols = HttpProtocols.Http1, string? unixSocket = null)
         {
             var host = new Loopback();
             var builder = WebApplication.CreateBuilder();
             builder.Logging.ClearProviders();
             builder.Configuration.AddInMemoryCollection(config);
-            builder.WebHost.ConfigureKestrel(o => o.ListenAnyIP(0));   // dual-stack: 127.0.0.1 and ::1 are different clients
+            builder.WebHost.ConfigureKestrel(o =>
+            {
+                if (unixSocket is null) o.ListenAnyIP(0, l => l.Protocols = protocols);   // dual-stack: 127.0.0.1 and ::1 are different clients
+                else o.ListenUnixSocket(unixSocket);
+            });
+            builder.Services.AddHostedService<TcpListenerGuard>();   // the same startup refusal the real host has
             host.App = builder.Build();
             host.App.UsePorticoForwardedHeaders(builder.Configuration);
             host.App.UseMiddleware<ConcurrencyCapMiddleware>();
+            // The slow endpoints stop when their client goes away, like any real endpoint that honours RequestAborted: a handler that ignores the
+            // abort is still running, and its slot is rightly still taken.
             host.App.MapGet("/api/slow", async (HttpContext c) => { Interlocked.Increment(ref host.Reached); await host.Gate.Task.WaitAsync(c.RequestAborted); return Results.Ok("slow"); });
             host.App.MapGet("/register/slow", async (HttpContext c) => { Interlocked.Increment(ref host.Reached); await host.Gate.Task.WaitAsync(c.RequestAborted); return Results.Ok("slow"); });
             host.App.MapGet("/api/fast", () => Results.Ok("fast"));
             host.App.MapGet("/api/ip", (HttpContext c) => Results.Text(c.Connection.RemoteIpAddress?.ToString() ?? "none"));
             await host.App.StartAsync();
-            host.Port = new Uri(host.App.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First()).Port;
+            if (unixSocket is null)
+                host.Port = new Uri(host.App.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First()).Port;
             return host;
         }
 
-        public HttpClient V4() => new() { BaseAddress = new Uri($"http://127.0.0.1:{Port}") };
-        public HttpClient V6() => new() { BaseAddress = new Uri($"http://[::1]:{Port}") };
+        public HttpClient V4() => new() { BaseAddress = new Uri($"http://127.0.0.1:{Port}"), Timeout = Bound };
+        public HttpClient V6() => new() { BaseAddress = new Uri($"http://[::1]:{Port}"), Timeout = Bound };
+
+        /// <summary>One HTTP/2 connection (prior knowledge, cleartext): every request is a stream on it.</summary>
+        public HttpClient H2() => new(new SocketsHttpHandler { EnableMultipleHttp2Connections = false })
+        {
+            BaseAddress = new Uri($"http://127.0.0.1:{Port}"), Timeout = Bound,
+            DefaultRequestVersion = HttpVersion.Version20, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+
         public async ValueTask DisposeAsync() { Gate.TrySetResult(); await App.DisposeAsync(); }
     }
 
-    // The slow endpoints stop when their client goes away, like any real endpoint that honours RequestAborted: a handler that ignores the abort is
-    // still running, and its slot is rightly still taken.
     private static Task<HttpResponseMessage> Hold(HttpClient c, string path) => c.GetAsync(path, HttpCompletionOption.ResponseHeadersRead);
 
     private static async Task WaitForAsync(Func<bool> condition)
@@ -63,31 +83,66 @@ public sealed class ConcurrencyCapKestrelTests
         Assert.True(condition(), "the held requests did not all reach the endpoint");
     }
 
+    /// <summary>The tests below that use two clients need ::1 AND 127.0.0.1 to be two different cap keys. If this machine cannot give that, say so and fail.</summary>
+    private static async Task RequireTwoClientsAsync(HttpClient v4, HttpClient v6)
+    {
+        string a, b;
+        try { a = await v4.GetStringAsync("/api/ip"); b = await v6.GetStringAsync("/api/ip"); }
+        catch (Exception ex)
+        {
+            throw new Xunit.Sdk.XunitException($"PRECONDITION: the IPv6 loopback (::1) client could not reach the dual-stack listener ({ex.GetType().Name}: {ex.Message}). These tests need two distinct loopback clients; enable IPv6 loopback or run them elsewhere.");
+        }
+        Assert.NotEqual(ClientNetwork.Key(IPAddress.Parse(a)), ClientNetwork.Key(IPAddress.Parse(b)));
+    }
+
+    private static async Task<string> SeenKeyAsync(HttpClient client, string? forwardedFor)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/ip");
+        if (forwardedFor is not null) request.Headers.Add("X-Forwarded-For", forwardedFor);
+        using var response = await client.SendAsync(request);
+        return ClientNetwork.Key(IPAddress.Parse(await response.Content.ReadAsStringAsync()));
+    }
+
     [Fact]
-    public async Task N_slow_requests_from_one_IP_hold_and_the_N_plus_1st_is_429_within_100_ms_while_another_IP_gets_through()
+    public async Task The_two_loopback_clients_are_two_cap_keys()
+    {
+        await using var host = await Loopback.StartAsync(new Dictionary<string, string?>());
+        using var v4 = host.V4();
+        using var v6 = host.V6();
+
+        await RequireTwoClientsAsync(v4, v6);
+    }
+
+    [Fact]
+    public async Task N_slow_requests_from_one_IP_hold_and_the_N_plus_1st_is_refused_at_once_while_another_IP_gets_through()
     {
         const int n = 4;
         await using var host = await Loopback.StartAsync(new Dictionary<string, string?> { ["Http:Concurrency:PerClient"] = n.ToString() });
         using var v4 = host.V4();
         using var v6 = host.V6();
-        _ = await v4.GetStringAsync("/api/fast");   // warm the connection and the JIT so the timing below is the cap, not the cold start
+        await RequireTwoClientsAsync(v4, v6);   // also warms both connections and the JIT
 
         var held = Enumerable.Range(0, n).Select(_ => Hold(v4, "/api/slow")).ToArray();
         await WaitForAsync(() => Volatile.Read(ref host.Reached) == n);
 
+        using (await Hold(v4, "/api/fast")) { }   // one UNTIMED refusal warms the 429 path, so the timed one below measures the cap and not the first use of the code
+
         var timer = Stopwatch.StartNew();
         using var over = await Hold(v4, "/api/fast");
         timer.Stop();
+        // The PRIMARY assertions are what the refusal says; the clock is a smoke bound (a refusal is answered, not queued behind the held requests).
         Assert.Equal(HttpStatusCode.TooManyRequests, over.StatusCode);
-        Assert.True(over.Headers.Contains("Retry-After"));
-        Assert.True(timer.ElapsedMilliseconds < 100, $"the extra request took {timer.ElapsedMilliseconds} ms to be refused");
+        Assert.Equal("1", Assert.Single(over.Headers.GetValues("Retry-After")));
+        Assert.True(over.Headers.ConnectionClose, "a refused request must not keep its connection open to be drained");
+        Assert.Contains("retry_later", await over.Content.ReadAsStringAsync());
         Assert.Equal(n, Volatile.Read(ref host.Reached));   // it never reached the endpoint
+        Assert.True(timer.ElapsedMilliseconds < 1000, $"smoke bound: the extra request took {timer.ElapsedMilliseconds} ms to be refused");
 
         using var other = await v6.GetAsync("/api/fast");   // a DIFFERENT client is not held up
         Assert.Equal(HttpStatusCode.OK, other.StatusCode);
 
         host.Gate.SetResult();
-        foreach (var r in await Task.WhenAll(held)) { Assert.Equal(HttpStatusCode.OK, r.StatusCode); r.Dispose(); }
+        foreach (var r in await Task.WhenAll(held).WaitAsync(Bound)) { Assert.Equal(HttpStatusCode.OK, r.StatusCode); r.Dispose(); }
         using var afterwards = await v4.GetAsync("/api/fast");
         Assert.Equal(HttpStatusCode.OK, afterwards.StatusCode);   // the slots came back when the held requests completed
     }
@@ -127,7 +182,32 @@ public sealed class ConcurrencyCapKestrelTests
 
         Assert.Equal(HttpStatusCode.TooManyRequests, api.StatusCode);
         host.Gate.SetResult();
-        (await held).Dispose();
+        (await held.WaitAsync(Bound)).Dispose();
+    }
+
+    // ---- HTTP/2: many streams on ONE connection (security 5) ----
+
+    [Fact]
+    public async Task On_one_HTTP2_connection_the_N_plus_1st_stream_is_refused_without_harming_the_others_or_the_connection()
+    {
+        const int n = 3;
+        await using var host = await Loopback.StartAsync(new Dictionary<string, string?> { ["Http:Concurrency:PerClient"] = n.ToString() }, HttpProtocols.Http2);
+        using var h2 = host.H2();
+        var held = Enumerable.Range(0, n).Select(_ => Hold(h2, "/api/slow")).ToArray();
+        await WaitForAsync(() => Volatile.Read(ref host.Reached) == n);
+
+        using var over = await Hold(h2, "/api/fast");
+
+        Assert.Equal(HttpVersion.Version20, over.Version);   // it really was a stream on the HTTP/2 connection
+        Assert.Equal(HttpStatusCode.TooManyRequests, over.StatusCode);
+        Assert.Equal("1", Assert.Single(over.Headers.GetValues("Retry-After")));
+        Assert.False(over.Headers.Contains("Connection"), "Connection is a connection-specific header: it must not be sent on an HTTP/2 stream");
+        Assert.Equal(n, Volatile.Read(ref host.Reached));
+
+        host.Gate.SetResult();
+        foreach (var r in await Task.WhenAll(held).WaitAsync(Bound)) { Assert.Equal(HttpStatusCode.OK, r.StatusCode); r.Dispose(); }   // the connection and the held streams survived the refusal
+        using var afterwards = await h2.GetAsync("/api/fast");
+        Assert.Equal(HttpStatusCode.OK, afterwards.StatusCode);
     }
 
     // ---- forwarded headers: believed only from a configured trusted proxy ----
@@ -137,14 +217,39 @@ public sealed class ConcurrencyCapKestrelTests
     {
         await using var host = await Loopback.StartAsync(new Dictionary<string, string?>());   // no trusted proxies configured
         using var v4 = host.V4();
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/ip");
-        request.Headers.Add("X-Forwarded-For", "203.0.113.50");
 
-        var seen = await (await v4.SendAsync(request)).Content.ReadAsStringAsync();
+        var seen = await SeenKeyAsync(v4, "203.0.113.50");
 
         // The TCP peer (a dual-stack socket reports IPv4 as ::ffff:127.0.0.1, which is the same client), not what the client claimed.
-        Assert.Equal("127.0.0.1", ClientNetwork.Key(IPAddress.Parse(seen)));
-        Assert.NotEqual("203.0.113.50", ClientNetwork.Key(IPAddress.Parse(seen)));
+        Assert.Equal("127.0.0.1", seen);
+    }
+
+    [Fact]
+    public async Task An_X_Forwarded_For_from_a_peer_that_is_NOT_in_the_trusted_list_is_ignored_even_though_a_list_is_configured()
+    {
+        await using var host = await Loopback.StartAsync(new Dictionary<string, string?> { ["Http:TrustedProxies:0"] = "10.1.2.3" });   // the peer is 127.0.0.1
+        using var v4 = host.V4();
+
+        Assert.Equal("127.0.0.1", await SeenKeyAsync(v4, "203.0.113.50"));
+    }
+
+    [Fact]
+    public async Task A_CIDR_range_that_contains_the_peer_makes_it_trusted()
+    {
+        await using var host = await Loopback.StartAsync(new Dictionary<string, string?> { ["Http:TrustedProxies:0"] = "127.0.0.0/8" });
+        using var v4 = host.V4();
+
+        Assert.Equal("203.0.113.50", await SeenKeyAsync(v4, "203.0.113.50"));
+    }
+
+    [Fact]
+    public async Task With_several_hops_the_right_most_address_is_the_client_and_a_forged_left_part_is_ignored()
+    {
+        await using var host = await Loopback.StartAsync(new Dictionary<string, string?> { ["Http:TrustedProxies:0"] = "127.0.0.1" });
+        using var v4 = host.V4();
+
+        // "198.51.100.9" is whatever the client wrote; "203.0.113.50" is what the trusted proxy appended.
+        Assert.Equal("203.0.113.50", await SeenKeyAsync(v4, "198.51.100.9, 203.0.113.50"));
     }
 
     [Fact]
@@ -161,7 +266,7 @@ public sealed class ConcurrencyCapKestrelTests
 
         Assert.Equal(HttpStatusCode.TooManyRequests, response.StatusCode);
         host.Gate.SetResult();
-        (await held).Dispose();
+        (await held.WaitAsync(Bound)).Dispose();
     }
 
     [Fact]
@@ -172,9 +277,7 @@ public sealed class ConcurrencyCapKestrelTests
             ["Http:TrustedProxies:0"] = "127.0.0.1", ["Http:TrustedProxies:1"] = "::1", ["Http:Concurrency:PerClient"] = "1",
         });
         using var v4 = host.V4();
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/ip");
-        request.Headers.Add("X-Forwarded-For", "203.0.113.50");
-        Assert.Equal("203.0.113.50", await (await v4.SendAsync(request)).Content.ReadAsStringAsync());
+        Assert.Equal("203.0.113.50", await SeenKeyAsync(v4, "203.0.113.50"));
 
         // Two different clients behind the one proxy do not share a budget; the same forwarded client does.
         using var a = new HttpRequestMessage(HttpMethod.Get, "/api/slow"); a.Headers.Add("X-Forwarded-For", "203.0.113.50");
@@ -186,7 +289,7 @@ public sealed class ConcurrencyCapKestrelTests
         Assert.Equal(HttpStatusCode.TooManyRequests, (await v4.SendAsync(sameClient)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await v4.SendAsync(otherClient)).StatusCode);
         host.Gate.SetResult();
-        (await held).Dispose();
+        (await held.WaitAsync(Bound)).Dispose();
     }
 
     [Theory]
@@ -195,7 +298,12 @@ public sealed class ConcurrencyCapKestrelTests
     [InlineData("10.0.0.1/abc")]
     [InlineData("")]
     [InlineData("*")]
-    public async Task A_malformed_trusted_proxy_list_refuses_to_start(string entry)
+    // A range that trusts a large part of the internet is as good as a wildcard: IPv4 shorter than /8 and IPv6 shorter than /32 refuse to start.
+    [InlineData("0.0.0.0/0")]
+    [InlineData("10.0.0.0/7")]
+    [InlineData("::/0")]
+    [InlineData("2001::/31")]
+    public async Task A_malformed_or_overly_broad_trusted_proxy_list_refuses_to_start(string entry)
     {
         var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
         {
@@ -205,13 +313,31 @@ public sealed class ConcurrencyCapKestrelTests
     }
 
     [Fact]
-    public async Task Addresses_and_cidr_ranges_are_both_accepted_in_the_trusted_proxy_list()
+    public async Task Addresses_and_cidr_ranges_are_both_accepted_in_the_trusted_proxy_list_down_to_the_limits()
     {
         await using var host = await Loopback.StartAsync(new Dictionary<string, string?>
         {
             ["Http:TrustedProxies:0"] = "10.1.2.3", ["Http:TrustedProxies:1"] = "10.9.0.0/16", ["Http:TrustedProxies:2"] = "2001:db8::/32", ["Http:TrustedProxies:3"] = "::1",
+            ["Http:TrustedProxies:4"] = "10.0.0.0/8",   // the broadest IPv4 range allowed
         });
         using var v4 = host.V4();
         Assert.Equal(HttpStatusCode.OK, (await v4.GetAsync("/api/fast")).StatusCode);
+    }
+
+    // ---- the listener ----
+
+    [Fact]
+    public async Task A_listener_that_is_not_TCP_refuses_to_start_because_every_client_would_have_the_same_cap_key()
+    {
+        var socket = Path.Combine("/tmp", $"pc{Guid.NewGuid():N}"[..14] + ".sock");
+        try
+        {
+            var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+            {
+                await using var host = await Loopback.StartAsync(new Dictionary<string, string?>(), unixSocket: socket);
+            });
+            Assert.Contains("TCP", ex.ToString());
+        }
+        finally { if (File.Exists(socket)) File.Delete(socket); }
     }
 }

@@ -13,10 +13,25 @@ using Portico.Api.Infrastructure.Db;
 
 namespace Portico.Api.Tests.Infrastructure;
 
+/// <summary>A held request for the concurrency-cap tests: the endpoint waits on this gate (or until its client goes away). One test at a time (the collection runs serially).</summary>
+public static class ProbeHold
+{
+    public static TaskCompletionSource Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public static int Reached;
+    public static void Reset() { Gate = new(TaskCreationOptions.RunContinuationsAsynchronously); Volatile.Write(ref Reached, 0); }
+}
+
 public sealed class ProbeEndpoints : IEndpointModule
 {
     public void Map(IEndpointRouteBuilder app)
     {
+        app.MapGet("/api/_probe/hold", async (HttpContext ctx) =>
+        {
+            Interlocked.Increment(ref ProbeHold.Reached);
+            await ProbeHold.Gate.Task.WaitAsync(ctx.RequestAborted);
+            return Results.Ok(new { held = true });
+        });
+
         app.MapApiGroup("/api/staff/_probe")
             .MapGet("/reviewer", () => Results.Ok(new { ok = true }))
             .RequireStaff(StaffRole.Reviewer);

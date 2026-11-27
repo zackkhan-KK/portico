@@ -23,6 +23,7 @@
 // SINGLE INSTANCE. The counts are in memory: each instance counts for itself, so with N instances the real cap is N times this. Recorded as a
 // deployment requirement in PILOT-READINESS gap 9a, the same as the invitation throttle.
 using System.Net;
+using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.HttpOverrides;
 
 namespace Portico.Api.Infrastructure.Http;
@@ -57,6 +58,9 @@ public sealed class ConcurrencyCapMiddleware
             if (!prefix.StartsWith('/')) throw new InvalidOperationException($"Http:Concurrency:Prefixes entry '{prefix}' must start with '/'.");
         _prefixes = configured.Length > 0 ? configured : DefaultPrefixes;
     }
+
+    /// <summary>RED STUB (round 1): the limit for a path, or null when it is not capped.</summary>
+    public int? LimitFor(PathString path) => null;
 
     public async Task InvokeAsync(HttpContext ctx)
     {
@@ -98,6 +102,9 @@ public sealed class ConcurrencyCapMiddleware
 
 public static class TrustedProxies
 {
+    /// <summary>RED STUB (round 1).</summary>
+    public const int DefaultForwardLimit = 0;
+
     /// <summary>
     /// Adds the framework's forwarded-headers middleware ONLY when Http:TrustedProxies names at least one proxy, and then only for those proxies
     /// (the framework's own default of "trust loopback" is cleared). Refuses to start on a malformed entry.
@@ -133,4 +140,11 @@ public static class TrustedProxies
         }
         return app.UseForwardedHeaders(options);
     }
+}
+
+/// <summary>RED STUB (round 1): refuses to start on a listener that is not TCP.</summary>
+public sealed class TcpListenerGuard(IServer server) : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
