@@ -259,6 +259,19 @@ public sealed class BusinessPageRound1Tests(PorticoFixture fx)
         Assert.Contains(await TenantNameAsync(), Text(gone.Html));
     }
 
+    // ---- 27: the claim token does not travel in a Referer -----------------------------------------------------------------------
+
+    [Fact]
+    public async Task The_sign_in_page_a_claim_link_can_send_you_to_is_never_cached_and_sends_no_referer()
+    {
+        // The claim page's "sign in first" link carries the token in ?next=. That address is on screen, in history and in what a Referer would carry:
+        // the sign-in page it lands on says no-referrer and no-store, on the page and on the failed post it answers with.
+        var page = await Lake().GetAsync("/account/sign-in?next=" + Uri.EscapeDataString("/account/claim?token=abc"));
+
+        Assert.Equal("no-referrer", page.Headers.GetValues("Referrer-Policy").Single());
+        Assert.Contains("no-store", page.Headers.CacheControl?.ToString());
+    }
+
     // ---- 19: shared styles ---------------------------------------------------------------------------------------------------
 
     [Fact]
