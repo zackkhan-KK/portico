@@ -102,8 +102,11 @@ public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartu
 
     public static async Task AnswerTooLargeAsync(HttpContext context, Func<Task> next, TimeSpan? bodyDeadline = null)
     {
-        // Wherever a body is declared (a length above zero, or Transfer-Encoding), whatever the method: a DELETE with a body is a body.
-        if (context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
+        // Wherever a body is declared (a length above zero, or Transfer-Encoding), whatever the method: a DELETE with a body is a body. And for EVERY method but
+        // GET, HEAD and OPTIONS even when none is declared: an HTTP/2 request carries its body in DATA frames and announces it with neither header, so waiting for a
+        // header is waiting for something that never comes. (No claim about the protocol is needed: the deadline covers every method that may carry a body.)
+        var mayCarryBody = !(HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method) || HttpMethods.IsOptions(context.Request.Method));
+        if (mayCarryBody || context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
             context.Request.Body = new LimitWatchingStream(context.Request.Body, context, DateTime.UtcNow + (bodyDeadline ?? TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds)));
 
         try
