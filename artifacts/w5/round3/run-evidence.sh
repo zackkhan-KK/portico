@@ -16,7 +16,7 @@
 #   deficient       db/tests/rollback_012_deficient_check.sh (the rollback check goes red against a down that forgets its pin rows, naming only them)
 #   mutants         db/tests/export_012_mutants.sh: every 012 body mutant, each killed by ITS NAMED assertion; the patches are written under
 #                   artifacts/w5/round3/mutant-patches/
-#   dotnet-exports  the export API tests (StaffExportsTests, ExportStoreTests)
+#   dotnet-exports  the export API tests (StaffExportsTests, ExportStoreTests, ExportRefusalMappingTests)
 #   api-mutants     artifacts/w5/round3/run-api-mutants.sh: the API mutants as sha256-checked patches, each killed by its named test
 #   dotnet-full     the whole dotnet suite, forward;  dotnet-reverse  the same with PORTICO_TEST_ORDER=reverse
 #
@@ -110,7 +110,7 @@ step_deficient() { db/tests/rollback_012_deficient_check.sh "${PFX}_def"; }
 step_mutants() { db/tests/export_012_mutants.sh "${PFX}_mu" "$out/mutant-patches"; }
 
 build() { dotnet build tests/Portico.Api.Tests -v q 2>&1 | tail -3; }
-step_dotnet_exports() { build; dotnet test tests/Portico.Api.Tests --no-build --blame-hang-timeout 300s --filter "FullyQualifiedName~StaffExportsTests|FullyQualifiedName~ExportStoreTests" 2>&1; }
+step_dotnet_exports() { build; dotnet test tests/Portico.Api.Tests --no-build --blame-hang-timeout 300s --filter "FullyQualifiedName~StaffExportsTests|FullyQualifiedName~ExportStoreTests|FullyQualifiedName~ExportRefusalMappingTests" 2>&1; }
 step_dotnet_full() { build; dotnet test tests/Portico.Api.Tests --no-build --blame-hang-timeout 300s 2>&1; }
 step_dotnet_reverse() { build; PORTICO_TEST_ORDER=reverse dotnet test tests/Portico.Api.Tests --no-build --blame-hang-timeout 300s 2>&1; }
 step_api_mutants() { "$out/run-api-mutants.sh"; }
