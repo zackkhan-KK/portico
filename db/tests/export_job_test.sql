@@ -14,7 +14,18 @@
 -- inserts, updates and deletes nothing, and nobody crosses a tenant. Refused inserts fail with
 -- SQLSTATE 42501 and the row-level-security message.
 --
+-- WHAT THE DATABASE DOES NOT GATE. The staff gate is app_actor_type() = 'staff'. It is not the staff
+-- ROLE: a staff_viewer passes it exactly like a staff_admin, because the session carries an actor type
+-- and a tenant and nothing else. Which role may request an export is enforced by the API and belongs
+-- to W5's API tests; [P1] documents today's database behaviour so a change to it is deliberate.
+-- Likewise requested_by is a plain foreign key: [P2] documents that a cross-tenant requested_by is
+-- accepted TODAY. Both are named for the W5 migration that flips them (docs/reviews/W5-prerequisites.md);
+-- when it lands these two assertions are expected to change, and that is the intended signal.
+--
 -- Self-seeding under unique slugs ('ej-ctl-...'), pre-cleaned, removed at the end.
+--
+-- The hand-neuter driver that proves each assertion red lives next to this suite's evidence:
+-- artifacts/w7/export-job/neuter-driver.sh.
 \set ON_ERROR_STOP on
 
 do $pre$
@@ -73,10 +84,12 @@ select (select id::text from tenant where slug = :'slug' || '-a') as ta,
        (select id::text from tenant where slug = :'slug' || '-b') as tb \gset
 insert into staff_user (tenant_id, email, password_hash, display_name, role) values
   (:'ta'::uuid, 'sa@ej.test', 'HASH', 'SA', 'staff_admin'),
-  (:'tb'::uuid, 'sb@ej.test', 'HASH', 'SB', 'staff_admin');
+  (:'tb'::uuid, 'sb@ej.test', 'HASH', 'SB', 'staff_admin'),
+  (:'ta'::uuid, 'viewer@ej.test', 'HASH', 'SV', 'staff_viewer');
 insert into business_account (tenant_id, email, status) values (:'ta'::uuid, 'acct@ej.test', 'active');
 select (select id::text from staff_user where email = 'sa@ej.test') as sa,
        (select id::text from staff_user where email = 'sb@ej.test') as sb,
+       (select id::text from staff_user where email = 'viewer@ej.test') as sv,
        (select id::text from business_account where email = 'acct@ej.test') as acct \gset
 
 -- Two jobs in tenant A, one in tenant B. The filter column carries a marker the negative-write checks look for.
@@ -111,6 +124,13 @@ select ej_ctx(:'ta', 'none', '');
 select ej_assert_eq((select count(*) from export_job), 0, '[R9] an anonymous (none) actor sees no export job');
 select ej_ctx('', 'staff', '');
 select ej_assert_eq((select count(*) from export_job), 0, '[R10] staff with no tenant in the session sees no export job');
+-- The actor type is compared exactly: unset or empty means 'none', and a near miss is not 'staff'.
+select ej_ctx(:'ta', '', '');
+select ej_assert_eq((select count(*) from export_job), 0, '[R11] an empty actor type sees no export job');
+select ej_ctx(:'ta', 'STAFF', '');
+select ej_assert_eq((select count(*) from export_job), 0, '[R12] the actor type ''STAFF'' (wrong case) sees no export job');
+select ej_ctx(:'ta', 'admin', '');
+select ej_assert_eq((select count(*) from export_job), 0, '[R13] an unknown actor type (''admin'') sees no export job');
 
 -- ================================================================ WRITES (portico_app)
 -- INSERT: the staff-triggered export, and every way it must be refused.
@@ -128,6 +148,13 @@ select ej_assert_text(:'r', 'err=42501: %row-level security%', '[W4] a business 
 select ej_ctx(:'ta', 'none', '');
 select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sa')) as r \gset
 select ej_assert_text(:'r', 'err=42501: %row-level security%', '[W5] an anonymous actor cannot queue an export (42501, row-level security)');
+
+-- DOCUMENTED CURRENT BEHAVIOUR (not endorsements; the W5 migration is expected to change both).
+select ej_ctx(:'ta', 'staff', '');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sv')) as r \gset
+select ej_assert_text(:'r', 'rows=1', '[P1] TODAY: a staff session whose user is a staff_viewer can queue an export (role gating is the API''s, W5 API tests)');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sb')) as r \gset
+select ej_assert_text(:'r', 'rows=1', '[P2] TODAY: a tenant A export may name a tenant B staff user as requested_by (plain FK); the W5 migration flips this');
 
 -- UPDATE: unconditioned, so only the policy stands in the way. The marker is set on the filter column.
 select ej_ctx(:'tb', 'staff', '');
@@ -157,8 +184,8 @@ select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uu
                     '[V1] tenant A''s two original jobs are unchanged (no marker, not moved)');
 select ej_assert_eq((select count(*) from export_job where tenant_id = :'tb'::uuid and filter = '{"m":"marked"}'), 1,
                     '[V2] tenant B''s own job carries the marker (the positive control landed)');
-select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid), 3,
-                    '[V3] tenant A has its two jobs plus the one staff queued, and nothing else was added');
+select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid), 5,
+                    '[V3] tenant A has its two jobs plus the three staff queued ([W1], [P1], [P2]), and nothing else was added');
 select ej_assert_eq((select count(*) from export_job where tenant_id = :'tb'::uuid), 1,
                     '[V4] tenant B still has exactly its one job');
 
@@ -168,7 +195,7 @@ select ej_ctx(:'tb', 'staff', '');
 select ej_run($q$delete from export_job$q$) as r \gset
 select ej_assert_text(:'r', 'rows=1', '[W12] staff of tenant B''s unconditioned DELETE removes exactly its own job');
 reset role;
-select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid), 3, '[V5] tenant A''s jobs all survived tenant B''s DELETE');
+select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid), 5, '[V5] tenant A''s jobs all survived tenant B''s DELETE');
 
 -- ---------------------------------------------------------------- cleanup (superuser)
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');
