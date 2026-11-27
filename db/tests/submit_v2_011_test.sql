@@ -657,6 +657,11 @@ select set_config('app.tenant_id', :'tb', false), set_config('app.actor_type', '
 :to_scanner
 select s011_eq((select count(*) from known_storage_keys(:'tb'::uuid, array[:'i_own']::text[])), 0,
   '[M9b] with the policy wall gone, tenant B still learns nothing about tenant A''s key: the function''s own tenant filter holds on its own');
+select s011_eq((select count(*) from known_storage_keys(:'tb'::uuid, array['j-cln-' || :'slug']::text[])), 0,
+  '[M9b] and the DOCUMENT side too: with the policy wall gone, tenant B still learns nothing about tenant A''s document key (round 4, QA 8)');
+:to_priv
+select s011_eq((select count(*) from submission_document where storage_key = 'j-cln-' || :'slug'), 1, '[M9b] (control) that document key exists, so the 0 above is the function''s filter and not an empty table');
+:to_scanner
 rollback;
 select s011_eq((select count(*) from pg_policies where tablename in ('upload_intent', 'submission_document') and 'portico_definer' = any (roles) and qual = 'true' and cmd in ('SELECT', 'ALL')), 0,
   '[M9b] and the rollback put the policies back');
