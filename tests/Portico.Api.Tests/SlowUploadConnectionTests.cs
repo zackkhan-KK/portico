@@ -24,12 +24,14 @@ public sealed class SlowUploadGatedStore(IAttachmentStore inner, TaskCompletionS
     public int Calls;
     public volatile bool Fail;
     public int FailOnCall = 1;                      // while Fail is set, the call with this number (and every later one) throws
+    public Func<Task>? DuringStaging;               // runs while the request holds NO connection (the test uses it to take the pool's only one)
     public string Root => inner.Root;
 
     public async Task<StagedFile> StageAsync(Stream content, CancellationToken ct)
     {
         Interlocked.Increment(ref Staging);
         if (Fail && Interlocked.Increment(ref Calls) >= FailOnCall) throw new IOException("the disk is full");
+        if (DuringStaging is not null) await DuringStaging();
         await gate.Task.WaitAsync(ct);
         return await inner.StageAsync(content, ct);
     }
@@ -262,5 +264,40 @@ public sealed class SlowUploadConnectionTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.OK, await PostOneAsync(99));
         NpgsqlConnection.ClearAllPools();
         Assert.Equal(0, await HighestAppConnectionsAsync(appName, samples: 5));
+    }
+
+    [Fact]
+    public async Task A_resume_that_cannot_get_a_connection_fails_the_request_cleanly_nothing_staged_nothing_written_and_no_tenant_left_in_the_pool()
+    {
+        var slug = await NewTenantAsync();
+        var appName = $"slowresume-{Guid.NewGuid():N}";
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.SetResult();
+        using var baseFactory = new PorticoApiFactory(SmallPool(appName, size: 1));
+        SlowUploadGatedStore? store = null;
+        using var factory = WithStore(baseFactory, () => store = new SlowUploadGatedStore(DiskStore(), gate));
+        var client = Client(factory, slug, "198.51.100.210");
+        var page = await RenderedForm.GetAsync(client, "/register/docs");
+        var source = factory.Services.GetRequiredService<NpgsqlDataSource>();
+        NpgsqlConnection? held = null;
+        store!.DuringStaging = async () => held ??= await source.OpenConnectionAsync();       // the request has let go of its connection: somebody else takes the only one
+
+        HttpStatusCode? status = null;
+        try
+        {
+            var response = await page.PostMultipartAsync(client, "/register/docs", new Dictionary<string, string> { ["legal_name"] = "Starved Visitor" },
+                [new UploadPart("f.proof", "doc.pdf", AttachmentUnitTests.PdfBytes())]);
+            status = response.StatusCode;
+        }
+        catch (Exception e) when (e is not Xunit.Sdk.XunitException) { /* the in-memory server hands an unhandled exception to the caller: a failed request */ }
+        finally { if (held is not null) await held.DisposeAsync(); }
+
+        Assert.True(status is null or HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable, $"status {status}");
+        var staging = Path.Combine(store.Root, "_staging");
+        Assert.Empty(Directory.Exists(staging) ? Directory.GetFiles(staging) : []);          // the file it had written was taken off again
+        await using var admin = await fx.OpenPrivilegedAsync();
+        Assert.Equal(0, await admin.ExecuteScalarAsync<long>("select count(*) from submission s join tenant t on t.id = s.tenant_id where t.slug = @slug", new { slug }));   // no row was written
+        await using var next = await source.OpenConnectionAsync();                           // the next pooled connection carries no tenant
+        Assert.True(string.IsNullOrEmpty(await next.ExecuteScalarAsync<string>("select current_setting('app.tenant_id', true)")));
     }
 }

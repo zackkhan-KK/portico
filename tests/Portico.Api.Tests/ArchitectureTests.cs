@@ -195,4 +195,16 @@ public sealed partial class ArchitectureTests
 
         Assert.Equal(["ScanRunner.cs"], callers);
     }
+
+    // The request transaction can be paused (its connection handed back to the pool while slow work runs) and resumed. That is for the one place that has only read so far,
+    // staging an upload: nothing else may call either, so nothing else can lose a transaction's work or replay an identity onto a new connection.
+    [Fact]
+    public void Pause_and_resume_of_the_request_transaction_are_called_by_the_attachment_service_and_defined_by_the_request_db_and_by_nothing_else()
+    {
+        var files = Sources()
+            .Where(f => File.ReadAllLines(f).Any(l => !l.TrimStart().StartsWith("//") && (l.Contains("PauseAsync(") || l.Contains("ResumeAsync("))))
+            .Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(["AttachmentService.cs", "RequestDb.cs"], files);
+    }
 }

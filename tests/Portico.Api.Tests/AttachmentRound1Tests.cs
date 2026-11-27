@@ -380,13 +380,24 @@ public sealed class AttachmentRound1Tests : IDisposable
     [InlineData("0")]
     [InlineData("-5")]
     [InlineData("  ")]
-    public async Task A_body_deadline_that_is_not_a_positive_number_of_seconds_stops_a_production_host_too(string value)
+    [InlineData("3601")]            // more than an hour for one body is not a deadline
+    [InlineData("86400")]
+    public async Task A_body_deadline_that_is_not_a_positive_number_of_seconds_of_at_most_an_hour_stops_a_production_host_too(string value)
     {
         using var host = Host("Production", Path.Combine(_tmp, $"deadline-bad-{Math.Abs(value.GetHashCode())}"), bodyDeadline: value);
 
         var ex = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync());
 
         Assert.Contains("Intake:BodyDeadlineSeconds", Flatten(ex));
+    }
+
+    [Fact]
+    public async Task A_body_deadline_of_exactly_an_hour_is_accepted()
+    {
+        using var host = Host("Production", Path.Combine(_tmp, "deadline-3600"), bodyDeadline: "3600");
+
+        await host.StartAsync();
+        await host.StopAsync();
     }
 
     [Theory]
