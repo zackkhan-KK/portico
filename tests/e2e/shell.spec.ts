@@ -25,6 +25,14 @@ test.describe('shared shell', () => {
     await a11y('public shell');
   });
 
+  test('public variant at 320 px: axe clean, no horizontal scroll, footer contact line present (W9 shell-1)', async ({ page, a11y }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto(ROUTES.publicForm('commercial_registration'));
+    await expect(page.getByRole('contentinfo')).toContainText('Questions about this form?');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    await a11y('public shell at 320 px');
+  });
+
   test.describe('console variant', () => {
     test.beforeEach(async ({ page }) => {
       await page.route(`**${SNAPSHOT}`, (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html }));
@@ -56,6 +64,13 @@ test.describe('shared shell', () => {
       expect(names.slice(0, 5)).toEqual(['Skip to main content', 'command-search', 'Search', 'Sign out', 'Applications']);
       const outline = await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle);
       expect(outline).not.toBe('none');
+    });
+
+    test('the account name is announced as "Signed in as ..." and the console is axe clean at 320 px (W9 shell-1)', async ({ page, a11y }) => {
+      await page.setViewportSize({ width: 320, height: 800 });
+      await expect(page.locator('.account-name')).toHaveText('Signed in as Pat Reviewer');   // hidden span + name: what a reader hears
+      await expect(page.locator('.account-name .visually-hidden')).toHaveText('Signed in as');
+      await a11y('console shell at 320 px');
     });
 
     test('reflows at 320 CSS px without horizontal scrolling', async ({ page }) => {
