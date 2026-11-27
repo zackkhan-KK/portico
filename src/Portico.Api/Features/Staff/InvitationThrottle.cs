@@ -17,7 +17,20 @@ namespace Portico.Api.Features.Staff;
 public class InvitationThrottle(IConfiguration config, TimeProvider clock, IHostEnvironment? environment = null)
 {
     private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
-    private readonly TimeSpan _cooldown = TimeSpan.FromSeconds(Math.Max(0, config.GetValue("Invitations:PerBusinessCooldownSeconds", 600)));
+    /// <summary>Outside Development and Testing the per-business cooldown is at least this many seconds: a smaller one is "no cooldown".</summary>
+    public const int MinCooldownSecondsOutsideDevelopment = 60;
+    private readonly TimeSpan _cooldown = Cooldown(config, environment);
+
+    private static TimeSpan Cooldown(IConfiguration config, IHostEnvironment? environment)
+    {
+        var seconds = Math.Max(0, config.GetValue("Invitations:PerBusinessCooldownSeconds", 600));
+        if (environment is not null && !(environment.IsDevelopment() || environment.IsEnvironment("Testing")) && seconds < MinCooldownSecondsOutsideDevelopment)
+            throw new InvalidOperationException(
+                $"Invitations:PerBusinessCooldownSeconds below {MinCooldownSecondsOutsideDevelopment} is refused outside Development and Testing (environment is '{environment.EnvironmentName}'): " +
+                "a cooldown that short is no cooldown, and a test override must not reach a real deployment.");
+        return TimeSpan.FromSeconds(seconds);
+    }
+
     private readonly int _perStaffPerHour = Math.Max(1, config.GetValue("Invitations:PerStaffPerHour", 30));
 
     private static readonly TimeSpan PruneEvery = TimeSpan.FromMinutes(1);

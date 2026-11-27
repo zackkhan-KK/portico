@@ -16,7 +16,13 @@
   var status = document.getElementById('export-status');
   var alertSlot = document.getElementById('export-alert');
   var form = document.getElementById('export-form');
+  // Without script the form and the list stay hidden and the page says it needs script (no dead form, no "Loading" that never ends).
+  // The script is running, so reveal them.
+  if (form) form.hidden = false;
+  var section = document.getElementById('exports-section');
+  if (section) section.hidden = false;
   var pollTimer = null;
+  var resume = null;       // a poll that waited for the tab to be visible again
   var leaving = false;
   var announceTimer = null;
 
@@ -81,15 +87,25 @@
       if (x.status === 'complete' && admin && !downloadable(x)) line.appendChild(el('span', { class: 'meta', text: ' · expired: request a new one' }));
       if (downloadable(x)) {
         if (x.expires_at) line.appendChild(el('span', { class: 'meta', text: ' · available until ' + when(x.expires_at) }));
-        // A plain link: it works with no script, and an error from the API renders as the API's own page in this tab.
-        line.appendChild(el('span', {}, document.createTextNode(' · '), el('a', { href: '/api/staff/exports/' + encodeURIComponent(x.id) + '/download', text: 'Download CSV' })));
+        // A plain link (a new tab or a modified click goes to it as it is), but an ordinary click is read here: a refusal is said in words
+        // on this page, never shown as the API's raw JSON.
+        line.appendChild(el('span', {}, document.createTextNode(' · '), el('a', { href: '/api/staff/exports/' + encodeURIComponent(x.id) + '/download', 'data-download': '1', text: 'Download CSV' })));
       }
       ul.appendChild(line);
     });
     listEl.replaceChildren(ul);
   }
 
-  function load(quiet) {
+  /** How long, said the way a person says it: seconds under a minute, whole minutes (rounded up) under an hour, hours above. */
+  function waitWords(s) {
+    if (s < 60) return s + (s === 1 ? ' second' : ' seconds');
+    if (s < 3600) { var m = Math.ceil(s / 60); return m + (m === 1 ? ' minute' : ' minutes'); }
+    var h = Math.ceil(s / 3600);
+    return h + (h === 1 ? ' hour' : ' hours');
+  }
+
+  /** noFollow: re-read the list only; do not start following an export that is still in progress (the follow just ended). */
+  function load(quiet, noFollow) {
     if (!quiet) { listEl.setAttribute('aria-busy', 'true'); listEl.replaceChildren(el('p', { class: 'state state--loading', text: 'Loading exports…' })); }
     clearTimeout(pollTimer);
     return api('/api/staff/exports').then(function (r) {
@@ -104,35 +120,102 @@
       render(items);
       // Resume: an export still in progress (from this page load or an earlier one) is followed to its end.
       var running = items.filter(open)[0];
-      if (running) follow('/api/staff/exports/' + encodeURIComponent(running.id), 5);
+      if (running && !noFollow) follow('/api/staff/exports/' + encodeURIComponent(running.id), 5);
     });
   }
 
-  /** Polls one export at its own address, every Retry-After seconds, until it is complete or failed; then re-reads the list. */
+  // A tab nobody is looking at does not poll: the poll that came due waits, and runs as soon as the tab is visible again.
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden || !resume) return;
+    var go = resume;
+    resume = null;
+    go();
+  });
+
+  /**
+   * Polls one export at its own address, every Retry-After seconds, until it is complete or failed; then re-reads the list.
+   * It stops for good when the answer says it will never help: 403 (not allowed), 404 (gone) and 410 (expired) do not change by asking again.
+   */
   function follow(url, seconds) {
     clearTimeout(pollTimer);
-    pollTimer = setTimeout(function () {
-      if (leaving) return;
-      api(url).then(function (r) {
-        if (r.res && r.res.status === 401) return endSession();
-        if (r.res && r.res.status === 200 && r.data) {
-          if (open(r.data)) return follow(url, retryAfter(r.res, seconds));
-          say(r.data.status === 'complete' ? 'The export is ready to download.' : 'The export failed: ' + failureWord(r.data.failure_code) + '. Request a new one.');
-          return load(true);
-        }
-        follow(url, Math.min(30, seconds * 2));          // a failed poll waits longer, and keeps trying
-      });
-    }, seconds * 1000);
+    pollTimer = setTimeout(function () { poll(url, seconds); }, seconds * 1000);
   }
+
+  function poll(url, seconds) {
+    if (leaving) return;
+    if (document.hidden) { resume = function () { poll(url, seconds); }; return; }
+    api(url).then(function (r) {
+      var s = r.res ? r.res.status : 0;
+      if (s === 401) return endSession();
+      if (s === 403 || s === 404 || s === 410) {
+        say('This export can no longer be followed here. The list below shows where things stand.');
+        return load(true, true);
+      }
+      if (s === 200 && r.data) {
+        if (open(r.data)) return follow(url, retryAfter(r.res, seconds));
+        say(r.data.status === 'complete' ? 'The export is ready to download.' : 'The export failed: ' + failureWord(r.data.failure_code) + '. Request a new one.');
+        return load(true);
+      }
+      follow(url, Math.min(30, seconds * 2));          // a failed poll (a network error, a 5xx) waits longer, and keeps trying
+    });
+  }
+
+  // ---- download: a refusal is said on this page, not shown as the API's JSON ---------------------------------------------------------
+
+  var DOWNLOAD_REFUSAL = {
+    export_open_limit: 'This export has been opened as many times as it allows. Request a new export.',
+    export_expired: 'This export has expired. Request a new one.',
+    forbidden: 'Only an administrator can download an export, and the request must come from this site. Nothing was downloaded.',
+    not_found: "We couldn't find that export. It may have been removed. Reload this page to see the list as it is now.",
+    retry_later: 'That was asked too often. Wait a moment, then try again.',
+  };
+  function fileName(res) {
+    var m = /filename="?([^";]+)"?/i.exec(res.headers.get('Content-Disposition') || '');
+    return m ? m[1] : 'export.csv';
+  }
+  function download(url) {
+    say('Preparing the download…');
+    fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(function (res) {
+      var type = res.headers.get('Content-Type') || '';
+      if (res.status === 200 && type.indexOf('application/json') !== 0) {
+        return res.blob().then(function (blob) {
+          var objectUrl = URL.createObjectURL(blob);
+          var link = el('a', { href: objectUrl, download: fileName(res) });
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(function () { URL.revokeObjectURL(objectUrl); }, 4000);
+          say('The download started.');
+        });
+      }
+      if (res.status === 401) return endSession();
+      return res.json().then(function (d) { return d; }, function () { return null; }).then(function (d) {
+        var code = d && d.error && d.error.code;
+        say('');
+        showAlert(Object.prototype.hasOwnProperty.call(DOWNLOAD_REFUSAL, code) ? DOWNLOAD_REFUSAL[code] : "We couldn't download this export. Nothing was changed. Try again in a moment.");
+      });
+    }, function () {
+      say('');
+      showAlert("We couldn't reach the server, so the download did not start. Check your connection, then try again.");
+    });
+  }
+  listEl.addEventListener('click', function (e) {
+    var link = e.target instanceof Element ? e.target.closest('a[data-download]') : null;
+    if (!link || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;   // a new tab or window goes to the link itself
+    e.preventDefault();
+    download(link.getAttribute('href'));
+  });
 
   if (form) form.addEventListener('submit', function (e) {
     e.preventDefault();
     alertSlot.replaceChildren();
     var button = form.querySelector('button[type=submit]');
-    button.disabled = true;
+    // aria-disabled, not disabled: a disabled button drops keyboard focus. A second submit while one is going out is blocked here.
+    if (button.getAttribute('aria-disabled') === 'true') return;
+    button.setAttribute('aria-disabled', 'true');
     say('Requesting the export…');
     api('/api/staff/exports', { method: 'POST', body: '{}' }).then(function (r) {
-      button.disabled = false;
+      button.removeAttribute('aria-disabled');
       var s = r.res ? r.res.status : 0;
       if (s === 401) return endSession();
       if (s === 202) {
@@ -144,7 +227,7 @@
       var code = codeOf(r);
       if (s === 429 || code === 'retry_later') {
         var wait = retryAfter(r.res, 0);
-        return showAlert('Too many exports have been requested recently' + (wait ? '; try again in about ' + (wait >= 3600 ? Math.ceil(wait / 3600) + ' hour(s)' : wait >= 60 ? Math.ceil(wait / 60) + ' minute(s)' : wait + ' second(s)') : '') + '. Nothing new was started.');
+        return showAlert('Too many exports have been requested recently' + (wait ? '; try again in about ' + waitWords(wait) : '') + '. Nothing new was started.');
       }
       if (s === 403 || code === 'forbidden') return showAlert("This didn't go through: only an administrator can request an export, and the request must come from this site. Nothing was started.");
       if (s === 0) return showAlert("We couldn't reach the server, so we can't tell whether the export was requested. Check the list below before you try again.");

@@ -101,6 +101,23 @@ public sealed class BusinessPageRound1Tests(PorticoFixture fx)
     }
 
     [Fact]
+    public async Task A_page_that_sends_no_referrer_posts_Origin_null_to_itself_which_is_accepted_only_with_same_origin_fetch_metadata()
+    {
+        // Found by the served e2e run, not by the unit tests: a browser sends "Origin: null" on a form post from a page whose Referrer-Policy is
+        // no-referrer (the sign-in and claim pages, so a claim link is never leaked). That is the page posting to ITSELF, and the check refused it.
+        var page = await Get(Lake(), "/account/sign-in");
+        var body = new Dictionary<string, string> { ["email"] = "x@example.test", ["password"] = "not-a-real-password-1" };
+
+        var itself = await Post(Lake(), "/account/sign-in", body, page, null, new() { ["Origin"] = "null", ["Sec-Fetch-Site"] = "same-origin" });
+        var fromElsewhere = await Post(Lake(), "/account/sign-in", body, page, null, new() { ["Origin"] = "null", ["Sec-Fetch-Site"] = "cross-site" });
+        var unknownSite = await Post(Lake(), "/account/sign-in", body, page, null, new() { ["Origin"] = "null" });
+
+        Assert.NotEqual(HttpStatusCode.Forbidden, itself.Status);
+        Assert.Equal(HttpStatusCode.Forbidden, fromElsewhere.Status);                      // a sandboxed or no-referrer page on another site also says "null": the fetch metadata tells them apart
+        Assert.Equal(HttpStatusCode.Forbidden, unknownSite.Status);                        // and with no fetch metadata at all, "null" is not trusted
+    }
+
+    [Fact]
     public async Task The_antiforgery_cookie_is_a_host_prefixed_cookie_secure_path_root_no_domain()
     {
         var page = await Get(Lake(), "/account/sign-in");
@@ -240,6 +257,26 @@ public sealed class BusinessPageRound1Tests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.Gone, gone.Status);
         Assert.Contains("contact", Text(gone.Html), StringComparison.OrdinalIgnoreCase);
         Assert.Contains(await TenantNameAsync(), Text(gone.Html));
+    }
+
+    // ---- 19: shared styles ---------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task The_card_and_facts_rules_live_once_in_the_shared_sheet_and_not_again_in_the_portal_or_the_console_sheet()
+    {
+        var sheet = async (string path) => Regex.Replace(await Lake().GetStringAsync(path), @"/\*.*?\*/", "", RegexOptions.Singleline);
+        var signIn = await Get(Lake(), "/account/sign-in");
+        var hrefs = Regex.Matches(signIn.Html, @"<link rel=""stylesheet"" href=""([^""]+)""").Select(m => m.Groups[1].Value).ToList();
+        var shared = await sheet(hrefs[0]);
+        var portal = await sheet(hrefs[1]);
+        var staff = await sheet("/assets/staff.css");
+
+        foreach (var rule in new[] { @"(?m)^\.card\s*\{", @"(?m)^\.card--narrow\s*\{", @"(?m)^dl\.facts\s*\{", @"(?m)^dl\.facts dt\s*\{", @"(?m)^dl\.facts dd\s*\{" })
+        {
+            Assert.Matches(rule, shared);
+            Assert.DoesNotMatch(rule, portal);
+            Assert.DoesNotMatch(rule, staff);
+        }
     }
 
     // ---- 18: 429 in minutes -------------------------------------------------------------------------------------------------

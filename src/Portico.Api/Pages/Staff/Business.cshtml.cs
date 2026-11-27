@@ -6,6 +6,7 @@
 // button is offered only when the endpoint is served here (the surface check), the record is unclaimed with a contact email, and the
 // signed-in member is a reviewer or admin: a hidden button is a courtesy, the endpoint decides.
 using Microsoft.AspNetCore.Mvc;
+using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Audit;
 using Portico.Api.Infrastructure.Auth;
 using Portico.Api.Infrastructure.Db;
@@ -25,11 +26,26 @@ public sealed class BusinessModel : StaffPageModel
     public bool CanInvite => InviteServed && Business is { Claimed: false, ContactEmail.Length: > 0 } && Role is { } r && r >= StaffRole.Reviewer;
     public string? WhyNotInvite { get; private set; }
 
+    public bool Throttled { get; private set; }
+    public string? Wait { get; private set; }
+
     public async Task<IActionResult> OnGetAsync(string id)
     {
         if (!TenantResolved) return NotFound();
+        // This GET writes an audit row (business.read), so it gets what the API's reads get: a request that another site made is refused BEFORE
+        // anything is read or audited (a page on a hostile sibling tenant's host cannot fill the audit log with a staff member's reads), and the
+        // per-staff ceiling counts the request.
+        if (SameOriginWrites.CheckOrigin(Request) is not null) return StatusCode(StatusCodes.Status403Forbidden);
         if (!await HasStaffSessionAsync()) return Redirect($"/staff/sign-in?next={Uri.EscapeDataString(Request.Path.Value ?? "/staff/submissions")}");
         Shell = SignedInShell();
+        var limiter = HttpContext.RequestServices.GetRequiredService<Portico.Api.Infrastructure.Http.StaffRequestLimiter>();
+        if (!limiter.TryAcquire(StaffId!.Value, out var retryAfter))
+        {
+            Throttled = true;
+            Wait = WaitWords.For(retryAfter);
+            Response.Headers.RetryAfter = retryAfter.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return PageWithStatus(StatusCodes.Status429TooManyRequests);
+        }
         if (!Guid.TryParse(id, out var businessId)) return PageWithStatus(StatusCodes.Status404NotFound);
 
         var db = HttpContext.RequestServices.GetRequiredService<RequestDb>();

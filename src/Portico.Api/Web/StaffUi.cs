@@ -49,7 +49,7 @@ public sealed class StaffAssets
         Js = Read("Portico.Web.staff.js");
         CssUrl = $"/assets/staff.css?v={Hash(Css)}";
         JsUrl = $"/assets/staff.js?v={Hash(Js)}";
-        Pages = new[] { "staff-business", "staff-exports" }.ToDictionary(n => n, n =>
+        Pages = new[] { "staff-business", "staff-exports", "staff-signout" }.ToDictionary(n => n, n =>
         {
             var body = Read($"Portico.Web.{n}.js");
             return (body, $"/assets/{n}.js?v={Hash(body)}");
@@ -108,8 +108,14 @@ public abstract class StaffPageModel : PublicPageModel
     /// <summary>What the shared _Layout draws around a staff page: the console chrome, with a rail and a sign-out button once signed in.</summary>
     public ShellModel Shell { get; protected set; } = new(HeaderTitle: "Staff review");
 
-    protected static ShellModel SignedInShell() => new(
-        Rail: [new RailItem("Applications", "/staff/submissions")],
+    /// <summary>
+    /// The rail names the places a staff member goes: the applications, and the data export. The export item is offered only where the export
+    /// page exists (it is a 404 until the export endpoint is served), so the rail never links to a page that would fail.
+    /// </summary>
+    protected ShellModel SignedInShell() => new(
+        Rail: Serves("POST", "/api/staff/exports")
+            ? [new RailItem("Applications", "/staff/submissions"), new RailItem("Data export", "/staff/exports")]
+            : [new RailItem("Applications", "/staff/submissions")],
         CommandBar: new CommandBarModel(Controls: [new CommandControl("Sign out", Id: "sign-out", AlertId: "signout-alert")]),
         LandmarkLabel: "Staff",
         HeaderTitle: "Staff review");

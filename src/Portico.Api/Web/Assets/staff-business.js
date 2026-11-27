@@ -12,6 +12,9 @@
   var email = (document.getElementById('contact-email') || {}).textContent || 'the contact email';
   var timer = null;
 
+  // A busy button is aria-disabled, never disabled: a disabled button drops keyboard focus, and the reader loses their place.
+  function busy(on) { if (on) button.setAttribute('aria-disabled', 'true'); else button.removeAttribute('aria-disabled'); }
+
   function say(text) {
     clearTimeout(timer);
     status.textContent = '';
@@ -38,9 +41,10 @@
   }
 
   button.addEventListener('click', function () {
+    if (button.getAttribute('aria-disabled') === 'true') return;       // the click is blocked while an invitation is going out
     slot.replaceChildren();
     say('Sending the invitation…');
-    button.disabled = true;
+    busy(true);
     fetch('/api/staff/businesses/' + encodeURIComponent(id) + '/claim-invitations', {
       method: 'POST',
       credentials: 'same-origin',
@@ -54,10 +58,10 @@
           var until = expires ? ' The link works until ' + new Date(expires).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.' : '';
           say('Invitation sent to ' + email.trim() + '.' + until + ' A new one can be sent in about 10 minutes.');
           // Not re-enabled at once: the endpoint allows one invitation per business per 10 minutes, so the button would only be refused.
-          setTimeout(function () { button.disabled = false; }, 10 * 60 * 1000);
+          setTimeout(function () { busy(false); }, 10 * 60 * 1000);
         });
       }
-      button.disabled = false;
+      busy(false);
       if (res.status === 429) {
         var m = minutes(res);
         return fail('An invitation was sent to this business recently, so another cannot go yet' + (m ? ': try again in about ' + m + ' minute' + (m === 1 ? '' : 's') : '') + '. The link already sent still works. Nothing new was sent.');
@@ -66,7 +70,7 @@
       if (res.status === 404) return fail('No invitation can be sent for this record: it may already be claimed, or it has no contact email. Nothing was sent.');
       return fail("We couldn't send the invitation. Nothing was sent. Try again in a moment.");
     }, function () {
-      button.disabled = false;
+      busy(false);
       fail("We couldn't reach the server, so we can't tell whether the invitation was sent. Check your connection. Before you try again, ask the owner whether the email arrived: a new invitation replaces the last link.");
     });
   });

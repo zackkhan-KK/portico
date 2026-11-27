@@ -88,7 +88,7 @@ public abstract class BusinessPageModel : PublicPageModel
     {
         var request = context.HttpContext.Request;
         var write = !(HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method));
-        if (write && SameOriginWrites.CheckOrigin(request) is not null)
+        if (write && RefusedAsAnotherSite(request))
         {
             context.HttpContext.Response.Headers.CacheControl = "no-store";
             context.Result = new ContentResult
@@ -100,6 +100,18 @@ public abstract class BusinessPageModel : PublicPageModel
             return;
         }
         await base.OnPageHandlerExecutionAsync(context, next);
+    }
+
+    /// <summary>
+    /// SameOriginWrites' answer, plus one case it cannot know about: a browser sends "Origin: null" on a form post from a page whose
+    /// Referrer-Policy is no-referrer (the sign-in and claim pages set it so a claim link is never leaked), and that is the page posting to
+    /// ITSELF. "null" is accepted only when the browser also says the request is same-origin (Sec-Fetch-Site); a sandboxed or no-referrer page
+    /// on another site says "null" too, with cross-site metadata, and a client that sends no metadata is not trusted on "null" alone.
+    /// </summary>
+    private static bool RefusedAsAnotherSite(HttpRequest request)
+    {
+        if (request.Headers.Origin.ToString() == "null" && request.Headers["Sec-Fetch-Site"].ToString() == "same-origin") return false;
+        return SameOriginWrites.CheckOrigin(request) is not null;
     }
 
     protected RequestDb Db => HttpContext.RequestServices.GetRequiredService<RequestDb>();

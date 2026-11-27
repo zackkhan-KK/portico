@@ -166,27 +166,10 @@
     region._announceTimer = setTimeout(function () { region.textContent = text; }, 60);
   }
 
-  // ---- sign out (every console page) ---------------------------------------------------------
-
-  function signOutControl() {
-    var button = $('sign-out');
-    if (!button) return;
-    var slot = $('signout-alert');
-    button.addEventListener('click', function () {
-      if (!leaveGuard('sign out')) return;
-      slot.replaceChildren();
-      button.disabled = true;
-      api('/api/auth/staff/logout', { method: 'POST' }).then(function (r) {
-        if (r.status === 204 || r.status === 401) { leaving = true; location.assign('/staff/sign-in'); return; }
-        button.disabled = false;
-        // Said beside the button, in the bar, and focus goes to it: the reader is still signed in and must know.
-        var alert = h('div', { class: 'error-summary', role: 'alert', tabindex: '-1' },
-          h('p', null, "We couldn't sign you out. You are still signed in. Try again."));
-        slot.append(alert);
-        alert.focus();
-      });
-    });
-  }
+  // Sign out is not here: it is on EVERY staff page, so it is its own script (staff-signout.js). This script hands it the one question it
+  // must ask first (may the reader leave? an unsent decision or note), and is told when a sign-out has gone through.
+  var shared = (window.porticoStaff = window.porticoStaff || {});
+  shared.leaveGuard = function (why) { return leaveGuard(why); };
 
   // ---- sign-in -------------------------------------------------------------------------------
 
@@ -714,7 +697,7 @@
     }
 
     window.addEventListener('beforeunload', function (e) {
-      if (!leaving && draft && draft.note.trim()) { e.preventDefault(); e.returnValue = ''; }
+      if (!leaving && !shared.leaving && draft && draft.note.trim()) { e.preventDefault(); e.returnValue = ''; }
     });
 
     /** A note that can no longer be sent, shown to copy. It is on the record nowhere; saying so is the point. */
@@ -914,7 +897,8 @@
     function facts(d) {
       // The status is the badge above: said once.
       var dl = h('dl', { class: 'facts' },
-        h('dt', null, 'Business'), h('dd', null, d.business_name || '—'),
+        // The way to the business's own record (its details, and the claim invitation): without it that page can only be reached by typing its address.
+        h('dt', null, 'Business'), h('dd', null, d.business_name || '—', d.business_id ? [' ', h('a', { href: '/staff/businesses/' + encodeURIComponent(d.business_id) }, 'Business record')] : null),
         h('dt', null, 'Form'), h('dd', null, d.form_title + ', version ' + d.form_version),
         h('dt', null, 'Submitted'), h('dd', null, when(d.submitted_at, true)),
         h('dt', null, 'Submitted by'), h('dd', null, d.submitter_email || '—'));
@@ -1237,7 +1221,6 @@
     if (selectedId) loadDetail(selectedId, { focus: null });
   }
 
-  signOutControl();
   if ($('signin')) signIn();
   else if ($('queue')) queue();
 })();
