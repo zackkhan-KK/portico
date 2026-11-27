@@ -125,7 +125,9 @@ public sealed class AuthRateLimiter : IDisposable
             key = $"overflow:{kind}:{(uint)StringComparer.Ordinal.GetHashCode(subject) % OverflowShards}";
 
         var now = _time.GetUtcNow();
-        var counter = _counters.GetOrAdd(key, _ => new Counter());
+        Counter? counter;
+        if (count) counter = _counters.GetOrAdd(key, _ => new Counter());
+        else if (!_counters.TryGetValue(key, out counter)) return true;   // the read path never creates a key: only a recorded failure does
         lock (counter)
         {
             if (now - counter.WindowStart >= Window) { counter.WindowStart = now; counter.Count = 0; }

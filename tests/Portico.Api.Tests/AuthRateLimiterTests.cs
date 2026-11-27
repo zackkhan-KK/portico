@@ -120,6 +120,20 @@ public sealed class AuthRateLimiterUnitTests
     }
 
     [Fact]
+    public void Checking_an_email_creates_no_key_only_recording_a_failure_does()
+    {
+        using var limiter = new AuthRateLimiter(Config(("PerEmailPerMinute", "3")), new Env("Production"), new Clock());
+        var tenant = Guid.NewGuid();
+
+        // A flood of sign-in attempts for addresses that never fail (or never exist) must not grow the table.
+        for (var i = 0; i < 1000; i++) Assert.False(limiter.IsEmailThrottled(tenant, $"nobody-{i}@example.test", out _));
+        Assert.Equal(0, limiter.TrackedKeys);
+
+        limiter.RecordEmailFailure(tenant, "one@example.test");
+        Assert.Equal(1, limiter.TrackedKeys);
+    }
+
+    [Fact]
     public void An_IPv6_client_is_keyed_by_its_slash_64_and_an_IPv4_mapped_address_by_its_IPv4()
     {
         using var limiter = new AuthRateLimiter(Config(("PerIpPerMinute", "2")), new Env("Production"), new Clock());
