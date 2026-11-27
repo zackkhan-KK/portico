@@ -1,0 +1,26 @@
+fd6bcf051f11dd22da3fb7dd560435137d21ddd2
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Round4QuotaTests"
+mutant: a lock timeout is not the visitor's try-again-later (a 500)
+file: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index 6ed56fd..43027b5 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -77,7 +77,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+             // The database's own backstop (011: 54000 upload_quota_exceeded), or a wait for the tenant lock that ran out (55P03), is the visitor's "try again
+             // later", not a server fault. (Not an SQLSTATE of class 53: Npgsql reads that class as transient and ends the transaction, which would take the
+             // savepoint rollback with it.)
+-            if (IsUploadQuota(e) || IsLockTimeout(e)) throw new UploadQuotaException();
++            if (IsUploadQuota(e)) throw new UploadQuotaException();
+             throw;
+         }
+         var stored = new StoredAttachments(keys, checksums, HasSavepoint: true);
+
+--- result ---
+  Failed Portico.Api.Tests.Round4QuotaTests.Posts_that_cannot_get_the_tenant_lock_answer_429_within_seconds_and_a_staff_request_still_completes [3 s]
+  Failed Portico.Api.Tests.Round4QuotaTests.Every_file_of_a_request_is_on_disk_before_its_first_intent_is_asked_for [3 s]
+Failed!  - Failed:     2, Passed:     2, Skipped:     0, Total:     4, Duration: 6 s - Portico.Api.Tests.dll (net10.0)
+
+verdict: KILLED

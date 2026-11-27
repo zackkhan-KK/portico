@@ -1,0 +1,26 @@
+fd6bcf051f11dd22da3fb7dd560435137d21ddd2
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Eight_requests_racing"
+mutant: the per-tenant advisory lock before the quota counts is removed
+file: db/migrations/011_submit_v2.sql
+
+--- patch ---
+diff --git a/db/migrations/011_submit_v2.sql b/db/migrations/011_submit_v2.sql
+index 1f0c21a..2b4edbc 100644
+--- a/db/migrations/011_submit_v2.sql
++++ b/db/migrations/011_submit_v2.sql
+@@ -254,7 +254,7 @@ begin
+   --   queueing behind the others without limit. A concurrent test (QuotaRaceTests) proves exactly one of N wins the last slot.
+   --   This is the database's backstop. The request rate limiter in front of it (W1.1b) and a concurrency cap on POST /register are required before
+   --   public exposure (docs/PILOT-READINESS.md).
+-  perform pg_advisory_xact_lock(hashtextextended('portico.upload_quota:' || p_tenant::text, 0));
++  -- MUTANT: no advisory lock
+   if p_ip_hash is not null then
+     select count(*) filter (where u.created_at > now() - interval '1 hour'), coalesce(sum(u.max_bytes), 0) into v_n, v_bytes
+     from upload_intent u
+
+--- result ---
+  Failed Portico.Api.Tests.Round3QaTests.Eight_requests_racing_for_the_last_slot_of_one_source_get_exactly_one_between_them [61 ms]
+  Failed Portico.Api.Tests.Round3QaTests.Eight_requests_racing_for_the_last_tenant_slot_get_exactly_one_between_them [47 ms]
+Failed!  - Failed:     2, Passed:     0, Skipped:     0, Total:     2, Duration: 109 ms - Portico.Api.Tests.dll (net10.0)
+
+verdict: KILLED

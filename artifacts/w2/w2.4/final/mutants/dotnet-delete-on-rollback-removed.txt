@@ -1,0 +1,26 @@
+fd6bcf051f11dd22da3fb7dd560435137d21ddd2
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~A_commit_the_database_refuses"
+mutant: the removal of files after a definitely-refused commit is deleted
+file: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index 6ed56fd..cdad4d4 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -167,8 +167,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+         if (_tracked is null) return;
+         foreach (var key in _tracked.Keys)
+         {
+-            try { await store.DeleteAsync(session.TenantId, key); }
+-            catch (Exception e) { log.LogWarning(e, "Could not remove stored attachment {Key} after a failed commit", key); }
++            await Task.CompletedTask; /* MUTANT: the files of a refused commit are not removed */
+         }
+         _tracked = null;
+     }
+
+--- result ---
+  Failed Portico.Api.Tests.Round3QaTests.A_commit_the_database_refuses_removes_the_file_that_was_written_and_a_control_post_keeps_its_file [11 s]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 11 s - Portico.Api.Tests.dll (net10.0)
+
+verdict: KILLED

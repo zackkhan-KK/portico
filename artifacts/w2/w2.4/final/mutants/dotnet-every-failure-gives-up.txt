@@ -1,0 +1,26 @@
+fd6bcf051f11dd22da3fb7dd560435137d21ddd2
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~A_clamd_outage_never_gives_up|FullyQualifiedName~Only_deterministic"
+mutant: an outage counts toward giving up like a deterministic failure
+file: src/Portico.Api/Features/Scanning/ScanRunner.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanRunner.cs b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+index 66330d1..14a1d31 100644
+--- a/src/Portico.Api/Features/Scanning/ScanRunner.cs
++++ b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+@@ -86,8 +86,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
+ 
+     /// <summary>A failure that trying again cannot change: the file is not the one that was stored, or it is a size clamd refuses. An outage, a timeout and a missing file are not.</summary>
+     public static bool IsDeterministic(string detail) =>
+-        detail.StartsWith("checksum_mismatch", StringComparison.Ordinal) || detail.StartsWith("size_exceeded", StringComparison.Ordinal)
+-        || detail.StartsWith("storage_key_invalid", StringComparison.Ordinal);
++        true;
+ 
+     private enum Outcome { Clean, Infected, Failed, Skipped, LostRace }
+ 
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWorkerTests.Only_deterministic_failures_count_toward_giving_up [4 ms]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 4 ms - Portico.Api.Tests.dll (net10.0)
+
+verdict: KILLED

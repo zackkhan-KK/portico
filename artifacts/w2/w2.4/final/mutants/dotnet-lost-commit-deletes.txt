@@ -1,0 +1,25 @@
+fd6bcf051f11dd22da3fb7dd560435137d21ddd2
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~A_commit_whose_outcome_is_not_known"
+mutant: an unknown commit outcome also deletes the files
+file: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index 6ed56fd..5bafe36 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -163,7 +163,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+     {
+         // Only when the database DEFINITELY refused the commit. A connection that broke or a call that timed out may have committed: then the rows
+         // exist and the files are theirs. Those are left for the reconcile pass, which asks the database before it removes anything.
+-        if (!IsDefiniteRollback(cause)) { _tracked = null; return; }
++        /* MUTANT: every failure deletes */
+         if (_tracked is null) return;
+         foreach (var key in _tracked.Keys)
+         {
+
+--- result ---
+  Failed Portico.Api.Tests.Round3QaTests.A_commit_whose_outcome_is_not_known_keeps_the_files [669 ms]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 669 ms - Portico.Api.Tests.dll (net10.0)
+
+verdict: KILLED

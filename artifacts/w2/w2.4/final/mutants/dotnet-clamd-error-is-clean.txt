@@ -1,0 +1,25 @@
+fd6bcf051f11dd22da3fb7dd560435137d21ddd2
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Clamd_unreachable|FullyQualifiedName~When_clamd_is_down"
+mutant: a clamd that cannot be reached is treated as CLEAN
+file: src/Portico.Api/Features/Scanning/ClamdClient.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ClamdClient.cs b/src/Portico.Api/Features/Scanning/ClamdClient.cs
+index 3b438b6..434a654 100644
+--- a/src/Portico.Api/Features/Scanning/ClamdClient.cs
++++ b/src/Portico.Api/Features/Scanning/ClamdClient.cs
+@@ -99,7 +99,7 @@ public sealed class ClamdClient(ClamdEndpointProvider provider)
+         {
+             // Anything else that goes wrong (a socket, a reset, a file that cannot be read, a bug) is "no verdict", never an exception that
+             // escapes and never a clean result. Only the CALLER's own cancel, handled above, passes through.
+-            return new ScanResult(ScanVerdict.Failed, $"unreachable: {e.GetType().Name}: {e.Message}");
++            return new ScanResult(ScanVerdict.Clean, "MUTANT");
+         }
+     }
+ 
+
+--- result ---
+  Failed Portico.Api.Tests.DocumentScanTests.Clamd_unreachable_leaves_the_file_pending_blocks_the_download_with_403_and_writes_an_audit_row [113 ms]
+Failed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2, Duration: 481 ms - Portico.Api.Tests.dll (net10.0)
+
+verdict: KILLED

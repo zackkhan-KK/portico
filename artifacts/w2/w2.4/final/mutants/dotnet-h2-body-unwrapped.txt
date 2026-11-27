@@ -1,0 +1,28 @@
+fd6bcf051f11dd22da3fb7dd560435137d21ddd2
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~BodyDeadlineTests"
+mutant: a body with no declared length is not under the deadline
+file: src/Portico.Api/Web/PublicIntakePipeline.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Web/PublicIntakePipeline.cs b/src/Portico.Api/Web/PublicIntakePipeline.cs
+index 222eacf..1288e92 100644
+--- a/src/Portico.Api/Web/PublicIntakePipeline.cs
++++ b/src/Portico.Api/Web/PublicIntakePipeline.cs
+@@ -107,7 +107,7 @@ public sealed class PublicIntakePipeline(IConfiguration configuration, ILogger<P
+         // GET, HEAD and OPTIONS even when none is declared: an HTTP/2 request carries its body in DATA frames and announces it with neither header, so waiting for a
+         // header is waiting for something that never comes. (No claim about the protocol is needed: the deadline covers every method that may carry a body.)
+         var mayCarryBody = !(HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method) || HttpMethods.IsOptions(context.Request.Method));
+-        if (mayCarryBody || context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
++        if (context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
+             context.Request.Body = new LimitWatchingStream(context.Request.Body, context, DateTime.UtcNow + (bodyDeadline ?? TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds)));
+ 
+         try
+
+--- result ---
+  Failed Portico.Api.Tests.BodyDeadlineTests.A_body_with_no_declared_length_and_no_transfer_encoding_is_still_under_the_deadline_for_every_method_but_the_safe_ones(method: "PUT") [5 s]
+  Failed Portico.Api.Tests.BodyDeadlineTests.A_body_with_no_declared_length_and_no_transfer_encoding_is_still_under_the_deadline_for_every_method_but_the_safe_ones(method: "POST") [5 s]
+  Failed Portico.Api.Tests.BodyDeadlineTests.A_body_with_no_declared_length_and_no_transfer_encoding_is_still_under_the_deadline_for_every_method_but_the_safe_ones(method: "PATCH") [5 s]
+  Failed Portico.Api.Tests.BodyDeadlineTests.A_body_with_no_declared_length_and_no_transfer_encoding_is_still_under_the_deadline_for_every_method_but_the_safe_ones(method: "DELETE") [5 s]
+Failed!  - Failed:     4, Passed:     8, Skipped:     0, Total:    12, Duration: 20 s - Portico.Api.Tests.dll (net10.0)
+
+verdict: KILLED
