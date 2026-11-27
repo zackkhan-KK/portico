@@ -244,8 +244,7 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     const withToken = syntheticValues(fields);
     const withoutToken = syntheticValues(fields, `${Date.now().toString(36)}x`);
     const ok = await postRegistration(request, FORM, withToken);
-    expect(ok.status, 'with the token').toBeGreaterThanOrEqual(200);
-    expect(ok.status, 'with the token').toBeLessThan(400);
+    expect(ok.status, 'with the token').toBe(200);   // pinned: the page answers its received page with 200, not 201 or a redirect (QA F8)
     expect(ok.reference).toMatch(/[A-Z0-9][A-Z0-9-]{5,}/);
     const refused = await postRegistration(request, FORM, withoutToken, { token: false });
     expect(refused.status, 'without the token').toBe(400);
@@ -264,6 +263,54 @@ test.describe(`${FLOWS.F1.id}: ${FLOWS.F1.title}`, () => {
     expect(first.status()).toBe(201);
     expect([200, 201]).toContain(second.status());
     expect(await second.json()).toEqual(await first.json());
+  });
+
+  // The same isolation on the JSON route. A registration is written by two doors (the form page and POST /api/public/submissions); the page test above
+  // cannot see a defect that only one door has. A body posted to othercity's host must be othercity's and absent for lakeforest (followup-1 round 1, item 9).
+  test('a registration POSTed as JSON on the OTHER tenant\'s host belongs to that tenant, and is absent for this one', async ({ request, surfaces, baseURL }) => {
+    await surfaces.require(PUBLIC_WITH_DB);
+    const there = new URL(baseURL!);
+    there.hostname = 'othercity.localhost';
+    const tenantId = (slug: string) => queryRows<{ id: string }>(`select id from tenant where slug = '${slug}'`)[0]?.id;
+    const mine = tenantId(new URL(baseURL!).hostname.split('.')[0]!);
+    const theirs = tenantId('othercity');
+    expect(theirs, 'othercity is seeded in the served database (tests/fixtures/serve-othercity.sql)').toBeDefined();
+    expect(mine).not.toBe(theirs);
+
+    // othercity's own copy of the form (a different title; the same fields), fetched on ITS host
+    const formRes = await request.get(new URL(`/api/public/forms/${FORM}`, there).toString());
+    expect(formRes.status(), 'othercity serves its own form').toBe(200);
+    const body = (await formRes.json()) as Record<string, any>;
+    expect(String(body.title), 'it is the other tenant\'s form').toContain('Other City');
+    const fields = ((body.schema ?? body).sections as { fields: Parameters<typeof syntheticValues>[0] }[]).flatMap((s) => s.fields);
+    const values = syntheticValues(fields);
+    const headers = { 'Idempotency-Key': `e2e-tenant-json-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+    const res = await request.post(new URL('/api/public/submissions', there).toString(), { data: { form: FORM, version: body.version, data: values }, headers });
+    expect(res.status(), 'the JSON registration on othercity\'s host').toBe(201);
+
+    const lit = String(values.legal_name).replace(/'/g, "''");
+    const countFor = (table: 'business' | 'submission', tenant: string) =>
+      queryRows(`select id from ${table} where ${table === 'business' ? 'legal_name' : "data->>'legal_name'"} = '${lit}' and tenant_id = '${tenant}'`).length;
+    expect({ business: countFor('business', theirs!), submission: countFor('submission', theirs!) }, 'rows for othercity').toEqual({ business: 1, submission: 1 });
+    expect({ business: countFor('business', mine!), submission: countFor('submission', mine!) }, 'rows for this tenant').toEqual({ business: 0, submission: 0 });
+  });
+
+  // The key belongs to the first body. A second body under the same key is a different registration pretending to be a retry: it must be
+  // refused (409 idempotency_conflict, the API's own refusal) and must write nothing, and the first registration must stay exactly as it was.
+  test('the same Idempotency-Key with a DIFFERENT body is refused with 409 and writes no rows', async ({ request, surfaces }) => {
+    await surfaces.require([...PUBLIC_WITH_DB, 'api:idempotency-conflict']);   // waits on migration 011 (W2); main answers the second body as a replay
+    const form = await liveForm(request, FORM);
+    const first = syntheticValues(form.fields);
+    const second = syntheticValues(form.fields, `${Date.now().toString(36)}y`);
+    expect(second.legal_name, 'the two bodies differ').not.toBe(first.legal_name);
+    const headers = { 'Idempotency-Key': `e2e-conflict-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+    const created = await request.post('/api/public/submissions', { data: submissionBody(form, first), headers });
+    expect(created.status(), 'the first body is created').toBe(201);
+    const refused = await request.post('/api/public/submissions', { data: submissionBody(form, second), headers });
+    expect(refused.status(), 'the second body under the same key').toBe(409);
+    expect((await refused.json()).error?.code, 'the refusal names the conflict').toBe('idempotency_conflict');
+    expect(rowsForLegalName(String(second.legal_name)), 'rows for the refused body').toEqual({ businesses: 0, submissions: 0, documents: 0 });
+    expect(rowsForLegalName(String(first.legal_name)), 'rows for the first body').toEqual({ businesses: 1, submissions: 1, documents: 0 });
   });
 
   test('unknown fields are rejected with 400, never silently stripped', async ({ request, surfaces }) => {

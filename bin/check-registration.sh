@@ -127,6 +127,27 @@ while IFS= read -r rb; do
     || fail "$rb is not run by any enabled step in $CI (a rollback nobody runs is not tested)"
 done < <(grep -E '^db/tests/[^/]*rollback[^/]*\.sh$' <<< "$candidates")
 
+# ---- manual proofs: red proofs that are NOT in the required gate -----------------------------
+# A proof that takes many full gate runs (mutation-ledger-red.sh: nine) cannot be a required check. It is listed HERE so that it is a decision and not an
+# omission: it must exist, a job of the workflow must run it (workflow_dispatch and the nightly schedule), and that job must not be one of the `gate` job's
+# needs, so a red proof can never block a merge and a merge can never silently stop running it.
+MANUAL_PROOFS=(db/tests/mutation-ledger-red.sh)
+# needs: may be written inline (`needs: [a, b]`), as a scalar (`needs: a`) or as a block (`needs:` then `      - a` lines); all three are read.
+gate_needs="$(awk '
+  /^  gate:/ { g = 1; next }
+  g && /^  [a-z]/ { g = 0 }
+  g && /^    needs:/ { n = 1; sub(/^    needs:[ ]*/, ""); if (length($0) > 0) print; next }
+  n && /^ +-[ ]/ { sub(/^ *-[ ]*/, ""); print; next }
+  n && /^    [a-z]/ { n = 0 }
+' "$CI")"
+[[ -n "$gate_needs" ]] || fail "the gate job's needs: line could not be read from $CI"
+for mp in "${MANUAL_PROOFS[@]}"; do
+  [[ -f "$mp" ]] || { fail "$mp is listed as a manual proof but does not exist"; continue; }
+  awk -v b="$mp" '{ for (i = 1; i <= NF; i++) if ($i == b) f = 1 } END { exit !f }' <<< "$ci_text" \
+    || fail "$mp is a manual proof: a job in $CI must run it (workflow_dispatch and nightly), and none does"
+done
+grep -q 'ledger-red' <<< "$gate_needs" && fail "the ledger-red job is in the gate job's needs: a manual proof must not block a merge ($CI)"
+
 # ---- tests/**: Playwright test files --------------------------------------------------------
 # Projects: name -> testDir, from `{ name: 'x', testDir: './y' ... }` in the config (one line each).
 projects="$(grep -oE "name: '[A-Za-z0-9_-]+', testDir: '\./[A-Za-z0-9_/-]+'" tests/playwright.config.ts \

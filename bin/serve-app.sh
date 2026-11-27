@@ -41,10 +41,13 @@ export ASPNETCORE_Kestrel__Certificates__Default__Password="serve"
 # The claim mailer writes one JSON file per message here (W1.1c FileOutboxClaimMailer); the tests read the same directory as PORTICO_OUTBOX_PATH.
 mkdir -p "$WORK/outbox"
 export Mail__OutboxPath="$WORK/outbox"
+# One source for the request-body deadline: the specs read PORTICO_BODY_DEADLINE_SECONDS (tests/e2e/request-limits.spec.ts), the app reads
+# Intake:BodyDeadlineSeconds. Setting the first sets the second to the SAME number, so the two cannot drift; bin/count-probe.sh checks it.
+if [[ -n "${PORTICO_BODY_DEADLINE_SECONDS:-}" ]]; then export Intake__BodyDeadlineSeconds="$PORTICO_BODY_DEADLINE_SECONDS"; fi
 # The staff API allows 60 requests a minute per staff member (Limits:StaffRequestsPerMinute). The end-to-end specs sign the same
 # three staff accounts in for every test and read far more than that in a minute, so the app SERVED FOR TESTS lifts the ceiling.
 # The ceiling itself is proven by the .NET suite (StaffRateLimitTests); production and development keep the default.
 export Limits__StaffRequestsPerMinute="${Limits__StaffRequestsPerMinute:-5000}"
-echo "database $APPDB, work dir $WORK, outbox $WORK/outbox"
+echo "database $APPDB, work dir $WORK, outbox $WORK/outbox, attachments $WORK/attachments, body deadline ${Intake__BodyDeadlineSeconds:-default}"
 cd "$SRC"
 exec dotnet run --project src/Portico.Api --no-launch-profile -c Release

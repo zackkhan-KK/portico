@@ -6,10 +6,17 @@ on:
     branches: [main]
     tags: ['*']
   pull_request:
+  # Nightly, on the default branch: the whole workflow plus the ledger red proof (job ledger-red, which is not a required check).
+  schedule:
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       strict:
         description: Fail (not skip) when a surface is missing
+        type: boolean
+        default: false
+      ledger_red:
+        description: Also run the ledger red proof (nine full mutation gate runs, about 15 minutes; not a required check)
         type: boolean
         default: false
 
@@ -182,6 +189,9 @@ jobs:
       PORTICO_BASE_URL: https://lakeforest.localhost:7443
       # The certificate is self-signed. The switch only works against a loopback base URL (tests/lib/paths.ts refuses anything else).
       PORTICO_IGNORE_HTTPS_ERRORS: '1'
+      # tests/e2e/request-limits.spec.ts (W2.2) drips a body at the app's deadline, so CI runs the app with a short one. bin/serve-app.sh turns this
+      # into the app's Intake:BodyDeadlineSeconds (one number, two readers) and bin/count-probe.sh checks they agree. Harmless before W2.2 lands.
+      PORTICO_BODY_DEADLINE_SECONDS: '20'
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/portico_ci_app
       # Ledger mode by default (surfaces that are not built yet skip, and the skipped set must equal the ledger). A manual run with
       # strict=true turns every skip into a failure instead and does not check the ledger.
@@ -214,8 +224,11 @@ jobs:
           pid=$!
           # The tests read the mail the app writes to its file outbox (W1.1c, W3 contract): same directory as Mail:OutboxPath.
           echo "PORTICO_OUTBOX_PATH=$RUNNER_TEMP/app/outbox" >> "$GITHUB_ENV"
-          # Ready = the app answers HTTP with anything below 500: 000 is "nothing listening yet" and 5xx is a broken start. (Main has no
-          # route that answers 2xx or 3xx yet; /api/staff/submissions answers 401, which is the app up and refusing an anonymous caller.)
+          # The request-limits spec counts files under the app's attachment root and rows in DATABASE_URL (tests/lib/raw-http.ts).
+          echo "PORTICO_ATTACH_ROOT=$RUNNER_TEMP/app/attachments" >> "$GITHUB_ENV"
+          # Ready = the probe answers 2xx, 3xx, 401 or 403 (bin/ready-status.sh; its table is pinned by tests/harness/ready-status.spec.ts).
+          # 000 is "nothing listening yet", 5xx is a broken start, and a 404 or 400 is a wrong route, a wrong host or another server on the
+          # port, none of which is the app up. /api/staff/submissions answers 401: the app up and refusing an anonymous caller.
           for i in $(seq 1 240); do
             if ! kill -0 "$pid" 2>/dev/null; then
               echo "::error::the serve script exited before the app answered"
@@ -223,12 +236,17 @@ jobs:
               exit 1
             fi
             code="$(curl -sk -o /dev/null -w '%{http_code}' "$PORTICO_BASE_URL/api/staff/submissions" || true)"
-            if [ "${code:-000}" != "000" ] && [ "${code:-000}" -lt 500 ]; then echo "the app answers $code after ${i}s"; exit 0; fi
+            if bin/ready-status.sh "${code:-000}"; then echo "the app answers $code after ${i}s"; exit 0; fi
             sleep 1
           done
           echo "::error::the app did not answer within 240 s (last status ${code:-none})"
           tail -60 "$RUNNER_TEMP/app.log"
           exit 1
+      # The "stores nothing" assertions of request-limits.spec.ts count files and rows. This proves, before any spec runs, that they count what the
+      # app writes: the same database, the same owner-only attachment root, the same body deadline (bin/count-probe.sh, pinned by tests/harness).
+      - name: Count probe (the specs count what the app writes)
+        working-directory: .
+        run: bin/count-probe.sh --expected-unverified tests/expected-probe-unverified.txt "$RUNNER_TEMP/app.log" "$PORTICO_ATTACH_ROOT"
       # The accounts the specs sign in with (W4.2's tests/E2eProvision). NO switch: this step always runs, because a run with no
       # accounts skips every staff and business spec and the ledger would pin them as skipped for good. It writes the accounts into the
       # database bin/serve-app.sh just made (APPDB), which that script marked as a throwaway ('portico:e2e-throwaway'): the provisioner
@@ -301,6 +319,43 @@ jobs:
         with:
           name: mutation-gate
           path: ${{ runner.temp }}/mutation
+          retention-days: 3
+
+  # NOT part of the required gate, on purpose, and not in the gate job's `needs`. The ledger red proof runs the full mutation gate nine times against doctored
+  # ledgers and trees (a missing survivor, a killed one, bad JSON, an inert mutant, an infra failure, ...) and checks each exit code and message. That is too slow
+  # for a merge check, so it runs nightly and when someone starts the workflow by hand with ledger_red ticked. A red result here means the ledger check itself
+  # has stopped working: look at it the morning after. WHO WATCHES IT: GitHub emails a failed scheduled run to the account that last changed the cron line below
+  # (the repository owner's), and W6 reads the last nightly at the start of every cycle and reports it in docs/STATUS.md. Nobody is paged; a red nightly blocks nothing. bin/check-registration.sh lists the script as a manual proof and fails if this job goes missing or
+  # is added to the gate.
+  ledger-red:
+    name: Ledger red proof (manual or nightly, not a required check)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.ledger_red)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: .
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v7
+      - name: Ledger red proof (nine cases, each with its own exit code and message)
+        run: db/tests/mutation-ledger-red.sh "$RUNNER_TEMP/ledger-red"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ledger-red
+          path: ${{ runner.temp }}/ledger-red
           retention-days: 3
 
   # The single required check (owner ruling 4). Required status checks are per job and the workflow name cannot be

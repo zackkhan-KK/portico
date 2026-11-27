@@ -1,0 +1,18 @@
+--- a/src/Portico.Api/Features/Public/PublicFormService.cs	2026-11-27 00:53:55
++++ b/src/Portico.Api/Features/Public/PublicFormService.cs	2026-11-27 01:11:51
+@@ -107,9 +107,14 @@
+                 business[target["business.".Length..]] = Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture)!;
+         }
+ 
++        // MUTANT: the form was looked up for the host's tenant, but the registration is written for Lake Forest (session variable and argument alike).
++        // (resolve_tenant only answers while no tenant is set, as it does before a request knows its tenant, so the session is cleared first.)
++        await db.ExecuteAsync("select set_config('app.tenant_id', '', true)", null, ct);
++        var wrongTenant = await db.QuerySingleOrDefaultAsync<Guid>("select id from resolve_tenant('lakeforest')", null, ct);
++        await db.ExecuteAsync("select set_config('app.tenant_id', @t, true)", new { t = wrongTenant.ToString() }, ct);
+         var args = new
+         {
+-            tenant = session.TenantId,
++            tenant = wrongTenant,
+             form = form.Key,
+             data = JsonSerializer.Serialize(data),
+             business = JsonSerializer.Serialize(business),
