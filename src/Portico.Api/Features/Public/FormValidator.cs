@@ -36,7 +36,16 @@ public static partial class FormValidator
 
     public static string UnknownFieldMessage(string name) => $"Unrecognised field: {Clip(name)}";
 
-    public static string Clip(string name) => name.Length <= MaxEchoedNameLength ? name : name[..MaxEchoedNameLength] + "...";
+    /// <summary>
+    /// A name cut for echoing back. It is never cut INSIDE a surrogate pair: a lone surrogate is not valid
+    /// Unicode, and putting one in a response made the JSON writer throw (a 500 an anonymous caller could trigger).
+    /// </summary>
+    public static string Clip(string name)
+    {
+        if (name.Length <= MaxEchoedNameLength) return name;
+        var cut = char.IsHighSurrogate(name[MaxEchoedNameLength - 1]) ? MaxEchoedNameLength - 1 : MaxEchoedNameLength;
+        return name[..cut] + "...";
+    }
 
     public static ValidationOutcome Validate(FormSchema schema, IReadOnlyList<KeyValuePair<string, string?>> submitted)
     {
@@ -73,7 +82,8 @@ public static partial class FormValidator
         return new ValidationOutcome(data, Cap(errors), errors);
     }
 
-    private static IReadOnlyList<FieldError> Cap(List<FieldError> errors)
+    /// <summary>The same cap for every list a client is shown, validator and JSON reader alike.</summary>
+    public static IReadOnlyList<FieldError> Cap(IReadOnlyList<FieldError> errors)
     {
         if (errors.Count <= MaxReportedErrors) return errors;
         var shown = errors.Take(MaxReportedErrors).ToList();
@@ -84,7 +94,7 @@ public static partial class FormValidator
     private static (object? Value, string? Error) ValidateField(FormField f, string? raw)
     {
         if (raw is not null && HasForbiddenCharacter(raw, f.Type == FieldTypes.Textarea))
-            return (null, $"{f.Label} contains characters that are not allowed.");
+            return (null, $"Remove special characters from {f.Label}");
 
         var text = raw?.Trim();
 
@@ -107,14 +117,14 @@ public static partial class FormValidator
             return (null, f.Type switch
             {
                 FieldTypes.Select => $"Select {Lower(f.Label)}",
-                FieldTypes.Date => "Enter a date, for example 2026-03-14",
-                FieldTypes.Email => "Enter your email address, like name@example.com",
+                FieldTypes.Date => Named(f, "choose a date"),
+                FieldTypes.Email => Named(f, EmailInstruction),
                 _ => $"Enter {Lower(f.Label)}",
             });
         }
 
         var maxLength = Math.Min(f.MaxLength ?? (f.Type == FieldTypes.Textarea ? DefaultTextareaLength : DefaultTextLength), HardMaxLength);
-        if (text.Length > maxLength) return (null, $"{f.Label} must be {maxLength} characters or fewer.");
+        if (text.Length > maxLength) return (null, $"Shorten {f.Label} to {maxLength} characters or fewer");
 
         switch (f.Type)
         {
@@ -125,54 +135,67 @@ public static partial class FormValidator
             case FieldTypes.Email:
                 return text.Length <= 254 && EmailPattern().IsMatch(text)
                     ? (text, null)
-                    : (null, "Enter your email address, like name@example.com");
+                    : (null, Named(f, EmailInstruction));
 
             case FieldTypes.Phone:
                 return PhonePattern().IsMatch(text) && text.Count(char.IsAsciiDigit) is >= 7 and <= 15
                     ? (text, null)
-                    : (null, "Enter a phone number, like (949) 555-0100");
+                    : (null, Named(f, "enter a phone number, like (949) 555-0100"));
 
             case FieldTypes.Url:
                 return Uri.TryCreate(text, UriKind.Absolute, out var uri)
                        && uri.Scheme is "http" or "https" && !string.IsNullOrEmpty(uri.Host) && text.Length <= 2_000
                     ? (text, null)
-                    : (null, "Enter a web address starting with http:// or https://");
+                    : (null, Named(f, "enter a web address starting with http:// or https://"));
 
             case FieldTypes.Date:
                 return DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
                     ? (text, null)
-                    : (null, "Enter a date, for example 2026-03-14");
+                    : (null, Named(f, "choose a date"));
 
             case FieldTypes.Number:
             {
                 if (!decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
                         CultureInfo.InvariantCulture, out var n))
-                    return (null, $"Enter {Lower(f.Label)} as a number");
-                if (f.Min is { } min && n < min) return (null, $"{f.Label} must be {Invariant.Format(min)} or more.");
-                if (f.Max is { } max && n > max) return (null, $"{f.Label} must be {Invariant.Format(max)} or less.");
+                    return (null, Named(f, "enter a number"));
+                if (f.Min is { } min && n < min) return (null, Named(f, $"enter a number of {Invariant.Format(min)} or more"));
+                if (f.Max is { } max && n > max) return (null, Named(f, $"enter a number of {Invariant.Format(max)} or less"));
                 return n == decimal.Truncate(n) && n is >= long.MinValue and <= long.MaxValue ? ((long)n, null) : (n, null);
             }
 
             case FieldTypes.Select:
                 return f.Options.Contains(text, StringComparer.Ordinal)
                     ? (text, null)
-                    : (null, "Select one of the options");
+                    : (null, Named(f, "select one of the options"));
 
             default:
                 return (null, $"{f.Label} has a type this form cannot check.");
         }
     }
 
+    private const string EmailInstruction = "enter your email address, like name@example.com";
+
+    /// <summary>
+    /// "Email: enter your email address, ...". The summary lists messages as links, and a link read out of
+    /// context must say WHICH field it is for; an instruction alone does not.
+    /// </summary>
+    private static string Named(FormField f, string instruction) => $"{f.Label}: {instruction}";
+
     /// <summary>"Contact name" becomes "contact name"; "ZIP code" stays as it is.</summary>
     private static string Lower(string label) =>
         label.Length > 1 && char.IsUpper(label[0]) && char.IsLower(label[1]) ? char.ToLowerInvariant(label[0]) + label[1..] : label;
 
     /// <summary>
-    /// Characters that never belong in a registration. Control characters (NUL would also fail jsonb
-    /// storage) are refused everywhere except newlines and tabs in a textarea. Outside a textarea, so
-    /// are format characters (Cf: zero-width and bidirectional overrides, which reorder text in a staff
-    /// queue), line and paragraph separators (Zl, Zp) and unpaired surrogates (Cs). A valid surrogate
-    /// PAIR is an ordinary character (an emoji) and is allowed.
+    /// Characters that never belong in a registration.
+    ///  - Control characters (NUL would also fail jsonb storage): refused everywhere, except newline, carriage
+    ///    return and tab in a textarea.
+    ///  - Bidirectional controls (U+202A to U+202E, U+2066 to U+2069): refused EVERYWHERE, a textarea included.
+    ///    They reorder text, so a name can read differently in a staff queue than it was typed.
+    ///  - Zero-width non-joiner and joiner (U+200C, U+200D): ALLOWED. Persian and Indic names need them, and
+    ///    emoji sequences are built with them.
+    ///  - Every other format character (Cf), and line and paragraph separators (Zl, Zp): refused in
+    ///    single-line fields, allowed in a textarea.
+    ///  - An unpaired surrogate (Cs): refused everywhere. A valid surrogate PAIR is an ordinary character.
     /// </summary>
     private static bool HasForbiddenCharacter(string s, bool isTextarea)
     {
@@ -189,6 +212,10 @@ public static partial class FormValidator
                     if (!(isTextarea && rune.Value is '\n' or '\r' or '\t')) return true;
                     break;
                 case UnicodeCategory.Format:
+                    if (IsBidiControl(rune.Value)) return true;
+                    if (rune.Value is 0x200C or 0x200D) break;
+                    if (!isTextarea) return true;
+                    break;
                 case UnicodeCategory.LineSeparator:
                 case UnicodeCategory.ParagraphSeparator:
                     if (!isTextarea) return true;
@@ -198,7 +225,11 @@ public static partial class FormValidator
         return false;
     }
 
-    [GeneratedRegex(@"\A[^@\s]+@[^@\s]+\.[^@\s]+\z", RegexOptions.CultureInvariant)]
+    private static bool IsBidiControl(int c) => c is >= 0x202A and <= 0x202E or >= 0x2066 and <= 0x2069;
+
+    // The same exclusion set as the support address in the footer (TenantView): no list or query separators
+    // and no markup characters, so an address that is echoed into a mailto: or a link cannot carry more than itself.
+    [GeneratedRegex(@"\A[^@\s,;<>""?&%]+@[^@\s,;<>""?&%]+\.[^@\s,;<>""?&%]+\z", RegexOptions.CultureInvariant)]
     private static partial Regex EmailPattern();
 
     [GeneratedRegex(@"\A\+?[0-9 ().\-]{7,30}\z", RegexOptions.CultureInvariant)]

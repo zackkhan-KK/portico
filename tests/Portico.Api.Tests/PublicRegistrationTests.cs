@@ -59,7 +59,7 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
             var key = f.GetProperty("key").GetString()!;
             var label = f.GetProperty("label").GetString()!;
             Assert.Matches($"""<label[^>]*for="field-{key}"[^>]*>\s*{Regex.Escape(WebUtility.HtmlEncode(label))}\s*</label>""", page.Html);
-            Assert.Matches($""""<(input|select)[^>]*id="field-{key}"[^>]*name="f\.{key}"|<(input|select)[^>]*name="f\.{key}"[^>]*id="field-{key}"""", page.Html);
+            Assert.Matches($"<(input|select)[^>]*id=\"field-{key}\"[^>]*name=\"f\\.{key}\"|<(input|select)[^>]*name=\"f\\.{key}\"[^>]*id=\"field-{key}\"", page.Html);
         }
         // The seed's section titles and description are data too.
         Assert.Contains("Business information", page.Text);
@@ -74,9 +74,9 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         var page = await RenderedForm.GetAsync(client, Commercial);
 
         Assert.Matches("""<html[^>]*\blang="[a-zA-Z-]{2,}"[^>]*>""", page.Html);
-        Assert.Matches(""""<a[^>]*class="skip-link"[^>]*href="#main"|<a[^>]*href="#main"[^>]*class="skip-link"""", page.Html);
+        Assert.Matches("<a[^>]*class=\"skip-link\"[^>]*href=\"#main\"|<a[^>]*href=\"#main\"[^>]*class=\"skip-link\"", page.Html);
         Assert.Contains("<header", page.Html);
-        Assert.Matches(""""<main[^>]*id="main"""", page.Html);
+        Assert.Matches("<main[^>]*id=\"main\"", page.Html);
         Assert.Contains("<footer", page.Html);
         Assert.Single(Regex.Matches(page.Html, "<h1[ >]"));
         Assert.Contains("Business Registration Form", Regex.Match(page.Html, "<h1[^>]*>(.*?)</h1>", RegexOptions.Singleline).Value);
@@ -138,8 +138,9 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
     public async Task A_form_key_that_belongs_to_another_tenant_is_not_found()
     {
         await PublicForms.EnsureSeededAsync(fx);
+        var slug = await PublicForms.EnsureEmptyTenantAsync(fx);
 
-        var page = await RenderedForm.GetAsync(fx.ClientFor("othercity"), Commercial);
+        var page = await RenderedForm.GetAsync(fx.ClientFor(slug), Commercial);
 
         Assert.Equal(HttpStatusCode.NotFound, page.Status);
         Assert.DoesNotContain("Business Registration Form", page.Text);
@@ -286,8 +287,8 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         Assert.Contains("role=\"group\"", summary);
         Assert.DoesNotContain("role=\"alert\"", summary);
         Assert.Contains("tabindex=\"-1\"", summary);
-        Assert.Contains(""""href="#field-contact_name"""", summary);
-        Assert.Contains(""""href="#field-postal_code"""", summary);
+        Assert.Contains("href=\"#field-contact_name\"", summary);
+        Assert.Contains("href=\"#field-postal_code\"", summary);
         Assert.DoesNotContain("href=\"#field-legal_name\"", summary);
         Assert.True(html.IndexOf("id=\"error-summary\"", StringComparison.Ordinal) < html.IndexOf("<h1", StringComparison.Ordinal),
             "the summary comes BEFORE the h1, first in <main>, so it works with no script");
@@ -297,7 +298,8 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         // Each bad field says what is wrong, in text, tied to its control.
         var tag = Regex.Match(html, """<input[^>]*id="field-contact_name"[^>]*>""").Value;
         Assert.Contains("aria-invalid=\"true\"", tag);
-        Assert.Matches(""""aria-describedby="[^"]*field-contact_name-error[^"]*"""", tag);
+        // Whole-token match, closing quote included: field-contact_name-error, not field-contact_name-error-2.
+        Assert.Matches("aria-describedby=\"(?:[^\"]* )?field-contact_name-error(?: [^\"]*)?\"", tag);
         Assert.Matches("""<[a-z]+[^>]*id="field-contact_name-error"[^>]*>""", html);
 
         // What the visitor typed survives, and the key is unchanged so a retry is still one submission.
@@ -365,7 +367,7 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
             var html = await response.Content.ReadAsStringAsync();
 
             Assert.True(response.StatusCode == HttpStatusCode.BadRequest, $"{field}={value[..Math.Min(20, value.Length)]} should be 400");
-            Assert.Contains($""""href="#field-{field}"""", html);
+            Assert.Contains($"href=\"#field-{field}\"", html);
         }
         await using var db = await fx.OpenPrivilegedAsync();
         Assert.Equal(0, await db.ExecuteScalarAsync<long>("select count(*) from submission where data->>'legal_name' like 'Bad %'"));
@@ -474,8 +476,8 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         var html = await response.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains(""""href="#field-cert_no_signage"""", html);
-        Assert.Matches(""""<input[^>]*id="field-cert_no_signage"[^>]*aria-invalid="true\"|<input[^>]*aria-invalid="true"[^>]*id="field-cert_no_signage"""", html);
+        Assert.Contains("href=\"#field-cert_no_signage\"", html);
+        Assert.Matches("<input[^>]*id=\"field-cert_no_signage\"[^>]*aria-invalid=\"true\"|<input[^>]*aria-invalid=\"true\"[^>]*id=\"field-cert_no_signage\"", html);
         Assert.Equal(0, await SubmissionsNamedAsync(name));
     }
 
@@ -514,8 +516,8 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
             idempotencyKey: RandomKey());
         var html = await tooLong.Content.ReadAsStringAsync();
         Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
-        Assert.Contains(""""href="#field-legal_name"""", html);   // max_length from the schema
-        Assert.Contains(""""href="#field-seats"""", html);        // max from the schema
+        Assert.Contains("href=\"#field-legal_name\"", html);   // max_length from the schema
+        Assert.Contains("href=\"#field-seats\"", html);        // max from the schema
 
         var ok = await page.PostAsync(client, $"/register/{key}",
             new Dictionary<string, string> { ["legal_name"] = "Ada", ["seats"] = "2", ["track"] = "Growing", ["agree"] = "on" });
