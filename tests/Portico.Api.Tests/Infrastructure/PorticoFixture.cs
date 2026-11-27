@@ -125,6 +125,45 @@ public sealed class PorticoFixture : IAsyncLifetime
         BulkViewer = await SeedStaffAsync(hasher, totp, BulkCityId, "viewer@bulkcity.test", "staff_viewer");
     }
 
+    public const string BusinessPassword = "correct horse battery staple 2";
+
+    /// <summary>A business account with an Argon2id password, seeded by the privileged role.</summary>
+    public async Task<BusinessSeed> SeedBusinessAccountAsync(
+        Guid tenantId, string email, string status = "active", bool verified = true, string? legalName = null)
+    {
+        var hasher = Factory.Services.GetRequiredService<IPasswordHasher>();
+        await using var db = await OpenPrivilegedAsync();
+        var id = await db.ExecuteScalarAsync<Guid>("""
+            insert into business_account (tenant_id, email, password_hash, status, email_verified_at)
+            values (@tenantId, @email, @hash, @status, case when @verified then now() end)
+            returning id
+            """, new { tenantId, email, hash = hasher.Hash(BusinessPassword), status, verified });
+        Guid? businessId = null;
+        if (legalName is not null)
+            businessId = await db.ExecuteScalarAsync<Guid>("""
+                insert into business (tenant_id, account_id, legal_name, contact_email, source)
+                values (@tenantId, @id, @legalName, @email, 'portal') returning id
+                """, new { tenantId, id, legalName, email });
+        return new BusinessSeed(id, tenantId, email, businessId);
+    }
+
+    /// <summary>A migrated, unclaimed business with a claim invitation. Returns the RAW token (only its hash is stored).</summary>
+    public async Task<ClaimSeed> SeedClaimAsync(Guid tenantId, string legalName, string contactEmail, TimeSpan? lifetime = null)
+    {
+        var token = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24))
+            .Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        await using var db = await OpenPrivilegedAsync();
+        var businessId = await db.ExecuteScalarAsync<Guid>("""
+            insert into business (tenant_id, legal_name, contact_email, source)
+            values (@tenantId, @legalName, @contactEmail, 'migration') returning id
+            """, new { tenantId, legalName, contactEmail });
+        await db.ExecuteAsync("""
+            insert into claim_token (tenant_id, business_id, token_hash, expires_at)
+            values (@tenantId, @businessId, @hash, now() + @lifetime)
+            """, new { tenantId, businessId, hash = TokenHash.Of(token), lifetime = lifetime ?? TimeSpan.FromHours(24) });
+        return new ClaimSeed(businessId, token, legalName, contactEmail);
+    }
+
     public async Task DisposeAsync()
     {
         if (Factory is not null) await Factory.DisposeAsync();
@@ -168,13 +207,21 @@ public sealed class PorticoFixture : IAsyncLifetime
 }
 
 public sealed record StaffSeed(Guid Id, Guid TenantId, string Email, string TotpSecret);
+public sealed record BusinessSeed(Guid Id, Guid TenantId, string Email, Guid? BusinessId);
+public sealed record ClaimSeed(Guid BusinessId, string Token, string LegalName, string ContactEmail);
 
-public sealed class PorticoApiFactory(string appConnectionString) : WebApplicationFactory<Program>
+public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDictionary<string, string>? settings = null)
+    : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
         builder.UseSetting("ConnectionStrings:App", appConnectionString);
+        // The sign-in rate limiter is OFF for the test host (the burst tests send 30 parallel attempts from
+        // one address); a test that is about the limiter turns it back on through `settings`. The switch is
+        // honoured only in Development and Testing: AuthRateLimiter refuses to start with it off elsewhere.
+        builder.UseSetting("RateLimit:Auth:Enabled", "false");
+        foreach (var (key, value) in settings ?? new Dictionary<string, string>()) builder.UseSetting(key, value);
         builder.ConfigureTestServices(services =>
             services.AddSingleton<IEndpointModule, ProbeEndpoints>());
     }

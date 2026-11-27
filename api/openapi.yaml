@@ -13,6 +13,20 @@ info:
     one-time token that is gone; 429 rate limited (Retry-After seconds). Each operation lists the
     statuses it can return, and the authorisation matrix (tests/authz/matrix.ts) pins them.
 
+    Database error mapping (the definer functions of migrations 008 and 010 raise a closed set of messages):
+    SQLSTATE 42501 (insufficient_privilege) is 401 `unauthenticated` for `not_authenticated` and 403
+    `claim_account_not_eligible` for an account that is not active and verified; SQLSTATE 22023
+    (invalid_parameter_value) is 410 `claim_token_invalid` for every token problem (unknown, expired, used, wrong
+    tenant, business already claimed), so a caller cannot tell them apart; SQLSTATE 55P03 (lock_timeout) and 57014
+    (query_canceled) on the sign-in lock are the ordinary sign-in 401; anything else is a 500 `internal_error`.
+
+    Codes on the staff sign-in. /login: 401 `invalid_credentials` (unknown, wrong password, wrong tenant, suspended,
+    locked, or waited more than 3 s behind another attempt), 403 `mfa_enrollment_required` (only after the correct
+    password). /mfa/verify: 401 `invalid_code` for EVERY rejection of a valid pending credential (wrong code,
+    locked, suspended, identity mismatch, not enrolled, lock-wait timeout) with identical headers and no
+    Set-Cookie, so the pending cookie simply expires after its 5 minutes; 401 `unauthenticated` only when there is
+    no valid pending credential at all.
+
 servers:
   - url: https://{tenant}.portico.app
     variables: { tenant: { default: lakeforest } }
@@ -379,7 +393,6 @@ components:
                 - sign_in_required
                 - claim_account_not_eligible
                 - claim_token_invalid
-                - business_already_claimed
                 - validation_failed
                 - invalid_limit
                 - invalid_cursor

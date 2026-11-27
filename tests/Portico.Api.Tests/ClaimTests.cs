@@ -1,0 +1,233 @@
+// The claim flow over HTTP: a migrated record is bound to a business account, by a single-use token, with
+// the account taken from the verified session (or created from the token) and NEVER named by the caller.
+//
+// NOT YET RUN: written while Docker was down (it needs the Testcontainers PostgreSQL).
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Dapper;
+using Portico.Api.Tests.Infrastructure;
+
+namespace Portico.Api.Tests;
+
+[Collection(PorticoCollection.Name)]
+public sealed class ClaimTests(PorticoFixture fx)
+{
+    private HttpClient Lake() => fx.ClientFor("lakeforest");
+    private const string Verify = "/api/auth/business/claim/verify";
+    private const string Complete = "/api/auth/business/claim/complete";
+    private const string GoodPassword = "a brand new password 123";
+
+    private async Task<Guid?> BoundAccountAsync(Guid businessId)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<Guid?>("select account_id from business where id = @businessId", new { businessId });
+    }
+
+    private async Task<DateTime?> ConsumedAsync(string token)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<DateTime?>("select consumed_at from claim_token where token_hash = @h", new { h = Portico.Api.Infrastructure.Auth.TokenHash.Of(token) });
+    }
+
+    [Fact]
+    public async Task Verify_returns_the_business_name_and_whether_an_account_already_exists_without_consuming_the_token()
+    {
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Verify Me Bakery", BusinessLogin.NewEmail("owner"));
+
+        var response = await BusinessLogin.PostAsync(Lake(), Verify, new { token = claim.Token });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("Verify Me Bakery", doc.RootElement.GetProperty("legal_name").GetString());
+        Assert.False(doc.RootElement.GetProperty("account_exists").GetBoolean());
+        Assert.Null(await ConsumedAsync(claim.Token));
+        Assert.Null(await BoundAccountAsync(claim.BusinessId));
+    }
+
+    [Fact]
+    public async Task An_unknown_expired_and_retired_token_are_the_same_410()
+    {
+        var client = Lake();
+        var expired = await fx.SeedClaimAsync(fx.LakeForestId, "Expired Co", BusinessLogin.NewEmail("owner"), lifetime: TimeSpan.FromHours(-1));
+        var used = await fx.SeedClaimAsync(fx.LakeForestId, "Used Co", BusinessLogin.NewEmail("owner"));
+        Assert.Equal(HttpStatusCode.NoContent, (await BusinessLogin.PostAsync(client, Complete, new { token = used.Token, password = GoodPassword })).StatusCode);
+
+        var bodies = new List<string>();
+        foreach (var token in new[] { "no-such-token-at-all", expired.Token, used.Token })
+        {
+            var response = await BusinessLogin.PostAsync(client, Verify, new { token });
+            Assert.Equal(HttpStatusCode.Gone, response.StatusCode);
+            Assert.Equal("claim_token_invalid", await BusinessLogin.ErrorCodeAsync(response));
+            bodies.Add(await response.Content.ReadAsStringAsync());
+        }
+        Assert.Single(bodies.Distinct());
+        Assert.True(await BusinessLogin.AuditCountAsync(fx, "claim.failed") >= 3);
+    }
+
+    [Fact]
+    public async Task Complete_without_a_session_creates_the_account_from_the_token_binds_the_business_and_signs_in()
+    {
+        var email = BusinessLogin.NewEmail("owner");
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Complete Me Co", email);
+        var client = Lake();
+
+        var response = await BusinessLogin.PostAsync(client, Complete, new { token = claim.Token, password = GoodPassword });
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var cookie = StaffLogin.CookieHeader(response);
+        Assert.StartsWith(BusinessLogin.SessionCookieName + "=", cookie);
+        var accountId = await BoundAccountAsync(claim.BusinessId);
+        Assert.NotNull(accountId);
+        await using (var db = await fx.OpenPrivilegedAsync())
+        {
+            var (accountEmail, status, verified) = await db.QuerySingleAsync<(string, string, bool)>(
+                "select email::text, status, email_verified_at is not null from business_account where id = @id", new { id = accountId });
+            Assert.Equal(email, accountEmail);
+            Assert.Equal("active", status);
+            Assert.True(verified);
+            var actor = await db.QuerySingleAsync<(string, Guid?)>(
+                "select actor_type, actor_id from audit_event where tenant_id = @t and action = 'claim.consumed' and entity_id = @b",
+                new { t = fx.LakeForestId, b = claim.BusinessId });
+            Assert.Equal(("business", accountId), actor);
+        }
+        Assert.NotNull(await ConsumedAsync(claim.Token));
+
+        // The session it set works, and so does the password.
+        var me = await StaffLogin.GetAsync(client, "/api/business/me", cookie);
+        Assert.Equal(HttpStatusCode.OK, me.StatusCode);
+        Assert.Contains("Complete Me Co", await me.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.NoContent, (await BusinessLogin.LoginAsync(client, email, GoodPassword)).Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task The_claim_link_is_single_use()
+    {
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Once Only Co", BusinessLogin.NewEmail("owner"));
+        var client = Lake();
+
+        Assert.Equal(HttpStatusCode.NoContent, (await BusinessLogin.PostAsync(client, Complete, new { token = claim.Token, password = GoodPassword })).StatusCode);
+        var second = await BusinessLogin.PostAsync(client, Complete, new { token = claim.Token, password = GoodPassword });
+        var verify = await BusinessLogin.PostAsync(client, Verify, new { token = claim.Token });
+
+        Assert.Equal(HttpStatusCode.Gone, second.StatusCode);
+        Assert.Equal(HttpStatusCode.Gone, verify.StatusCode);
+    }
+
+    [Fact]
+    public async Task The_live_exploit_naming_an_account_in_the_request_is_a_400_and_binds_nothing()
+    {
+        // 004's claim_business bound whatever account the caller passed and audited it as the actor.
+        // Logged in as A, sending B's id must neither bind B nor write an audit row naming B.
+        var a = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("a"));
+        var b = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("b"));
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Exploit Co", BusinessLogin.NewEmail("owner"));
+        var client = Lake();
+        var cookieA = await BusinessLogin.SignInAsync(client, a);
+
+        var raw = new StringContent($"{{\"token\":\"{claim.Token}\",\"account_id\":\"{b.Id}\"}}", Encoding.UTF8, "application/json");
+        using var request = new HttpRequestMessage(HttpMethod.Post, Complete) { Content = raw };
+        request.Headers.Add("Cookie", cookieA);
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("validation_failed", await BusinessLogin.ErrorCodeAsync(response));
+        Assert.Null(await BoundAccountAsync(claim.BusinessId));
+        Assert.Null(await ConsumedAsync(claim.Token));
+        Assert.Equal(0, await BusinessLogin.AuditCountAsync(fx, "claim.consumed", b.Id));
+    }
+
+    [Fact]
+    public async Task A_signed_in_business_binds_its_own_account_and_the_audit_row_names_it()
+    {
+        var owner = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("signedin"));
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Signed In Co", BusinessLogin.NewEmail("someone-else"));
+        var client = Lake();
+        var cookie = await BusinessLogin.SignInAsync(client, owner);
+
+        var response = await BusinessLogin.PostAsync(client, Complete, new { token = claim.Token }, cookie);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(owner.Id, await BoundAccountAsync(claim.BusinessId));
+        Assert.Equal(1, await BusinessLogin.AuditCountAsync(fx, "claim.consumed", owner.Id));
+        Assert.False(response.Headers.Contains("Set-Cookie"));   // it already had a session
+    }
+
+    [Fact]
+    public async Task When_an_account_already_exists_for_the_invited_email_the_owner_must_sign_in_first()
+    {
+        var email = BusinessLogin.NewEmail("existing");
+        var existing = await fx.SeedBusinessAccountAsync(fx.LakeForestId, email);
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Existing Account Co", email);
+        var client = Lake();
+
+        var verify = await BusinessLogin.PostAsync(client, Verify, new { token = claim.Token });
+        var anonymous = await BusinessLogin.PostAsync(client, Complete, new { token = claim.Token, password = GoodPassword });
+
+        using (var doc = JsonDocument.Parse(await verify.Content.ReadAsStringAsync()))
+            Assert.True(doc.RootElement.GetProperty("account_exists").GetBoolean());
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal("sign_in_required", await BusinessLogin.ErrorCodeAsync(anonymous));
+        Assert.Null(await BoundAccountAsync(claim.BusinessId));
+
+        var cookie = await BusinessLogin.SignInAsync(client, existing);
+        Assert.Equal(HttpStatusCode.NoContent, (await BusinessLogin.PostAsync(client, Complete, new { token = claim.Token }, cookie)).StatusCode);
+        Assert.Equal(existing.Id, await BoundAccountAsync(claim.BusinessId));
+    }
+
+    [Fact]
+    public async Task A_bad_token_is_a_410_for_everyone_including_a_signed_in_business()
+    {
+        var owner = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("signedin"));
+        var client = Lake();
+        var cookie = await BusinessLogin.SignInAsync(client, owner);
+
+        var anonymous = await BusinessLogin.PostAsync(client, Complete, new { token = "not-a-token", password = GoodPassword });
+        var signedIn = await BusinessLogin.PostAsync(client, Complete, new { token = "not-a-token" }, cookie);
+
+        Assert.Equal(HttpStatusCode.Gone, anonymous.StatusCode);
+        Assert.Equal(HttpStatusCode.Gone, signedIn.StatusCode);
+        Assert.Equal(await anonymous.Content.ReadAsStringAsync(), await signedIn.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("short")]
+    public async Task A_missing_or_short_password_is_a_400_and_does_not_burn_the_token(string password)
+    {
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Weak Password Co", BusinessLogin.NewEmail("owner"));
+
+        var response = await BusinessLogin.PostAsync(Lake(), Complete, new { token = claim.Token, password });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("password", await response.Content.ReadAsStringAsync());
+        Assert.Null(await ConsumedAsync(claim.Token));
+        Assert.Null(await BoundAccountAsync(claim.BusinessId));
+    }
+
+    [Fact]
+    public async Task A_token_from_another_tenant_is_a_410()
+    {
+        var claim = await fx.SeedClaimAsync(fx.OtherCityId, "Other City Co", "owner@othercity-claim.test");
+
+        var response = await BusinessLogin.PostAsync(Lake(), Verify, new { token = claim.Token });
+
+        Assert.Equal(HttpStatusCode.Gone, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Parallel_completes_of_one_token_bind_exactly_once()
+    {
+        var claim = await fx.SeedClaimAsync(fx.LakeForestId, "Race Co", BusinessLogin.NewEmail("owner"));
+        var client = Lake();
+
+        var statuses = await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
+            (await BusinessLogin.PostAsync(client, Complete, new { token = claim.Token, password = GoodPassword })).StatusCode));
+
+        Assert.Equal(1, statuses.Count(s => s == HttpStatusCode.NoContent));
+        Assert.All(statuses.Where(s => s != HttpStatusCode.NoContent), s => Assert.True(s is HttpStatusCode.Gone or HttpStatusCode.Unauthorized));
+        Assert.NotNull(await BoundAccountAsync(claim.BusinessId));
+        await using var db = await fx.OpenPrivilegedAsync();
+        Assert.Equal(1, await db.ExecuteScalarAsync<long>("select count(*) from business_account where tenant_id = @t and email = @e::citext", new { t = fx.LakeForestId, e = claim.ContactEmail }));
+    }
+}
