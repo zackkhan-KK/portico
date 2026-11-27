@@ -474,3 +474,30 @@ Demo flows:     2 of 6 on main (3, 4). Flows 1 and 6 proven with main's specs ag
                 5 reviewed, needs the worker half after 011.
 Confidence:     high for 3, 4; medium-high for 1, 6 once W1.1b merges; medium for 2; LOW for 5 by 8 Dec
 ```
+
+```
+Cycle:          27 Nov, cycle 21
+Merged:         4377e4e w4.2.1 (staff console follow-up, +3 pinned passes). Supervisor reproduction on the trial merge:
+                gate 73/79 killed, 6 survived (ledgered), 0 inert; dotnet 581/581; harness 201 passed, 298 skipped,
+                0 failed; served ledger 179/119/0 flaky 0, skips:check exit 0. One earlier served run lost a pinned pass
+                to the known a11y-sweep teardown flake; it is kept and noted in the artifacts, and the flake is W6's top item.
+Reviews:        W3.2 (flow 2): accessibility, frontend, QA and security all REJECT narrow, sent to W4 as ONE list
+                (docs/reviews/W3.2-round1.md, 11 blockers). Main points: page POSTs lack the origin check; flow 2 is not
+                yet one journey in the tests; staff cannot reach the new pages from the console.
+                W1.1e round 2 security: REJECT narrow (the Program.cs wiring is unpinned; deleting either line stays green).
+                No bypass found in the cap, CIDR or pool logic. Upload starvation is an open owner risk (gap 18).
+                W2.4 round 6 (gap 22, connection pause during staging): APPROVE, with hardening in the same pass as 21c.
+Found:          main's bin/serve-app.sh sets role passwords on whatever PG* points at, with no loopback or marker guard
+                (two reviewers, independently). Assigned to W6 as w6/serve-guard.
+Queue:          W4: w4.2.2 flaky-focus fix, then the W3.2 list · W1: gap 23 to a clean point, then W1.1e round 3 ·
+                W2: gap 21c plus round-6 hardening · W6: a11y flake, ci-rehearsal, serve-guard, deploy-1 round 1.
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** — flows 1, 2 and 5 are built behind it.
+                Owner: code-owner review; gap 17 acceptance; proposal into the repo; letter scope; encrypted-PDF policy
+                (21f); gap 18 upload-starvation risk.
+Build:          main green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 on main (3, 4). Flows 1 and 6 proven with main's specs against the W2 line; 2 in rework on w3.2;
+                5 reviewed, needs the worker half after 011.
+Confidence:     high for 3, 4; medium-high for 1, 6 once W1.1b merges; medium for 2; LOW for 5 by 8 Dec
+```
