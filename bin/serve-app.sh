@@ -26,19 +26,34 @@ psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$SRC/db/seed/001_lakeforest.sql"
 OTHER="$(cd "$(dirname "$0")/.." && pwd)/tests/fixtures/serve-othercity.sql"
 if [[ -f "$OTHER" ]]; then psql -X -q -v ON_ERROR_STOP=1 -d "$APPDB" -f "$OTHER"; fi
 psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_app login password '$APP_PW'"
-# Sign-in and claim run on their own login-only role (migration 010), with its own password, different from portico_app's.
-AUTH_PW="portico_auth_serve_pw"
-psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_auth login password '$AUTH_PW'"
+
+# The sign-in login (010, portico_auth) and the scan worker's login (011, portico_scanner) exist only once those migrations have run, so each is provisioned ONLY IF
+# its role exists: on a checkout that predates them this block does nothing. Each has its OWN password (PORTICO_AUTH_PASSWORD, PORTICO_SCANNER_PASSWORD; the three
+# logins must not share one, and this script refuses if they do), and the app is given the matching connection string (ConnectionStrings:Auth, ConnectionStrings:Scanner).
+# The app refuses to start without the first once 010 is applied; without the second, outside Development and Testing, it also refuses, and in Development the scan
+# worker simply does not run.
+AUTH_PW="${PORTICO_AUTH_PASSWORD:-portico_auth_serve_pw}"
+SCANNER_PW="${PORTICO_SCANNER_PASSWORD:-portico_scanner_serve_pw}"
+if [[ "$APP_PW" == "$AUTH_PW" || "$APP_PW" == "$SCANNER_PW" || "$AUTH_PW" == "$SCANNER_PW" ]]; then
+  echo "the app, auth and scanner logins must have three different passwords (PORTICO_AUTH_PASSWORD, PORTICO_SCANNER_PASSWORD)" >&2; exit 2
+fi
+role_exists() { [[ "$(psql -X -At -d postgres -c "select count(*) from pg_roles where rolname = '$1'")" == 1 ]]; }
+CONN_BASE="Host=${PGHOST:-127.0.0.1};Port=${PGPORT:-5432};Database=$APPDB"
+if role_exists portico_auth; then
+  psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_auth login password '$AUTH_PW'"
+  export ConnectionStrings__Auth="$CONN_BASE;Username=portico_auth;Password=$AUTH_PW"
+fi
+if role_exists portico_scanner; then
+  psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter role portico_scanner login password '$SCANNER_PW'"
+  export ConnectionStrings__Scanner="$CONN_BASE;Username=portico_scanner;Password=$SCANNER_PW"
+  # The worker's loop interval is Scanner:Worker:IntervalSeconds (default 15 s): a runner that wants a faster one exports Scanner__Worker__IntervalSeconds. Clamd is Scanner__Clamd__Endpoint.
+fi
 
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/key.pem" -out "$WORK/cert.pem" -days 2 \
   -subj "/CN=lakeforest.localhost" -addext "subjectAltName=DNS:lakeforest.localhost,DNS:othercity.localhost,DNS:localhost" 
 openssl pkcs12 -export -out "$WORK/cert.pfx" -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -passout pass:serve 
 
 export ConnectionStrings__App="Host=${PGHOST:-127.0.0.1};Port=${PGPORT:-5432};Database=$APPDB;Username=portico_app;Password=$APP_PW"
-export ConnectionStrings__Auth="Host=${PGHOST:-127.0.0.1};Port=${PGPORT:-5432};Database=$APPDB;Username=portico_auth;Password=$AUTH_PW"
-# The claim link in an invitation is built from this, never from the request: with the port, so the link opens this app.
-DEFAULT_BASE="https://{tenant}.localhost:$PORT"
-export Public__BaseUrlTemplate="${Public__BaseUrlTemplate:-$DEFAULT_BASE}"
 export Attachments__RootPath="$WORK/attachments"
 export DataProtection__KeysPath="$WORK/keys"
 export ASPNETCORE_ENVIRONMENT="${ASPNETCORE_ENVIRONMENT:-Development}"
@@ -48,17 +63,19 @@ export ASPNETCORE_Kestrel__Certificates__Default__Password="serve"
 # The claim mailer writes one JSON file per message here (W1.1c FileOutboxClaimMailer); the tests read the same directory as PORTICO_OUTBOX_PATH.
 mkdir -p "$WORK/outbox"
 export Mail__OutboxPath="$WORK/outbox"
+# One source for the request-body deadline: the specs read PORTICO_BODY_DEADLINE_SECONDS (tests/e2e/request-limits.spec.ts), the app reads
+# Intake:BodyDeadlineSeconds. Setting the first sets the second to the SAME number, so the two cannot drift; bin/count-probe.sh checks it.
+if [[ -n "${PORTICO_BODY_DEADLINE_SECONDS:-}" ]]; then export Intake__BodyDeadlineSeconds="$PORTICO_BODY_DEADLINE_SECONDS"; fi
 # The staff API allows 60 requests a minute per staff member (Limits:StaffRequestsPerMinute). The end-to-end specs sign the same
 # three staff accounts in for every test and read far more than that in a minute, so the app SERVED FOR TESTS lifts the ceiling.
 # The ceiling itself is proven by the .NET suite (StaffRateLimitTests); production and development keep the default.
 export Limits__StaffRequestsPerMinute="${Limits__StaffRequestsPerMinute:-5000}"
-# Likewise the sign-in limiter (RateLimit:Auth, W1.1c): 60 requests a minute per client address, and the authz matrix and every spec sign in
-# from one address. Lifted here (Development allows it; it is refused in production); the limiter itself is proven by the .NET suite.
+# Two more ceilings of W1.1c lifted for the same reason (the authz matrix signs in from one address, and flow 2 invites the unclaimed
+# business after the matrix did): the sign-in limiter's per-address and per-address-and-email budgets, and the per-business invitation
+# cooldown. The .NET suite proves each (AuthRateLimiter, InvitationThrottleTests); the served e2e run no longer exercises them.
 export RateLimit__Auth__PerIpPerMinute="${RateLimit__Auth__PerIpPerMinute:-100000}"
 export RateLimit__Auth__PerEmailPerMinute="${RateLimit__Auth__PerEmailPerMinute:-1000}"
-# And the claim-invitation cooldown (one per business per 10 minutes, W1.1c): the authz matrix invites the same unclaimed business as a reviewer and
-# then as an admin, and flow 2 invites it again. The cooldown is proven by the .NET suite (InvitationThrottleTests).
 export Invitations__PerBusinessCooldownSeconds="${Invitations__PerBusinessCooldownSeconds:-0}"
-echo "database $APPDB, work dir $WORK, outbox $WORK/outbox"
+echo "database $APPDB, work dir $WORK, outbox $WORK/outbox, attachments $WORK/attachments, body deadline ${Intake__BodyDeadlineSeconds:-default}"
 cd "$SRC"
 exec dotnet run --project src/Portico.Api --no-launch-profile -c Release

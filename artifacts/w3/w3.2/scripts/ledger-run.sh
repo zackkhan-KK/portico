@@ -38,6 +38,8 @@ export APPDB=portico_ledger
   echo "throwaway Postgres: container $NAME (docker run --rm, postgres:16) on 127.0.0.1:$PGPORT"
   echo "served by: bin/serve-app.sh $PWD $PORT $WORK  (database $APPDB)"
 } > "$OUT/serve.log"
+# The claim link in an invitation is built from this, never from the request: with the port, so the link opens THIS app.
+export Public__BaseUrlTemplate="https://{tenant}.localhost:$PORT"
 bin/serve-app.sh "$PWD" "$PORT" "$WORK" >> "$OUT/serve.log" 2>&1 &
 APP=$!
 for i in $(seq 1 300); do
@@ -47,8 +49,11 @@ for i in $(seq 1 300); do
   sleep 1
 done
 
-PORTICO_E2E_DB="Host=$PGHOST;Port=$PGPORT;Database=$APPDB;Username=$PGUSER;Password=$PGPASSWORD" \
-  dotnet run --project tests/E2eProvision -- --keys "$WORK/keys" --port "$PORT" --out "$WORK/accounts.json" > "$OUT/provision.log" 2>&1
+{
+  echo "$HEAD"
+  PORTICO_E2E_DB="Host=$PGHOST;Port=$PGPORT;Database=$APPDB;Username=$PGUSER;Password=$PGPASSWORD" \
+    dotnet run --project tests/E2eProvision -- --keys "$WORK/keys" --port "$PORT" --out "$WORK/accounts.json" 2>&1
+} > "$OUT/provision.log"
 
 cd tests || exit 2
 export CI=true PORTICO_BASE_URL="https://lakeforest.localhost:$PORT" PORTICO_IGNORE_HTTPS_ERRORS=1 PORTICO_TEST_ACCOUNTS="$WORK/accounts.json" \
@@ -62,7 +67,7 @@ gzip -c test-results/results.json > "$OUT/results.json.gz"
 grep -E "^\s+[0-9]+ (passed|failed|skipped|did not run|flaky)" "$OUT/run.log"
 
 { echo "$HEAD"; echo "--- before: skips:check against the committed ledger"; npm run skips:check -- test-results/results.json 2>&1 | tail -40; } > "$OUT/skips-check-before.log" 2>&1
-npm run skips:write -- test-results/results.json > "$OUT/skips-write.log" 2>&1
+{ echo "$HEAD"; npm run skips:write -- test-results/results.json 2>&1; } > "$OUT/skips-write.log"
 { echo "$HEAD"; npm run skips:check -- test-results/results.json 2>&1 | tail -8; } > "$OUT/skips-check.log" 2>&1
 git diff -- expected-skips.json > "$OUT/ledger-diff.patch"
 cut -c1-250 "$OUT/skips-check.log"
