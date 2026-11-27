@@ -69,6 +69,10 @@ Earlier STATUS blocks called every branch below "approved". That was false. A br
    - `git rm tests/.../OrderedTestFramework.cs`. `final.sh` uses `PORTICO_TEST_CLASS_ORDER`. Re-run the three-order dotnet evidence on the merged tree.
    - SUITES, CI and `bin/status.sh`: 11 suites (sessions_010 189, control_coverage 187, submit_v2_011 **187** (corrected from 167 by the W8 audit; the branch at 25644d8 and 64ce45d says 187), export_job 35), identical in all three places. Run `bin/check-registration.sh`.
    - The CI env block is main's (W6's). `bin/serve-app.sh` takes W2's scanner patch (via W6's `w6/serve-roles`).
+   - **One merge train (W2.4-21c-round1 item 6).** From 64ce45d the web process refuses `ConnectionStrings__Scanner`. So this step lands together with:
+     - serve-app.sh writing `$WORK/scanner.connection` (W2's patch, on top of serve-guard);
+     - a CI app-job step that starts `--role scanner`.
+     The CI app job must be green on the merged result, and W2's e2e re-runs at the post-guard script on a marked cluster.
    - `PorticoFixture.cs` keeps both: main's `Limits:StaffRequestsPerMinute`, and W2's Auth and Scanner strings with `max_connections=400`.
    - csproj keeps W2's `InternalsVisibleTo`.
    - PILOT-READINESS: main's rows, plus W2's rows 19 and 20 renumbered after main's.
