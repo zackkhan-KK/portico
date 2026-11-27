@@ -1,0 +1,81 @@
+7c0568ae3e972ff7c70aa8d71e1b80f1c763dc82
+step: up; source tree: git archive w1.1c (ce6bcd20d8c51cf70d64d529cc6ead9c12cf2d0d), with deploy/ and tests/fixtures/serve-othercity.sql from 7c0568ae3e972ff7c70aa8d71e1b80f1c763dc82; w1.1c has no design/ (its csproj does not use it): an empty one added; project portico-w6proof; app 127.0.0.1:7870; db 127.0.0.1:55876; 2026-11-27T09:49:50Z
+
+### from clean: down -v, then up -d --build --wait
+ Volume portico-w6proof_outbox Removed 
+ Volume portico-w6proof_pgdata Removed 
+ Network portico-w6proof_internal Removed 
+ Container portico-w6proof-app-1 Healthy 
+ Container portico-w6proof-app-1 Started 
+ Container portico-w6proof-clamd-1 Healthy 
+ Container portico-w6proof-clamd-1 Started 
+ Container portico-w6proof-db-1 Healthy 
+ Container portico-w6proof-db-1 Started 
+ Container portico-w6proof-migrate-1 Exited 
+ Container portico-w6proof-migrate-1 Started 
+
+### services
+SERVICE   STATE     <no value>   <no value>
+app       running   healthy      0
+clamd     running   healthy      0
+db        running   healthy      0
+migrate   exited                 0
+
+### migrate
+==> waiting for db:5432
+==> database portico
+==> migrations (name order)
+    001_schema.sql
+    002_rls.sql
+    003_fixes.sql
+    004_public_functions.sql
+    005_hardening.sql
+    006_auth_audit.sql
+    007_staff_login_result.sql
+    008_definer_hardening.sql
+    009_business_write_split.sql
+    010_sessions_tokens.sql
+    990_role_grants.sql
+==> seed (one transaction)
+    001_lakeforest.sql
+    serve-othercity.sql
+==> role passwords (environment provisioning, not schema: the migrations create the roles NOLOGIN)
+    portico_scanner: no such role in this build; its password variable is ignored
+    login enabled for: portico_app portico_auth
+migrate ok: 11 migration files, schema md5 29e66e8468f8aa38d2d2b1560878dc2a
+
+### app container hardening
+user=10001:10001 read_only=true cap_drop=[ALL] security_opt=[no-new-privileges:true] health=healthy
+uid=10001(portico) gid=10001(portico) groups=10001(portico)
+-- write to the image:
+touch: cannot touch '/app/x': Read-only file system
+-- write to /tmp:
+ok
+-- volumes:
+drwx------ 2 portico portico 4096 Nov 27 06:47 /data/attachments
+drwx------ 2 portico portico 4096 Nov 27 09:50 /data/keys
+drwx------ 2 portico portico 4096 Nov 27 06:47 /data/outbox
+/data/attachments writable
+/data/keys writable
+/data/outbox writable
+-- root fs:
+overlay / (ro,relatime,lowerdir=/var/lib
+
+### the health check sends a tenant Host and needs clamd
+healthcheck.sh exit: 0
+PORTICO_HEALTH_HOST=lakeforest.portico.localhost
+
+### the base compose file publishes the database? (it must not)
+app      ports: ["7870->8080"]
+clamd    ports: []
+db       ports: []
+migrate  ports: []
+
+### volumes and images of this project
+portico-w6proof_attachments
+portico-w6proof_clamav
+portico-w6proof_keys
+portico-w6proof_outbox
+portico-w6proof_pgdata
+portico-migrate:t2 658MB
+portico-app:t2 383MB
