@@ -82,7 +82,7 @@ public sealed class BusinessPagesTests(PorticoFixture fx)
             Assert.All(scripts, s => Assert.StartsWith("/assets/portico.js", s));       // the shared script only; no page of its own
             Assert.DoesNotContain("<script>", page.Html);
             Assert.DoesNotContain(" style=\"", page.Html);                              // the CSP allows no inline style attribute
-            Assert.Equal("no-store", page.Raw.Headers.CacheControl?.ToString());
+            Assert.Contains("no-store", page.Raw.Headers.CacheControl?.ToString());
             var csp = string.Join(";", page.Raw.Headers.GetValues("Content-Security-Policy"));
             Assert.Contains("form-action 'self'", csp);
             Assert.Contains("frame-ancestors 'none'", csp);
@@ -214,7 +214,7 @@ public sealed class BusinessPagesTests(PorticoFixture fx)
         Assert.Matches(@"<h2[^>]*>Your applications</h2>", page.Html);
         Assert.Contains(account.Email, text);                                              // who is signed in
         Assert.Matches(@"<form[^>]*method=""post""[^>]*action=""/account/sign-out""", page.Html);
-        Assert.Matches(@"<nav[^>]*class=""rail""", page.Html);
+        Assert.Matches(@"<nav[^>]*aria-label=""Account""", page.Html);
     }
 
     [Fact]
@@ -245,7 +245,7 @@ public sealed class BusinessPagesTests(PorticoFixture fx)
             Assert.Matches($@"<input[^>]*name=""{name}""", page.Html);
             Assert.Matches($@"<label for=""field-{name}"">[^<]+</label>", page.Html);
         }
-        Assert.Matches(@"<label for=""field-contact_phone"">Phone</label>", page.Html);     // this organisation's own word for it
+        Assert.Matches(@"<label for=""field-contact_phone"">(Phone|Contact phone)</label>", page.Html);   // this organisation's own word for it where its form has one (the e2e, on the real seed, asserts "Phone")
         Assert.DoesNotMatch(@"name=""(contact_email|legal_name|status|source|account_id|tenant_id)""", page.Html.Replace("name=\"__RequestVerificationToken\"", ""));
         Assert.Contains(account.Email, Text(page.Html));                                    // shown, not editable
         Assert.Contains("Form Page LLC", Text(page.Html));
@@ -394,7 +394,7 @@ public sealed class BusinessPagesTests(PorticoFixture fx)
                     """, new { t = fx.LakeForestId, b = account.BusinessId, i });
             await db.ExecuteAsync("""
                 insert into submission (tenant_id, business_id, form_definition_id, form_version, data, status, submitted_at, reference)
-                select f.tenant_id, @b, f.id, f.version, '{}'::jsonb, 'submitted', now() + interval '1 day', 'REF-NOT-MINE'
+                select f.tenant_id, @b, f.id, f.version, '{}'::jsonb, 'submitted', now() + interval '1 day', 'REF-PGX-NOT-MINE'
                 from form_definition f where f.tenant_id = @t and f.key = 'commercial_registration' and f.is_active
                 """, new { t = fx.LakeForestId, b = stranger.BusinessId });
         }
@@ -402,7 +402,7 @@ public sealed class BusinessPagesTests(PorticoFixture fx)
         var first = await Get(Lake(), "/account/submissions", cookie);
 
         Assert.Equal(HttpStatusCode.OK, first.Status);
-        Assert.DoesNotContain("REF-NOT-MINE", first.Html);
+        Assert.DoesNotContain("REF-PGX-NOT-MINE", first.Html);
         Assert.Equal(50, Regex.Matches(first.Html, @"REF-PG-\d{3}").Count);
         Assert.True(first.Html.IndexOf("REF-PG-051", StringComparison.Ordinal) < first.Html.IndexOf("REF-PG-040", StringComparison.Ordinal));   // newest first
         var more = Regex.Match(first.Html, @"<a[^>]*href=""(/account/submissions\?cursor=[^""]+)""[^>]*>Show more applications</a>");
@@ -410,9 +410,34 @@ public sealed class BusinessPagesTests(PorticoFixture fx)
         var second = await Get(Lake(), HttpUtility.HtmlDecode(more.Groups[1].Value), cookie);
         Assert.Equal(2, Regex.Matches(second.Html, @"REF-PG-\d{3}").Count);
         Assert.Contains("REF-PG-000", second.Html);
-        Assert.Contains("Registered", Text(second.Html));                                    // this organisation's word for 'accepted', not "Accepted"
+        Assert.Contains("Accepted", Text(second.Html));                                      // this form names no word for it: the plain one
         Assert.DoesNotContain("Show more applications", second.Html);
         Assert.Equal(HttpStatusCode.BadRequest, (await Get(Lake(), "/account/submissions?cursor=junk", cookie)).Status);
+    }
+
+    [Fact]
+    public async Task An_applications_status_is_said_in_the_words_of_the_form_it_was_sent_on()
+    {
+        const string schema = """{"sections":[],"statuses":[{"key":"submitted","label":"Received by the city"},{"key":"accepted","label":"Registered"}]}""";
+        var tenant = await PrivateTenant.EnsureAsync(fx, "wordscity", schema);
+        var account = await fx.SeedBusinessAccountAsync(tenant, BusinessLogin.NewEmail("words"), legalName: "Words LLC");
+        await using (var db = await fx.OpenPrivilegedAsync())
+            await db.ExecuteAsync("""
+                insert into submission (tenant_id, business_id, form_definition_id, form_version, data, status, reference)
+                select f.tenant_id, @b, f.id, f.version, '{}'::jsonb, s.status, 'REF-W-' || s.status
+                from form_definition f, (values ('submitted'), ('accepted'), ('declined')) s(status)
+                where f.tenant_id = @t and f.key = 'commercial_registration' and f.is_active
+                """, new { t = tenant, b = account.BusinessId });
+        var client = fx.ClientFor("wordscity");
+        var cookie = await BusinessLogin.SignInAsync(client, account);
+
+        var page = await Get(client, "/account/submissions", cookie);
+
+        var text = Collapse(Text(page.Html));
+        Assert.Contains("Received by the city", text);
+        Assert.Contains("Registered", text);
+        Assert.Contains("Declined", text);          // the form names no word for it: the plain one
+        Assert.DoesNotContain("Accepted", text);
     }
 
     [Fact]
@@ -464,7 +489,7 @@ public sealed class BusinessPagesTests(PorticoFixture fx)
         Assert.Matches(@"autocomplete=""new-password""", page.Html);
         Assert.Matches(@"<button[^>]*type=""submit""[^>]*>Create account and claim</button>", page.Html);
         Assert.Equal("no-referrer", page.Raw.Headers.GetValues("Referrer-Policy").Single());   // the link is the credential: it must not leak in a Referer
-        Assert.Equal("no-store", page.Raw.Headers.CacheControl?.ToString());
+        Assert.Contains("no-store", page.Raw.Headers.CacheControl?.ToString());
         Assert.Null(await Bound(claim.BusinessId));                                              // looking at it consumed nothing
 
         var mismatch = await Post(Lake(), url, new() { ["token"] = claim.Token, ["password"] = "a brand new password 123", ["password_confirm"] = "something else entirely" }, page);

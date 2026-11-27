@@ -11,12 +11,12 @@ public sealed class SubmissionsModel : StaffPageModel
     /// <summary>The id from the route, passed to the script as text. It is never trusted: the API decides what exists.</summary>
     public string SelectedId { get; private set; } = "";
 
-    public IActionResult OnGet(string? id)
+    public async Task<IActionResult> OnGetAsync(string? id)
     {
         if (!TenantResolved) return NotFound();
 
-        // A visitor with no staff cookie for this tenant goes to sign-in, then back here.
-        if (!HasStaffCookieForThisTenant())
+        // A visitor with no valid staff session for this tenant goes to sign-in, then back here.
+        if (!await HasStaffSessionAsync())
         {
             var back = SignInModel.IsSafeNext(Request.Path.Value) ? Request.Path.Value! : "/staff/submissions";
             return Redirect($"/staff/sign-in?next={Uri.EscapeDataString(back)}");

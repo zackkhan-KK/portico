@@ -15,6 +15,7 @@ using System.Text;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Auth;
+using Portico.Api.Infrastructure.Db;
 using Portico.Api.Infrastructure.Session;
 
 namespace Portico.Api.Web;
@@ -103,15 +104,17 @@ public abstract class StaffPageModel : PublicPageModel
         HeaderTitle: "Staff review");
 
     /// <summary>
-    /// True when the request carries a valid staff session cookie for THIS host's tenant. A cookie from another
-    /// tenant, or a pending-MFA cookie, is not one. The API still decides everything that matters.
+    /// True when the request carries a VALID staff session for THIS host's tenant: the cookie is looked up in app_session through
+    /// session_validate (revoked, expired, idle, another tenant's, a business's, or a person no longer active all read as "no"), and this
+    /// request's transaction then runs as that staff member. A page only uses this to send a signed-out visitor to sign-in without a
+    /// flash of an empty console: a convenience, never the control. The API still decides everything that matters.
     /// </summary>
-    protected bool HasStaffCookieForThisTenant()
+    protected async Task<bool> HasStaffSessionAsync()
     {
-        if (User.Identity?.IsAuthenticated != true) return false;
-        var session = HttpContext.RequestServices.GetRequiredService<SessionContext>();
-        return session.IsEstablished
-            && Guid.TryParse(User.FindFirst(AuthSchemes.TenantIdClaim)?.Value, out var tenantId)
-            && tenantId == session.TenantId;
+        if (!TenantResolved) return false;
+        var db = HttpContext.RequestServices.GetRequiredService<RequestDb>();
+        var tenantId = HttpContext.RequestServices.GetRequiredService<SessionContext>().TenantId;
+        var validated = await SessionContextMiddleware.EstablishAsync(HttpContext, db, tenantId, HttpContext.RequestAborted);
+        return validated is { ActorType: "staff" };
     }
 }
