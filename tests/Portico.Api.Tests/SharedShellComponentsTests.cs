@@ -25,7 +25,18 @@ public sealed class SharedShellComponentsTests(PorticoFixture fx)
     private const string AccountHeader = "X-Test-Account";
     private const string LeadInHeader = "X-Test-LeadIn";
     private const string PublicChromeHeader = "X-Test-PublicChrome";
+    private const string ConsoleFixtureHeader = "X-Test-ConsoleFixture";
     private const string PartialHeader = "X-Test-Partial";
+
+    /// <summary>The console chrome tests/e2e/fixtures/console-shell.html is a snapshot of: every part of the shell at once.</summary>
+    private static readonly ShellModel ConsoleFixtureShell = new(
+        Rail: [new RailItem("Applications", "/register"), new RailItem("Reports", "/staff/reports")],
+        CommandBar: new CommandBarModel(
+            Search: new CommandSearch("/staff/search", "Search applications"),
+            Account: "Pat Reviewer",
+            Controls: [new CommandControl("Sign out", Id: "sign-out", AlertId: "signout-alert")]),
+        LandmarkLabel: "Staff",
+        HeaderTitle: "Staff review");
     private const string PartialModelHeader = "X-Test-PartialModel";
 
     /// <summary>Changes only what a page hands the layout (see the header comment). Runs after the page's own handler.</summary>
@@ -44,11 +55,16 @@ public sealed class SharedShellComponentsTests(PorticoFixture fx)
 
             if (headers.TryGetValue(AccountHeader, out var account) && context.HandlerInstance is StaffPageModel staff)
             {
-                // The staff sign-in page's console shell, with an account name in its command bar.
+                // The staff sign-in page's console shell, with an account name in its command bar. "<blank>" stands for a
+                // whitespace-only name, which an HTTP header cannot carry.
+                var name = account.ToString() == "<blank>" ? "   " : account.ToString();
                 var shellProperty = staff.GetType().GetProperty("Shell")!;
                 var shell = (ShellModel)shellProperty.GetValue(staff)!;
-                shellProperty.GetSetMethod(nonPublic: true)!.Invoke(staff, [shell with { CommandBar = new CommandBarModel(Account: account.ToString()) }]);
+                shellProperty.GetSetMethod(nonPublic: true)!.Invoke(staff, [shell with { CommandBar = new CommandBarModel(Account: name) }]);
             }
+
+            if (headers.ContainsKey(ConsoleFixtureHeader) && executed.Result is PageResult fixturePage)
+                fixturePage.ViewData["Shell"] = ConsoleFixtureShell;
 
             if (headers.TryGetValue(LeadInHeader, out var leadIn) && executed.Result is PageResult page)
                 page.ViewData["FooterLeadIn"] = leadIn.ToString();
@@ -108,6 +124,59 @@ public sealed class SharedShellComponentsTests(PorticoFixture fx)
 
         Assert.DoesNotContain("Signed in as", html);
         Assert.DoesNotContain("account-name", html);
+    }
+
+    [Fact]
+    public async Task A_blank_account_name_says_nothing_either_and_leaves_no_empty_account_block()
+    {
+        await PublicForms.EnsureSeededAsync(fx);
+        var html = await GetAsync(Client(PublicForms.Slug), "/staff/sign-in", (AccountHeader, "<blank>"));
+
+        Assert.DoesNotContain("Signed in as", html);   // "Signed in as " followed by nothing would be announced as a lie
+        Assert.DoesNotContain("account-name", html);
+        Assert.Contains("command-bar", html);           // the page's own controls are unaffected
+    }
+
+    // ---- the console fixture: generated from the layout, not hand-kept ----
+    //
+    // tests/e2e/fixtures/console-shell.html is what shell.spec.ts audits with axe. It must be what _Layout really emits for the console
+    // chrome, so it is a render of the real registration page given a ShellModel that uses every part of the shell. A change to the
+    // layout that is not reflected in the fixture fails here, naming the first line that differs.
+    //
+    //   PORTICO_REGENERATE_FIXTURE=1 dotnet test tests/Portico.Api.Tests --filter ConsoleFixture
+    //
+    // rewrites the file; review the diff and commit it. Per-request values (asset version, CSP nonce, antiforgery token, idempotency key)
+    // are replaced by VERSION, NONCE, TOKEN and KEY so the file is stable.
+
+    private static string Normalised(string html) =>
+        Regex.Replace(
+            Regex.Replace(
+                Regex.Replace(
+                    Regex.Replace(html.Replace("\r\n", "\n"), @"\?v=[^""]+", "?v=VERSION"),
+                    @"nonce=""[^""]+""", @"nonce=""NONCE"""),
+                @"(name=""__RequestVerificationToken"" type=""hidden"" value="")[^""]*", "$1TOKEN"),
+            @"(name=""idempotency_key"" value="")[^""]*", "$1KEY");
+
+    [Fact]
+    public async Task The_console_fixture_is_exactly_what_the_layout_renders()
+    {
+        await PublicForms.EnsureSeededAsync(fx);
+        var rendered = Normalised(await GetAsync(Client(PublicForms.Slug), "/register/commercial_registration", (ConsoleFixtureHeader, "1")));
+        var path = Path.Combine(PublicForms.RepoRoot(), "tests", "e2e", "fixtures", "console-shell.html");
+
+        if (Environment.GetEnvironmentVariable("PORTICO_REGENERATE_FIXTURE") == "1")
+        {
+            await File.WriteAllTextAsync(path, rendered);
+            return;
+        }
+
+        var committed = (await File.ReadAllTextAsync(path)).Replace("\r\n", "\n");
+        if (committed == rendered) return;
+        var a = committed.Split('\n');
+        var b = rendered.Split('\n');
+        var line = Enumerable.Range(0, Math.Min(a.Length, b.Length)).FirstOrDefault(i => a[i] != b[i], Math.Min(a.Length, b.Length));
+        Assert.Fail($"console-shell.html is not what _Layout renders. First difference at line {line + 1}:\n  fixture: {(line < a.Length ? a[line] : "<end>")}\n  layout:  {(line < b.Length ? b[line] : "<end>")}\n" +
+                    "Regenerate with PORTICO_REGENERATE_FIXTURE=1 (see the comment above this test), review the diff and commit it.");
     }
 
     // ---- R-F3 ----
