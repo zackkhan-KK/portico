@@ -69,6 +69,14 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+      # Evidence, not a gate: does this runner have the IPv6 loopback? (W1.1e's real-Kestrel tests need ::1 and 127.0.0.1 as two different clients; docs/CI-REHEARSAL.md.)
+      # The first CI run prints the answer; if it is empty, set PORTICO_ALLOW_NO_IPV6=1 on the test step below (the line is prepared in that document) and read the skip ledger.
+      - name: Does this runner have ::1 (evidence)
+        continue-on-error: true
+        run: |
+          ip -6 addr show lo || true
+          getent ahosts localhost || true
+          (exec 3<>/dev/tcp/::1/9 2>&1 | head -1) || true
       - run: dotnet test Portico.slnx --logger "trx;LogFileName=api-tests.trx" --results-directory TestResults
       - if: failure()
         uses: actions/upload-artifact@v7
@@ -216,7 +224,12 @@ jobs:
       # DNS label of the host, so the two tenants the served database holds (lakeforest from db/seed/001_lakeforest.sql, othercity from
       # tests/fixtures/serve-othercity.sql, both loaded by bin/serve-app.sh) get their names here.
       - name: Tenant hosts
-        run: echo "127.0.0.1 lakeforest.localhost othercity.localhost" | sudo tee -a /etc/hosts
+        run: |
+          # The leading newline is on purpose: runners have shipped an /etc/hosts whose last line has no newline (actions/runner-images #12192, and #15347 on the AWS-hosted
+          # runners since GitHub's multi-cloud compute), and a bare `echo >>` then glues this entry onto that line, so the tenant hosts silently do not resolve.
+          printf '\n127.0.0.1 lakeforest.localhost othercity.localhost\n' | sudo tee -a /etc/hosts
+          # Fail HERE, with the file in the log, not 4 minutes later as "ENOTFOUND" in a spec.
+          getent hosts lakeforest.localhost othercity.localhost || { echo "::error::the tenant hosts do not resolve; /etc/hosts is:"; cat -A /etc/hosts; exit 1; }
       # Built here, so a compile error fails THIS step with its own message instead of showing up as a start-up timeout below.
       - name: Build the app
         working-directory: .
