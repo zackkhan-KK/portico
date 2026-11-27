@@ -23,8 +23,10 @@
 --      after the abandon rule and in the insert's own transaction, against p_max_per_24h (default 3), and raises 22023
 --      export_rate_limited. A repeat of a job that is OPEN is not a new export and is never refused.
 --        - SYSTEM FAILURES DO NOT COUNT (W5.2 round 1): only jobs with failure_code null (made, open or finished), 'legacy' or 'abandoned' are counted, so exports the
---          WORKER failed for the system's reasons (storage_error, source_error, internal, attempts_exhausted) never lock a tenant out of asking again. 'abandoned' still counts: it
---          is written by this function itself for a job nobody picked up, and a refused request rolls that abandon back (the X18 rule of round 3 stands).
+--          WORKER failed for the system's reasons (storage_error, source_error, internal, attempts_exhausted) never lock a tenant out of asking again. 'abandoned' counts only while NO
+--          worker ever claimed the job (attempts = 0, W5.3): it is then written by this function itself for a job nobody picked up, and a refused request rolls that abandon back
+--          (the X18 rule of round 3 stands). A job a worker did claim and then lost to a lapsed lease is the system's failure and does not count. (Known limit: with the scanner
+--          process down, queued jobs are abandoned unclaimed and keep counting, so a tenant can still reach its cap without a file; the cap is 24 hours.)
 --        - READ COMMITTED ONLY: export_request raises 0A000 export_requires_read_committed in any other isolation level (its recount must see every committed row).
 --        - THE CEILINGS ARE THE DATABASE'S OWN: the caller's number is clamped to 1..20 (requests) and 1..50 (opens) INSIDE the functions
 --          (least(..., 20), least(..., 50)), so a caller that names a million still gets 20 and 50. The API clamps too, but is not trusted for it.
@@ -182,8 +184,8 @@ grant select (id, tenant_id, requested_by, scope, format, filter, status, row_co
 
 revoke all on export_job from portico_definer;
 grant insert (tenant_id, requested_by, scope, format) on export_job to portico_definer;
-grant select (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, created_at, completed_at, lease_until, opens, failure_code)
-  on export_job to portico_definer;   -- failure_code: the cap counts only the jobs the system did not fail (W5.2 round 1)
+grant select (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, created_at, completed_at, lease_until, opens, failure_code, attempts)
+  on export_job to portico_definer;   -- failure_code and attempts: the cap counts only the jobs the system did not fail, and an abandoned job only if no worker ever claimed it (W5.2 round 1, W5.3)
 grant update (status, failure_code, opens) on export_job to portico_definer;      -- the abandoned-job rule, and the count of opens
 
 -- ---------------------------------------------------------------------------
@@ -253,11 +255,11 @@ begin
     -- The cap on NEW exports, counted here, after the abandon rule and in the transaction that inserts: no second request can slip between
     -- the count and the insert (the unique index below also serialises two requests for one tenant).
     select count(*) into v_made from export_job j
-    where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code in ('legacy', 'abandoned'));
+    where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy' or (j.failure_code = 'abandoned' and j.attempts = 0));
     if v_made >= least(greatest(coalesce(p_max_per_24h, 3), 1), 20) then
       -- (made - cap + 1) jobs must leave the window before one more is allowed: the wait is until the (made - cap + 1)th oldest does.
       select j.created_at into v_oldest from export_job j
-      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code in ('legacy', 'abandoned'))
+      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy' or (j.failure_code = 'abandoned' and j.attempts = 0))
       order by j.created_at
       offset greatest(v_made - least(greatest(coalesce(p_max_per_24h, 3), 1), 20), 0) limit 1;
       v_wait := greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
@@ -293,10 +295,10 @@ begin
     -- (db/tests/export_worker_013_check.sh, part W: two requests at a cap of 1 with the first job completed between them).
     if v_inserted then
       select count(*) into v_made from export_job j
-      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code in ('legacy', 'abandoned'));
+      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy' or (j.failure_code = 'abandoned' and j.attempts = 0));
       if v_made > least(greatest(coalesce(p_max_per_24h, 3), 1), 20) then
         select j.created_at into v_oldest from export_job j
-        where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code in ('legacy', 'abandoned'))
+        where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours' and (j.failure_code is null or j.failure_code = 'legacy' or (j.failure_code = 'abandoned' and j.attempts = 0))
         order by j.created_at
         offset greatest(v_made - 1 - least(greatest(coalesce(p_max_per_24h, 3), 1), 20), 0) limit 1;
         v_wait := greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;

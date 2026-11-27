@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 990_role_grants.sql must apply (and apply TWICE more) on a cluster where portico_scanner already EXISTS, and must leave portico_scanner holding EXACTLY the
-# functions the pin gives it (fourteen: 011's seven, 013's seven).
+# functions the pin gives it (seventeen: 011's seven, 013's seven worker functions and three retention functions).
 #
 #   db/tests/grants_990_scanner_check.sh <database>
 #
@@ -12,9 +12,9 @@
 # whole chain plus two more applications of 990 to succeed.
 #
 # REWRITTEN for the chain WITH 011 (it asserted zero scanner grants and zero pins, which is true only before 011): after the chain and the repeats,
-#   * portico_scanner holds EXECUTE on exactly the definer functions role_execute_pin names for it (fourteen), in both directions (nothing extra, nothing missing);
+#   * portico_scanner holds EXECUTE on exactly the definer functions role_execute_pin names for it (seventeen), in both directions (nothing extra, nothing missing);
 #   * it holds EXECUTE on no definer function that is pinned to another role;
-#   * and the pin has exactly those fourteen rows for it.
+#   * and the pin has exactly those seventeen rows for it.
 # portico_scanner is a CLUSTER-wide role, so this is a sequential shell check and not a suite (the mutation gate runs suites in parallel against clones of one
 # cluster and must never see a role appear or vanish mid-run). Nothing here creates or drops the role.
 set -euo pipefail
@@ -52,4 +52,4 @@ shared="$(q "select string_agg(signature, ', ' order by signature) from role_exe
              and has_function_privilege('portico_scanner', to_regprocedure(signature), 'execute')")"
 [[ -z "$shared" ]] || fail "portico_scanner can execute functions pinned to another role: $shared"
 
-echo "grants_990_scanner: the whole chain and 990 three times apply with portico_scanner present; it holds exactly its pinned fourteen and nothing else"
+echo "grants_990_scanner: the whole chain and 990 three times apply with portico_scanner present; it holds exactly its pinned seventeen and nothing else"

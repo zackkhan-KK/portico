@@ -71,7 +71,7 @@ SQL
 
 # ---- apply 012 (the first time) and the current 990 ----
 quiet -f "$MIG/012_export.sql" || fail "012 does not apply over the planted legacy rows"
-quiet -f "$MIG/013_export_worker.sql"      # the current 990 pins 013's seven worker functions: they must exist before it runs
+quiet -f "$MIG/013_export_worker.sql"      # the current 990 pins 013's ten worker and retention functions: they must exist before it runs
 quiet -f "$MIG/990_role_grants.sql"
 
 [[ "$(q "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('export_request', 'export_download_open')")" == 2 ]] \

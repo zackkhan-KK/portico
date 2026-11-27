@@ -58,6 +58,7 @@ public static class ExportWorkerServices
         services.AddHostedService<ExportStoreStartup>();   // Export:StoragePath required outside Development and Testing, a private directory this process owns
         services.AddSingleton<ExportRunner>();
         services.AddSingleton<ExportPurger>();
+        services.AddHostedService<ExportRetentionWorker>();   // retention (W5.3): finished exports and stale temp files are deleted once their hour is over
         services.AddHostedService<ExportWorker>();
         return services;
     }

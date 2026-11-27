@@ -332,6 +332,10 @@ public sealed class ScannerRoleGuard(ScannerDataSource source, ILogger<ScannerRo
         "export_claim(uuid,integer)",
         "export_complete(uuid,uuid,integer,text,bigint)",
         "export_fail(uuid,uuid,integer,text)",
+        // 013, the retention sweep (ExportPurger)
+        "export_part_purgeable(uuid,text[])",
+        "export_purge_candidates(uuid,integer)",
+        "export_purge_mark(uuid,uuid,boolean)",
         "export_renew_lease(uuid,uuid,integer,integer)",
         "export_submissions_page(uuid,uuid,integer,uuid,integer)",
         "export_tenants_with_work()",

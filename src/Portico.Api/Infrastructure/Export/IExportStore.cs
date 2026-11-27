@@ -29,10 +29,10 @@ public interface IExportStore
     /// <summary>Begins writing a job's ZIP: a temp file next to the final name. Throws IOException or UnauthorizedAccessException when the store cannot be written.</summary>
     IExportFileWriter BeginWrite(Guid tenant, Guid job, int attempt);
 
-    /// <summary>The names of the files in exports/&lt;tenant&gt;/ (this directory only; none when it is absent or is a link). STUB (W5.3 red).</summary>
+    /// <summary>The names of the files in exports/&lt;tenant&gt;/ (this directory only; none when it is absent or is a link). Links are listed by name so the caller can see, and refuse, them.</summary>
     IReadOnlyList<string> ListFiles(Guid tenant);
 
-    /// <summary>Deletes ONE file of exports/&lt;tenant&gt;/ named exactly &lt;job&gt;.zip or &lt;job&gt;.&lt;attempt&gt;.zip.part. True when a regular file was removed; false when it was absent or refused (a bad name, a link). STUB (W5.3 red).</summary>
+    /// <summary>Deletes ONE file of exports/&lt;tenant&gt;/ named exactly &lt;job&gt;.zip or &lt;job&gt;.&lt;attempt&gt;.zip.part. True when a regular file was removed; false when it was absent or refused (a bad name, a link, a directory that is a link). Nothing outside exports/&lt;tenant&gt;/ is ever touched.</summary>
     bool Delete(Guid tenant, string name);
 }
 
@@ -102,9 +102,39 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
         return new Writer(stream, part, final, directory, ExportFiles.KeyFor(tenant, job));
     }
 
-    public IReadOnlyList<string> ListFiles(Guid tenant) => throw new NotImplementedException("W5.3 red");
+    public IReadOnlyList<string> ListFiles(Guid tenant)
+    {
+        var directory = TenantDirectory(tenant);
+        if (directory is null) return [];
+        return [.. new DirectoryInfo(directory).EnumerateFileSystemInfos().Where(i => i is FileInfo || (i.LinkTarget is not null && i is not DirectoryInfo)).Select(i => i.Name)];
+    }
 
-    public bool Delete(Guid tenant, string name) => throw new NotImplementedException("W5.3 red");
+    public bool Delete(Guid tenant, string name)
+    {
+        if (!DeletablePattern().IsMatch(name)) return false;   // exactly <job>.zip or <job>.<attempt>.zip.part: no separator, no "..", no newline (\z)
+        var directory = TenantDirectory(tenant);
+        if (directory is null) return false;
+        var file = new FileInfo(Path.Combine(directory, name));
+        if (!file.Exists && file.LinkTarget is null) return false;
+        if (file.LinkTarget is not null) return false;          // a link is refused, never followed (and not removed: it is not ours to judge)
+        if (!Path.GetFullPath(file.FullName).StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return false;
+        try { file.Delete(); }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        return true;
+    }
+
+    /// <summary>exports/&lt;tenant&gt; under the root, or null when it is absent or itself (or its parent) a link: nothing is listed or deleted through a link.</summary>
+    private string? TenantDirectory(Guid tenant)
+    {
+        var exports = new DirectoryInfo(Path.Combine(_root, "exports"));
+        var directory = new DirectoryInfo(Path.Combine(_root, "exports", tenant.ToString("D")));
+        if (!exports.Exists || exports.LinkTarget is not null || !directory.Exists || directory.LinkTarget is not null) return null;
+        return directory.FullName;
+    }
+
+    [GeneratedRegex(@"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.zip|\.[0-9]{1,9}\.zip\.part)\z")]
+    private static partial Regex DeletablePattern();
 
     private void EnsurePrivateDirectory(string path)
     {

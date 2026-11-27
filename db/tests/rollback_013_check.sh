@@ -5,7 +5,7 @@
 #   db/tests/rollback_013_check.sh <database>
 #
 # <database> must already exist and be EMPTY. Connection comes from the standard PG* env vars; superuser required.
-#   0. db/rollback/990_before_013.sql IS the current 990 minus its seven portico_scanner export pin lines (a mechanical diff, so the two cannot drift apart);
+#   0. db/rollback/990_before_013.sql IS the current 990 minus its ten portico_scanner export pin lines (a mechanical diff, so the two cannot drift apart);
 #   1. migrate everything BEFORE 013 (001-012: the check skips every file after 012, so 013 and 990 are the ones under test), apply db/rollback/990_before_013.sql, and
 #      snapshot every fact 013 changes: the definer's and the scanner's privileges on export_job (table and column level), the policies on export_job, the export
 #      functions, and role_execute_pin;
@@ -59,9 +59,9 @@ suite_passes() {
   grep -c 'NOTICE:  pass  ' <<< "$out"
 }
 
-# 0. 990_before_013 IS the current 990 minus the seven scanner export pin lines
+# 0. 990_before_013 IS the current 990 minus the ten scanner export pin lines
 diff <(grep -v "^    \['portico_scanner', 'export_" db/migrations/990_role_grants.sql) <(sed '1,3d' db/rollback/990_before_013.sql) > "$SNAP/990diff.txt" \
-  || fail "db/rollback/990_before_013.sql is not the current 990 minus the seven export worker pin lines: $(head -6 "$SNAP/990diff.txt" | tr '\n' ' ')"
+  || fail "db/rollback/990_before_013.sql is not the current 990 minus the ten export worker and retention pin lines: $(head -6 "$SNAP/990diff.txt" | tr '\n' ' ')"
 
 # 1. before 013
 for f in db/migrations/*.sql; do

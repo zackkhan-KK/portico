@@ -20,11 +20,12 @@
 -- WHO MAY EXECUTE WHAT
 --   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout, and the one
 --                 cleanup it may run, delete_own_unconsumed_upload_keys (only intents the calling transaction inserted, at most 20), and record_upload_refusal (the audit row of a refused upload).
---   portico_scanner  the scan, sweep and EXPORT WORKER (ConnectionStrings:Scanner), which never serves a request, and exactly FOURTEEN functions:
+--   portico_scanner  the scan, sweep and EXPORT WORKER (ConnectionStrings:Scanner), which never serves a request, and exactly SEVENTEEN functions:
 --                 the seven of 011: set_document_scan_status (which also checks session_user), list_pending_documents, list_tenant_ids, list_tenants_with_pending,
---                 list_unconsumed_upload_keys, delete_unconsumed_upload_keys (the sweep's delete) and known_storage_keys; and the seven of 013, the export worker:
---                 export_tenants_with_work, export_claim, export_renew_lease, export_businesses_page, export_submissions_page, export_complete, export_fail. The
---                 request path cannot record a verdict, list the queue, run the sweep, or claim, read or complete an export job.
+--                 list_unconsumed_upload_keys, delete_unconsumed_upload_keys (the sweep's delete) and known_storage_keys; the seven of 013, the export worker:
+--                 export_tenants_with_work, export_claim, export_renew_lease, export_businesses_page, export_submissions_page, export_complete, export_fail; and the three of
+--                 013's retention sweep: export_purge_candidates, export_purge_mark, export_part_purgeable. The request path cannot record a verdict, list the queue, run the
+--                 sweep, claim, read or complete an export job, or ask which export files may be deleted.
 --   portico_auth  sign-in and claim: the ONLY role that can execute session_create and token_issue, and the lockout,
 --                 account-creating and enumeration-capable functions (see 010's header for why).
 --   nobody        resolve_session (005, retired) and the email-change trigger function.
@@ -95,6 +96,9 @@ declare
     ['portico_scanner', 'export_claim(uuid,integer)'],
     ['portico_scanner', 'export_complete(uuid,uuid,integer,text,bigint)'],
     ['portico_scanner', 'export_fail(uuid,uuid,integer,text)'],
+    ['portico_scanner', 'export_part_purgeable(uuid,text[])'],
+    ['portico_scanner', 'export_purge_candidates(uuid,integer)'],
+    ['portico_scanner', 'export_purge_mark(uuid,uuid,boolean)'],
     ['portico_scanner', 'export_renew_lease(uuid,uuid,integer,integer)'],
     ['portico_scanner', 'export_submissions_page(uuid,uuid,integer,uuid,integer)'],
     ['portico_scanner', 'export_tenants_with_work()'],

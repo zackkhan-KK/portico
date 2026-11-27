@@ -117,7 +117,7 @@ if psql -c 'select 1' >/dev/null 2>&1; then
   run_suite "submit v2 011"   db/tests/submit_v2_011_test.sql   187 "" s011
   run_suite "export job" db/tests/export_job_test.sql 122 "" ej
   run_suite "export worker 013" db/tests/export_worker_013_test.sql 106 "" ew
-  run_suite "export retention 013" db/tests/export_retention_013_test.sql 45 "" er
+  run_suite "export retention 013" db/tests/export_retention_013_test.sql 41 "" er
   # A suite file nobody registered here is reported, never silently skipped. Only real
   # `run_suite "..."` call lines count (anchored at the line start, so a comment or this loop
   # cannot satisfy it), and the path is matched as a fixed string between spaces.
