@@ -59,7 +59,7 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
             var key = f.GetProperty("key").GetString()!;
             var label = f.GetProperty("label").GetString()!;
             Assert.Matches($"""<label[^>]*for="field-{key}"[^>]*>\s*{Regex.Escape(WebUtility.HtmlEncode(label))}\s*</label>""", page.Html);
-            Assert.Matches($"""<(input|select)[^>]*id="field-{key}"[^>]*name="f\.{key}"|<(input|select)[^>]*name="f\.{key}"[^>]*id="field-{key}\x22""", page.Html);
+            Assert.Matches($""""<(input|select)[^>]*id="field-{key}"[^>]*name="f\.{key}"|<(input|select)[^>]*name="f\.{key}"[^>]*id="field-{key}"""", page.Html);
         }
         // The seed's section titles and description are data too.
         Assert.Contains("Business information", page.Text);
@@ -74,9 +74,9 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         var page = await RenderedForm.GetAsync(client, Commercial);
 
         Assert.Matches("""<html[^>]*\blang="[a-zA-Z-]{2,}"[^>]*>""", page.Html);
-        Assert.Matches("""<a[^>]*class="skip-link"[^>]*href="#main"|<a[^>]*href="#main"[^>]*class="skip-link\x22""", page.Html);
+        Assert.Matches(""""<a[^>]*class="skip-link"[^>]*href="#main"|<a[^>]*href="#main"[^>]*class="skip-link"""", page.Html);
         Assert.Contains("<header", page.Html);
-        Assert.Matches("""<main[^>]*id="main\x22""", page.Html);
+        Assert.Matches(""""<main[^>]*id="main"""", page.Html);
         Assert.Contains("<footer", page.Html);
         Assert.Single(Regex.Matches(page.Html, "<h1[ >]"));
         Assert.Contains("Business Registration Form", Regex.Match(page.Html, "<h1[^>]*>(.*?)</h1>", RegexOptions.Singleline).Value);
@@ -131,6 +131,7 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.NotFound, page.Status);
         Assert.DoesNotContain("#aaccee", page.Html);
         Assert.DoesNotContain("#ffff00", page.Html);
+        Assert.DoesNotContain("<style", page.Html);
     }
 
     [Fact]
@@ -211,7 +212,9 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         Assert.Contains(row.Reference, WebUtility.HtmlDecode(html));
         Assert.Matches("[0-9]{4}-[0-9]{6}", row.Reference);
         Assert.Contains("<h1", html);
-        Assert.Single(Regex.Matches(WebUtility.HtmlDecode(html), "(?i)reference"));  // one element names it, for assistive tech and the harness
+        var shown = Regex.Match(html, "<strong class=\"reference\">(.*?)</strong>", RegexOptions.Singleline);
+        Assert.True(shown.Success, "the confirmation shows the reference in <strong class=\"reference\">");
+        Assert.Equal(row.Reference, WebUtility.HtmlDecode(shown.Groups[1].Value));
         Assert.True(await db.ExecuteScalarAsync<bool>(
             "select exists (select 1 from audit_event where action = 'submission.created' and entity_id = (select id from submission where idempotency_key = @key))",
             new { key = page.IdempotencyKey }));
@@ -248,6 +251,14 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
 
         Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
         Assert.Equal(1, await SubmissionsWithKeyAsync(page.IdempotencyKey!));
+        await using var db = await fx.OpenPrivilegedAsync();
+        Assert.Equal(1, await db.ExecuteScalarAsync<long>("select count(*) from business where legal_name = @name", new { name }));
+        Assert.Equal(1, await db.ExecuteScalarAsync<long>(
+            """
+            select count(*) from audit_event
+            where action = 'submission.created'
+              and entity_id = (select id from submission where idempotency_key = @key)
+            """, new { key = page.IdempotencyKey }));
     }
 
     // ---- server-side validation ----------------------------------------------------------------
@@ -272,18 +283,21 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         // The summary is the first thing a screen reader should reach: an alert, focusable, with a link per field.
         Assert.Matches("""<div[^>]*id="error-summary"[^>]*>""", html);
         var summary = Regex.Match(html, """<div[^>]*id="error-summary".*?</div>""", RegexOptions.Singleline).Value;
-        Assert.Contains("role=\"alert\"", summary);
+        Assert.Contains("role=\"group\"", summary);
+        Assert.DoesNotContain("role=\"alert\"", summary);
         Assert.Contains("tabindex=\"-1\"", summary);
-        Assert.Contains("""href="#field-contact_name\x22""", summary);
-        Assert.Contains("""href="#field-postal_code\x22""", summary);
+        Assert.Contains(""""href="#field-contact_name"""", summary);
+        Assert.Contains(""""href="#field-postal_code"""", summary);
         Assert.DoesNotContain("href=\"#field-legal_name\"", summary);
-        Assert.True(html.IndexOf("error-summary", StringComparison.Ordinal) < html.IndexOf("<form", StringComparison.Ordinal) + 400,
-            "summary sits at the top of the main content");
+        Assert.True(html.IndexOf("id=\"error-summary\"", StringComparison.Ordinal) < html.IndexOf("<h1", StringComparison.Ordinal),
+            "the summary comes BEFORE the h1, first in <main>, so it works with no script");
+        Assert.True(html.IndexOf("<main", StringComparison.Ordinal) < html.IndexOf("id=\"error-summary\"", StringComparison.Ordinal));
+        Assert.Matches("<title>Error: Business Registration Form - ", html);
 
         // Each bad field says what is wrong, in text, tied to its control.
         var tag = Regex.Match(html, """<input[^>]*id="field-contact_name"[^>]*>""").Value;
         Assert.Contains("aria-invalid=\"true\"", tag);
-        Assert.Matches("""aria-describedby="[^"]*field-contact_name-error[^"]*\x22""", tag);
+        Assert.Matches(""""aria-describedby="[^"]*field-contact_name-error[^"]*"""", tag);
         Assert.Matches("""<[a-z]+[^>]*id="field-contact_name-error"[^>]*>""", html);
 
         // What the visitor typed survives, and the key is unchanged so a retry is still one submission.
@@ -309,6 +323,7 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
     [Theory]
     [InlineData("favourite_colour")]    // unprefixed
     [InlineData("tenant_id")]
+    [InlineData("legal_name")]          // a real field's key WITHOUT the f. prefix is not that field
     [InlineData("f.__proto__")]
     public async Task Any_posted_name_the_form_does_not_define_is_rejected(string name)
     {
@@ -350,10 +365,12 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
             var html = await response.Content.ReadAsStringAsync();
 
             Assert.True(response.StatusCode == HttpStatusCode.BadRequest, $"{field}={value[..Math.Min(20, value.Length)]} should be 400");
-            Assert.Contains($"""href="#field-{field}\x22""", html);
+            Assert.Contains($""""href="#field-{field}"""", html);
         }
         await using var db = await fx.OpenPrivilegedAsync();
         Assert.Equal(0, await db.ExecuteScalarAsync<long>("select count(*) from submission where data->>'legal_name' like 'Bad %'"));
+        Assert.Equal(0, await db.ExecuteScalarAsync<long>("select count(*) from submission where length(data->>'legal_name') > 5000"));
+        Assert.Equal(0, await db.ExecuteScalarAsync<long>("select count(*) from business where length(legal_name) > 5000"));
     }
 
     [Fact]
@@ -457,8 +474,8 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
         var html = await response.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("""href="#field-cert_no_signage\x22""", html);
-        Assert.Matches("""<input[^>]*id="field-cert_no_signage"[^>]*aria-invalid="true\"|<input[^>]*aria-invalid="true"[^>]*id="field-cert_no_signage\x22""", html);
+        Assert.Contains(""""href="#field-cert_no_signage"""", html);
+        Assert.Matches(""""<input[^>]*id="field-cert_no_signage"[^>]*aria-invalid="true\"|<input[^>]*aria-invalid="true"[^>]*id="field-cert_no_signage"""", html);
         Assert.Equal(0, await SubmissionsNamedAsync(name));
     }
 
@@ -497,8 +514,8 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
             idempotencyKey: RandomKey());
         var html = await tooLong.Content.ReadAsStringAsync();
         Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
-        Assert.Contains("""href="#field-legal_name\x22""", html);   // max_length from the schema
-        Assert.Contains("""href="#field-seats\x22""", html);        // max from the schema
+        Assert.Contains(""""href="#field-legal_name"""", html);   // max_length from the schema
+        Assert.Contains(""""href="#field-seats"""", html);        // max from the schema
 
         var ok = await page.PostAsync(client, $"/register/{key}",
             new Dictionary<string, string> { ["legal_name"] = "Ada", ["seats"] = "2", ["track"] = "Growing", ["agree"] = "on" });
@@ -564,7 +581,7 @@ public sealed class PublicRegistrationTests(PorticoFixture fx)
             Path.Combine(PublicForms.RepoRoot(), "design", "portico-tokens.json")));
 
         var page = await RenderedForm.GetAsync(client, Commercial);
-        var href = Regex.Match(page.Html, """<link[^>]*rel="stylesheet"[^>]*href="([^"]+)\x22""").Groups[1].Value;
+        var href = Regex.Match(page.Html, """"<link[^>]*rel="stylesheet"[^>]*href="([^"]+)"""").Groups[1].Value;
         var css = await client.GetAsync(href);
         var text = await css.Content.ReadAsStringAsync();
 

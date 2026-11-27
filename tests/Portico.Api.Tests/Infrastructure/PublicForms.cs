@@ -115,7 +115,7 @@ public sealed record RenderedForm(HttpStatusCode Status, string Html, string Coo
     {
         var tag = Regex.Match(html, $"""<input[^>]*name="{Regex.Escape(name)}"[^>]*>""");
         if (!tag.Success) return null;
-        var value = Regex.Match(tag.Value, """value="([^"]*)\x22""");
+        var value = Regex.Match(tag.Value, """"value="([^"]*)"""");
         return value.Success ? WebUtility.HtmlDecode(value.Groups[1].Value) : null;
     }
 }

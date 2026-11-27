@@ -44,6 +44,9 @@ public sealed record FormField(
     /// <summary>Whether a visitor can supply this field through the pages and JSON endpoint of this slice.</summary>
     public bool IsCollected => Type != FieldTypes.FileMulti;
 
+    /// <summary>STUB (review round 1): replaced by the maps_to derivation.</summary>
+    public string? Autocomplete => null;
+
     public bool DefaultChecked => Type == FieldTypes.Checkbox && Default is "true";
 }
 
