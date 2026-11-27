@@ -29,10 +29,19 @@ if [[ -n "${PORTICO_APP_PASSWORD:-}" && -n "${PORTICO_AUTH_PASSWORD:-}" && "$POR
   echo "REFUSING: PORTICO_AUTH_PASSWORD equals PORTICO_APP_PASSWORD. The two logins must use different passwords, held by different secrets." >&2
   exit 2
 fi
+for pair in "APP:${PORTICO_APP_PASSWORD:-}" "AUTH:${PORTICO_AUTH_PASSWORD:-}"; do
+  if [[ -n "${PORTICO_SCANNER_PASSWORD:-}" && -n "${pair#*:}" && "${pair#*:}" == "$PORTICO_SCANNER_PASSWORD" ]]; then
+    echo "REFUSING: PORTICO_SCANNER_PASSWORD equals PORTICO_${pair%%:*}_PASSWORD. The three logins must use different passwords, held by different secrets." >&2
+    exit 2
+  fi
+done
+if [[ -z "${PORTICO_SCANNER_PASSWORD:-}" ]]; then
+  echo "WARNING: PORTICO_SCANNER_PASSWORD is not set. portico_scanner stays NOLOGIN, so documents are never scanned (they stay pending and blocked) and the sweep does not run: the API refuses to start without ConnectionStrings:Scanner." >&2
+fi
 if [[ -z "${PORTICO_AUTH_PASSWORD:-}" ]]; then
   echo "WARNING: PORTICO_AUTH_PASSWORD is not set. portico_auth stays NOLOGIN, so sign-in cannot work: the API refuses to start without ConnectionStrings:Auth." >&2
 fi
-export PORTICO_APP_PASSWORD PORTICO_AUTH_PASSWORD 2>/dev/null || true
+export PORTICO_APP_PASSWORD PORTICO_AUTH_PASSWORD PORTICO_SCANNER_PASSWORD 2>/dev/null || true
 if [[ "${1:-}" == "--check-env" ]]; then echo "environment ok"; exit 0; fi
 
 # Migrations and database housekeeping run at WARNING so "does not exist, skipping"
@@ -55,9 +64,10 @@ SUITES=(
   "auth_audit_006|auth_audit_006_test.sql|7|"
   "staff_login_007|staff_login_007_test.sql|21|"
   "definer_008|definer_008_test.sql|105|"
-  "sessions_010|sessions_010_test.sql|184|"
+  "sessions_010|sessions_010_test.sql|189|"
   "control_coverage|control_coverage_test.sql|187|"
   "write_split_009|write_split_009_test.sql|77|"
+  "submit_v2_011|submit_v2_011_test.sql|187|"
   "export_job|export_job_test.sql|122|"
 )
 
@@ -104,6 +114,12 @@ if [[ -n "${PORTICO_AUTH_PASSWORD:-}" ]]; then
   # from portico_app's, held by a different secret, so a leak of one connection string does not mint sessions.
   printf '%s\n' '\getenv pw PORTICO_AUTH_PASSWORD' "alter role portico_auth login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -d "$DB"
   echo "    portico_auth may now log in (password from PORTICO_AUTH_PASSWORD)"
+fi
+if [[ -n "${PORTICO_SCANNER_PASSWORD:-}" ]]; then
+  # 011 creates portico_scanner as NOLOGIN. It is the login behind ConnectionStrings:Scanner: no table privilege, and the only role
+  # that may record a scan verdict or run the sweep. A DIFFERENT password from the other two logins.
+  printf '%s\n' '\getenv pw PORTICO_SCANNER_PASSWORD' "alter role portico_scanner login password :'pw';" | psql -v ON_ERROR_STOP=1 -q -d "$DB"
+  echo "    portico_scanner may now log in (password from PORTICO_SCANNER_PASSWORD)"
 fi
 
 echo "==> test suites (one database per suite, from migrations)"
@@ -181,6 +197,23 @@ else
   echo "$rollback9_out" >&2
 fi
 
+# The rollback of 011 is part of the tool: apply everything, run db/rollback/011_down.sql, and prove
+# submit_v2_011_test.sql then fails on [A1]. Own database, built fresh.
+rdb11="${DB}_t_rollback_011"
+recreate "$rdb11"
+set +e
+rollback11_out="$(db/tests/rollback_011_check.sh "$rdb11" 2>&1)"
+rollback11_status=$?
+set -e
+if [[ $rollback11_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' rollback_011 'down file ok, suite fails on [A1]')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' rollback_011 'FAILED')")
+  echo "---- rollback_011: output (database $rdb11 kept for inspection) ----" >&2
+  echo "$rollback11_out" >&2
+fi
+
 # The rollback of 010 (with 990) is part of the tool: migrate to 009 and snapshot, apply the rest of the chain TWICE
 # (suite green), run 990_down and 010_down twice, require the snapshot to be IDENTICAL (grants, EXECUTE lists, audit
 # policies) and portico_auth to hold nothing, then re-apply and require the suite green again. Own database, fresh.
@@ -200,7 +233,8 @@ else
 fi
 
 # 990 with portico_scanner PRESENT (db/tests/grants_990_scanner_check.sh): the whole chain and 990 three times, on a cluster where a later
-# migration has already created the role. Own database; the role is cluster-wide, so this is a shell check run sequentially, not a suite.
+# migration has already created the role, and the role left holding exactly its pinned seven. Own database; the role is cluster-wide, so this is a
+# shell check run sequentially, not a suite.
 gdb="${DB}_t_grants_990"
 recreate "$gdb"
 set +e
@@ -208,7 +242,7 @@ g990_out="$(db/tests/grants_990_scanner_check.sh "$gdb" 2>&1)"
 g990_status=$?
 set -e
 if [[ $g990_status -eq 0 ]]; then
-  summary+=("$(printf '  %-16s %s' grants_990 'applies three times with portico_scanner present')")
+  summary+=("$(printf '  %-16s %s' grants_990 'applies three times with portico_scanner present; exactly its pinned seven')")
 else
   failed=1
   summary+=("$(printf '  %-16s %s' grants_990 'FAILED')")

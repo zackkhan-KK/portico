@@ -1,0 +1,104 @@
+@using Portico.Api.Features.Public.Attachments
+@model FieldViewModel
+@{
+    var f = Model.Field;
+    var id = "field-" + f.Key;
+    var hintId = id + "-hint";
+    var errorId = id + "-error";
+    // The hint is built from its parts and joined, so no part leaves a stray space at either end ("Optional."
+    // alone must not start with a space). A date input gets its typed format here, not in the error message:
+    // the error says "choose a date", and a browser without a date picker needs the format to type it.
+    var hintParts = new List<string>();
+    if (!string.IsNullOrWhiteSpace(f.Help)) hintParts.Add(f.Help.Trim());
+    if (f.Type == FieldTypes.Date) hintParts.Add("For example, 2026-03-14.");
+    var fileRules = f.IsFile ? AttachmentRules.For(f) : null;
+    if (fileRules is not null) hintParts.Add(fileRules.Describe());
+    if (!f.Required) hintParts.Add("Optional.");
+    var hintText = string.Join(' ', hintParts);
+    var hasHint = hintParts.Count > 0;
+    var invalid = Model.Errors.Count > 0;
+    var describedBy = string.Join(' ', new[] { hasHint ? hintId : null, invalid ? errorId : null }.Where(x => x is not null));
+    string? described = describedBy.Length > 0 ? describedBy : null;
+    string? required = f.Required ? "true" : null;
+    string? invalidAttr = invalid ? "true" : null;
+    var name = "f." + f.Key;
+    var inputType = f.Type switch
+    {
+        FieldTypes.Email => "email",
+        FieldTypes.Phone => "tel",
+        FieldTypes.Url => "url",
+        FieldTypes.Number => "number",
+        FieldTypes.Date => "date",
+        _ => "text",
+    };
+    string? autocomplete = f.Autocomplete;
+    var isNumber = f.Type == FieldTypes.Number;
+    decimal? min = isNumber ? f.Min : null;      // min and max belong to number inputs only
+    decimal? max = isNumber ? f.Max : null;
+    string? step = isNumber ? "any" : null;
+    int? maxLength = f.Type == FieldTypes.Number || f.Type == FieldTypes.Date ? null : f.MaxLength;
+}
+<div class="field@(invalid ? " field--error" : "")">
+    @if (f.Type == FieldTypes.Checkbox)
+    {
+        <div class="check">
+            <input type="checkbox" id="@id" name="@name" checked="@Model.Checked"
+                   aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">
+            <label for="@id">@f.Label</label>
+        </div>
+    }
+    else
+    {
+        <label for="@id">@f.Label</label>
+    }
+    @if (hasHint)
+    {
+        <p class="hint" id="@hintId">@hintText</p>
+    }
+    @if (f.IsFile)
+    {
+        // The control has four states (docs/DESIGN-DIRECTION.md section 8). With no script: empty (the hint says what
+        // goes here), and failed or done on the next page (errors in the summary and beside the field; the
+        // confirmation). With script, portico.js adds chosen (the list below), too large or too many (what to do),
+        // and uploading (a status while the browser sends the files).
+        <input type="file" id="@id" name="@name" multiple accept="@string.Join(",", fileRules!.Accept)"
+               data-max-bytes="@fileRules.MaxBytes" data-max-files="@fileRules.MaxFiles"
+               aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">
+        <div class="file-state" data-files-for="@id" aria-live="polite">
+            <p class="file-status" id="@(id)-status"></p>
+            <ul class="file-list" id="@(id)-files"></ul>
+        </div>
+    }
+    else if (f.Type == FieldTypes.Select)
+    {
+        <select id="@id" name="@name" aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">
+            <option value="">Select an option</option>
+            @foreach (var option in f.Options)
+            {
+                <option value="@option" selected="@string.Equals(option, Model.Value, StringComparison.Ordinal)">@option</option>
+            }
+        </select>
+    }
+    else if (f.Type == FieldTypes.Textarea)
+    {
+        <textarea id="@id" name="@name" rows="5" maxlength="@maxLength"
+                  aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">@Model.Value</textarea>
+    }
+    else if (f.Type != FieldTypes.Checkbox && !f.IsFile)
+    {
+        <input type="@inputType" id="@id" name="@name" value="@Model.Value"
+               min="@min" max="@max" step="@step" maxlength="@maxLength" autocomplete="@autocomplete"
+               aria-required="@required" aria-invalid="@invalidAttr" aria-describedby="@described">
+    }
+    @if (invalid)
+    {
+        @* Every error of the field, not only the first: a file field has one per file, and the input's
+           aria-describedby points at this one element, so a screen reader reads them all. *@
+        <div class="field-errors" id="@errorId">
+            @for (var i = 0; i < Model.Errors.Count; i++)
+            {
+                <p class="field-error">@if (i == 0) {<span class="visually-hidden">Error: </span>}@Model.Errors[i]</p>
+            }
+        </div>
+    }
+</div>

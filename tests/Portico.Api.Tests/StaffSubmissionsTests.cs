@@ -834,6 +834,13 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
         // unchecked, every cross-tenant test would be asserting about Guid.Empty: the one idempotent fixture helper makes sure it is there.
         await fx.EnsureFormDefinitionAsync(tenantId, formKey);
         await using var db = await fx.OpenPrivilegedAsync();
+        // The shared fixture gives only lakeforest a form. Give any other tenant the same one, once, so a
+        // cross-tenant id is a real row and not an empty insert.
+        await db.ExecuteAsync("""
+            insert into form_definition (tenant_id, key, version, title, schema, is_active)
+            values (@tenantId, @formKey, 1, @formKey, '{"fields":[]}', true)
+            on conflict do nothing
+            """, new { tenantId, formKey });
         var id = await db.ExecuteScalarAsync<Guid?>("""
             insert into submission (tenant_id, form_definition_id, form_version, data, status, submitter_email)
             select f.tenant_id, f.id, f.version, @data::jsonb, @status, 'submitter@example.test'
@@ -848,7 +855,7 @@ public sealed class StaffSubmissionsTests(PorticoFixture fx)
         await using var db = await fx.OpenPrivilegedAsync();
         return await db.ExecuteScalarAsync<Guid>("""
             insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum)
-            values (@tenantId, @submissionId, @filename, 'application/pdf', 2048, 'tests/' || gen_random_uuid()::text, 'sha256:test')
+            values (@tenantId, @submissionId, @filename, 'application/pdf', 2048, 'tests/' || gen_random_uuid()::text, repeat('a', 64))
             returning id
             """, new { tenantId, submissionId, filename });
     }

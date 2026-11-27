@@ -1,0 +1,32 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Eight_requests_racing"
+mutant: the per-tenant advisory lock before the quota counts is removed
+files: db/migrations/011_submit_v2.sql
+
+--- patch ---
+diff --git a/db/migrations/011_submit_v2.sql b/db/migrations/011_submit_v2.sql
+index b21bc61..94e5ec4 100644
+--- a/db/migrations/011_submit_v2.sql
++++ b/db/migrations/011_submit_v2.sql
+@@ -256,7 +256,7 @@ begin
+   --   queueing behind the others without limit. A concurrent test (QuotaRaceTests) proves exactly one of N wins the last slot.
+   --   This is the database's backstop. The request rate limiter in front of it (W1.1b) and a concurrency cap on POST /register are required before
+   --   public exposure (docs/PILOT-READINESS.md).
+-  perform pg_advisory_xact_lock(hashtextextended('portico.upload_quota:' || p_tenant::text, 0));
++  -- MUTANT: no advisory lock
+   -- ONE aggregate over the tenant's last 24 hours (answered from upload_intent_quota_idx alone: tenant_id, created_at, and ip_hash and max_bytes INCLUDEd), with FILTERs for the
+   -- hour and for the source. Each refusal carries a HINT naming the cap that was hit (source_count_1h, source_bytes_24h, tenant_count_1h, tenant_bytes_24h), so the application can
+   -- tell the visitor the truth about when to come back (an hour, or a day) and audit which cap it was.
+
+--- result ---
+  Failed Portico.Api.Tests.Round3QaTests.Eight_requests_racing_for_the_last_slot_of_one_source_get_exactly_one_between_them [138 ms]
+  Failed Portico.Api.Tests.Round3QaTests.Eight_requests_racing_for_the_last_tenant_slot_get_exactly_one_between_them [104 ms]
+Failed!  - Failed:     2, Passed:     0, Skipped:     0, Total:     2, Duration: 244 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 2
+  Failed Portico.Api.Tests.Round3QaTests.Eight_requests_racing_for_the_last_slot_of_one_source_get_exactly_one_between_them [138 ms]
+  Failed Portico.Api.Tests.Round3QaTests.Eight_requests_racing_for_the_last_tenant_slot_get_exactly_one_between_them [104 ms]
+
+verdict: KILLED
+tree after the restore: clean

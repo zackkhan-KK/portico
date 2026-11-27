@@ -243,6 +243,7 @@ public sealed class AuthRateLimiterHttpTests(PorticoFixture fx)
     {
         using var factory = new PorticoApiFactory(fx.AppConnectionString, On);
         var client = Client(factory);
+        client.DefaultRequestHeaders.Add("X-Test-Remote-Ip", "198.51.100.21");   // ONE address: the test host gives a request with no header a fresh one of its own
 
         for (var i = 0; i < 4; i++)
             Assert.Equal(HttpStatusCode.NoContent, (await BusinessLogin.PostAsync(client, "/api/auth/business/logout", null)).StatusCode);

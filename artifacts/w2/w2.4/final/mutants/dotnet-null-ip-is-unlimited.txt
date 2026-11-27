@@ -1,0 +1,30 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~A_request_with_no_client_address"
+mutant: a request with no client address is exempt from the per-source caps again
+files: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index d5a024d..7b7c2eb 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -62,7 +62,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+         if (files.Count == 0) return StoredAttachments.None;
+ 
+         // A request with NO client address (a unix socket, a proxy that sent none) is one fixed "unknown" source, not an unlimited one: the per-source caps fail CLOSED.
+-        var ipHash = IpHasher.Hash(ipSecret.Value, session.TenantId, clientIp ?? "unknown");
++        var ipHash = clientIp is null ? null : IpHasher.Hash(ipSecret.Value, session.TenantId, clientIp);
+         var keys = new List<string>();
+         var checksums = new List<string>();
+         // 1. Every file onto disk, with NO database connection held: the request has only read so far, so its transaction is ended and the connection goes back to the pool
+
+--- result ---
+  Failed Portico.Api.Tests.Round5QuotaTests.A_request_with_no_client_address_shares_one_unknown_source_and_the_51st_is_a_429 [2 s]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 2 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.Round5QuotaTests.A_request_with_no_client_address_shares_one_unknown_source_and_the_51st_is_a_429 [2 s]
+
+verdict: KILLED
+tree after the restore: clean

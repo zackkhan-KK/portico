@@ -138,7 +138,7 @@ begin
     when 'claim_token' then format(
       'insert into claim_token (tenant_id, business_id, token_hash, recipient_email, consumed_at, expires_at) values (current_setting(%L)::uuid, current_setting(''cc.b1'')::uuid, cc_hex(''cc-ins-'' || gen_random_uuid()), ''cc-ins@cc.test'', now(), now() + interval ''1 hour'')', p_tenant_key)
     when 'submission_document' then format(
-      'insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum) values (current_setting(%L)::uuid, current_setting(%L)::uuid, ''f.pdf'', ''application/pdf'', 10, ''cc-ins-'' || gen_random_uuid(), ''x'')', p_tenant_key, p_sub_key)
+      'insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum) values (current_setting(%L)::uuid, current_setting(%L)::uuid, ''f.pdf'', ''application/pdf'', 10, ''cc-ins-'' || gen_random_uuid(), repeat(''a'', 64))', p_tenant_key, p_sub_key)
     when 'upload_intent' then format(
       'insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, expires_at) values (current_setting(%L)::uuid, ''cc-ins-'' || gen_random_uuid(), ''application/pdf'', 100, now() + interval ''1 hour'')', p_tenant_key)
   end;
@@ -280,9 +280,9 @@ insert into claim_token (tenant_id, business_id, token_hash, expires_at) values
   (:'ta'::uuid, :'b2'::uuid, cc_hex(:'slug' || '-ct-a2'), now() + interval '1 day'),
   (:'tb'::uuid, :'bb'::uuid, cc_hex(:'slug' || '-ct-b1'), now() + interval '1 day');
 insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum) values
-  (:'ta'::uuid, :'s1'::uuid,  'own.pdf',   'application/pdf', 10, :'slug' || '-sd-a1', 'x'),
-  (:'ta'::uuid, :'s2'::uuid,  'other.pdf', 'application/pdf', 10, :'slug' || '-sd-a2', 'x'),
-  (:'tb'::uuid, :'sbb'::uuid, 'b.pdf',     'application/pdf', 10, :'slug' || '-sd-b1', 'x');
+  (:'ta'::uuid, :'s1'::uuid,  'own.pdf',   'application/pdf', 10, :'slug' || '-sd-a1', repeat('a', 64)),
+  (:'ta'::uuid, :'s2'::uuid,  'other.pdf', 'application/pdf', 10, :'slug' || '-sd-a2', repeat('a', 64)),
+  (:'tb'::uuid, :'sbb'::uuid, 'b.pdf',     'application/pdf', 10, :'slug' || '-sd-b1', repeat('a', 64));
 insert into upload_intent (tenant_id, storage_key, declared_type, max_bytes, account_id, expires_at) values
   (:'ta'::uuid, :'slug' || '-ui-a1', 'application/pdf', 100, :'acct1'::uuid, now() + interval '1 day'),
   (:'ta'::uuid, :'slug' || '-ui-a2', 'application/pdf', 100, null,           now() + interval '1 day'),

@@ -1,0 +1,60 @@
+75ecff5e83c85c2c5a6b165ae06b367bd5d9e899
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~audited_once"
+mutant: a failed scan is retried and re-audited on every request
+file: src/Portico.Api/Features/Scanning/DocumentScanService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/DocumentScanService.cs b/src/Portico.Api/Features/Scanning/DocumentScanService.cs
+index 617cd3d..936d8e6 100644
+--- a/src/Portico.Api/Features/Scanning/DocumentScanService.cs
++++ b/src/Portico.Api/Features/Scanning/DocumentScanService.cs
+@@ -27,7 +27,7 @@ public sealed class ScanTransitionException(string outcome) : Exception(outcome)
+ 
+ public enum ScanAttempt { Applied, Failed, FileMissing }
+ 
+-public sealed class DocumentScanService(RequestDb db, SessionContext session, IAttachmentStore store, ClamdClient clamd, ILogger<DocumentScanService> log)
++public sealed class DocumentScanService(RequestDb db, SessionContext session, IAttachmentStore store, ClamdClient clamd, ScanFailureLedger ledger, ILogger<DocumentScanService> log)
+ {
+     public const string ScanFailedPrefix = "scan_failed: ";
+ 
+@@ -48,6 +48,7 @@ public sealed class DocumentScanService(RequestDb db, SessionContext session, IA
+ 
+         var path = PathFor(doc);
+         if (!File.Exists(path)) return ScanAttempt.FileMissing;
++        /* MUTANT: no pause */            // it failed a moment ago: no second attempt, and no second audit row, for the same outage
+ 
+         // The SHA-256 is taken from the very bytes handed to clamd, as they are read, so "what clamd cleared" and "what was stored at upload"
+         // are compared on the same bytes: a file swapped or altered on disk after upload is never cleared by a scan of something else.
+@@ -68,9 +69,11 @@ public sealed class DocumentScanService(RequestDb db, SessionContext session, IA
+         {
+             case ScanVerdict.Clean:
+                 await SetAsync(doc.Id, "clean", result.Detail, ct);
++                ledger.Forget(doc.Id);
+                 return ScanAttempt.Applied;
+             case ScanVerdict.Infected:
+                 await SetAsync(doc.Id, "infected", result.Detail, ct);
++                ledger.Forget(doc.Id);
+                 return ScanAttempt.Applied;
+             default:
+                 // No verdict: ask for 'pending', which the function refuses and audits. The file stays pending and blocked.
+@@ -80,6 +83,13 @@ public sealed class DocumentScanService(RequestDb db, SessionContext session, IA
+                     new { id = doc.Id, detail = result.Detail }, ct);
+                 if (failed is not { Outcome: "scan_failed" })
+                     throw new ScanTransitionException(failed?.Outcome ?? "no_result");
++                if (ledger.RecordFailure(doc.Id) >= ScanFailureLedger.GiveUpAfter)
++                {
++                    // Five attempts spread over time and none could scan it: stop asking. Skipped means "not checked": it is still never released.
++                    await SetAsync(doc.Id, "skipped", $"scan_unavailable: gave up after {ScanFailureLedger.GiveUpAfter} failed attempts; last: {result.Detail}", ct);
++                    ledger.Forget(doc.Id);
++                    return ScanAttempt.Applied;
++                }
+                 return ScanAttempt.Failed;
+         }
+     }
+
+--- result ---
+  Failed Portico.Api.Tests.DocumentScanTests.A_scan_that_cannot_run_is_audited_once_however_often_the_file_is_asked_for [299 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 1
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 299 ms - Portico.Api.Tests.dll (net10.0)

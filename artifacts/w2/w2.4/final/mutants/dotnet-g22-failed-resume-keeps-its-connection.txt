@@ -1,0 +1,33 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~PauseResumeHardeningTests"
+mutant: gap 22 hardening: a resume that cannot replay its settings keeps its connection and transaction
+files: src/Portico.Api/Infrastructure/Db/RequestDb.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Infrastructure/Db/RequestDb.cs b/src/Portico.Api/Infrastructure/Db/RequestDb.cs
+index 4a33844..6ce0ef1 100644
+--- a/src/Portico.Api/Infrastructure/Db/RequestDb.cs
++++ b/src/Portico.Api/Infrastructure/Db/RequestDb.cs
+@@ -91,10 +91,7 @@ public class RequestDb : IAsyncDisposable
+             // connection at all (every query then throws), so nothing can run in a half-built context and nothing in the pool carries a tenant.
+             if (_transaction is not null) { try { await _transaction.DisposeAsync(); } catch (Exception) { /* the connection is discarded below */ } }
+             if (_connection is not null) { try { await _connection.DisposeAsync(); } catch (Exception) { /* nothing more to do */ } }
+-            _transaction = null;
+-            _connection = null;
+-            _completed = true;
+-            throw;
++            throw;   // MUTANT: a failed resume keeps what it had
+         }
+     }
+ 
+
+--- result ---
+  Failed Portico.Api.Tests.PauseResumeHardeningTests.A_resume_that_cannot_replay_the_settings_leaves_no_connection_no_transaction_and_nothing_in_the_pool_carrying_a_tenant [26 ms]
+Failed!  - Failed:     1, Passed:     2, Skipped:     0, Total:     3, Duration: 119 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.PauseResumeHardeningTests.A_resume_that_cannot_replay_the_settings_leaves_no_connection_no_transaction_and_nothing_in_the_pool_carrying_a_tenant [26 ms]
+
+verdict: KILLED
+tree after the restore: clean

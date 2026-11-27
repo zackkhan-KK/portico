@@ -186,4 +186,61 @@ public sealed partial class ArchitectureTests
         })
             Assert.Contains($"function {fn}(", migrations);
     }
+
+    // The scan and sweep connection (portico_scanner): only the worker side may name it. No endpoint, page or request service ever holds it, so a
+    // compromised request cannot record a verdict; and the verdict function is called by exactly one file.
+    [GeneratedRegex(@"\b(ScannerDb|ScannerDbFactory|ScannerDataSource)\b")]
+    private static partial Regex ScannerConnection();
+
+    [Fact]
+    public void Only_the_worker_side_names_the_scanner_connection()
+    {
+        var allowed = Portico.Api.Infrastructure.Db.ScannerDb.MayName;
+        var offenders = Sources()
+            .Where(f => !allowed.Contains(Path.GetFileName(f)) && ScannerConnection().IsMatch(File.ReadAllText(f)))
+            .Select(Path.GetFileName).Order().ToList();
+
+        Assert.True(offenders.Count == 0, "These files name the scanner connection but may not: " + string.Join(", ", offenders));
+        // ... and the list itself is the worker, its work, and the guard that checks the connection: it cannot quietly grow.
+        Assert.Equal(["DbRoleGuard.cs", "ScanRunner.cs", "ScanWakeListener.cs", "ScanWorker.cs", "ScannerDb.cs", "UploadSweep.cs"], allowed.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public void The_scan_verdict_function_is_called_by_the_scan_runner_and_by_nothing_else()
+    {
+        // Code, not comments: a file may talk about the function (the request path's does, to say it cannot call it).
+        var callers = Sources()
+            .Where(f => File.ReadAllLines(f).Any(l => !l.TrimStart().StartsWith("//") && l.Contains("set_document_scan_status") && !l.TrimStart().StartsWith("\"set_document_scan_status(")))   // the guard's pinned-signature list names it; it does not call it
+            .Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(["ScanRunner.cs"], callers);
+    }
+
+    // The request transaction can be paused (its connection handed back to the pool while slow work runs) and resumed. That is for the one place that has only read so far,
+    // staging an upload: nothing else may call either, so nothing else can lose a transaction's work or replay an identity onto a new connection.
+    [Fact]
+    public void Pause_and_resume_of_the_request_transaction_are_called_by_the_attachment_service_and_defined_by_the_request_db_and_by_nothing_else()
+    {
+        var files = Sources()
+            .Where(f => File.ReadAllLines(f).Any(l => !l.TrimStart().StartsWith("//") && (l.Contains("PauseAsync(") || l.Contains("ResumeAsync("))))
+            .Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
+
+        Assert.Equal(["AttachmentService.cs", "RequestDb.cs"], files);
+    }
+
+    // The web composition (Program.cs, WebServices.cs) names nothing of the scan worker's: not the scanner connection, not the runner, the worker, the sweep or clamd. The only things it
+    // knows about scanning are IScanWake (to ask) and DocumentScanService (to read a verdict). A line that registers one of them there puts the credential's work back in the web process.
+    [GeneratedRegex(@"\b(ScanRunner|ScanWorker|ScanWakeListener|UploadSweep|ClamdClient|ClamdEndpointProvider|ScanSignal|AddPorticoScannerDataSource|AddPorticoScanner|ScannerHost)\b")]
+    private static partial Regex ScannerSide();
+
+    [Fact]
+    public void The_web_composition_registers_nothing_that_belongs_to_the_scanner_process()
+    {
+        var offenders = new[] { "Program.cs", "WebServices.cs" }
+            .SelectMany(name => Sources().Where(f => Path.GetFileName(f) == name))
+            .Where(f => File.ReadAllLines(f).Any(l => !l.TrimStart().StartsWith("//") && ScannerSide().IsMatch(l) && !l.Contains("ScannerHost.RunAsync")))
+            .Select(Path.GetFileName).Order().ToList();
+
+        Assert.True(offenders.Count == 0, "The web composition names scanner-process services in: " + string.Join(", ", offenders));
+    }
 }

@@ -1,0 +1,79 @@
+1f52585827e78511a21724e7b89a6eab0f12d4f9
+command: sh /tmp/w22-limits.sh request-limits  (served app rebuilt and restarted with the mutant)
+mutant: LimitNonMultipartBody does nothing
+file: src/Portico.Api/Web/PublicIntakePipeline.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Web/PublicIntakePipeline.cs b/src/Portico.Api/Web/PublicIntakePipeline.cs
+index 238d2f4..9ba2a6f 100644
+--- a/src/Portico.Api/Web/PublicIntakePipeline.cs
++++ b/src/Portico.Api/Web/PublicIntakePipeline.cs
+@@ -18,10 +18,31 @@ public sealed class PublicIntakePipeline : IStartupFilter
+     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+     {
+         app.UseRequestTimeouts();
++        // Before anything reads a body: the server's own cap for every body that is not multipart, chunked or not.
++        app.Use((context, nextMiddleware) => { LimitNonMultipartBody(context); return nextMiddleware(); });
+         app.Use((context, nextMiddleware) => AnswerTooLargeAsync(context, () => nextMiddleware()));
+         next(app);
+     };
+ 
++    /// <summary>A form with no files, a JSON call, a sign-in: none of them needs more than this. Only multipart (files) may be larger.</summary>
++    public const long NonMultipartLimit = RequestTooLargeGuardAttribute.NonMultipartLimit;
++
++    /// <summary>
++    /// Caps the request body at 256 KB unless the content type is multipart/form-data. It is the SERVER's limit
++    /// (IHttpMaxRequestBodySizeFeature), so it holds for a chunked body that declares no length, which the declared-length guard cannot see.
++    /// It never raises a lower limit, and it leaves a feature that can no longer be changed (the body was already started) alone.
++    /// </summary>
++    public static void LimitNonMultipartBody(HttpContext context)
++    {
++        return; /* MUTANT: no cap for non-multipart */
++        var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
++        if (feature is null || feature.IsReadOnly) return;
++        if (feature.MaxRequestBodySize is null || feature.MaxRequestBodySize > NonMultipartLimit) feature.MaxRequestBodySize = NonMultipartLimit;
++    }
++
++    public static bool IsMultipart(HttpRequest request) =>
++        request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) == true;
++
+     private const string TrippedKey = "Portico.RequestBodyLimitTripped";
+ 
+     /// <summary>
+@@ -76,7 +97,9 @@ public sealed class PublicIntakePipeline : IStartupFilter
+         }
+ 
+         // The limit tripped while something read the body and that something turned it into its own answer (a bare 400).
+-        if (context.Items.ContainsKey(TrippedKey) && !context.Response.HasStarted && context.Response.StatusCode != StatusCodes.Status413PayloadTooLarge)
++        // A bare 413 (no body) is the framework's own answer to the same trip, from an endpoint that read the body itself: dress that too.
++        var bare413 = context.Response.StatusCode == StatusCodes.Status413PayloadTooLarge && context.Response.ContentType is null && context.Response.ContentLength is null;
++        if (context.Items.ContainsKey(TrippedKey) && !context.Response.HasStarted && (context.Response.StatusCode != StatusCodes.Status413PayloadTooLarge || bare413))
+             await WriteTooLargeAsync(context);
+     }
+ 
+
+--- served app: app: 200
+--- result ---
+  ✓  1 [e2e] › e2e/request-limits.spec.ts:41:3 › public form: request limits on the served app › 5 MB urlencoded is a 413 page in plain words and stores nothing (621ms)
+  ✘  2 [e2e] › e2e/request-limits.spec.ts:54:3 › public form: request limits on the served app › a CHUNKED 5 MB urlencoded post to the form is a 413 (the 256 KB cap for non-multipart bodies holds with no declared length) (127ms)
+  ✘  3 [e2e] › e2e/request-limits.spec.ts:73:5 › public form: request limits on the served app › a 1 MB JSON post (declared) to staff sign-in is a 413 in the API's JSON, not read to the end (540ms)
+  ✘  4 [e2e] › e2e/request-limits.spec.ts:73:5 › public form: request limits on the served app › a 1 MB JSON post (chunked) to staff sign-in is a 413 in the API's JSON, not read to the end (379ms)
+  ✓  5 [e2e] › e2e/request-limits.spec.ts:85:3 › public form: request limits on the served app › a 57 MB multipart post that declares its length is a 413 page and stores nothing (471ms)
+  ✓  6 [e2e] › e2e/request-limits.spec.ts:99:3 › public form: request limits on the served app › a 57 MB multipart post with NO declared length (chunked) is the same 413 page, not a blank 400 (300ms)
+  ✓  7 [e2e] › e2e/request-limits.spec.ts:121:3 › public form: request limits on the served app › 100 000 tiny parts are refused and store nothing (166ms)
+  ✓  8 [e2e] › e2e/request-limits.spec.ts:135:3 › public form: request limits on the served app › a body sent a byte at a time is cut off by the server (5.9s)
+  ✓  9 [e2e] › e2e/request-limits.spec.ts:145:3 › public form: request limits on the served app › five files of exactly 10 MB each, a valid form, are accepted: 200, five document rows and five files (424ms)
+    Error: expect(received).toBe(expected) // Object.is equality
+    Expected: 413
+    Received: 400
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-092e6-ds-with-no-declared-length--e2e/error-context.md
+    Error: expect(received).toBe(expected) // Object.is equality
+    Expected: 413
+    Received: 500
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-5cab8--s-JSON-not-read-to-the-end-e2e/error-context.md
+    Error: expect(received).toBe(expected) // Object.is equality
+    Expected: 413
+    Received: 500
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-ca19a--s-JSON-not-read-to-the-end-e2e/error-context.md
+  3 failed
+  6 passed (10.2s)

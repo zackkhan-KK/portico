@@ -10,6 +10,8 @@ using System.Text.Json;
 using Dapper;
 using Microsoft.AspNetCore.DataProtection;
 using Portico.Api.Features.Auth;
+using Portico.Api.Features.Scanning;
+using Portico.Api.Infrastructure.Hosting;
 using Portico.Api.Features.Staff;
 using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Audit;
@@ -18,11 +20,21 @@ using Portico.Api.Infrastructure.Db;
 using Portico.Api.Infrastructure.Http;
 using Portico.Api.Infrastructure.Mail;
 using Portico.Api.Infrastructure.Session;
+using Portico.Api.Web;
 
 DefaultTypeMap.MatchNamesWithUnderscores = true;
 
+// One binary, two processes. The scanner role is the scan worker on its own: no HTTP, no session, no pages, and the only portico_scanner login (Features/Scanning/ScannerHost.cs).
+if (PorticoRoles.Resolve(args) == PorticoRole.Scanner)
+{
+    Environment.ExitCode = await ScannerHost.RunAsync(args);
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 var services = builder.Services;
+// The web process never holds the scanner's credential (the only login that may record a scan verdict): it refuses to start with one configured.
+PorticoRoles.AssertWebHoldsNoScannerCredential(builder.Configuration);
 
 // The socket itself: a client has 10 s to finish its headers and must deliver a body at 240 B/s or better after a 5 s grace.
 // (RequestBodyGuardMiddleware bounds the body in the request pipeline; these bound it on the wire.)
@@ -83,6 +95,11 @@ services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
     o.SerializerOptions.DictionaryKeyPolicy = JsonNamingPolicy.SnakeCaseLower;
 });
+
+// Server-rendered pages and the public intake slice. Pages map through IEndpointModule, so the
+// request pipeline below is unchanged.
+services.AddRazorPages();
+services.AddPorticoWeb();
 
 services.AddSingleton<IEndpointModule, StaffAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();

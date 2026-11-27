@@ -195,10 +195,10 @@ select pg_temp.s010_true(
 -- portico_auth serves sign-in and claim (the only role that can mint a session or a claim link).
 select pg_temp.s010_true(
   -- the pin IS this literal list (so editing 990 without editing this fails), and the real EXECUTE equals the pin.
-  -- Nine from 010 and the two export functions of 012 (the chain this suite runs on always includes 012).
-  (select count(*) = 11 and bool_and(signature = any (array[
-      'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text)', 'list_active_forms(uuid)',
-      'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)', 'record_app_auth_event(uuid,text,citext,inet,jsonb)',
+  -- Eleven from 010/011 and the two export functions of 012 (the chain this suite runs on always includes 012).
+  (select count(*) = 13 and bool_and(signature = any (array[
+      'delete_own_unconsumed_upload_keys(uuid,text[])', 'record_upload_refusal(uuid,text,text)', 'get_active_form(uuid,text)', 'issue_upload_intent(uuid,text,bigint,text,text,text)', 'list_active_forms(uuid)',
+      'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)', 'record_app_auth_event(uuid,text,citext,inet,jsonb)',
       'resolve_tenant(text)', 'session_revoke(uuid,text)', 'session_revoke_all(uuid,text)', 'session_validate(uuid,text)',
       'export_request(uuid,text,text,integer)', 'export_download_open(uuid,uuid,integer)']))
    from role_execute_pin where role_name = 'portico_app')
@@ -206,7 +206,7 @@ select pg_temp.s010_true(
        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_app', p.oid, 'execute'))
       = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_app'),
-  '[E2] portico_app may execute exactly its pinned definer functions (nine from 010, two from 012)');
+  '[E2] portico_app may execute exactly its pinned definer functions (eleven from 010/011, two from 012)');
 select pg_temp.s010_true(
   (select count(*) = 14 and bool_and(signature = any (array[
       'begin_business_login(uuid,citext)', 'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)',
@@ -221,6 +221,24 @@ select pg_temp.s010_true(
        where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_auth', p.oid, 'execute'))
       = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_auth'),
   '[E3] portico_auth may execute exactly its pinned definer functions (fourteen)');
+select pg_temp.s010_true(
+  (select count(*) = 7 and bool_and(signature = any (array[
+      'delete_unconsumed_upload_keys(uuid,text[],interval)', 'known_storage_keys(uuid,text[])', 'list_pending_documents(uuid,timestamp with time zone,uuid)',
+      'list_tenants_with_pending()', 'list_tenant_ids()', 'list_unconsumed_upload_keys(uuid,interval)', 'set_document_scan_status(uuid,text,text)']))
+   from role_execute_pin where role_name = 'portico_scanner')
+  and (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text)
+       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_scanner', p.oid, 'execute'))
+      = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_scanner'),
+  '[E3b] portico_scanner may execute exactly its pinned definer functions (seven): the scan and sweep set, and nothing of the request path or of sign-in');
+select pg_temp.s010_true(
+  not exists (select 1 from role_execute_pin where role_name in ('portico_app', 'portico_auth') and signature in
+                ('set_document_scan_status(uuid,text,text)', 'list_pending_documents(uuid,timestamp with time zone,uuid)', 'list_tenant_ids()', 'list_tenants_with_pending()', 'list_unconsumed_upload_keys(uuid,interval)',
+                 'delete_unconsumed_upload_keys(uuid,text[],interval)', 'known_storage_keys(uuid,text[])'))
+  and not exists (select 1 from role_execute_pin where role_name = 'portico_scanner' and signature in
+                ('session_create(uuid,text,inet,text,text)', 'token_issue(uuid,text,text,uuid,citext)', 'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)',
+                 'issue_upload_intent(uuid,text,bigint,text,text,text)', 'session_validate(uuid,text)')),
+  '[E3c] the three exclusive sets do not overlap where they must not: the verdict and the sweep are the scanner''s alone; the scanner mints no session and takes no submission');
 select pg_temp.s010_true(
   not exists (select 1 from role_execute_pin where role_name = 'portico_app' and signature in
                 ('session_create(uuid,text,inet,text,text)', 'token_issue(uuid,text,text,uuid,citext)', 'register_business_account(uuid,text,text)',
@@ -289,6 +307,27 @@ select pg_temp.s010_true(
                   where n.nspname = 'public'
                     and case when c.relkind = 'S' then has_sequence_privilege('portico_auth', c.oid, 'usage, select, update') else false end),
   '[X2] portico_auth holds no privilege on any table, column or sequence');
+
+-- [X2b] portico_scanner (011, pinned by 990): the same shape as portico_auth, and nobody may be a member of it. set_document_scan_status checks that the SESSION user is a
+-- member of portico_scanner, so a login that were a member (the request path's, say) would pass that check.
+select pg_temp.s010_true(
+  exists (select 1 from pg_roles where rolname = 'portico_scanner' and not rolsuper and not rolbypassrls and not rolcreaterole and not rolcreatedb and not rolreplication)
+  and not exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.roleid
+                  where m.member = 'portico_scanner'::regrole),
+  '[X2b] portico_scanner exists, is NOSUPERUSER and NOBYPASSRLS, and is a member of no role at all');
+select pg_temp.s010_true(
+  not exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.member
+              where m.roleid = 'portico_scanner'::regrole and not r.rolsuper),
+  '[X2b] no non-superuser role is a member of portico_scanner (the verdict function would take its login for the scanner)');
+select pg_temp.s010_true(
+  not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+              where n.nspname = 'public' and c.relkind in ('r', 'v', 'm', 'p', 'f')
+                and (has_table_privilege('portico_scanner', c.oid, 'select, insert, update, delete, truncate, references, trigger')
+                     or has_any_column_privilege('portico_scanner', c.oid, 'select, insert, update, references')))
+  and not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                  where n.nspname = 'public'
+                    and case when c.relkind = 'S' then has_sequence_privilege('portico_scanner', c.oid, 'usage, select, update') else false end),
+  '[X2b] portico_scanner holds no privilege on any table, column or sequence');
 
 -- [X3] THE mint. portico_app can set its own identity (it has to: the middleware does), and then calls
 -- session_create or token_issue. That must be refused by privilege, before any function body runs.

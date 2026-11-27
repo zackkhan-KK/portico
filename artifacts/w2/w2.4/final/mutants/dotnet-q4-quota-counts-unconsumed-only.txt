@@ -1,0 +1,30 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Round4QuotaTests"
+mutant: Q4: the quota counts only UNCONSUMED intents (every real submission consumes its own), so the 51st is let through
+files: db/migrations/011_submit_v2.sql
+
+--- patch ---
+diff --git a/db/migrations/011_submit_v2.sql b/db/migrations/011_submit_v2.sql
+index b21bc61..037c2ac 100644
+--- a/db/migrations/011_submit_v2.sql
++++ b/db/migrations/011_submit_v2.sql
+@@ -266,7 +266,7 @@ begin
+          coalesce(sum(u.max_bytes), 0)
+     into v_src_n, v_src_bytes, v_n, v_bytes
+   from upload_intent u
+-  where u.tenant_id = p_tenant and u.created_at > now() - interval '24 hours';
++  where u.tenant_id = p_tenant and u.consumed_at is null and u.created_at > now() - interval '24 hours';
+   -- 54000 (program_limit_exceeded), NOT an SQLSTATE of class 53: Npgsql reads class 53 as transient and ends the transaction, which would take the
+   -- caller's savepoint rollback with it. The application matches this SQLSTATE AND this message, so another 54000 is never mistaken for it.
+   if p_ip_hash is not null and v_src_n >= 50 then raise exception 'upload_quota_exceeded' using errcode = '54000', hint = 'source_count_1h'; end if;
+
+--- result ---
+  Failed Portico.Api.Tests.Round4QuotaTests.The_51st_submission_of_one_source_inside_the_hour_is_a_429_page_and_another_source_is_not_affected [2 s]
+Failed!  - Failed:     1, Passed:     3, Skipped:     0, Total:     4, Duration: 8 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.Round4QuotaTests.The_51st_submission_of_one_source_inside_the_hour_is_a_429_page_and_another_source_is_not_affected [2 s]
+
+verdict: KILLED
+tree after the restore: clean

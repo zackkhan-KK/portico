@@ -1,0 +1,30 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~A_missing_file_is_skipped_after_five"
+mutant: a missing file is retried for ever
+files: src/Portico.Api/Features/Scanning/ScanRunner.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanRunner.cs b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+index fa71ae2..cb083bb 100644
+--- a/src/Portico.Api/Features/Scanning/ScanRunner.cs
++++ b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+@@ -127,7 +127,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
+                          : result.Detail.StartsWith("file_missing", StringComparison.Ordinal) ? FailureKind.Missing : FailureKind.Outage;
+                 var counts = ledger.Record(doc.Id, kind);
+                 if (kind == FailureKind.Timeout) timedOut.Add((doc, tenant, counts, result.Detail));
+-                if (kind == FailureKind.Missing && (counts.Missing >= ScanFailureLedger.MissingGiveUpAfter
++                if (false && (counts.Missing >= ScanFailureLedger.MissingGiveUpAfter
+                     || (counts.Missing >= ScanFailureLedger.MissingGiveUpAfterWhenOld && DateTime.UtcNow - doc.UploadedAt > ScanFailureLedger.OldDocument)))
+                 {
+                     var gone = await SetAsync(tenant, doc.Id, "skipped", $"scan_unavailable: the stored file is missing ({counts.Missing} attempts)", ct);
+
+--- result ---
+  Failed Portico.Api.Tests.Round5ScannerTests.A_missing_file_is_skipped_after_five_attempts [262 ms]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 262 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.Round5ScannerTests.A_missing_file_is_skipped_after_five_attempts [262 ms]
+
+verdict: KILLED
+tree after the restore: clean

@@ -1,0 +1,40 @@
+0246d4b98234396c42745f2616d4fdb7c7b8f9d8
+command: sh /tmp/w22-limits.sh request-limits -g 57 MB|dripped|NO declared  (served app rebuilt and restarted with the mutant)
+mutant: the LimitWatchingStream wrapper is removed (antiforgery turns a 413/408 into a bare 400; no body deadline)
+file: src/Portico.Api/Web/PublicIntakePipeline.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Web/PublicIntakePipeline.cs b/src/Portico.Api/Web/PublicIntakePipeline.cs
+index 7fa0c9a..1347232 100644
+--- a/src/Portico.Api/Web/PublicIntakePipeline.cs
++++ b/src/Portico.Api/Web/PublicIntakePipeline.cs
+@@ -104,7 +104,7 @@ public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartu
+     {
+         // Wherever a body is declared (a length above zero, or Transfer-Encoding), whatever the method: a DELETE with a body is a body.
+         if (context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
+-            context.Request.Body = new LimitWatchingStream(context.Request.Body, context, DateTime.UtcNow + (bodyDeadline ?? TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds)));
++            { /* MUTANT: no wrapper */ }
+ 
+         try
+         {
+
+--- served app: app: 200
+--- result ---
+  ✘  1 [e2e] › e2e/request-limits.spec.ts:95:3 › public form: request limits on the served app › a CHUNKED 5 MB urlencoded post to the form is a 413 (the 256 KB cap for non-multipart bodies holds with no declared length) (903ms)
+  ✓  2 [e2e] › e2e/request-limits.spec.ts:126:3 › public form: request limits on the served app › a 57 MB multipart post that declares its length is a 413 page and stores nothing (580ms)
+  ✘  3 [e2e] › e2e/request-limits.spec.ts:140:3 › public form: request limits on the served app › a 57 MB multipart post with NO declared length (chunked) is the same 413 page, not a blank 400 (251ms)
+  ✘  4 [e2e] › e2e/request-limits.spec.ts:186:3 › public form: request limits on the served app › a body dripped at about 300 bytes a second (above Kestrel's own floor) is ended by the body deadline (1.3m)
+    Error: expect(received).toBe(expected) // Object.is equality
+    Expected: 413
+    Received: 400
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-092e6-ds-with-no-declared-length--e2e/error-context.md
+    Error: expect(received).toBe(expected) // Object.is equality
+    Expected: 413
+    Received: 400
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-d1bd7-me-413-page-not-a-blank-400-e2e/error-context.md
+    Error: the server held a 300 B/s body open for 80 s
+    Expected: true
+    Received: false
+    Error Context: ../artifacts/w2/w2.2/round1-review/e2e/playwright-output/request-limits-public-form-1d0df--ended-by-the-body-deadline-e2e/error-context.md
+  3 failed
+  1 passed (1.4m)

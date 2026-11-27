@@ -11,21 +11,27 @@
 --   1. Raises if a listed signature does not exist (it is the newest file and must match the schema), and if a
 --      security-definer function in public is listed for NO role and not on the explicit "executable by nobody" list:
 --      a new function must be placed here deliberately.
---   2. Revokes EXECUTE on every security-definer function in public from PUBLIC, portico_app, portico_auth (and
---      portico_scanner when it exists).
+--   2. Revokes EXECUTE on every security-definer function in public from PUBLIC, portico_app, portico_auth and
+--      portico_scanner (all four roles must exist: 011 creates portico_scanner, and 990 raises without it).
 --   3. Grants exactly the pinned signatures to each role.
 --   4. Records the pin in role_execute_pin, the single list that DbRoleGuard reads at startup and that sessions_010
 --      [E2]/[E3] compare against. portico_app can read it; nothing but a superuser can write it.
 --
 -- WHO MAY EXECUTE WHAT
---   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout.
+--   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout, and the one
+--                 cleanup it may run, delete_own_unconsumed_upload_keys (only intents the calling transaction inserted, at most 20), and record_upload_refusal (the audit row of a refused upload).
+--   portico_scanner  the scan and sweep WORKER (ConnectionStrings:Scanner), which never serves a request, and exactly SEVEN functions:
+--                 set_document_scan_status (which also checks session_user), list_pending_documents, list_tenant_ids, list_tenants_with_pending,
+--                 list_unconsumed_upload_keys, delete_unconsumed_upload_keys (the sweep's delete) and known_storage_keys. The
+--                 request path cannot record a verdict, list the queue or run the sweep.
 --   portico_auth  sign-in and claim: the ONLY role that can execute session_create and token_issue, and the lockout,
 --                 account-creating and enumeration-capable functions (see 010's header for why).
 --   nobody        resolve_session (005, retired) and the email-change trigger function.
 --
 -- ADDING OR REPLACING A SECURITY-DEFINER FUNCTION: edit the lists below in the same commit as the migration that does it.
 -- ROLLBACK: db/rollback/990_down.sql drops role_execute_pin and nothing else; roll the migration that changed the lists
--- back, restore the previous version of this file, and re-run it.
+-- back, restore the previous version of this file, and re-run it. The chain, newest first: 012_down, 990_down, 011_down, 010_down, 008_down
+-- (db/tests/rollback_011_check.sh does the 011 step and compares the pin before and after; rollback_012_check.sh the 012 step).
 
 begin;
 
@@ -34,8 +40,8 @@ begin
   if not (select rolsuper from pg_roles where rolname = current_user) then
     raise exception '990 must run as a superuser (current role: %)', current_user;
   end if;
-  if (select count(*) from pg_roles where rolname in ('portico_definer', 'portico_app', 'portico_auth')) <> 3 then
-    raise exception '990 needs portico_definer, portico_app and portico_auth: apply 002, 008 and 010 first';
+  if (select count(*) from pg_roles where rolname in ('portico_definer', 'portico_app', 'portico_auth', 'portico_scanner')) <> 4 then
+    raise exception '990 needs portico_definer, portico_app, portico_auth and portico_scanner: apply 002, 008, 010 and 011 first';
   end if;
 end $r$;
 
@@ -57,9 +63,11 @@ declare
     ['portico_app',  'export_download_open(uuid,uuid,integer)'],
     ['portico_app',  'export_request(uuid,text,text,integer)'],
     ['portico_app',  'get_active_form(uuid,text)'],
-    ['portico_app',  'issue_upload_intent(uuid,text,bigint,text)'],
+    ['portico_app',  'delete_own_unconsumed_upload_keys(uuid,text[])'],
+    ['portico_app',  'record_upload_refusal(uuid,text,text)'],
+    ['portico_app',  'issue_upload_intent(uuid,text,bigint,text,text,text)'],
     ['portico_app',  'list_active_forms(uuid)'],
-    ['portico_app',  'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)'],
+    ['portico_app',  'public_submit(uuid,text,jsonb,jsonb,text[],text,inet,integer,text)'],
     ['portico_app',  'record_app_auth_event(uuid,text,citext,inet,jsonb)'],
     ['portico_app',  'resolve_tenant(text)'],
     ['portico_app',  'session_revoke(uuid,text)'],
@@ -79,14 +87,21 @@ declare
     ['portico_auth', 'session_create(uuid,text,inet,text,text)'],
     ['portico_auth', 'session_validate(uuid,text)'],
     ['portico_auth', 'token_consume(uuid,text,text,boolean)'],
-    ['portico_auth', 'token_issue(uuid,text,text,uuid,citext)']
+    ['portico_auth', 'token_issue(uuid,text,text,uuid,citext)'],
+
+    ['portico_scanner', 'delete_unconsumed_upload_keys(uuid,text[],interval)'],
+    ['portico_scanner', 'known_storage_keys(uuid,text[])'],
+    ['portico_scanner', 'list_pending_documents(uuid,timestamp with time zone,uuid)'],
+    ['portico_scanner', 'list_tenant_ids()'],
+    ['portico_scanner', 'list_tenants_with_pending()'],
+    ['portico_scanner', 'list_unconsumed_upload_keys(uuid,interval)'],
+    ['portico_scanner', 'set_document_scan_status(uuid,text,text)']
   ];
   -- Security-definer functions that NO login role may execute (listed so that "not pinned" is a decision, not an omission).
   nobody constant text[] := array['resolve_session(uuid,text)', 'invalidate_claim_tokens_on_email_change()'];
   i int; sig text; p record; r text;
-  roles text[] := array['portico_app', 'portico_auth'];
+  roles text[] := array['portico_app', 'portico_auth', 'portico_scanner'];
 begin
-  if exists (select 1 from pg_roles where rolname = 'portico_scanner') then roles := array_append(roles, 'portico_scanner'::text); end if;
 
   -- 1. Every listed signature must exist.
   for i in 1 .. array_length(pins, 1) loop

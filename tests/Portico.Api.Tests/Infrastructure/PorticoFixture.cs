@@ -26,10 +26,14 @@ public sealed class PorticoFixture : IAsyncLifetime
 {
     public const string AppPassword = "portico_app_test_pw";
     public const string AuthPassword = "portico_auth_test_pw";   // a DIFFERENT login from portico_app, as in production
+    public const string ScannerPassword = "portico_scanner_test_pw";   // and a third: the scan and sweep worker
     public const string StaffPassword = "correct horse battery staple 1";
 
     private readonly PostgreSqlContainer _pg = new PostgreSqlBuilder("postgres:16-alpine")
         .WithDatabase("portico_it")
+        // Every test host holds an idle pooled connection for each of its three logins (App, Auth, Scanner), and a host a test derives with WithWebHostBuilder is never
+        // disposed: 100 connections (the default) are not enough for the whole suite. A disposable container, so the limit is the test harness's to raise.
+        .WithCommand("-c", "max_connections=400")
         .Build();
 
     public string PrivilegedConnectionString => _pg.GetConnectionString();
@@ -47,7 +51,17 @@ public sealed class PorticoFixture : IAsyncLifetime
         Password = AuthPassword,
     }.ConnectionString;
 
+    /// <summary>The scan and sweep login (portico_scanner), same database. Only the background worker runs on it.</summary>
+    public string ScannerConnectionString => new NpgsqlConnectionStringBuilder(PrivilegedConnectionString)
+    {
+        Username = "portico_scanner",
+        Password = ScannerPassword,
+    }.ConnectionString;
+
     public PorticoApiFactory Factory { get; private set; } = null!;
+
+    /// <summary>The scanner process's host, built (not started) in this process: the services of the scan worker, on the scanner login.</summary>
+    public Microsoft.Extensions.Hosting.IHost Scanner { get; private set; } = null!;
 
     public Guid LakeForestId { get; private set; }
     public Guid OtherCityId { get; private set; }
@@ -94,6 +108,7 @@ public sealed class PorticoFixture : IAsyncLifetime
                                   + "execute format('drop role %I', r.rolname); end loop; end $$");
             await db.ExecuteAsync($"alter role portico_app login password '{AppPassword}'");
             await db.ExecuteAsync($"alter role portico_auth login password '{AuthPassword}'");
+            await db.ExecuteAsync($"alter role portico_scanner login password '{ScannerPassword}'");
             await db.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(root, "db", "seed", "000_test_fixture.sql")));
 
             // A third tenant with enough rows to exercise the server-side limit cap and cursor walk.
@@ -111,6 +126,9 @@ public sealed class PorticoFixture : IAsyncLifetime
         }
 
         Factory = new PorticoApiFactory(AppConnectionString);
+        // The scanner is a process of its own in production (Features/Scanning/ScannerHost.cs); here the SAME composition is built in this process, not started (its worker is off in Testing),
+        // so tests can drive ScanRunner, UploadSweep and clamd directly. The web host above holds no scanner login at all.
+        Scanner = Portico.Api.Features.Scanning.ScannerHost.Build([], new Dictionary<string, string?> { ["ConnectionStrings:Scanner"] = ScannerConnectionString }, "Testing");
 
         var hasher = Factory.Services.GetRequiredService<IPasswordHasher>();
         var totp = Factory.Services.GetRequiredService<TotpService>();
@@ -215,8 +233,20 @@ public sealed class PorticoFixture : IAsyncLifetime
             """, new { tenantId, legalName, contactEmail });
     }
 
+    /// <summary>The most connections the collection may hold open at its end: 3/4 of max_connections. Hosts that tests derive and never dispose hold idle pooled connections; a count that
+    /// creeps up is the 53300 that broke the suite twice, caught here as a number before it is a failure somewhere else.</summary>
+    public const int MaxOpenConnections = 300;
+
     public async Task DisposeAsync()
     {
+        if (Factory is not null)
+        {
+            await using var db = await OpenPrivilegedAsync();
+            var open = await db.ExecuteScalarAsync<long>("select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()");
+            if (open > MaxOpenConnections)
+                throw new InvalidOperationException($"The collection ended with {open} open connections (limit {MaxOpenConnections} of 400): a test is leaking hosts or data sources.");
+        }
+        Scanner?.Dispose();
         if (Factory is not null) await Factory.DisposeAsync();
         await _pg.DisposeAsync();
     }
@@ -315,6 +345,7 @@ public sealed class PorticoApiFactory(string appConnectionString, IReadOnlyDicti
         builder.UseSetting("ConnectionStrings:Auth", string.IsNullOrWhiteSpace(appConnectionString)
             ? ""
             : new NpgsqlConnectionStringBuilder(appConnectionString) { Username = "portico_auth", Password = PorticoFixture.AuthPassword, Options = null }.ConnectionString);
+        // No scanner login: the web process holds none (it refuses to start with one). The scan worker is built separately (PorticoFixture.Scanner).
         // The sign-in rate limiter is OFF for the test host (the burst tests send 30 parallel attempts from
         // one address); a test that is about the limiter turns it back on through `settings`. The switch is
         // honoured only in Development and Testing: AuthRateLimiter refuses to start with it off elsewhere.
@@ -343,8 +374,18 @@ internal sealed class TestRemoteIpStartupFilter : Microsoft.AspNetCore.Hosting.I
     {
         app.Use(async (ctx, nxt) =>
         {
-            if (ctx.Request.Headers.TryGetValue("X-Test-Remote-Ip", out var value) && System.Net.IPAddress.TryParse(value.ToString(), out var ip))
-                ctx.Connection.RemoteIpAddress = ip;
+            // The in-memory server has no client address. A request that does not say otherwise comes from a fresh address of its own (10.x.x.x), as real visitors do, so the
+            // per-source upload cap (and the shared "unknown" source of a request with no address at all) is never used up by the rest of the suite. "none" really means none.
+            if (ctx.Request.Headers.TryGetValue("X-Test-Remote-Ip", out var value))
+            {
+                if (value.ToString() == "none") ctx.Connection.RemoteIpAddress = null;
+                else if (System.Net.IPAddress.TryParse(value.ToString(), out var ip)) ctx.Connection.RemoteIpAddress = ip;
+            }
+            else
+            {
+                var b = System.Security.Cryptography.RandomNumberGenerator.GetBytes(3);
+                ctx.Connection.RemoteIpAddress = new System.Net.IPAddress([10, b[0], b[1], b[2]]);
+            }
             await nxt();
         });
         next(app);

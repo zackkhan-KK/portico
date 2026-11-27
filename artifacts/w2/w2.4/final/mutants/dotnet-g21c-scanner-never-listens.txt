@@ -1,0 +1,33 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ScannerRoleTests|FullyQualifiedName~The_real_worker_loop"
+mutant: gap 21c: the scanner process never LISTENs (only its interval would find a file)
+files: src/Portico.Api/Features/Scanning/ScanWakeListener.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanWakeListener.cs b/src/Portico.Api/Features/Scanning/ScanWakeListener.cs
+index 064fabb..103c2d1 100644
+--- a/src/Portico.Api/Features/Scanning/ScanWakeListener.cs
++++ b/src/Portico.Api/Features/Scanning/ScanWakeListener.cs
+@@ -22,7 +22,7 @@ public sealed class ScanWakeListener(ScannerDataSource data, ScanSignal signal,
+             {
+                 await using var conn = await data.Required.OpenConnectionAsync(stoppingToken);
+                 conn.Notification += (_, e) => { if (e.Channel == ScanWake.Channel) signal.Wake(); };
+-                await using (var listen = new NpgsqlCommand($"listen {ScanWake.Channel}", conn)) await listen.ExecuteNonQueryAsync(stoppingToken);
++                /* MUTANT: never listens */
+                 log.LogInformation("Listening for scan wakes on {Channel}", ScanWake.Channel);
+                 signal.Wake();                                       // look once now: whatever was asked while nobody listened is waiting
+                 pause = MinPause;
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWorkerTests.The_real_worker_loop_clears_a_pending_file_after_a_request_woke_it_and_stops_cleanly_with_the_host [33 s]
+  Failed Portico.Api.Tests.ScannerRoleTests.A_pending_file_becomes_clean_and_downloadable_across_two_processes_the_web_one_asks_and_the_scanner_one_decides [34 s]
+      Scanner role check passed: connected as portico_scanner
+Failed!  - Failed:     2, Passed:    21, Skipped:     0, Total:    23, Duration: 1 m 9 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 2
+  Failed Portico.Api.Tests.ScannerWorkerTests.The_real_worker_loop_clears_a_pending_file_after_a_request_woke_it_and_stops_cleanly_with_the_host [33 s]
+  Failed Portico.Api.Tests.ScannerRoleTests.A_pending_file_becomes_clean_and_downloadable_across_two_processes_the_web_one_asks_and_the_scanner_one_decides [34 s]
+
+verdict: KILLED
+tree after the restore: clean

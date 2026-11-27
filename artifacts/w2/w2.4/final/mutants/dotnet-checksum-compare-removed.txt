@@ -1,0 +1,34 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~A_file_that_is_not_the_file|FullyQualifiedName~A_document_with_no_stored_checksum"
+mutant: the SHA-256 of what clamd scanned is no longer compared with the checksum stored at upload
+files: src/Portico.Api/Features/Scanning/ScanRunner.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanRunner.cs b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+index fa71ae2..13795cd 100644
+--- a/src/Portico.Api/Features/Scanning/ScanRunner.cs
++++ b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+@@ -170,7 +170,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
+ 
+         // What clamd cleared and what was stored at upload are compared on the same bytes: a file swapped or altered on disk after upload is
+         // never cleared by a scan of something else. A document with no stored checksum cannot be shown to be the uploaded file either.
+-        if (result.Verdict == ScanVerdict.Clean && !string.Equals(sha256, doc.Checksum, StringComparison.OrdinalIgnoreCase))
++        if (false)
+             return new ScanResult(ScanVerdict.Failed, doc.Checksum.Length == 0
+                 ? "checksum_mismatch: no checksum was stored for this file, so what was scanned cannot be shown to be what was uploaded"
+                 : "checksum_mismatch: the file on disk is not the file that was stored at upload");
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWorkerTests.A_file_that_is_not_the_file_that_was_uploaded_is_a_failed_scan_and_never_clean_even_when_clamd_says_OK [309 ms]
+  Failed Portico.Api.Tests.DocumentScanTests.A_file_that_is_not_the_file_that_was_stored_is_never_cleared_even_when_clamd_says_OK [1 s]
+  Failed Portico.Api.Tests.DocumentScanTests.A_document_with_no_stored_checksum_cannot_be_cleared [735 ms]
+Failed!  - Failed:     3, Passed:     0, Skipped:     0, Total:     3, Duration: 2 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 3
+  Failed Portico.Api.Tests.ScannerWorkerTests.A_file_that_is_not_the_file_that_was_uploaded_is_a_failed_scan_and_never_clean_even_when_clamd_says_OK [309 ms]
+  Failed Portico.Api.Tests.DocumentScanTests.A_file_that_is_not_the_file_that_was_stored_is_never_cleared_even_when_clamd_says_OK [1 s]
+  Failed Portico.Api.Tests.DocumentScanTests.A_document_with_no_stored_checksum_cannot_be_cleared [735 ms]
+
+verdict: KILLED
+tree after the restore: clean

@@ -1,0 +1,32 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Round4QuotaTests"
+mutant: a lock timeout is not the visitor's try-again-later (a 500)
+files: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index d5a024d..cbd75cb 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -187,7 +187,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+     /// <summary>The 011 quota: SQLSTATE 54000 AND its message, so another program-limit error is never mistaken for it.</summary>
+     /// <summary>The cap a quota refusal hit (the hint 011 attaches), "lock_timeout" for a lock wait that ran out, null for anything else.</summary>
+     public static string? QuotaReason(Exception e) =>
+-        IsLockTimeout(e) ? "lock_timeout" : IsUploadQuota(e) ? ((PostgresException)e).Hint is { Length: > 0 } hint ? hint : "source_count_1h" : null;
++        IsUploadQuota(e) ? ((PostgresException)e).Hint is { Length: > 0 } hint ? hint : "source_count_1h" : null;
+ 
+     /// <summary>Logged every time (tenant, the HASH of the source, which cap); audited at most once per source and reason per ten minutes. Never throws: a refusal must not become a 500.</summary>
+     private async Task RecordRefusalAsync(string reason, string? ipHash)
+
+--- result ---
+  Failed Portico.Api.Tests.Round4QuotaTests.Posts_that_cannot_get_the_tenant_lock_answer_429_within_seconds_and_a_staff_request_still_completes [3 s]
+  Failed Portico.Api.Tests.Round4QuotaTests.Every_file_of_a_request_is_on_disk_before_its_first_intent_is_asked_for [3 s]
+Failed!  - Failed:     2, Passed:     2, Skipped:     0, Total:     4, Duration: 8 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 2
+  Failed Portico.Api.Tests.Round4QuotaTests.Posts_that_cannot_get_the_tenant_lock_answer_429_within_seconds_and_a_staff_request_still_completes [3 s]
+  Failed Portico.Api.Tests.Round4QuotaTests.Every_file_of_a_request_is_on_disk_before_its_first_intent_is_asked_for [3 s]
+
+verdict: KILLED
+tree after the restore: clean

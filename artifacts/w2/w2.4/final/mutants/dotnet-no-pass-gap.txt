@@ -1,0 +1,30 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Wakes_cannot_start_passes_closer_together"
+mutant: wakes are not coalesced: a pass can start the moment another ends
+files: src/Portico.Api/Features/Scanning/ScanWorker.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanWorker.cs b/src/Portico.Api/Features/Scanning/ScanWorker.cs
+index 870a17d..01b6f18 100644
+--- a/src/Portico.Api/Features/Scanning/ScanWorker.cs
++++ b/src/Portico.Api/Features/Scanning/ScanWorker.cs
+@@ -58,7 +58,7 @@ public sealed class ScanWorker(
+     public static bool IsEnabled(IConfiguration config, IHostEnvironment env) => config.GetValue("Scanner:Worker:Enabled", !env.IsEnvironment("Testing"));
+ 
+     /// <summary>Passes never start closer together than this, however many requests wake the worker: a burst of asks for pending files is one pass, not a pass each (and not a clamd connection each).</summary>
+-    public static readonly TimeSpan MinPassGap = TimeSpan.FromSeconds(2);
++    public static readonly TimeSpan MinPassGap = TimeSpan.Zero;
+ 
+     public static TimeSpan GapRemaining(DateTime lastPassStart, DateTime now) => MinPassGap - (now - lastPassStart) is var left && left > TimeSpan.Zero ? left : TimeSpan.Zero;
+ 
+
+--- result ---
+  Failed Portico.Api.Tests.Round5ScannerTests.Wakes_cannot_start_passes_closer_together_than_two_seconds [4 ms]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 4 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.Round5ScannerTests.Wakes_cannot_start_passes_closer_together_than_two_seconds [4 ms]
+
+verdict: KILLED
+tree after the restore: clean

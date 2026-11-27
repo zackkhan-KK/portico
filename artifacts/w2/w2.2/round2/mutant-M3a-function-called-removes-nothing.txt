@@ -1,0 +1,33 @@
+99d272f679cd6d01c9bad9cdd9d793121c4ac868
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~THROUGH_delete_unconsumed|FullyQualifiedName~An_IDENTICAL_second_post|FullyQualifiedName~DIFFERENT_files"
+mutant: M3a: the function IS called but with a positive interval, so it removes nothing
+file: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index 45819da..cf74bc9 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -87,7 +87,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+             {
+                 // A negative age makes the request's own just-issued intents eligible; they are named explicitly, so only they are.
+                 var removed = (await db.QueryAsync<string>(
+-                    "select storage_key from delete_unconsumed_upload_keys(@tenant, @keys::text[], interval '-2 days')",
++                    "select storage_key from delete_unconsumed_upload_keys(@tenant, @keys::text[], interval '2 days')",
+                     new { tenant = session.TenantId, keys = stored.Keys.ToArray() }, CancellationToken.None)).ToList();
+                 foreach (var key in removed)
+                     try { await store.DeleteAsync(session.TenantId, key); }
+
+--- result ---
+  Failed Portico.Api.Tests.PublicAttachmentTests.An_IDENTICAL_second_post_with_files_is_a_replay_and_leaves_the_original_files_only [384 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 1
+  Failed Portico.Api.Tests.PublicAttachmentTests.A_second_post_with_the_same_key_and_DIFFERENT_files_is_a_409_and_leaves_nothing_behind [105 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 3
+  Failed Portico.Api.Tests.PublicAttachmentTests.A_refused_request_removes_its_intents_THROUGH_delete_unconsumed_upload_keys_not_the_savepoint_fallback [99 ms]
+  Error Message:
+   Assert.Single() Failure: The collection was empty
+Failed!  - Failed:     3, Passed:     0, Skipped:     0, Total:     3, Duration: 593 ms - Portico.Api.Tests.dll (net10.0)

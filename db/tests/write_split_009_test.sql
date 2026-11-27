@@ -149,12 +149,12 @@ insert into submission_note (tenant_id, submission_id, author_id, body, visibili
   (:'ta'::uuid, :'s1'::uuid, :'sa'::uuid, 'WS INTERNAL ONLY 1', 'internal'),
   (:'ta'::uuid, :'s3'::uuid, :'sa'::uuid, 'WS INTERNAL ONLY 3', 'internal');
 insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum, scan_status) values
-  (:'ta'::uuid, :'s1'::uuid, 'd1.pdf', 'application/pdf', 10, :'slug' || '-d1', 'sum-d1', 'infected'),
-  (:'ta'::uuid, :'s2'::uuid, 'd2.pdf', 'application/pdf', 10, :'slug' || '-d2', 'sum-d2', 'pending'),
-  (:'tb'::uuid, :'sb'::uuid, 'd3.pdf', 'application/pdf', 10, :'slug' || '-d3', 'sum-d3', 'pending'),
-  (:'ta'::uuid, :'s2'::uuid, 'd4.pdf', 'application/pdf', 10, :'slug' || '-d4', 'sum-d4', 'pending'),
-  (:'ta'::uuid, :'s3'::uuid, 'd5.pdf', 'application/pdf', 10, :'slug' || '-d5', 'sum-d5', 'pending'),
-  (:'ta'::uuid, :'s2'::uuid, 'd6.pdf', 'application/pdf', 10, :'slug' || '-d6', 'sum-d6', 'pending');
+  (:'ta'::uuid, :'s1'::uuid, 'd1.pdf', 'application/pdf', 10, :'slug' || '-d1', repeat('a', 64), 'infected'),
+  (:'ta'::uuid, :'s2'::uuid, 'd2.pdf', 'application/pdf', 10, :'slug' || '-d2', repeat('a', 64), 'pending'),
+  (:'tb'::uuid, :'sb'::uuid, 'd3.pdf', 'application/pdf', 10, :'slug' || '-d3', repeat('a', 64), 'pending'),
+  (:'ta'::uuid, :'s2'::uuid, 'd4.pdf', 'application/pdf', 10, :'slug' || '-d4', repeat('a', 64), 'pending'),
+  (:'ta'::uuid, :'s3'::uuid, 'd5.pdf', 'application/pdf', 10, :'slug' || '-d5', repeat('a', 64), 'pending'),
+  (:'ta'::uuid, :'s2'::uuid, 'd6.pdf', 'application/pdf', 10, :'slug' || '-d6', repeat('a', 64), 'pending');
 select (select id::text from submission_document where storage_key = :'slug' || '-d1') as d1,
        (select id::text from submission_document where storage_key = :'slug' || '-d2') as d2,
        (select id::text from submission_document where storage_key = :'slug' || '-d3') as d3,
@@ -258,7 +258,7 @@ select ws_assert_true((select status = 'submitted' and data = '{"k":"original"}'
 select ws_assert_true((select count(*) = 1 from submission where id = :'s3'::uuid)
                       and (select count(*) = 1 from submission_note where submission_id = :'s3'::uuid and body = 'WS INTERNAL ONLY 3'),
                       '[V2] the business''s submission and its staff-internal note are still there');
-select ws_assert_true((select scan_status = 'infected' and checksum = 'sum-d1' from submission_document where id = :'d1'::uuid),
+select ws_assert_true((select scan_status = 'infected' and checksum = repeat('a', 64) from submission_document where id = :'d1'::uuid),
                       '[V3] document d1 is unchanged: still infected, checksum intact');
 select ws_assert_eq((select count(*) from submission_document where id = :'d5'::uuid), 1, '[V4] the business''s document d5 is still there');
 select ws_assert_eq((select count(*) from submission_document where storage_key like :'slug' || '-ins-%'), 0,
@@ -281,7 +281,7 @@ select ws_run($q$update submission_document set scan_status = 'clean' where id =
 select ws_assert_text(:'r', 'err=42501: permission denied%', '[C2] staff cannot update a document''s scan_status (42501, no UPDATE grant)');
 select ws_run($q$insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum)
                  values (current_setting('ws.ta')::uuid, current_setting('ws.s1')::uuid, 'ok.pdf', 'application/pdf', 1,
-                         current_setting('ws.slug') || '-ins-staff', 'x')$q$) as r \gset
+                         current_setting('ws.slug') || '-ins-staff', repeat('a', 64))$q$) as r \gset
 select ws_assert_rows(:'r', 1, '[C3] staff can insert a document onto a tenant A submission');
 select ws_run($q$insert into submission_document (tenant_id, submission_id, filename, content_type, byte_size, storage_key, checksum)
                  values (current_setting('ws.tb')::uuid, current_setting('ws.sb')::uuid, 'x.pdf', 'application/pdf', 1,

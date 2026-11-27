@@ -1,0 +1,133 @@
+#!/bin/bash
+# The .NET mutants of the round-3, round-4 and round-5 code and of the scan worker, each run at the CURRENT HEAD (the tree must be clean). Logs go to artifacts/w2/w2.4/final/mutants/.
+# Every mutant is applied by artifacts/w2/w2.4/scripts/mutate.py, which refuses a dirty tree, stamps the log with the HEAD and `git status --porcelain`, restores the file, and says
+# KILLED, SURVIVED or INFRA (the mutant did not build, or the filter matched no test).
+# usage: artifacts/w2/w2.4/scripts/mutants_dotnet.sh
+cd "$(dirname "$0")/../../../.." || exit 1
+M=artifacts/w2/w2.4/scripts/mutate.py
+O=artifacts/w2/w2.4/final/mutants
+AS=src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+RUN=src/Portico.Api/Features/Scanning/ScanRunner.cs
+WRK=src/Portico.Api/Features/Scanning/ScanWorker.cs
+DOC=src/Portico.Api/Features/Scanning/DocumentEndpoints.cs
+CLD=src/Portico.Api/Features/Scanning/ClamdClient.cs
+SNF=src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+MIG=db/migrations/011_submit_v2.sql
+F=FullyQualifiedName
+
+# ---- rounds 3 and 4 ----
+python3 $M $AS '            try { await store.DeleteAsync(session.TenantId, key); }
+            catch (Exception e) { log.LogWarning(e, "Could not remove stored attachment {Key} after a failed commit", key); }' '            await Task.CompletedTask; /* MUTANT: the files of a refused commit are not removed */' $O/dotnet-delete-on-rollback-removed.txt "the removal of files after a definitely-refused commit is deleted" dotnet "$F~A_commit_the_database_refuses"
+python3 $M $AS 'if (!IsDefiniteRollback(cause)) { _tracked = null; return; }' '/* MUTANT: every failure deletes */' $O/dotnet-lost-commit-deletes.txt "an unknown commit outcome also deletes the files" dotnet "$F~A_commit_whose_outcome_is_not_known"
+python3 $M $MIG "  perform pg_advisory_xact_lock(hashtextextended('portico.upload_quota:' || p_tenant::text, 0));" "  -- MUTANT: no advisory lock" $O/dotnet-quota-lock-removed.txt "the per-tenant advisory lock before the quota counts is removed" dotnet "$F~Eight_requests_racing"
+python3 $M $RUN '(scope?.Document is null || d.Id == scope.Document) && ledger.MayAttempt(d.Id)' '(scope?.Document is null || d.Id == scope.Document)' $O/dotnet-scan-pause-removed.txt "a failed scan is retried and re-audited on every pass (no pause)" dotnet "$F~audited_once"
+python3 $M $RUN 'if (result.Verdict == ScanVerdict.Clean && !string.Equals(sha256, doc.Checksum, StringComparison.OrdinalIgnoreCase))' 'if (false)' $O/dotnet-checksum-compare-removed.txt "the SHA-256 of what clamd scanned is no longer compared with the checksum stored at upload" dotnet "$F~A_file_that_is_not_the_file|$F~A_document_with_no_stored_checksum"
+python3 $M $CLD 'return new ScanResult(ScanVerdict.Failed, $"unreachable: {e.GetType().Name}: {e.Message}");' 'return new ScanResult(ScanVerdict.Clean, "MUTANT");' $O/dotnet-clamd-error-is-clean.txt "a clamd that cannot be reached is treated as CLEAN" dotnet "$F~Clamd_unreachable|$F~When_clamd_is_down"
+python3 $M $MIG "  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+    raise exception 'scanner_only' using errcode = '42501';
+  end if;
+  if v_tenant is null then" "  if v_tenant is null then" $O/dotnet-session-user-check-removed.txt "set_document_scan_status no longer checks that the session user is the scanner" dotnet "$F~A_login_that_may_execute_the_function"
+python3 $M $RUN '        detail.StartsWith("checksum_mismatch", StringComparison.Ordinal) || detail.StartsWith("size_exceeded", StringComparison.Ordinal)
+        || detail.StartsWith("storage_key_invalid", StringComparison.Ordinal);' '        true;' $O/dotnet-every-failure-gives-up.txt "an outage counts toward giving up like a deterministic failure" dotnet "$F~A_clamd_outage_never_gives_up|$F~Only_deterministic"
+python3 $M src/Portico.Api/Features/Public/Attachments/ZipCentralDirectory.cs 'if (thisDisk != 0 || startDisk != 0 || onThisDisk != declared) return false;' '/* MUTANT */' $O/dotnet-zip-disk-fields-unchecked.txt "the ZIP walk no longer requires one disk" dotnet "$F~Round4SecurityTests"
+python3 $M src/Portico.Api/Features/Public/Attachments/ZipCentralDirectory.cs 'if (i >= LocatorSize && BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(i - LocatorSize)) == Zip64LocatorSignature) return false;' '/* MUTANT */' $O/dotnet-zip64-locator-unchecked.txt "the ZIP walk no longer rejects a zip64 locator before the end record" dotnet "$F~Round4SecurityTests"
+python3 $M $AS 'IsLockTimeout(e) ? "lock_timeout" : IsUploadQuota(e) ?' 'IsUploadQuota(e) ?' $O/dotnet-lock-timeout-is-a-500.txt "a lock timeout is not the visitor's try-again-later (a 500)" dotnet "$F~Round4QuotaTests"
+python3 $M src/Portico.Api/Web/PublicIntakePipeline.cs 'if (mayCarryBody || context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))' 'if (context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))' $O/dotnet-h2-body-unwrapped.txt "a body with no declared length is not under the deadline" dotnet "$F~BodyDeadlineTests"
+python3 $M $SNF 'if (reader.NamespaceURI.Length != 0 || reader.Prefix.Length != 0)' 'if (false)' $O/dotnet-docx-namespaced-attribute-read.txt "a namespaced attribute is read as the relationship's own" dotnet "$F~Round4DocxTests"
+
+# ---- round 5, blockers 2 and 3 ----
+# 2: the clamd-down worker test asserts the `unreachable` detail on the audit row, and a clamd error that is read as clean AND no checksum compare (the two guards at once) is red.
+python3 $M $CLD 'return new ScanResult(ScanVerdict.Failed, $"unreachable: {e.GetType().Name}: {e.Message}");' 'return new ScanResult(ScanVerdict.Failed, $"scan failed: {e.GetType().Name}: {e.Message}");' $O/dotnet-unreachable-detail-changed.txt "the audit detail of a clamd that cannot be reached no longer says unreachable" dotnet "$F~When_clamd_is_down"
+python3 $M $CLD 'return new ScanResult(ScanVerdict.Failed, $"unreachable: {e.GetType().Name}: {e.Message}");' 'return new ScanResult(ScanVerdict.Clean, "MUTANT");' $O/dotnet-combined-clamd-error-clean-and-no-checksum-compare.txt "COMBINED: a clamd error is read as clean AND the checksum compare is removed (both guards at once)" dotnet "$F~When_clamd_is_down|$F~Clamd_unreachable|$F~A_file_that_is_not_the_file" --also $RUN 'if (result.Verdict == ScanVerdict.Clean && !string.Equals(sha256, doc.Checksum, StringComparison.OrdinalIgnoreCase))' 'if (false)'
+# 3: Q4 and Q10 of the SQL mutants, run as dotnet mutants through the page flow (Round4QuotaTests: 50 real submissions, then the 51st).
+python3 $M $MIG "  where u.tenant_id = p_tenant and u.created_at > now() - interval '24 hours';" "  where u.tenant_id = p_tenant and u.consumed_at is null and u.created_at > now() - interval '24 hours';" $O/dotnet-q4-quota-counts-unconsumed-only.txt "Q4: the quota counts only UNCONSUMED intents (every real submission consumes its own), so the 51st is let through" dotnet "$F~Round4QuotaTests"
+python3 $M $MIG "coalesce(sum(u.max_bytes)      filter (where p_ip_hash is not null and u.ip_hash = p_ip_hash), 0)" "coalesce(sum(u.max_bytes)      filter (where p_ip_hash is not null and u.ip_hash = p_ip_hash and u.created_at > now() - interval '1 hour'), 0)" $O/dotnet-q10-source-bytes-last-hour-only.txt "Q10 (on Round4QuotaTests, which does not cover bytes): the per-source BYTES count only the last hour" dotnet "$F~Round4QuotaTests"
+python3 $M $MIG "coalesce(sum(u.max_bytes)      filter (where p_ip_hash is not null and u.ip_hash = p_ip_hash), 0)" "coalesce(sum(u.max_bytes)      filter (where p_ip_hash is not null and u.ip_hash = p_ip_hash and u.created_at > now() - interval '1 hour'), 0)" $O/dotnet-q10-source-bytes-last-hour-only-round5.txt "Q10 on the suite that covers the byte window (Round5QuotaTests: 200 MiB from two hours ago still fill it)" dotnet "$F~Round5QuotaTests"
+
+# ---- round 5, item 7: the order of staging and asking for the first intent ----
+python3 $M $AS '            foreach (var file in files)
+            {
+                await using var content = file.Open();
+                var one = await store.StageAsync(content, ct);
+                staged.Add(one);
+                if (one.Length != file.Length) throw new InvalidDataException("The file changed while it was being received.");
+            }' '            foreach (var file in files) staged.Add(default(StagedFile)!);   // MUTANT: nothing is staged yet' $O/dotnet-stage-after-intent.txt "files are staged AFTER the tenant lock is taken by the first intent, not before it" dotnet "$F~Every_file_of_a_request_is_on_disk_before_its_first_intent" --also $AS '                var one = staged[next];' '                await using var content = file.Open(); var one = await store.StageAsync(content, ct); staged[next] = one;   // MUTANT: staged after the intent is asked for'
+
+# ---- round 5, item 4: honest 429s, the log and the audit row, the unknown source ----
+python3 $M $AS 'var ipHash = IpHasher.Hash(ipSecret.Value, session.TenantId, clientIp ?? "unknown");' 'var ipHash = clientIp is null ? null : IpHasher.Hash(ipSecret.Value, session.TenantId, clientIp);' $O/dotnet-null-ip-is-unlimited.txt "a request with no client address is exempt from the per-source caps again" dotnet "$F~A_request_with_no_client_address"
+python3 $M $AS 'if (!refusals.ShouldAudit(session.TenantId, ipHash, reason)) return;' 'if (true) return;   // MUTANT: a refusal is never audited' $O/dotnet-refusal-not-audited.txt "a quota refusal writes no audit row" dotnet "$F~A_count_cap_refusal_says_an_hour"
+python3 $M $AS 'if (!refusals.ShouldAudit(session.TenantId, ipHash, reason)) return;' '/* MUTANT: every refusal is audited */' $O/dotnet-refusal-audited-every-time.txt "every refusal of a flood writes an audit row (no once-per-window limit)" dotnet "$F~A_count_cap_refusal_says_an_hour"
+python3 $M $AS 'log.LogWarning("Upload refused ({Reason}) for tenant {Tenant}, source {Source}", reason, session.TenantId, ipHash);' '/* MUTANT: no log line */' $O/dotnet-refusal-not-logged.txt "a quota refusal is not logged" dotnet "$F~A_count_cap_refusal_says_an_hour"
+python3 $M $AS 'Reason.EndsWith("_24h", StringComparison.Ordinal) ? TimeSpan.FromHours(24) :' '' $O/dotnet-retry-after-always-an-hour.txt "Retry-After says an hour even for a cap that looks back a day" dotnet "$F~A_byte_cap_refusal_says_tomorrow"
+
+# ---- round 5, item 5: scanner availability ----
+python3 $M $RUN '        if (clean + infected > 0)' '        if (false)' $O/dotnet-timeouts-never-skip.txt "a document that times out three passes running is never given up on" dotnet "$F~A_document_that_times_out_three_passes_running"
+python3 $M $RUN '        if (clean + infected > 0)' '        if (true)' $O/dotnet-timeouts-skip-even-when-the-daemon-hangs.txt "a document is given up on after three timeouts even when NOTHING else scanned (the daemon is the problem)" dotnet "$F~When_the_whole_daemon_hangs"
+python3 $M $RUN 'budget.CancelAfter(TimeSpan.FromSeconds(DocumentSeconds));' '/* MUTANT: no time budget */' $O/dotnet-no-document-budget.txt "a document has no time budget of its own" dotnet "$F~One_document_gets_a_time_budget"
+python3 $M $RUN 'if (tenants.Count > 1) { var start' 'if (false) { var start' $O/dotnet-no-tenant-rotation.txt "tenants are not rotated: the first one uses up every pass" dotnet "$F~Tenants_take_turns"
+python3 $M $RUN 'if (kind == FailureKind.Missing && (counts.Missing >= ScanFailureLedger.MissingGiveUpAfter' 'if (false && (counts.Missing >= ScanFailureLedger.MissingGiveUpAfter' $O/dotnet-missing-never-gives-up.txt "a missing file is retried for ever" dotnet "$F~A_missing_file_is_skipped_after_five"
+python3 $M $RUN '|| (counts.Missing >= ScanFailureLedger.MissingGiveUpAfterWhenOld && DateTime.UtcNow - doc.UploadedAt > ScanFailureLedger.OldDocument)))' '|| false))' $O/dotnet-old-missing-not-sooner.txt "a missing file of a document over a day old gets no earlier give-up" dotnet "$F~A_missing_file_of_a_document_more_than_a_day_old"
+python3 $M $WRK 'public static readonly TimeSpan MinPassGap = TimeSpan.FromSeconds(2);' 'public static readonly TimeSpan MinPassGap = TimeSpan.Zero;' $O/dotnet-no-pass-gap.txt "wakes are not coalesced: a pass can start the moment another ends" dotnet "$F~Wakes_cannot_start_passes_closer_together"
+
+# ---- round 5, item 10: the download ----
+python3 $M $DOC 'if (doc.Checksum.Length > 0 && !await ChecksumMatchesAsync(path, doc.Checksum, ct))' 'if (false)' $O/dotnet-download-checksum-recheck-removed.txt "a clean file changed on disk after its scan is served" dotnet "$F~A_clean_file_whose_bytes_no_longer_match"
+python3 $M $DOC 'FileNames.Sanitize(stored).Select' 'stored.Select' $O/dotnet-download-name-unsanitized.txt "the download name is the stored name, not the sanitized one" dotnet "$F~The_download_name_is_the_sanitized"
+
+# ---- round 5, item 8: docx and ZIP ----
+python3 $M $SNF 'if (ContainsDdeField(text)) return false;' '/* MUTANT: DDE fields are not looked for */' $O/dotnet-docx-dde-not-refused.txt "a DDE field instruction is accepted" dotnet "$F~A_dynamic_data_exchange_field_is_refused"
+python3 $M $SNF 'if (names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Count) return false;' '/* MUTANT */' $O/dotnet-docx-duplicate-entry-names-accepted.txt "two zip entries with one name are accepted" dotnet "$F~Two_entries_with_one_name"
+python3 $M $SNF 'if (zip.Entries.Count != declared) return false;' '/* MUTANT */' $O/dotnet-zip-entry-count-not-rechecked.txt "the entry count of the built ZipArchive is not compared with the declared one" dotnet "$F~Round5DocxTests|$F~ZipCentralDirectoryWalkTests|$F~AttachmentRound1Tests" --equivalent "no input reaches the recheck: ZipArchive itself throws InvalidDataException (NumEntriesWrong) for a directory whose entry count differs from its end record, before the caller sees an entry; pinned by Round5DocxTests.The_framework_itself_refuses_a_directory_with_a_different_number_of_entries_than_its_end_record_declares"
+python3 $M $SNF '"aFChunk", "subDocument", "externalLink", "activeXControlBinary",' '"subDocument", "externalLink", "activeXControlBinary",' $O/dotnet-docx-afchunk-allowed.txt "an aFChunk relationship is accepted" dotnet "$F~A_relationship_that_pulls_in_another_document"
+python3 $M $SNF '"aFChunk", "subDocument", "externalLink", "activeXControlBinary",' '"aFChunk", "externalLink", "activeXControlBinary",' $O/dotnet-docx-subdocument-allowed.txt "a subDocument relationship is accepted" dotnet "$F~A_relationship_that_pulls_in_another_document"
+python3 $M $SNF '"aFChunk", "subDocument", "externalLink", "activeXControlBinary",' '"aFChunk", "subDocument", "activeXControlBinary",' $O/dotnet-docx-externallink-allowed.txt "an externalLink relationship is accepted" dotnet "$F~A_relationship_that_pulls_in_another_document"
+python3 $M $SNF '"aFChunk", "subDocument", "externalLink", "activeXControlBinary",' '"aFChunk", "subDocument", "externalLink",' $O/dotnet-docx-activexbinary-allowed.txt "an activeXControlBinary relationship is accepted" dotnet "$F~A_relationship_that_pulls_in_another_document"
+
+# ---- gap 22 (the connection is not held while an upload arrives or is written) and the two startup guards ----
+IN=src/Portico.Api/Web/PublicIntakePipeline.cs
+RDB=src/Portico.Api/Infrastructure/Db/RequestDb.cs
+WSV=src/Portico.Api/Web/WebServices.cs
+SU="$F~SlowUploadConnectionTests"
+# a connection and transaction are opened for every POST as soon as the request arrives, before anything has read the body (the design the review feared)
+python3 $M $IN 'app.UseRequestTimeouts();' 'app.UseRequestTimeouts(); app.Use(async (ctx, nxt) => { if (ctx.Request.Method == "POST") await ctx.RequestServices.GetRequiredService<Portico.Api.Infrastructure.Db.RequestDb>().BeginAsync(ctx.RequestServices.GetRequiredService<Npgsql.NpgsqlDataSource>(), ctx.RequestAborted); await nxt(); });   // MUTANT: the connection is opened first' $O/dotnet-g22-connection-opened-before-the-body.txt "gap 22: a connection is opened for every POST before its body is read" dotnet "$SU"
+# the files are written inside the request transaction again (no pause around the staging)
+python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentService.cs 'await db.PauseAsync(ct);' '/* MUTANT: the connection is kept while the files are written */' $O/dotnet-g22-staging-holds-the-connection.txt "gap 22: the connection is kept while the files are written" dotnet "$SU" --also src/Portico.Api/Features/Public/Attachments/AttachmentService.cs 'try { await db.ResumeAsync(ct); }' 'try { }'
+# the resumed transaction forgets the tenant (RLS would show the request nothing)
+python3 $M $RDB '            foreach (var (name, value) in _settings)
+                await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+            foreach (var (name, value) in _promoted)
+                await ExecuteAsync' '            foreach (var (name, value) in _promoted)
+                await ExecuteAsync' $O/dotnet-g22-resume-forgets-the-tenant.txt "gap 22: the connection taken again after the files are written carries no tenant" dotnet "$SU|$F~Round4QuotaTests|$F~FileLifecycle"
+# a failed write leaves what it had already staged on disk
+python3 $M src/Portico.Api/Features/Public/Attachments/AttachmentService.cs '            foreach (var one in staged) await store.DiscardAsync(one);
+            System.Runtime' '            /* MUTANT: the staged files are not discarded */
+            System.Runtime' $O/dotnet-g22-failed-write-keeps-the-staged-files.txt "gap 22: a request whose files cannot all be written leaves the ones it had written in the staging area" dotnet "$SU"
+# the guards
+python3 $M src/Portico.Api/Features/Scanning/ScannerHost.cs 'throw new InvalidOperationException("Scanner:Clamd:Endpoint must be configured outside Development and Testing (tcp://host:port or unix:///path).");' '{ }' $O/dotnet-guard-clamd-endpoint-not-required.txt "a missing Scanner:Clamd:Endpoint no longer stops a Production scanner process" dotnet "$F~ScannerRoleTests"
+python3 $M $IN 'throw new InvalidOperationException("Intake:BodyDeadlineSeconds must be configured outside Development and Testing (whole seconds, at least 1): there is no default, because the deadline is a decision about how long one upload may hold the server.");' '{ }' $O/dotnet-guard-body-deadline-not-required.txt "a missing Intake:BodyDeadlineSeconds no longer stops a Production host" dotnet "$F~AttachmentRound1Tests"
+python3 $M $IN 'seconds < 1 || seconds > MaxBodyDeadlineSeconds)' 'seconds > MaxBodyDeadlineSeconds)' $O/dotnet-guard-body-deadline-zero-accepted.txt "a body deadline of 0 or less is accepted" dotnet "$F~AttachmentRound1Tests"
+python3 $M $IN 'seconds < 1 || seconds > MaxBodyDeadlineSeconds)' 'seconds < 1)' $O/dotnet-guard-body-deadline-uncapped.txt "a body deadline above an hour is accepted" dotnet "$F~AttachmentRound1Tests"
+python3 $M $RDB 'if (_promoted.Count > 0) throw new InvalidOperationException("A request that has promoted its identity (a verified staff member or business) cannot pause its transaction.");' '/* MUTANT */' $O/dotnet-g22-pause-after-promotion-allowed.txt "gap 22 hardening: a request that has promoted its identity may pause" dotnet "$F~PauseResumeHardeningTests"
+python3 $M $RDB 'if (IsSignInConnection) throw new InvalidOperationException("The sign-in connection cannot be paused: its transaction is the sign-in itself.");' '/* MUTANT */' $O/dotnet-g22-pause-on-the-sign-in-connection-allowed.txt "gap 22 hardening: the sign-in connection may pause" dotnet "$F~PauseResumeHardeningTests"
+python3 $M $RDB '            _transaction = null;
+            _connection = null;
+            _completed = true;
+            throw;' '            throw;   // MUTANT: a failed resume keeps what it had' $O/dotnet-g22-failed-resume-keeps-its-connection.txt "gap 22 hardening: a resume that cannot replay its settings keeps its connection and transaction" dotnet "$F~PauseResumeHardeningTests"
+
+
+# ---- gap 21c: the scanner credential is not in the web process; the scanner is a process of its own ----
+PRG=src/Portico.Api/Program.cs
+SCH=src/Portico.Api/Features/Scanning/ScannerHost.cs
+WAK=src/Portico.Api/Features/Scanning/ScanWake.cs
+LIS=src/Portico.Api/Features/Scanning/ScanWakeListener.cs
+GRD=src/Portico.Api/Infrastructure/Db/DbRoleGuard.cs
+SR="$F~ScannerRoleTests"
+python3 $M $PRG 'services.AddHostedService<DbRoleGuard>();' 'services.AddHostedService<DbRoleGuard>(); services.AddPorticoScannerDataSource();   // MUTANT: the web process registers the scanner data source again' $O/dotnet-g21c-scanner-registered-in-the-web-role.txt "gap 21c: the web process registers the scanner data source (and so its credential)" dotnet "$SR|$F~ArchitectureTests"
+python3 $M $PRG 'PorticoRoles.AssertWebHoldsNoScannerCredential(builder.Configuration);' '/* MUTANT: the web process may hold the scanner credential */' $O/dotnet-g21c-web-accepts-the-scanner-credential.txt "gap 21c: the web process starts with ConnectionStrings:Scanner set" dotnet "$SR"
+python3 $M $SCH 'foreach (var other in new[] { "App", "Auth" })' 'foreach (var other in Array.Empty<string>())' $O/dotnet-g21c-scanner-accepts-the-app-login.txt "gap 21c: the scanner process starts with the App or Auth login beside its own" dotnet "$SR"
+python3 $M $WAK '_ = Task.Run(SendAsync);' '/* MUTANT: nothing is sent */' $O/dotnet-g21c-no-notify.txt "gap 21c: the web process never notifies the scanner" dotnet "$SR|$F~DocumentScanTests|$F~The_real_worker_loop"
+python3 $M $LIS 'await using (var listen = new NpgsqlCommand($"listen {ScanWake.Channel}", conn)) await listen.ExecuteNonQueryAsync(stoppingToken);' '/* MUTANT: never listens */' $O/dotnet-g21c-scanner-never-listens.txt "gap 21c: the scanner process never LISTENs (only its interval would find a file)" dotnet "$SR|$F~The_real_worker_loop"
+python3 $M $GRD 'if (user != "portico_scanner" || login != "portico_scanner")' 'if (false)' $O/dotnet-g21c-scanner-guard-identity-removed.txt "gap 21c: the scanner process does not check that its login is portico_scanner" dotnet "$SR"
+python3 $M $GRD '        "list_tenant_ids()",
+        "list_tenants_with_pending()",' '        "list_tenants_with_pending()",' $O/dotnet-g21c-scanner-guard-pin-drift.txt "gap 21c: the scanner guard's expected EXECUTE set no longer matches the pin" dotnet "$SR"
+python3 $M src/Portico.Api/Features/Scanning/DocumentScanService.cs 'public void RequestScan() => wake.Wake();' 'public void RequestScan() { }' $O/dotnet-g21c-request-path-does-not-ask.txt "gap 21c: a pending download no longer asks the scanner to look" dotnet "$SR|$F~DocumentScanTests|$F~The_real_worker_loop"
+python3 $M $SCH '_ = services.GetRequiredService<ClamdEndpointProvider>();' '/* MUTANT */' $O/dotnet-g21c-explicit-clamd-check-removed.txt "gap 21c: the scanner's explicit clamd endpoint check at start is removed" dotnet "$SR" --equivalent "the ScanWorker's constructor chain (ScanRunner, ClamdClient, ClamdEndpointProvider) resolves the same provider when the worker is created at start, so the refusal still happens; the explicit check keeps it independent of that chain"

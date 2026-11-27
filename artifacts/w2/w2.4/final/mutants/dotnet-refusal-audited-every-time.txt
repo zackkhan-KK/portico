@@ -1,0 +1,30 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~A_count_cap_refusal_says_an_hour"
+mutant: every refusal of a flood writes an audit row (no once-per-window limit)
+files: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index d5a024d..1e07ff3 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -193,7 +193,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+     private async Task RecordRefusalAsync(string reason, string? ipHash)
+     {
+         log.LogWarning("Upload refused ({Reason}) for tenant {Tenant}, source {Source}", reason, session.TenantId, ipHash);
+-        if (!refusals.ShouldAudit(session.TenantId, ipHash, reason)) return;
++        /* MUTANT: every refusal is audited */
+         try { await db.ExecuteAsync("select record_upload_refusal(@tenant, @reason, @ip)", new { tenant = session.TenantId, reason, ip = ipHash }, CancellationToken.None); }
+         catch (Exception e) { log.LogWarning(e, "Could not audit an upload refusal ({Reason})", reason); }
+     }
+
+--- result ---
+  Failed Portico.Api.Tests.Round5QuotaTests.A_count_cap_refusal_says_an_hour_and_is_logged_and_audited_once_per_source_and_reason [468 ms]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 468 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.Round5QuotaTests.A_count_cap_refusal_says_an_hour_and_is_logged_and_audited_once_per_source_and_reason [468 ms]
+
+verdict: KILLED
+tree after the restore: clean

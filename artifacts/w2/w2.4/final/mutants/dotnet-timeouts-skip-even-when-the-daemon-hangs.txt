@@ -1,0 +1,30 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~When_the_whole_daemon_hangs"
+mutant: a document is given up on after three timeouts even when NOTHING else scanned (the daemon is the problem)
+files: src/Portico.Api/Features/Scanning/ScanRunner.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/ScanRunner.cs b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+index fa71ae2..4856b8a 100644
+--- a/src/Portico.Api/Features/Scanning/ScanRunner.cs
++++ b/src/Portico.Api/Features/Scanning/ScanRunner.cs
+@@ -89,7 +89,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
+         }
+ 
+         // A document that has now timed out three passes running, while OTHER files in the pass were scanned fine, is the document's problem and not the daemon's.
+-        if (clean + infected > 0)
++        if (true)
+             foreach (var (doc, tenantOf, counts, detail) in timedOut.Where(t => t.Counts.Timeouts >= ScanFailureLedger.TimeoutsBeforeSkip))
+                 try
+                 {
+
+--- result ---
+  Failed Portico.Api.Tests.Round5ScannerTests.When_the_whole_daemon_hangs_no_document_is_given_up_on_however_many_times_it_times_out [3 s]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 3 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.Round5ScannerTests.When_the_whole_daemon_hangs_no_document_is_given_up_on_however_many_times_it_times_out [3 s]
+
+verdict: KILLED
+tree after the restore: clean

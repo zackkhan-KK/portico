@@ -55,19 +55,6 @@ paths:
         "200": { description: Form definition, with version }
         "404": { description: No active form with that key }
 
-  /api/public/uploads:
-    post:
-      tags: [public]
-      summary: Request a presigned upload target
-      description: >
-        Rate limited to 20/hour/IP. Content type allowlist and magic-byte check
-        are enforced on completion, not on this call. Orphaned uploads older
-        than 24h are deleted by a scheduled job.
-      responses:
-        "200": { description: Upload URL and storage key }
-        "415": { description: Content type not allowed }
-        "429": { description: Rate limited }
-
   /api/public/submissions:
     post:
       tags: [public]
@@ -78,8 +65,22 @@ paths:
         rejected with 400, never silently stripped. Accepts an Idempotency-Key
         header so a double submit does not create two registrations.
         Rate limited to 5/hour and 20/day per IP.
+
+        There is no separate upload call: files travel WITH the submission as multipart/form-data parts
+        (at most 5 files, 10 MB each, 50 MB for the request). Each file is checked by content (magic
+        bytes), never by its name or declared type, and stays unavailable to staff until it has been
+        scanned. A request over the limits is a 413 and nothing is stored. Intents for files that are
+        never submitted expire after 24 hours and are removed by a scheduled sweep.
       parameters:
-        - { name: Idempotency-Key, in: header, required: false, schema: { type: string } }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: >
+            A RANDOM value of at least 128 bits, for example 22 or more base64url characters from a
+            cryptographic random source. Never a timestamp, a counter or anything guessable: keys are
+            looked up per tenant, so a guessable key lets another caller learn this submission's
+            reference. Shorter than 22 characters or outside letters, digits and - _ . : is a 400.
+          schema: { type: string, minLength: 22, maxLength: 200 }
       responses:
         "201": { description: Created, with reference number }
         "400": { description: Validation failed, with per-field errors }
@@ -383,6 +384,48 @@ paths:
         "428": { $ref: "#/components/responses/Error" }
       x-min-role: staff_reviewer
       security: [{ staffSession: [] }]
+
+  # W2's document routes, declared here ONLY so the merged tree's role-gate contract test (StaffGateTests) can see them. The integration plan (step 4,
+  # "two staff document-download routes") deletes W2's endpoints in favour of W4.2's staff-queue route and refuses with that route's codes: delete these
+  # two entries with them (see artifacts/w5/w5.2/MERGE-RESOLUTIONS.md).
+  /api/staff/documents/{id}/download:
+    get:
+      tags: [staff]
+      summary: One uploaded document's file, once it has been scanned clean
+      x-min-role: staff_viewer
+      security: [{ staffSession: [] }]
+      description: >
+        Min role staff_viewer. Streams the file only when its scan verdict is clean; a pending document wakes the scan worker and answers
+        with a retry, an infected or skipped one is refused. Interim route, removed at integration (see the comment above).
+      x-error-codes:
+        "401": [unauthenticated]
+        "403": [forbidden]
+        "404": [not_found]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: The file }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/staff/documents/{id}/scan:
+    post:
+      tags: [staff]
+      summary: Ask for a document to be scanned now
+      x-min-role: staff_reviewer
+      security: [{ staffSession: [] }]
+      description: >
+        Min role staff_reviewer. Wakes the scan worker for a pending document. Interim route, removed at integration (see the comment above).
+      x-error-codes:
+        "401": [unauthenticated]
+        "403": [forbidden]
+        "404": [not_found]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "202": { description: Accepted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /api/staff/businesses:
     get:

@@ -69,6 +69,7 @@ public sealed partial class PublicUrls
     [GeneratedRegex(@"^(?<scheme>https?)://\{tenant\}\.(?<domain>[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::(?<port>[0-9]{1,5}))?$", RegexOptions.IgnoreCase)]
     private static partial Regex TemplatePattern();
 
-    [GeneratedRegex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
+    // \A and \z, not ^ and $: $ also matches before a final newline, so "lakeforest\n" would be a slug (W2's S13 test pins this).
+    [GeneratedRegex(@"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z")]
     private static partial Regex SlugPattern();
 }

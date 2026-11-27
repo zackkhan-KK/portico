@@ -1,0 +1,30 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Round4SecurityTests"
+mutant: the ZIP walk no longer rejects a zip64 locator before the end record
+files: src/Portico.Api/Features/Public/Attachments/ZipCentralDirectory.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/ZipCentralDirectory.cs b/src/Portico.Api/Features/Public/Attachments/ZipCentralDirectory.cs
+index 637abe6..04f5137 100644
+--- a/src/Portico.Api/Features/Public/Attachments/ZipCentralDirectory.cs
++++ b/src/Portico.Api/Features/Public/Attachments/ZipCentralDirectory.cs
+@@ -79,7 +79,7 @@ public static class ZipCentralDirectory
+             if (i + EocdMinSize + comment != tailLength) return false;
+             if (declared == ushort.MaxValue || declared == 0) return false;
+             if (thisDisk != 0 || startDisk != 0 || onThisDisk != declared) return false;   // one disk, and the count on it is the count in total
+-            if (i >= LocatorSize && BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(i - LocatorSize)) == Zip64LocatorSignature) return false;
++            /* MUTANT */
+             if ((long)offset + size != recordAt) return false;                 // the directory ENDS exactly where the record begins: no hole between them
+             // Rule 3: no directory larger than 2000 entries could be.
+             if (size > MaxDirectoryBytes || size < HeaderFixedSize) return false;
+
+--- result ---
+  Failed Portico.Api.Tests.Round4SecurityTests.A_disk_number_other_than_zero_or_a_zip64_locator_makes_the_file_not_one_this_application_vouches_for(disk: 0, locator: True) [< 1 ms]
+Failed!  - Failed:     1, Passed:    12, Skipped:     0, Total:    13, Duration: 370 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.Round4SecurityTests.A_disk_number_other_than_zero_or_a_zip64_locator_makes_the_file_not_one_this_application_vouches_for(disk: 0, locator: True) [< 1 ms]
+
+verdict: KILLED
+tree after the restore: clean

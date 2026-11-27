@@ -44,7 +44,10 @@ out="$(psql -X -v ON_ERROR_STOP=1 -d "$DBN" -f "$SUITE" 2>&1)"; status=$?
 set -e
 [[ $status -ne 0 ]] || fail "definer_008_test.sql still PASSES after the rollback"
 first="$(grep -m1 'ERROR:' <<< "$out" || true)"
-[[ "$first" == *"[S1b]"* ]] || fail "the suite failed, but not on function ownership [S1b]; first error: $first"
+# 011 was rolled back first, so the suite (which now expects 011's four functions) trips on the function LIST [S1a]
+# before it reaches ownership [S1b]. Either is the suite going red because of the rollback; step 4 below asserts the
+# ownership state directly, so nothing is lost by accepting both.
+[[ "$first" == *"[S1a]"* || "$first" == *"[S1b]"* ]] || fail "the suite failed, but not on the function list [S1a] or ownership [S1b]; first error: $first"
 
 # 4. the role and its objects are gone; search_path is still pinned
 q() { psql -X -At -d "$DBN" -c "$1"; }

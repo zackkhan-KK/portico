@@ -1,0 +1,45 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~Every_file_of_a_request_is_on_disk_before_its_first_intent"
+mutant: files are staged AFTER the tenant lock is taken by the first intent, not before it
+files: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index d5a024d..f2d5c57 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -73,13 +73,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+         await db.PauseAsync(ct);
+         try
+         {
+-            foreach (var file in files)
+-            {
+-                await using var content = file.Open();
+-                var one = await store.StageAsync(content, ct);
+-                staged.Add(one);
+-                if (one.Length != file.Length) throw new InvalidDataException("The file changed while it was being received.");
+-            }
++            foreach (var file in files) staged.Add(default(StagedFile)!);   // MUTANT: nothing is staged yet
+         }
+         catch (Exception e) { failure = e; }
+         try { await db.ResumeAsync(ct); }
+@@ -101,7 +95,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+             for (; next < files.Count; next++)
+             {
+                 var file = files[next];
+-                var one = staged[next];
++                await using var content = file.Open(); var one = await store.StageAsync(content, ct); staged[next] = one;   // MUTANT: staged after the intent is asked for
+                 var key = await db.QuerySingleOrDefaultAsync<string>(
+                     "select storage_key from issue_upload_intent(@tenant, @type, @size, @ip, @filename, @sha)",
+                     new { tenant = session.TenantId, type = file.ContentType, size = one.Length, ip = ipHash, filename = file.DisplayName, sha = one.Sha256 }, ct)
+
+--- result ---
+  Failed Portico.Api.Tests.Round4QuotaTests.Every_file_of_a_request_is_on_disk_before_its_first_intent_is_asked_for [3 s]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 3 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.Round4QuotaTests.Every_file_of_a_request_is_on_disk_before_its_first_intent_is_asked_for [3 s]
+
+verdict: KILLED
+tree after the restore: clean

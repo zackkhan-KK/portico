@@ -121,9 +121,10 @@ jobs:
           run_suite auth_audit_006 auth_audit_006_test.sql 7
           run_suite staff_login_007 staff_login_007_test.sql 21
           run_suite definer_008    definer_008_test.sql    105
-          run_suite sessions_010   sessions_010_test.sql   184
+          run_suite sessions_010   sessions_010_test.sql 189
           run_suite control_coverage control_coverage_test.sql 187
           run_suite write_split_009 write_split_009_test.sql 77
+          run_suite submit_v2_011  submit_v2_011_test.sql  187
           run_suite export_job export_job_test.sql 122
           exit "$failed"
       - name: Rollback of 008 is executable and tested (down file, then the suite must fail on ownership)
@@ -134,6 +135,10 @@ jobs:
         run: |
           psql -q -c "create database portico_t_rollback_009" postgres
           ../db/tests/rollback_009_check.sh portico_t_rollback_009
+      - name: Rollback of 011 is executable and tested (down file, then the suite must fail on [A1])
+        run: |
+          psql -q -c "create database portico_t_rollback_011" postgres
+          ../db/tests/rollback_011_check.sh portico_t_rollback_011
       - name: The 010 rollback check goes red against every deficient rollback (no staff_user restore, no resolve_session, a no-op, no business grants, no claim_business body)
         run: |
           ../db/tests/rollback_010_deficient_check.sh portico_t_rb010_def
@@ -143,7 +148,7 @@ jobs:
         run: |
           psql -q -c "create database portico_t_rollback_010" postgres
           ../db/tests/rollback_010_check.sh portico_t_rollback_010
-      - name: 990 applies three times with portico_scanner present
+      - name: 990 applies three times with portico_scanner present, and leaves it exactly its pinned seven
         run: |
           psql -q -c "create database portico_t_grants_990" postgres
           ../db/tests/grants_990_scanner_check.sh portico_t_grants_990
@@ -186,6 +191,8 @@ jobs:
       PORTICO_WEB_SERVER_CMD: ${{ vars.PORTICO_WEB_SERVER_CMD }}
       PORTICO_MAILPIT_URL: ${{ vars.PORTICO_MAILPIT_URL }}
       PORTICO_TEST_ACCOUNTS: ${{ vars.PORTICO_TEST_ACCOUNTS }}
+      # The request-limits spec counts what the served app stored: its Attachments:RootPath (readable by this runner) and, with DATABASE_URL, its rows.
+      PORTICO_ATTACH_ROOT: ${{ vars.PORTICO_ATTACH_ROOT }}
       DATABASE_URL: ${{ secrets.PORTICO_TEST_DATABASE_URL }}
       # Release gate: on main and tags a missing surface fails instead of skipping.
       PORTICO_STRICT_SURFACES: ${{ (inputs.strict || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && vars.PORTICO_WEB_SERVER_CMD != '' && '1' || '' }}

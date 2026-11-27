@@ -1,0 +1,34 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~The_download_name_is_the_sanitized"
+mutant: the download name is the stored name, not the sanitized one
+files: src/Portico.Api/Features/Scanning/DocumentEndpoints.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Scanning/DocumentEndpoints.cs b/src/Portico.Api/Features/Scanning/DocumentEndpoints.cs
+index 5743085..8d77956 100644
+--- a/src/Portico.Api/Features/Scanning/DocumentEndpoints.cs
++++ b/src/Portico.Api/Features/Scanning/DocumentEndpoints.cs
+@@ -88,7 +88,7 @@ public sealed class DocumentEndpoints : IEndpointModule
+     internal static string DownloadName(string stored)
+     {
+         // The same reduction every file name gets (last path segment, no control, formatting or separator characters, at most 100), then the characters a file system refuses.
+-        var name = new string(FileNames.Sanitize(stored).Select(c => "<>:\"|?*".Contains(c) ? '_' : c).ToArray()).Trim();
++        var name = new string(stored.Select(c => "<>:\"|?*".Contains(c) ? '_' : c).ToArray()).Trim();
+         return name.Length == 0 ? "document" : name;
+     }
+ 
+
+--- result ---
+  Failed Portico.Api.Tests.Round5ScannerTests.The_download_name_is_the_sanitized_display_name_and_nothing_else(stored: "a​b\ac.pdf") [3 ms]
+  Failed Portico.Api.Tests.Round5ScannerTests.The_download_name_is_the_sanitized_display_name_and_nothing_else(stored: "../../etc/passwd") [< 1 ms]
+  Failed Portico.Api.Tests.Round5ScannerTests.The_download_name_is_the_sanitized_display_name_and_nothing_else(stored: "evil‮fdp.exe") [< 1 ms]
+Failed!  - Failed:     3, Passed:     0, Skipped:     0, Total:     3, Duration: 14 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 3
+  Failed Portico.Api.Tests.Round5ScannerTests.The_download_name_is_the_sanitized_display_name_and_nothing_else(stored: "a​b\ac.pdf") [3 ms]
+  Failed Portico.Api.Tests.Round5ScannerTests.The_download_name_is_the_sanitized_display_name_and_nothing_else(stored: "../../etc/passwd") [< 1 ms]
+  Failed Portico.Api.Tests.Round5ScannerTests.The_download_name_is_the_sanitized_display_name_and_nothing_else(stored: "evil‮fdp.exe") [< 1 ms]
+
+verdict: KILLED
+tree after the restore: clean

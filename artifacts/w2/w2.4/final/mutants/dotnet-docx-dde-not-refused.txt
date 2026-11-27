@@ -1,0 +1,36 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~A_dynamic_data_exchange_field_is_refused"
+mutant: a DDE field instruction is accepted
+files: src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+index 06d14ab..c75d9b9 100644
+--- a/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
++++ b/src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+@@ -95,7 +95,7 @@ public static class FileSniffer
+             {
+                 if (part.Length > MaxTextPartBytes) return false;
+                 using var text = part.Open();
+-                if (ContainsDdeField(text)) return false;
++                /* MUTANT: DDE fields are not looked for */
+             }
+ 
+             var rels = zip.Entries.Where(e => e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)).ToList();
+
+--- result ---
+  Failed Portico.Api.Tests.Round5DocxTests.A_dynamic_data_exchange_field_is_refused(body: "<w:p><w:r><w:instrText>DDE \"calc\" \"x\"</w:instr"···) [8 ms]
+  Failed Portico.Api.Tests.Round5DocxTests.A_dynamic_data_exchange_field_is_refused(body: "<w:p><w:r><w:instrText xml:space=\"preserve\"> DDE"···) [< 1 ms]
+  Failed Portico.Api.Tests.Round5DocxTests.A_dynamic_data_exchange_field_is_refused(body: "<w:p><w:fldSimple w:instr=\" DDEAUTO calc \"><w:r>"···) [< 1 ms]
+  Failed Portico.Api.Tests.Round5DocxTests.A_dynamic_data_exchange_field_is_refused(body: "<w:p><w:r><w:instrText> dde calc </w:instrText></w"···) [< 1 ms]
+Failed!  - Failed:     4, Passed:     0, Skipped:     0, Total:     4, Duration: 21 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 4
+  Failed Portico.Api.Tests.Round5DocxTests.A_dynamic_data_exchange_field_is_refused(body: "<w:p><w:r><w:instrText>DDE \"calc\" \"x\"</w:instr"···) [8 ms]
+  Failed Portico.Api.Tests.Round5DocxTests.A_dynamic_data_exchange_field_is_refused(body: "<w:p><w:r><w:instrText xml:space=\"preserve\"> DDE"···) [< 1 ms]
+  Failed Portico.Api.Tests.Round5DocxTests.A_dynamic_data_exchange_field_is_refused(body: "<w:p><w:fldSimple w:instr=\" DDEAUTO calc \"><w:r>"···) [< 1 ms]
+  Failed Portico.Api.Tests.Round5DocxTests.A_dynamic_data_exchange_field_is_refused(body: "<w:p><w:r><w:instrText> dde calc </w:instrText></w"···) [< 1 ms]
+
+verdict: KILLED
+tree after the restore: clean

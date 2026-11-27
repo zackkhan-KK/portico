@@ -1,0 +1,89 @@
+@page "/register/{formKey:regex(^[a-z][a-z0-9_]*$)}"
+@model FormModel
+@{
+    var form = Model.Form;
+    ViewData["Title"] = Model.PageTitle;
+}
+
+@switch (Model.View)
+{
+    case RegisterView.NotFound:
+        <h1>Form not found</h1>
+        <p>There is no open form at this address. Check the link you were given, or contact us using the details below.</p>
+        break;
+
+    case RegisterView.Unavailable:
+        <h1>This form is temporarily unavailable</h1>
+        <p>Nothing you entered could be saved correctly right now. Please try again later, or contact us using the details below.</p>
+        break;
+
+    case RegisterView.Received:
+        <h1>Submission received</h1>
+        <p>Your reference number is <strong class="reference">@Model.Reference</strong></p>
+        <p>Keep this number. You will need it if you contact us about this submission.</p>
+        break;
+
+    default:
+        @* WHY the summary (it has an h2) comes BEFORE the h1. This is the GOV.UK error-summary pattern, and it is
+           deliberate, not a heading-order slip. After a failed post the page reloads, and a screen-reader user
+           lands at the top of <main>: the first thing they must meet is what went wrong, not the page title they
+           already know. Placed first it also works with NO script (it is the first thing in the reading order and
+           the first stop for Tab), and with script portico.js moves focus to it, so it is announced at once.
+           The h1 still follows and still names the page; the summary's h2 is a heading for its own region.
+           It is a labelled group, not role="alert": focus moves to it, and an alert on top would announce twice.
+           The form-version notice (409) takes the same first place and the same focus treatment. *@
+        @if (Model.Notice is not null)
+        {
+            <p id="form-notice" class="notice" tabindex="-1">@Model.Notice</p>
+        }
+        @if (Model.Errors.Count > 0)
+        {
+            <div id="error-summary" class="error-summary" role="group" tabindex="-1" aria-labelledby="error-summary-title">
+                <h2 id="error-summary-title">There is a problem</h2>
+                <ul>
+                    @foreach (var error in Model.Errors)
+                    {
+                        <li>
+                            @if (error.FieldKey is not null)
+                            {
+                                <a href="#field-@error.FieldKey">@error.Message</a>
+                            }
+                            else
+                            {
+                                @error.Message
+                            }
+                        </li>
+                    }
+                </ul>
+            </div>
+        }
+        <h1>@form!.Title</h1>
+        @if (!string.IsNullOrWhiteSpace(form.Schema.Description))
+        {
+            <p class="lede">@form.Schema.Description</p>
+        }
+        <p>All fields are required unless marked optional.</p>
+        <form method="post" novalidate enctype="@(form.Schema.Fields.Any(f => f.IsFile) ? "multipart/form-data" : null)">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="idempotency_key" value="@Model.IdempotencyKey">
+            <input type="hidden" name="form_version" value="@form.Version">
+            @foreach (var part in form.Schema.Sections)
+            {
+                var fields = part.Fields.ToList();
+                if (fields.Count == 0) { continue; }
+                <div class="form-section">
+                    @if (!string.IsNullOrWhiteSpace(part.Title))
+                    {
+                        <h2>@part.Title</h2>
+                    }
+                    @foreach (var field in fields)
+                    {
+                        Model.Values.TryGetValue(field.Key, out var value);
+                        @await Html.PartialAsync("_Field", new FieldViewModel(field, value, Model.ErrorsFor(field.Key)))
+                    }
+                </div>
+            }
+            <button type="submit" class="button">Submit</button>
+        </form>
+        break;
+}

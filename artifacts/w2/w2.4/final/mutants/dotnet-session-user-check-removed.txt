@@ -1,0 +1,31 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~A_login_that_may_execute_the_function"
+mutant: set_document_scan_status no longer checks that the session user is the scanner
+files: db/migrations/011_submit_v2.sql
+
+--- patch ---
+diff --git a/db/migrations/011_submit_v2.sql b/db/migrations/011_submit_v2.sql
+index b21bc61..3e9ebeb 100644
+--- a/db/migrations/011_submit_v2.sql
++++ b/db/migrations/011_submit_v2.sql
+@@ -497,9 +497,6 @@ declare
+ begin
+   -- The wall: the LOGIN role of this connection is portico_scanner (or a member). set_config cannot change session_user, so a request
+   -- that has been talked into any actor cannot record a verdict. The actor check below stays as a tripwire.
+-  if not pg_has_role(session_user, 'portico_scanner', 'member') then
+-    raise exception 'scanner_only' using errcode = '42501';
+-  end if;
+   if v_tenant is null then
+     raise exception 'tenant_required' using errcode = '42501';
+   end if;
+
+--- result ---
+  Failed Portico.Api.Tests.ScannerWorkerTests.A_login_that_may_execute_the_function_but_is_not_the_scanner_is_refused_inside_the_function [186 ms]
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 190 ms - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.ScannerWorkerTests.A_login_that_may_execute_the_function_but_is_not_the_scanner_is_refused_inside_the_function [186 ms]
+
+verdict: KILLED
+tree after the restore: clean

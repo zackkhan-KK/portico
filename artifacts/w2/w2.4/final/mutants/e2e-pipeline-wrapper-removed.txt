@@ -1,0 +1,37 @@
+64ce45d73452472c7fbd026032ebfe021aeaf587
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: artifacts/w2/w2.2/round3/scripts/run.sh request-limits.spec.ts -g "57 MB|dripped|NO declared"  (the served app is rebuilt with the mutant)
+mutant: the LimitWatchingStream wrapper is removed (antiforgery turns a 413/408 into a bare 400; no body deadline)
+files: src/Portico.Api/Web/PublicIntakePipeline.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Web/PublicIntakePipeline.cs b/src/Portico.Api/Web/PublicIntakePipeline.cs
+index f859353..a993e59 100644
+--- a/src/Portico.Api/Web/PublicIntakePipeline.cs
++++ b/src/Portico.Api/Web/PublicIntakePipeline.cs
+@@ -129,7 +129,7 @@ public sealed class PublicIntakePipeline(IConfiguration configuration, IHostEnvi
+         // header is waiting for something that never comes. (No claim about the protocol is needed: the deadline covers every method that may carry a body.)
+         var mayCarryBody = !(HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method) || HttpMethods.IsOptions(context.Request.Method));
+         if (mayCarryBody || context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
+-            context.Request.Body = new LimitWatchingStream(context.Request.Body, context, DateTime.UtcNow + (bodyDeadline ?? TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds)));
++            { /* MUTANT: no wrapper */ }
+ 
+         try
+         {
+
+--- result ---
+count probe ok: attachments /var/folders/zs/hdvt0rq12_9chnmyrpjwklzh0000gn/T/portico-run.fQGuxq/attachments, body deadline 20, unverified: none
+  ✘  1 [e2e] › e2e/request-limits.spec.ts:95:3 › public form: request limits on the served app › a CHUNKED 5 MB urlencoded post to the form is a 413 (the 256 KB cap for non-multipart bodies holds with no declared length) (640ms)
+  ✓  2 [e2e] › e2e/request-limits.spec.ts:126:3 › public form: request limits on the served app › a 57 MB multipart post that declares its length is a 413 page and stores nothing (553ms)
+  ✘  3 [e2e] › e2e/request-limits.spec.ts:140:3 › public form: request limits on the served app › a 57 MB multipart post with NO declared length (chunked) is the same 413 page, not a blank 400 (263ms)
+  ✘  4 [e2e] › e2e/request-limits.spec.ts:186:3 › public form: request limits on the served app › a body dripped at about 300 bytes a second (above Kestrel's own floor) is ended by the body deadline (1.3m)
+  3 failed
+  1 passed (1.4m)
+
+failing tests named: 3
+  ✘  1 [e2e] › e2e/request-limits.spec.ts:95:3 › public form: request limits on the served app › a CHUNKED 5 MB urlencoded post to the form is a 413 (the 256 KB cap for non-multipart bodies holds with n
+  ✘  3 [e2e] › e2e/request-limits.spec.ts:140:3 › public form: request limits on the served app › a 57 MB multipart post with NO declared length (chunked) is the same 413 page, not a blank 400 (263ms)
+  ✘  4 [e2e] › e2e/request-limits.spec.ts:186:3 › public form: request limits on the served app › a body dripped at about 300 bytes a second (above Kestrel's own floor) is ended by the body deadline (1.
+
+verdict: KILLED
+tree after the restore: clean
