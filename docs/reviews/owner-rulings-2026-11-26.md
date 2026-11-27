@@ -724,3 +724,74 @@ findings is a valid report.
 Do not redesign flows 3 and 4; they are on main and passing. Specs are needed
 for what is coming and has none: the business portal and claim screens (W3), and
 export (W5).
+
+---
+
+## 15. Communication topology. Who may speak to whom, and about what.
+
+Asked by the owner, 27 Nov, about W9. The answer applies to every window, so it
+is written once here and governs W2 to W9.
+
+### 15.1 There is no message bus. The repository is the channel.
+
+Each window is a separate session in a separate worktree. No window can send a
+message to another; there is nothing to send it over. "Speaking" between windows
+means exactly two things: a committed artefact that another window reads, and a
+dispatch prompt the supervisor writes. Any topology described here is really a
+rule about what gets committed and who acts on it.
+
+### 15.2 Reading is direct, unrestricted, and encouraged
+
+Every window reads every committed document, with no routing and no permission:
+`docs/design/surface-*.md`, the component inventory, migration contracts, review
+lists, `DESIGN-DIRECTION.md`, `STATUS.md`, this rulings file, another
+workstream's code.
+
+This needs saying because rulings 13 and 14 told W8 and W9 to "never contact
+another stream," and that could be misread as "do not read their work." The
+opposite is intended. W3 reads W9's spec straight from the repository and builds
+from it; that is the mechanism, not a workaround. A spec nobody reads without
+being told to is a spec that does nothing.
+
+### 15.3 Asking, assigning, rejecting and escalating go through the supervisor
+
+Only the supervisor dispatches work, and that is §1, not a new rule. So:
+
+- W9 does not hand a spec to W3 as an instruction, or open a rework list with it.
+- W8 does not take a finding to the workstream that caused it.
+- No window rejects another window's work. Findings go to the supervisor, which
+  decides.
+- A workstream needing a component W9 has not built requests it through the
+  supervisor, and does not build its own.
+
+Nothing here lets a window negotiate a standard with another window. That is the
+reason for the shape: two streams agreeing to lower a bar between themselves is
+precisely what a single decision-maker prevents.
+
+### 15.4 W8 and W9 are peers, and neither outranks the SMEs
+
+`inspector-ux` audits W9's output. `design-lead` reviews built surfaces against
+W9's specs. Neither has authority over the other, over a feature workstream, or
+over `sme-accessibility`, whose WCAG findings remain authoritative. When they
+disagree the supervisor arbitrates, exactly as §5.5 already has it arbitrating
+between SMEs.
+
+### 15.5 The W8 and W9 overlap, bounded
+
+Both look at surfaces, so without a line they report the same thing twice and
+charge the supervisor twice for it. The line:
+
+- `design-lead` asks **"was what we specified actually built?"** Conformance to
+  the spec.
+- `inspector-ux` asks **"does this work for a person, and is the spec itself
+  wrong?"** It is free to find that the specification is the defect, which is the
+  reason an independent auditor exists at all.
+
+They do not both review the same surface in the same cycle.
+
+### 15.6 The combined finding budget
+
+Ten findings from W8 and ten from W9 is twenty reports per cycle arriving at the
+one reviewer that ruling 11 identified as the constraint on 8 Dec. So when both
+are at their cap, the supervisor takes W8's first, because defects outrank
+polish, and may defer W9's report by one cycle. Not two.
