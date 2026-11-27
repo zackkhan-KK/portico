@@ -33,6 +33,8 @@ cp "$ROOT/db/migrations/009_business_write_split.sql" "$SCRATCH/main009/"
 git -C "$ROOT" archive "$W1_REF" db/migrations | tar -x -C "$SCRATCH/w1"
 cp "$SCRATCH"/w1/db/migrations/*.sql "$SCRATCH/w1009/"
 cp "$ROOT/db/migrations/009_business_write_split.sql" "$SCRATCH/w1009/"
+# 001-008 only (the ref may already contain a 009: it is removed here, and replaced by this checkout's above)
+mkdir -p "$SCRATCH/w108" && cp "$SCRATCH"/w1/db/migrations/00[1-8]_*.sql "$SCRATCH/w108/"
 { echo "W1 ref: $W1_REF"; git -C "$ROOT" rev-parse "$W1_REF"; ls "$SCRATCH/w1/db/migrations"; } > "$OUT/w1-ref.txt"
 
 mkdb() { # <db> <migrations-dir>
@@ -55,6 +57,7 @@ runsuite() { # <db> <suite> <log> [continue]   continue = keep going after a fai
 }
 
 echo "== 1 red-main";       mkdb ev_a "$SCRATCH/main"     && runsuite ev_a write_split_009_test.sql "$OUT/1-red-main-write_split.log" continue
+echo "== 1b red-008";       mkdb ev_h "$SCRATCH/w108"     && runsuite ev_h write_split_009_test.sql "$OUT/1b-red-008-write_split.log" continue
 echo "== 2 green-main009";  mkdb ev_b "$SCRATCH/main009"  && runsuite ev_b write_split_009_test.sql "$OUT/2-green-main009-write_split.log"
 echo "== 3 green-008009";   mkdb ev_c "$SCRATCH/w1009"    && runsuite ev_c write_split_009_test.sql "$OUT/3-green-008009-write_split.log"
 echo "== 4 cc-main009";     mkdb ev_d "$SCRATCH/main009"  && runsuite ev_d control_coverage_test.sql "$OUT/4-cc-main009.log"
@@ -129,5 +132,5 @@ psql -X -q -d postgres -c "drop database if exists ev_a with (force)" -c "drop d
   -c "drop database if exists ev_c with (force)" -c "drop database if exists ev_d with (force)" \
   -c "drop database if exists ev_e with (force)" -c "drop database if exists ev_f with (force)" \
   -c "drop database if exists ev_g with (force)" -c "drop database if exists ev_n with (force)" \
-  -c "drop database if exists ev_r with (force)" >/dev/null 2>&1
+  -c "drop database if exists ev_r with (force)" -c "drop database if exists ev_h with (force)" >/dev/null 2>&1
 echo "done; logs in $OUT"
