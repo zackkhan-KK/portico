@@ -53,6 +53,10 @@ done
   || fail "a column added by 011 remains"
 [[ "$(q "select count(*) from pg_policies where (tablename = 'upload_intent' and policyname = 'definer_delete') or (tablename = 'submission_document' and policyname in ('definer_select','definer_update'))")" == 0 ]] \
   || fail "a policy added by 011 remains"
+[[ "$(q "select count(*) from pg_trigger where tgname like 'submission_document_scan_guard%'")" == 0 ]] || fail "a scan_status trigger added by 011 remains"
+[[ "$(q "select to_regprocedure('submission_document_scan_guard()') is null")" == t ]] || fail "the scan_status trigger function remains"
+[[ "$(q "select count(*) from pg_constraint where conname = 'submission_document_checksum_check'")" == 0 ]] || fail "the document checksum check remains"
+[[ "$(q "select to_regclass('upload_intent_sweep_idx') is null")" == t ]] || fail "the sweep index remains"
 [[ "$(q "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and has_table_privilege('portico_definer', c.oid, 'delete')")" == 0 ]] \
   || fail "portico_definer still has DELETE somewhere"
 [[ "$(q "select has_table_privilege('portico_definer', 'submission_document', 'select') or has_column_privilege('portico_definer', 'submission_document', 'scan_status', 'update')")" == f ]] \

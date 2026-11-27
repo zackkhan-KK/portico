@@ -5,26 +5,34 @@
 --     over (key, form, version, validated data, file checksums). A key used again with a different payload, or
 --     against a different form, raises 'idempotency_conflict' (22023); an identical replay returns the original
 --     reference. Before this, 004 returned the first submission's reference to ANY caller presenting the key.
---       - a replay that makes no payload claim (null hash) still returns the original: only the application
---         computes the hash, so the caller who could bypass the check by sending null is already the application;
---       - a stored hash of null (a row from before 011, or from a caller that sent none) conflicts with a
---         replay that DOES present a hash: they are different claims.
+--       - a stored hash that is NOT null must be matched EXACTLY: a replay that sends no hash is a conflict, so
+--         leaving the claim out is not a way to read the original reference;
+--       - a stored hash of NULL (a row from before 011, or one made by a caller that sent none) is accepted on a
+--         replay whatever it presents. That is the one documented gap, and it closes itself: no 011-era row has a null
+--         hash when the application made it.
 --  2. FORM VERSION. public_submit takes the version the visitor saw. A stale one raises 'form_version_changed'
 --     (22023) before anything is written. The argument is optional (null = no assertion) so older callers keep
---     working; the application always passes it. An identical REPLAY is answered before the version is looked at:
---     a visitor who double-submits after the form moved on gets their own reference, not an error.
+--     working; the application always passes it. A REPLAY is answered before the version is looked at, but the version
+--     is part of the hash the application computes: a replay after the form was bumped arrives with a different hash
+--     and is a conflict (409), not the original reference.
 --  3. UPLOAD METADATA. upload_intent gains filename (<= 255 characters) and checksum (64 lowercase hex);
 --     issue_upload_intent takes both and public_submit copies them into submission_document
 --     (filename = coalesce(intent.filename, storage_key), checksum = coalesce(intent.checksum, '')).
 --  4. was_created. public_submit returns it as a fourth column, so the caller can delete a REPLAY's files at once.
 --  5. THE SWEEP. list_tenant_ids() (the hourly sweep walks the tenants), list_unconsumed_upload_keys and
---     delete_unconsumed_upload_keys. The delete removes only intents that are unconsumed, older than the
---     interval, in the session tenant, and named in the list, and returns the keys it removed so the caller deletes
---     their files only AFTER the rows are gone: the database never points at a missing file.
+--     delete_unconsumed_upload_keys. An intent is eligible when it is unconsumed and expires_at <= now() - p_older_than
+--     (0 for the sweep: expired; a negative interval lets a request clean up its OWN unconsumed keys). The delete removes
+--     only eligible intents in the session tenant that are NAMED in the list, re-checking consumed_at, and returns the
+--     keys it removed so the caller deletes their files only AFTER the rows are gone, and only those.
 --  6. THE AUDITED SCAN VERDICT. set_document_scan_status(document, status, detail): pending -> clean | infected |
---     skipped and nothing else. Every call writes an audit row, rejected ones included. To keep that row, a rejection
---     RETURNS an outcome rather than raising (a raise rolls the whole transaction back, the audit row too); the
---     application raises on any outcome but 'applied'.
+--     skipped and nothing else, enforced TWICE: here, and by a trigger on the table that even the migration role cannot
+--     get past. Every call writes an audit row, rejected ones included. To keep that row, a rejection RETURNS an outcome
+--     rather than raising (a raise rolls the whole transaction back, the audit row too): THE CALLER COMMITS, THEN RAISES
+--     on any outcome but 'applied'. 'scan_failed' is the outcome for a scan that could not give a verdict (clamd
+--     unreachable, timeout, size exceeded): the document stays pending and the reason is audited.
+--  7. BORN PENDING. A trigger refuses an INSERT into submission_document by portico_app with any scan_status but pending
+--     (009 let staff insert rows; a born-clean row would skip the scan). public_submit, which runs as the definer, is
+--     the only writer the application has.
 --
 -- Definer rules from 008: owned by portico_definer, search_path pinned IN the definition, EXECUTE to portico_app only
 -- and revoked from public. New privileges for portico_definer, each tenant-bounded by a policy (policies are the
@@ -47,21 +55,56 @@ alter table submission    add column if not exists payload_hash text;
 alter table upload_intent add column if not exists filename     text;
 alter table upload_intent add column if not exists checksum     text;
 
+-- Added NOT VALID, then validated: adding a check validated in one step holds an ACCESS EXCLUSIVE lock while it scans the
+-- table; NOT VALID takes only a brief lock, and VALIDATE scans under a weaker one. It raises if an existing row breaks the rule.
 do $r$
+declare c record;
 begin
-  if not exists (select 1 from pg_constraint where conrelid = 'submission'::regclass and conname = 'submission_payload_hash_check') then
-    alter table submission add constraint submission_payload_hash_check
-      check (payload_hash is null or payload_hash ~ '^[0-9a-f]{64}$');
-  end if;
-  if not exists (select 1 from pg_constraint where conrelid = 'upload_intent'::regclass and conname = 'upload_intent_checksum_check') then
-    alter table upload_intent add constraint upload_intent_checksum_check
-      check (checksum is null or checksum ~ '^[0-9a-f]{64}$');
-  end if;
-  if not exists (select 1 from pg_constraint where conrelid = 'upload_intent'::regclass and conname = 'upload_intent_filename_check') then
-    alter table upload_intent add constraint upload_intent_filename_check
-      check (filename is null or (char_length(filename) between 1 and 255));
-  end if;
+  for c in select * from (values
+      ('submission',          'submission_payload_hash_check',      'payload_hash is null or payload_hash ~ ''^[0-9a-f]{64}$'''),
+      ('upload_intent',       'upload_intent_checksum_check',       'checksum is null or checksum ~ ''^[0-9a-f]{64}$'''),
+      ('upload_intent',       'upload_intent_filename_check',       'filename is null or (char_length(filename) between 1 and 255)'),
+      ('submission_document', 'submission_document_checksum_check', 'checksum = '''' or checksum ~ ''^[0-9a-f]{64}$''')
+    ) as v(tbl, name, expr)
+  loop
+    if not exists (select 1 from pg_constraint where conname = c.name and conrelid = c.tbl::regclass) then
+      execute format('alter table %I add constraint %I check (%s) not valid', c.tbl, c.name, c.expr);
+    end if;
+    execute format('alter table %I validate constraint %I', c.tbl, c.name);
+  end loop;
 end $r$;
+
+-- The sweep and its list read by expiry, per tenant, over unconsumed rows only.
+create index if not exists upload_intent_sweep_idx on upload_intent (tenant_id, expires_at) where consumed_at is null;
+
+-- ---------------------------------------------------------------------------
+-- scan_status: born pending, and only ever pending -> a verdict (review items 3 and 4).
+-- Plain (SECURITY INVOKER) trigger functions. The terminal-state trigger fires for EVERY role, the migration role included.
+-- The born-pending trigger refuses portico_app only (current_user, so public_submit as the definer is unaffected), because
+-- fixtures and migrations legitimately create documents in any state as the privileged role.
+-- ---------------------------------------------------------------------------
+create or replace function submission_document_scan_guard() returns trigger
+language plpgsql set search_path = pg_catalog, public, pg_temp as $fn$
+begin
+  if tg_op = 'INSERT' then
+    if new.scan_status <> 'pending' and current_user = 'portico_app' then
+      raise exception 'scan_status_must_start_pending' using errcode = '42501';
+    end if;
+    return new;
+  end if;
+  if new.scan_status is distinct from old.scan_status
+     and not (old.scan_status = 'pending' and new.scan_status in ('clean', 'infected', 'skipped')) then
+    raise exception 'scan_status_transition_refused: % -> %', old.scan_status, new.scan_status;
+  end if;
+  return new;
+end $fn$;
+
+drop trigger if exists submission_document_scan_guard_ins on submission_document;
+create trigger submission_document_scan_guard_ins before insert on submission_document
+  for each row execute function submission_document_scan_guard();
+drop trigger if exists submission_document_scan_guard_upd on submission_document;
+create trigger submission_document_scan_guard_upd before update of scan_status on submission_document
+  for each row execute function submission_document_scan_guard();
 
 -- ---------------------------------------------------------------------------
 -- Privileges and policies for the new definer work
@@ -176,8 +219,9 @@ begin
     from submission s join form_definition f on f.id = s.form_definition_id
     where s.tenant_id = p_tenant and s.idempotency_key = p_idempotency_key;
     if found then
+      -- A stored hash must be matched exactly (a replay that sends none is a conflict); a stored NULL (pre-011) is accepted.
       if v_existing.form_key is distinct from p_form_key
-         or (p_payload_hash is not null and v_existing.payload_hash is distinct from p_payload_hash) then
+         or (v_existing.payload_hash is not null and p_payload_hash is distinct from v_existing.payload_hash) then
         raise exception 'idempotency_conflict' using errcode = '22023';
       end if;
       return query select v_existing.id, v_existing.reference, v_existing.business_id, false;
@@ -244,7 +288,8 @@ begin
 
   -- Attach only keys issued to THIS tenant, unconsumed and unexpired.
   if p_storage_keys is not null then
-    foreach v_key in array p_storage_keys loop
+    -- Locked in KEY ORDER: two requests naming the same keys in opposite orders would otherwise deadlock on the row locks.
+    foreach v_key in array (select coalesce(array_agg(k order by k), array[]::text[]) from unnest(p_storage_keys) as k) loop
       select * into v_intent from upload_intent u
       where u.tenant_id = p_tenant and u.storage_key = v_key
         and u.consumed_at is null and u.expires_at > now()
@@ -291,8 +336,8 @@ begin
   perform assert_session_tenant(p_tenant);
   return query
     select u.storage_key from upload_intent u
-    where u.tenant_id = p_tenant and u.consumed_at is null and u.created_at < now() - p_older_than
-    order by u.created_at
+    where u.tenant_id = p_tenant and u.consumed_at is null and u.expires_at <= now() - p_older_than
+    order by u.expires_at, u.storage_key
     limit 1000;
 end $fn$;
 
@@ -306,7 +351,7 @@ begin
     where u.tenant_id = p_tenant
       and u.storage_key = any(p_keys)
       and u.consumed_at is null
-      and u.created_at < now() - p_older_than
+      and u.expires_at <= now() - p_older_than
     returning u.storage_key;
 end $fn$;
 
@@ -317,10 +362,11 @@ create or replace function set_document_scan_status(p_document_id uuid, p_status
 returns table (outcome text, status text)
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
 declare
-  v_tenant  uuid := app_tenant();
-  v_doc     record;
-  v_outcome text;
-  v_now     text;
+  v_tenant    uuid := app_tenant();
+  v_requested text := left(p_status, 32);
+  v_doc       record;
+  v_outcome   text;
+  v_now       text;
 begin
   if v_tenant is null then
     raise exception 'tenant_required' using errcode = '42501';
@@ -333,25 +379,29 @@ begin
 
   if app_actor_type() = 'business' then
     v_outcome := 'rejected_actor';
-  elsif p_status is null or p_status not in ('clean', 'infected', 'skipped') then
+  elsif v_requested is null or v_requested not in ('clean', 'infected', 'skipped', 'scan_failed') then
     v_outcome := 'rejected_invalid_status';
   elsif v_doc.id is null then
     v_outcome := 'not_found';
   elsif v_doc.scan_status <> 'pending' then
     v_outcome := 'rejected_terminal';
+  elsif v_requested = 'scan_failed' then
+    v_outcome := 'scan_failed';                 -- no verdict: the document stays pending, the reason is audited
   else
-    update submission_document set scan_status = p_status where id = v_doc.id and tenant_id = v_tenant;
+    update submission_document set scan_status = v_requested where id = v_doc.id and tenant_id = v_tenant;
     v_outcome := 'applied';
   end if;
 
-  v_now := case when v_outcome = 'applied' then p_status else v_doc.scan_status end;
+  v_now := case when v_outcome = 'applied' then v_requested else v_doc.scan_status end;
 
   insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
   values (v_tenant, 'system',
-          case when v_outcome = 'applied' then 'document.scan_status_set' else 'document.scan_status_rejected' end,
+          case v_outcome when 'applied' then 'document.scan_status_set'
+                         when 'scan_failed' then 'document.scan_failed'
+                         else 'document.scan_status_rejected' end,
           'submission_document', p_document_id,
           jsonb_strip_nulls(jsonb_build_object(
-            'requested', p_status, 'outcome', v_outcome, 'from', v_doc.scan_status,
+            'requested', v_requested, 'outcome', v_outcome, 'from', v_doc.scan_status,
             'caller_actor_type', nullif(app_actor_type(), 'none'), 'detail', left(p_detail, 500))));
 
   return query select v_outcome, v_now;
