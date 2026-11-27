@@ -133,7 +133,9 @@ case "$step" in
       docker volume ls --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Name}}'
       docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E "^portico-(app|migrate):$TAG"
       echo
-      [[ "$init" == true && "$(app_health)" == healthy ]] && echo "UP: PASS (the stack is healthy and the running app has HostConfig.Init=true)" || echo "UP: FAIL (app health $(app_health), HostConfig.Init=$init)"
+      px="$(docker inspect -f '{{.State.Status}}' "${PROJECT}-proxy-1" 2>/dev/null)"; dbp="$(nc -z 127.0.0.1 "$DBPORT" && echo open || echo closed)"; tlsp="$(nc -z 127.0.0.1 "$PORT" && echo open || echo closed)"
+      echo "proxy container: ${px:-none}; proxy HTTPS port $PORT: $tlsp; published database port $DBPORT: $dbp"
+      [[ "$init" == true && "$(app_health)" == healthy && "$px" == running && "$tlsp" == open && "$dbp" == open ]] && echo "UP: PASS (every service is up, the proxy answers on its port, and the running app has HostConfig.Init=true)" || echo "UP: FAIL (app health $(app_health), HostConfig.Init=$init, proxy ${px:-none}, ports $tlsp/$dbp)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 
@@ -623,11 +625,11 @@ case "$step" in
       a="$(flood 70 -H "$h" -H 'X-Forwarded-For: 203.0.113.10' "$url")"; b="$(flood 1 -H "$h" -H 'X-Forwarded-For: 203.0.113.20' "$url")"
       echo "70 requests as A (203.0.113.10): $a"; echo "1 request as B (203.0.113.20): $b"
       grep -q 429 <<< "$a" && ! grep -q 429 <<< "$b" && echo "GREEN holds: A is limited, B is served (the key follows X-Forwarded-For from the gateway)" || { echo "GREEN did NOT hold"; bad=$((bad + 1)); }
-      echo; echo "### THROUGH THE PROXY (the reference Caddyfile at 172.28.0.2): two client containers on the edge network; a spoofed X-Forwarded-For must change nothing"
+      echo; echo "### THROUGH THE PROXY (the reference Caddyfile at 172.28.0.250): two client containers on the edge network; a spoofed X-Forwarded-For must change nothing"
       dc up -d --no-deps --force-recreate app > /dev/null 2>&1; wait_health healthy 150
       cb="$(docker run -d --rm --network "${PROJECT}_edge" --entrypoint sleep "portico-app:$TAG" 600)"
       cbip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$cb")"
-      R="--resolve lakeforest.localhost:443:172.28.0.2"
+      R="--resolve lakeforest.localhost:443:172.28.0.250"
       ca="$(docker run --rm --network "${PROJECT}_edge" --entrypoint sh "portico-app:$TAG" -c "for i in \$(seq 1 70); do curl -sk -o /dev/null -w '%{http_code}\n' $R -H 'X-Forwarded-For: $cbip' https://lakeforest.localhost/api/auth/probe; done | sort | uniq -c | tr '\n' ' '")"
       cbo="$(docker exec "$cb" sh -c "curl -sk -o /dev/null -w '%{http_code}' $R https://lakeforest.localhost/api/auth/probe")"
       echo "client A, 70 requests, each claiming to be client B ($cbip): $ca"; echo "client B, 1 request, honest: $cbo"
