@@ -91,6 +91,7 @@ services.AddSingleton<IEndpointModule, ClaimInvitationEndpoints>();
 
 // Claim invitations are delivered through ONE interface. The only implementation writes to a local file outbox
 // (Mail:OutboxPath); a real mail provider is an owner decision and replaces this one registration.
+services.AddSingleton<OutboxLocation>();
 services.AddSingleton<IClaimMailer, FileOutboxClaimMailer>();
 
 var app = builder.Build();

@@ -23,13 +23,12 @@ public interface IClaimMailer
 /// The file contains the claim link, so the directory is as sensitive as the tokens it holds: keep it off
 /// shared storage, and expect it to be replaced by a real mailer.
 /// </summary>
-public sealed class FileOutboxClaimMailer(IConfiguration config, IHostEnvironment env) : IClaimMailer
+public sealed class FileOutboxClaimMailer(OutboxLocation location) : IClaimMailer
 {
     public async Task SendAsync(ClaimInvitationMessage message, CancellationToken ct)
     {
-        var dir = config["Mail:OutboxPath"];
-        if (string.IsNullOrWhiteSpace(dir)) dir = Path.Combine(env.ContentRootPath, "outbox");
-        Directory.CreateDirectory(dir);
+        var dir = location.Directory;
+        location.Ensure();
 
         var body = JsonSerializer.Serialize(new
         {
