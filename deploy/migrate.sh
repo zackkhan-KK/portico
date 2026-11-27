@@ -47,11 +47,14 @@ done
 [[ $n -gt 0 ]] || fail "no migrations in /migrations"
 
 if [[ -n "${PORTICO_SEED_FILES:-}" ]]; then
-  # The seeds insert fixed rows and are not re-runnable, so they load only into a database that has no tenant yet.
+  # The seeds insert fixed rows and are not re-runnable, so they load only into a database that has no tenant yet, and ALL of them in ONE transaction (psql -1): a seed
+  # that fails half way leaves no tenant behind, so the next run sees an empty database and loads it again instead of skipping a half-seeded one.
   if [[ "$(psql_ -At -d "$PGDATABASE" -c 'select count(*) from tenant')" == 0 ]]; then
-    echo "==> seed"
+    echo "==> seed (one transaction)"
     IFS=: read -ra seeds <<< "$PORTICO_SEED_FILES"
-    for s in "${seeds[@]}"; do echo "    $s"; psql_ -d "$PGDATABASE" -f "/seed/$s"; done
+    files=()
+    for s in "${seeds[@]}"; do echo "    $s"; files+=(-f "/seed/$s"); done
+    psql_ -1 -d "$PGDATABASE" "${files[@]}"
   else
     echo "==> seed skipped: the database already has tenants"
   fi

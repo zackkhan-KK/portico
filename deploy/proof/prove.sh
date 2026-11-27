@@ -248,6 +248,41 @@ case "$step" in
     } 2>&1 | sanitise > "$LOG"
     tail -6 "$LOG" ;;
 
+  seed-once)
+    # The seed guard is what lets the migration job run on every deploy: it must load the seed into an EMPTY database and never touch a populated one.
+    ensure_env
+    mut="$DIR/migrate-noguard.sh"
+    sed 's/ == 0 \]\]; then/ != never ]]; then/' "$ROOT/deploy/migrate.sh" > "$mut"; chmod 755 "$mut"
+    {
+      header
+      echo "### the stack is up and its database is populated"
+      t0="$(psql_db -c 'select count(*) from tenant')"; f0="$(psql_db -c 'select count(*) from form_definition')"; echo "tenants=$t0 form_definitions=$f0"
+      echo "the mutant of deploy/migrate.sh: $(cmp -s "$mut" "$ROOT/deploy/migrate.sh" && echo 'IDENTICAL (the mutation did not apply)' || echo 'the guard condition made always true')"
+      echo; echo "### RED: the guard removed, the migration job run against the populated database"
+      out="$(dc run --rm --no-deps -v "$mut:/usr/local/bin/migrate.sh:ro" migrate 2>&1)"; rc=$?
+      echo "$out" | grep -E "^==> seed|ERROR|DETAIL" | head -4; echo "exit=$rc"
+      [[ $rc -ne 0 ]] && echo "RED: without the guard the seed collides with the existing tenant (exit $rc)" || echo "RED NOT REPRODUCED: the unguarded script succeeded"
+      echo; echo "### GREEN: the real script against the same populated database"
+      out="$(dc run --rm --no-deps migrate 2>&1)"; rc=$?
+      echo "$out" | grep -E "^==> seed|ERROR|migrate ok" | head -4; echo "exit=$rc"
+      t1="$(psql_db -c 'select count(*) from tenant')"; f1="$(psql_db -c 'select count(*) from form_definition')"
+      echo "tenants=$t1 form_definitions=$f1"
+      [[ $rc -eq 0 && "$t0/$f0" == "$t1/$f1" ]] && echo "GREEN: the seed was skipped and nothing changed" || echo "GREEN FAILED"
+      echo; echo "### a seed that fails half way leaves nothing behind (a scratch database in the same server: portico_seedtest)"
+      sdb=(-e PGDATABASE=portico_seedtest)
+      out="$(dc run --rm --no-deps "${sdb[@]}" -e PORTICO_SEED_FILES=001_lakeforest.sql:seed-broken.sql -v "$ROOT/deploy/proof/seed-broken.sql:/seed/seed-broken.sql:ro" migrate 2>&1)"; rc=$?
+      echo "$out" | grep -E "^==> seed|ERROR" | head -4; echo "exit=$rc (a failing seed must fail the job)"
+      echo "tenants left behind: $(psql_db -d portico_seedtest -c 'select count(*) from tenant')"
+      echo "-- the same database, the seed fixed:"
+      out="$(dc run --rm --no-deps "${sdb[@]}" -e PORTICO_SEED_FILES=001_lakeforest.sql migrate 2>&1)"; echo "$out" | grep -E "^==> seed|ERROR|migrate ok"
+      echo "tenants: $(psql_db -d portico_seedtest -c "select string_agg(slug, ',') from tenant")"
+      echo "-- and once more (a re-run):"
+      out="$(dc run --rm --no-deps "${sdb[@]}" -e PORTICO_SEED_FILES=001_lakeforest.sql migrate 2>&1)"; echo "$out" | grep -E "^==> seed|ERROR|migrate ok"
+      echo "tenants: $(psql_db -d portico_seedtest -c "select string_agg(slug, ',') from tenant")"
+      docker exec -e PGPASSWORD="$(envval POSTGRES_PASSWORD)" "${PROJECT}-db-1" psql -X -q -U postgres -d postgres -c 'drop database portico_seedtest' > /dev/null 2>&1
+    } 2>&1 | sanitise > "$LOG"
+    tail -30 "$LOG" ;;
+
   down) dc down -v --remove-orphans 2>&1 | tail -3 ;;
 
   *) sed -n '2,14p' "$0"; exit 64 ;;
