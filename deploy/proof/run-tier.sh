@@ -27,6 +27,7 @@ rc=0
 for s in "$@"; do
   case "$s" in
     refuse) PROOF_LOG="$tier-refuse" deploy/proof/prove.sh refuse $keys ;;
+    refuse-no-init) PROOF_NO_INIT=1 PROOF_LOG="$tier-refuse-red-no-init" deploy/proof/prove.sh refuse "${keys%% *}" ;;   # the red record for `init: true`
     *) PROOF_LOG="$tier-$s" deploy/proof/prove.sh "$s" ;;
   esac | tail -8
   [[ ${PIPESTATUS[0]} -eq 0 ]] || rc=1
