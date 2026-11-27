@@ -339,7 +339,7 @@ public sealed class BusinessRecordsTests(PorticoFixture fx)
 
         var error = (await JsonOf(response)).GetProperty("error");
         Assert.Equal("validation_failed", error.GetProperty("code").GetString());
-        Assert.False(string.IsNullOrWhiteSpace(error.GetProperty("details").GetProperty("website").GetString()));
+        Assert.False(string.IsNullOrWhiteSpace(error.GetProperty("fields").GetProperty("website").GetString()));
     }
 
     [Fact]

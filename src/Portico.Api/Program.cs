@@ -77,6 +77,7 @@ services.AddSingleton<IEndpointModule, StaffAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();
 services.AddSingleton<IEndpointModule, BusinessAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffSubmissionsEndpoints>();
+services.AddSingleton<IEndpointModule, Portico.Api.Features.Business.BusinessRecordsEndpoints>();
 
 var app = builder.Build();
 

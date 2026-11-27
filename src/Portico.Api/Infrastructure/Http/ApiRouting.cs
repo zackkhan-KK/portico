@@ -44,6 +44,20 @@ public static class ApiRouting
                 return await next(ctx);
             });
         }
+        if (prefix.StartsWith("/api/business/", StringComparison.Ordinal))
+        {
+            // The business portal's own routes (sign-in lives under /api/auth/business and sets its own headers):
+            // a signed-in business's record is per-session, so never stored and keyed on the cookie, and a write
+            // must come from this site as JSON (SameOriginWrites). The guard runs first, so a refused write has
+            // touched nothing, and it answers the same whether or not the caller is signed in.
+            group.AddEndpointFilter(async (ctx, next) =>
+            {
+                var headers = ctx.HttpContext.Response.Headers;
+                headers.CacheControl = "no-store";
+                headers.Vary = "Cookie";
+                return SameOriginWrites.Check(ctx.HttpContext.Request) ?? await next(ctx);
+            });
+        }
         group.AddEndpointFilter(async (ctx, next) =>
         {
             var result = await next(ctx);
@@ -85,6 +99,19 @@ public static class ApiRouting
             return result;
         });
         return group;
+    }
+
+    /// <summary>Role gate for the business portal: 401 unless this request is a signed-in business account.</summary>
+    public static TBuilder RequireBusiness<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        builder.AddEndpointFilter(async (ctx, next) =>
+        {
+            var session = ctx.HttpContext.RequestServices.GetRequiredService<SessionContext>();
+            if (!session.IsBusiness || session.AccountId is null) return Http.ApiErrors.Unauthenticated();
+            return await next(ctx);
+        });
+        return builder;
     }
 
     public static TBuilder RequireStaff<TBuilder>(this TBuilder builder, StaffRole minimum)

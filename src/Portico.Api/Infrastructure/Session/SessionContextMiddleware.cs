@@ -76,6 +76,9 @@ public sealed partial class SessionContextMiddleware(RequestDelegate next)
         if ((path.StartsWithSegments("/api/staff") && !session.IsStaff)
             || (path.StartsWithSegments("/api/business") && !session.IsBusiness))
         {
+            // This 401 is written before routing, so the groups' own no-store filters never run for it: say it here.
+            ctx.Response.Headers.CacheControl = "no-store";
+            ctx.Response.Headers.Vary = "Cookie";
             await ApiErrors.Unauthenticated().ExecuteAsync(ctx);
             return;
         }
