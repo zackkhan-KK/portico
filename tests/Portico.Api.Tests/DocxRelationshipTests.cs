@@ -35,7 +35,10 @@ public sealed class DocxRelationshipTests
     [Fact]
     public void A_docx_whose_relationships_stay_inside_the_file_is_accepted()
     {
-        var bytes = Build([("word/_rels/document.xml.rels", Utf8(Rels("Target=\"styles.xml\"")))]);
+        // (An attachedTemplate-typed relationship is refused whatever it points at since round 4: this one is a plain styles relationship.)
+        var rels = "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+                   "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>";
+        var bytes = Build([("word/_rels/document.xml.rels", Utf8(rels))]);
 
         Assert.Equal(Docx, Sniff(bytes));
     }

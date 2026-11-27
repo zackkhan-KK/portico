@@ -10,7 +10,11 @@
 //    has no sound record, is "not this type" before System.IO.Compression is asked to open it;
 //  - entries are LISTED and never extracted, except the small relationship parts, which are read (bounded) to refuse a
 //    template or resource fetched from outside the file;
-//  - a macro project (word/vbaProject.bin, anywhere) is refused;
+//  - the package must declare word/document.xml as the MAIN part of a plain document (application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml),
+//    which a macro-enabled document or a template does not;
+//  - every relationship is read from the XML (attributes in the empty namespace only, a second spelling refuses the part) and judged by its TYPE: oleObject, package,
+//    control, vbaProject, attachedTemplate and frame are refused whatever they point at and whatever the part is called; an external relationship is refused unless it
+//    is a web hyperlink in the document, header, footer or footnote relationships, the only parts where a reader clicks one;
 //  - every exception is caught and means "not this type".
 using System.IO.Compression;
 using System.Xml;
@@ -75,11 +79,12 @@ public static class FileSniffer
             var names = zip.Entries.Select(e => e.FullName).ToList();
             if (!names.Contains("[Content_Types].xml", StringComparer.Ordinal)) return false;
             if (!names.Contains("word/document.xml", StringComparer.Ordinal)) return false;
+            if (!DeclaresMainDocumentPart(zip.GetEntry("[Content_Types].xml")!)) return false;
+            // A second layer, by NAME: a macro project, an embedded object or an ActiveX control has no business in a plain registration document, referenced or not.
             if (names.Any(n => n.EndsWith("vbaProject.bin", StringComparison.OrdinalIgnoreCase))) return false;
-
-            // Embedded objects and ActiveX controls are a way to carry code or another file inside the document: refused by name, at any depth.
             if (names.Any(IsEmbeddedObjectPath)) return false;
 
+            // What Word would LOAD or RUN is refused by relationship TYPE below, so renaming a part does not hide it.
             var rels = zip.Entries.Where(e => e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)).ToList();
             if (rels.Count > MaxRelationshipParts) return false;
             foreach (var entry in rels)
@@ -87,7 +92,7 @@ public static class FileSniffer
                 if (entry.Length > MaxRelationshipBytes) return false;
                 using var part = entry.Open();
                 var bytes = ReadBounded(part, MaxRelationshipBytes);
-                if (bytes is null || !RelationshipsStayInside(bytes)) return false;
+                if (bytes is null || !RelationshipsAreSafe(bytes, MayHoldWebHyperlink(entry.FullName))) return false;
             }
             return true;
         }
@@ -107,11 +112,59 @@ public static class FileSniffer
         return read > max ? null : buffer[..read];
     }
 
+    /// <summary>Relationship types that make Word load or run something: refused wherever they point, whatever the part holding them is called.</summary>
+    private static readonly HashSet<string> RefusedRelationshipTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "oleObject", "package", "control", "vbaProject", "attachedTemplate", "frame",
+    };
+
+    private const string DocumentMainType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+
+    /// <summary>The relationship parts in which a reader can click a link: the document, its headers and footers, and its footnotes. Nothing else may point outside.</summary>
+    private static bool MayHoldWebHyperlink(string partName)
+    {
+        var name = partName.Replace('\\', '/');
+        const string prefix = "word/_rels/";
+        if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || !name.EndsWith(".xml.rels", StringComparison.OrdinalIgnoreCase)) return false;
+        var part = name[prefix.Length..^".rels".Length];                                    // e.g. document.xml, header1.xml, footnotes.xml
+        return part.Equals("document.xml", StringComparison.OrdinalIgnoreCase) || part.Equals("footnotes.xml", StringComparison.OrdinalIgnoreCase)
+            || (part.StartsWith("header", StringComparison.OrdinalIgnoreCase) && part.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+            || (part.StartsWith("footer", StringComparison.OrdinalIgnoreCase) && part.EndsWith(".xml", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>True when [Content_Types].xml says word/document.xml is the main part of a plain document (parsed, bounded, no DTD).</summary>
+    private static bool DeclaresMainDocumentPart(ZipArchiveEntry entry)
+    {
+        if (entry.Length > MaxRelationshipBytes) return false;
+        try
+        {
+            using var part = entry.Open();
+            var bytes = ReadBounded(part, MaxRelationshipBytes);
+            if (bytes is null) return false;
+            using var reader = XmlReader.Create(new MemoryStream(bytes, writable: false),
+                new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxRelationshipBytes, CloseInput = true });
+            var main = 0;
+            while (reader.Read())
+            {
+                if (reader.NodeType != XmlNodeType.Element || !reader.LocalName.Equals("Override", StringComparison.Ordinal)) continue;
+                var partName = reader.GetAttribute("PartName");
+                if (!string.Equals(partName, "/word/document.xml", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.Equals(reader.GetAttribute("ContentType"), DocumentMainType, StringComparison.Ordinal)) return false;     // declared as something else
+                main++;
+            }
+            return main == 1;
+        }
+        catch (XmlException) { return false; }
+        catch (InvalidOperationException) { return false; }
+        catch (ArgumentException) { return false; }
+    }
+
     /// <summary>
-    /// True when no relationship in this part reaches outside the file. The XML is PARSED (an XmlReader decodes the encoding, the character
-    /// references, the quoting and the white space), never searched as text, and a DTD or anything not well formed refuses the part.
+    /// True when nothing in this relationships part makes Word load or run something it should not. The XML is PARSED (an XmlReader decodes the encoding, the
+    /// character references, the quoting and the white space), never searched as text, and a DTD or anything not well formed refuses the part. Attributes count only
+    /// in the EMPTY namespace, and a Type, Target or TargetMode in any other namespace refuses the part (it is a second spelling of one that matters).
     /// </summary>
-    private static bool RelationshipsStayInside(byte[] bytes)
+    private static bool RelationshipsAreSafe(byte[] bytes, bool mayHoldWebHyperlink)
     {
         var settings = new XmlReaderSettings
         {
@@ -132,20 +185,38 @@ public static class FileSniffer
                 for (var i = 0; i < reader.AttributeCount; i++)
                 {
                     reader.MoveToAttribute(i);
-                    if (reader.LocalName.Equals("TargetMode", StringComparison.OrdinalIgnoreCase) && reader.Value.Trim().Equals("External", StringComparison.OrdinalIgnoreCase)) external = true;
-                    else if (reader.LocalName.Equals("Type", StringComparison.OrdinalIgnoreCase)) type = reader.Value.Trim();
-                    else if (reader.LocalName.Equals("Target", StringComparison.OrdinalIgnoreCase)) target = reader.Value.Trim();
+                    var name = reader.LocalName;
+                    var matters = name.Equals("TargetMode", StringComparison.OrdinalIgnoreCase) || name.Equals("Type", StringComparison.OrdinalIgnoreCase) || name.Equals("Target", StringComparison.OrdinalIgnoreCase);
+                    if (reader.NamespaceURI.Length != 0 || reader.Prefix.Length != 0)
+                    {
+                        if (matters) return false;            // x:TargetMode next to, or instead of, TargetMode: not a part we can read one way
+                        continue;                              // xmlns declarations and unrelated attributes are not the relationship's own
+                    }
+                    if (name.Equals("TargetMode", StringComparison.OrdinalIgnoreCase)) { if (reader.Value.Trim().Equals("External", StringComparison.OrdinalIgnoreCase)) external = true; }
+                    else if (name.Equals("Type", StringComparison.OrdinalIgnoreCase)) type = reader.Value.Trim();
+                    else if (name.Equals("Target", StringComparison.OrdinalIgnoreCase)) target = reader.Value.Trim();
                 }
                 reader.MoveToElement();
-                // A hyperlink to a web page opens nothing by itself (a reader clicks it). Any other external relationship (a template, an OLE
-                // object, a picture or style fetched from outside) makes the document load something on open, and is refused.
-                if (external && !IsWebHyperlink(type, target)) return false;
+
+                // By TYPE: what Word does with it, not what the part is called or where it points.
+                if (type is not null && RefusedRelationshipTypes.Contains(TypeName(type))) return false;
+                // A hyperlink to a web page opens nothing by itself (a reader clicks it), and only where a reader can: the document, headers, footers and footnotes.
+                // Any other external relationship (a template, a picture or style fetched from outside) makes the document load something on open.
+                if (external && !(mayHoldWebHyperlink && IsWebHyperlink(type, target))) return false;
             }
             return true;
         }
         catch (XmlException) { return false; }          // not well formed, a DTD, or past the character bound: not a document we vouch for
         catch (InvalidOperationException) { return false; }
         catch (ArgumentException) { return false; }
+    }
+
+    /// <summary>The last segment of a relationship type URI: ".../relationships/oleObject" is "oleObject".</summary>
+    private static string TypeName(string type)
+    {
+        var end = type.TrimEnd('/');
+        var at = end.LastIndexOf('/');
+        return at < 0 ? end : end[(at + 1)..];
     }
 
     private static bool IsWebHyperlink(string? type, string? target) =>
