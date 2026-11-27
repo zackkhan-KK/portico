@@ -9,6 +9,8 @@
 - 12.2 to 12.5 were already applied (W8-verified).
 - 12.6: the `Dispatched:` line is restored in cycle 22.
 
+**APPLIED, 27 Nov, cycle 23:** 14. W9 was dispatched with the corrected first task (14.6): specs for export, the W4.3 business follow-ups and the claim invite, on branch `w9/specs-1`, writing only `docs/design/surface-*.md`. There is no shell change, so the served-e2e guard does not yet apply. W3.2's rework does not wait for any spec (14.8). Flows 3 and 4 are not redesigned (14.7).
+
 **UNAPPLIED:**
 - 11(b): unverifiable. No record exists of a slice returned unreviewed. From cycle 22, every return is logged on the `Dispatched:` line.
 - 11(c): applied to W1.1e only. W2.4 (round 6), W5.1 (round 3), W1.1b (round 4), W2.2 (round 4) and W4.2 (round 3) all went past round 2 after the ruling. Applied from now: any slice rejected at round 2 is re-cut, not given a round 3.
