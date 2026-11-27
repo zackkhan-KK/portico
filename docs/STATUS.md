@@ -372,3 +372,28 @@ Pushed:         yes, origin/main = this commit (CI did not run: billing)
 Demo flows:     0 of 6 passing end to end; flows 3 and 4 next (W4.2); flow 1 after W1.1b + one integrated merge
 Confidence:     LOW for 8 Dec on flows 1, 2 and 5 while the W1.1b merge is blocked; medium for 3, 4, 6
 ```
+
+```
+Cycle:          27 Nov, cycle 17
+Gate:           w4.2 (9d96f35) — PASS. All four reviews APPROVE (security, frontend, accessibility, QA). Reproduced on trial
+                9c427a4 (main + w4.2): setup twice, 9 suites exact, migrate-twice, gate 73/79 (0 inert), dotnet 567/567,
+                harness 116/293/0; served with provisioned accounts, CI=true: 175 passed / 118 skipped / 0 failed / 0 flaky,
+                skips:check exit 0. One earlier run without CI=true had a fixture-teardown timeout; kept and noted.
+                w6/followup-1: reproduction green (served 41/174/0, ledger-red 9/9); QA REJECT narrow (m11 credit, probe
+                must fail loudly); round-2 list out.
+                W1.1b 990 fix (212465d) and W1.1c (6294021) APPROVED, with merge conditions. W5.1 round 2 out (caps atomic in
+                the DB, download as GET, same-origin create).
+Merged:         160d917 w4.2: staff review console and queue API; CI provisions test accounts unconditionally
+Open:           Implementation (4/4): W1 (empty-password 500 fix -> W5.1 round 2 -> gap 18) · W2 (round 4 + scan worker,
+                one integration line for flow 1) · W4 (W3.1 business portal, flow 2) · W6 (followup-1 round 2 -> deploy-1)
+                New: PILOT-READINESS gap 19 (staff logout doesn't revoke server-side until W1.1b), gap 20 (empty password 500).
+At risk:        **§1.4 (money): GitHub Actions billing — CI still refuses every job.**
+                **Owner: approve or run `git -C /private/tmp/w1.1b-run3 merge main`** (now at 212465d, with the 990 fix) —
+                W1.1b, W1.1c, 011 -> worker -> W2.2 (flow 1), W5.1 (flow 5), W3.1 (flow 2) and gap 19 all wait on it.
+                Owner: code-owner review; gap 17 written acceptance (incl. exports); proposal into the repo; letter scope.
+Build:          main 160d917 green locally — mutants 73/79 killed, 6 survived (cut features, ledgered), 0 inert, 0 infra
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 passing end to end on a served CI-equivalent run: flow 3 (staff review, MFA, audit) and flow 4
+                (second form type). Flows 1, 2 and 5 wait on the W1.1b merge; flow 6 needs W2.2's attachments.
+Confidence:     medium-high for flows 3, 4, 6; LOW for flows 1, 2 and 5 by 8 Dec while the W1.1b merge is blocked
+```
