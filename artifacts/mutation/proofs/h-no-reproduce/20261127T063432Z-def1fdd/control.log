@@ -1,0 +1,4685 @@
+control run 20261127T063432Z-def1fdd  postgres: PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit  copies in parallel: 8
+database-level statements re-applied after every clone (from <repo>/db/migrations):
+  revoke temporary on database "__DB__" from public;
+  WARNING: a migration mentions current_database(); database-level changes made inside DO blocks are not detected by the scan.
+
+================ control copy 1 ================
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+33efa3a0-70e7-4605-b091-5ee20ffbc747
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+0b004ec7-5cfa-43ea-8eac-ecac7a19328d
+psql:<repo>/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:<repo>/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+33efa3a0-70e7-4605-b091-5ee20ffbc747
+business
+59718b17-1198-4e9b-9995-ca4f3d091bcc
+psql:<repo>/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:<repo>/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:<repo>/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:<repo>/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+cf5206f3-f78c-42cb-bb01-6735499d1d31
+psql:<repo>/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:<repo>/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:<repo>/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ 9b970baa-9653-4eac-ade8-1d8f62345e28
+
+ business
+
+ a07f2f0a-81c5-4dd9-baf7-d71f4b1cf1df
+
+SET
+psql:<repo>/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:<repo>/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:<repo>/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:<repo>/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ c764daab-562d-4cb1-9d50-67fa9a3559ea
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 2dcc57f6-2655-4dbe-803a-f8b0168de6ae
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 259f7419-3fb3-4872-9696-94eba62f463f
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:<repo>/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ ff9932e2-8245-43a8-a4ab-3ee34036089f | 1d478bc5-125c-4ace-bb69-1989482784fd | 872b44ac-1d91-457e-b923-1fc36bd9fa85 | fc655351-8621-410c-952b-4317966a8a72
+(1 row)
+
+              set_config              
+--------------------------------------
+ ff9932e2-8245-43a8-a4ab-3ee34036089f
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:<repo>/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 06:49:35.874298+00
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:<repo>/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:<repo>/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite first_run_only: ok, passes 1/1, psql exit 0
+ set_config 
+------------
+ 0
+(1 row)
+
+psql:<repo>/artifacts/mutation/proofs/h-no-reproduce/fixture/first_run_only_test.sql:20: NOTICE:  pass  no failure to report
+DO
+================ control copy 2 ================
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+4b939df4-8d5e-4126-8460-65a11f2f0745
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+4dcf4b4b-c666-4316-a5c3-823625428dc6
+psql:<repo>/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:<repo>/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+4b939df4-8d5e-4126-8460-65a11f2f0745
+business
+c9165eff-a1e4-40e6-b910-5dd6f3f53594
+psql:<repo>/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:<repo>/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:<repo>/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:<repo>/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+8318dc52-5e0f-493f-afa4-7d2a750dcccc
+psql:<repo>/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:<repo>/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:<repo>/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ ade727d1-f472-4d9a-b6b4-3dc36a08d9d6
+
+ business
+
+ 7e0e9fab-7d6f-4e3a-ba4b-c4bd9df07ebb
+
+SET
+psql:<repo>/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:<repo>/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:<repo>/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:<repo>/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 51531cf4-aa6b-4e3b-be2b-eec7564b7b2e
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ d54788a6-7707-4599-a945-aa9d9e509f36
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 7a7868e6-d941-4974-a76b-6ad436275a06
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:<repo>/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 6551a9d2-4711-4fcc-a7b0-3587620f9c5e | e89a2377-b694-4da6-b525-81a22d866a2a | bae06258-e0d0-4433-bbc8-2ced400d89ee | 0aca4007-190a-4b1f-8340-1c4496a1c272
+(1 row)
+
+              set_config              
+--------------------------------------
+ 6551a9d2-4711-4fcc-a7b0-3587620f9c5e
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:<repo>/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 06:49:35.873675+00
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:<repo>/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:<repo>/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite first_run_only: ok, passes 1/1, psql exit 0
+ set_config 
+------------
+ 0
+(1 row)
+
+psql:<repo>/artifacts/mutation/proofs/h-no-reproduce/fixture/first_run_only_test.sql:20: NOTICE:  pass  no failure to report
+DO
+================ control copy 3 ================
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+37a92f54-f4c5-4d63-8af9-af513ad6dba8
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+b97c308a-936f-4054-b51a-0062c7945f5e
+psql:<repo>/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:<repo>/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+37a92f54-f4c5-4d63-8af9-af513ad6dba8
+business
+9e23e732-d953-4e73-bd45-2f4ee1a46a9e
+psql:<repo>/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:<repo>/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:<repo>/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:<repo>/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+7039b72d-c405-48ee-b521-24719ac5fe40
+psql:<repo>/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:<repo>/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:<repo>/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ c5385624-594d-49da-bb99-649d039654e0
+
+ business
+
+ d8af2feb-d697-413c-a4fd-796837d29c4e
+
+SET
+psql:<repo>/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:<repo>/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:<repo>/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:<repo>/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 554ae4fe-ee52-4939-a380-ab76a1e0fd6a
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 33913168-619f-4728-a892-01b4d39ef274
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 4aa1e744-dfce-40a0-9533-bee47a341fb6
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:<repo>/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 8f9b3f99-d709-49bf-a54e-c1d3a410d702 | 3da0b1c3-3882-464f-b6f1-37cc08a7fd88 | cebf4eaf-ba08-4cc3-a0f1-ef2443c893f6 | 72b295f8-044f-4641-b9bc-e32949e4aec7
+(1 row)
+
+              set_config              
+--------------------------------------
+ 8f9b3f99-d709-49bf-a54e-c1d3a410d702
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:<repo>/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 06:49:35.871742+00
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:<repo>/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:<repo>/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite first_run_only: ok, passes 1/1, psql exit 0
+ set_config 
+------------
+ 0
+(1 row)
+
+psql:<repo>/artifacts/mutation/proofs/h-no-reproduce/fixture/first_run_only_test.sql:20: NOTICE:  pass  no failure to report
+DO
+================ control copy 4 ================
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+08e9f8ed-70a5-4b60-ae78-2f7f7499619f
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+37dff64a-00fb-4e41-abc5-6634709878fd
+psql:<repo>/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:<repo>/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+08e9f8ed-70a5-4b60-ae78-2f7f7499619f
+business
+c27a25dc-f762-4262-a00f-8f52434a798f
+psql:<repo>/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:<repo>/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:<repo>/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:<repo>/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+8fa3bea6-0621-48a9-acde-62657bdd90c3
+psql:<repo>/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:<repo>/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:<repo>/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ 2d1216cc-2287-4d5a-94ba-73b619ad9c93
+
+ business
+
+ 2acc1353-ca22-42f8-93b7-8f7659b58a27
+
+SET
+psql:<repo>/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:<repo>/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:<repo>/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:<repo>/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 08c7c7ea-f2db-41c4-a529-1b3f377b6c6b
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ ac12e91b-1160-4749-a665-b9c975bc664d
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 56505f32-97fb-4917-a3b4-67a1b9429fc1
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:<repo>/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ a67c1cc8-9419-49bb-94dd-411b1a2dabe5 | f037d12b-764c-4f0f-928f-3769d919c0e3 | bbc97c8d-f94a-462e-b45a-fc9220341349 | 0fbbe78f-af60-410c-9c13-fd81d5b53736
+(1 row)
+
+              set_config              
+--------------------------------------
+ a67c1cc8-9419-49bb-94dd-411b1a2dabe5
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:<repo>/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 06:49:35.874042+00
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:<repo>/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:<repo>/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite first_run_only: ok, passes 1/1, psql exit 0
+ set_config 
+------------
+ 0
+(1 row)
+
+psql:<repo>/artifacts/mutation/proofs/h-no-reproduce/fixture/first_run_only_test.sql:20: NOTICE:  pass  no failure to report
+DO
+================ control copy 5 ================
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+0962c295-f2ce-4deb-8a28-36f3717244b5
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+9a5a41be-64c7-444d-a9df-c6b9acef5204
+psql:<repo>/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:<repo>/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+0962c295-f2ce-4deb-8a28-36f3717244b5
+business
+e5297a9c-1f3f-4463-a7ad-93acb0557a70
+psql:<repo>/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:<repo>/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:<repo>/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:<repo>/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+17f7b57e-9921-4190-bb20-6a2f8c004a9d
+psql:<repo>/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:<repo>/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:<repo>/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ ad2032c8-0e8e-4f9d-9e05-aaba483afe1f
+
+ business
+
+ 778c056c-0e5d-4ad5-b7b4-fe7cee8e1043
+
+SET
+psql:<repo>/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:<repo>/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:<repo>/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:<repo>/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 8342b826-adb1-4f65-9cac-530166546fec
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ bec62049-ac3a-4930-b623-384c7084fc00
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 042d8b43-9d04-4ca9-96d7-15a2f4edad78
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:<repo>/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ f4114384-b96e-4371-bf84-e31f9f0bdd63 | 55db3482-aa33-4b38-9873-f9ae3afaa48a | 14cd5555-0a4a-474f-a04b-9fcb42041085 | 82632343-1c26-47b6-b3aa-040faeb117ae
+(1 row)
+
+              set_config              
+--------------------------------------
+ f4114384-b96e-4371-bf84-e31f9f0bdd63
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:<repo>/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 06:49:35.869094+00
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:<repo>/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:<repo>/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite first_run_only: ok, passes 1/1, psql exit 0
+ set_config 
+------------
+ 0
+(1 row)
+
+psql:<repo>/artifacts/mutation/proofs/h-no-reproduce/fixture/first_run_only_test.sql:20: NOTICE:  pass  no failure to report
+DO
+================ control copy 6 ================
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+b09ce092-d651-4675-8aa7-ecf13ebb1066
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+c0b74bc4-7110-49ce-ab50-d9edf343ed67
+psql:<repo>/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:<repo>/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+b09ce092-d651-4675-8aa7-ecf13ebb1066
+business
+079c9191-ead8-47d9-8196-cfb8bdc597c9
+psql:<repo>/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:<repo>/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:<repo>/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:<repo>/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+e4e77b32-6608-425e-a240-9bf119b76f9c
+psql:<repo>/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:<repo>/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:<repo>/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ 1eee9706-4388-42af-85f3-cd08285f0e6a
+
+ business
+
+ fcd3cc4b-0f81-40bf-870f-ed06a38f3381
+
+SET
+psql:<repo>/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:<repo>/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:<repo>/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:<repo>/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 7b9bc7d9-dafa-4741-867e-381be322d450
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 90ee22f1-aebf-4e57-bc94-ce5684e01e3f
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ fe461f15-f94d-40c5-bc21-264810c6b980
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:<repo>/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 9f296ad3-d6b7-4b8e-9d6e-b4e85dd554a8 | 286546db-e9f8-46a6-a728-eda86fb19660 | 2a2a9b99-df67-47f4-9534-43e181386d3e | f6239d9f-1a8d-4d41-a88a-d42d3f2739d6
+(1 row)
+
+              set_config              
+--------------------------------------
+ 9f296ad3-d6b7-4b8e-9d6e-b4e85dd554a8
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:<repo>/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 06:49:35.876934+00
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:<repo>/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:<repo>/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite first_run_only: ok, passes 1/1, psql exit 0
+ set_config 
+------------
+ 0
+(1 row)
+
+psql:<repo>/artifacts/mutation/proofs/h-no-reproduce/fixture/first_run_only_test.sql:20: NOTICE:  pass  no failure to report
+DO
+================ control copy 7 ================
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+447ecfd0-ee0c-4fce-8977-6e48e20f94ee
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+9e7ff5ec-3998-46f6-a1f8-42865c4fb7e0
+psql:<repo>/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:<repo>/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+447ecfd0-ee0c-4fce-8977-6e48e20f94ee
+business
+37f0eceb-1d50-41a0-9899-c739174c9121
+psql:<repo>/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:<repo>/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:<repo>/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:<repo>/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+4cd682ea-36b6-4317-b290-1939946aa907
+psql:<repo>/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:<repo>/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:<repo>/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ 4f8aca1c-cf64-4929-8307-886d9690dcc5
+
+ business
+
+ a77d4220-5b23-46ff-bb4d-8eb9f4fc73f0
+
+SET
+psql:<repo>/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:<repo>/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:<repo>/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:<repo>/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 5c501639-fa83-460f-b146-7c484cfb1bb7
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ adc40a91-31c8-42b1-99c8-90749e1ec74f
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ bfdec735-83c5-4c01-be56-d6531707737e
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:<repo>/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ fad907f5-4364-4517-8121-22b917f17d6b | 90d5955e-4931-4fb2-86be-b3c103a8c451 | 32a050ff-d097-46c6-a798-dc60cf468cbc | 06098183-7793-47b2-9090-57c072fd7a88
+(1 row)
+
+              set_config              
+--------------------------------------
+ fad907f5-4364-4517-8121-22b917f17d6b
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:<repo>/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 06:49:35.871953+00
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:<repo>/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:<repo>/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite first_run_only: ok, passes 1/1, psql exit 0
+ set_config 
+------------
+ 0
+(1 row)
+
+psql:<repo>/artifacts/mutation/proofs/h-no-reproduce/fixture/first_run_only_test.sql:20: NOTICE:  pass  no failure to report
+DO
+================ control copy 8 ================
+---- suite isolation: ok, passes 10/10, psql exit 0
+CREATE FUNCTION
+Output format is unaligned.
+SET
+3a7bddea-4a0a-4286-abb9-b1ac4a9be294
+staff
+
+psql:<repo>/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+a2c569eb-9356-415c-b1cd-710367dbe489
+psql:<repo>/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:<repo>/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+3a7bddea-4a0a-4286-abb9-b1ac4a9be294
+business
+9c3d008a-eb16-4797-9db3-737b49f21a98
+psql:<repo>/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:<repo>/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:<repo>/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:<repo>/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+e3d0dacf-e2c5-4e60-895d-a08a5837e4eb
+psql:<repo>/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:<repo>/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:<repo>/db/tests/isolation_test.sql:63: NOTICE:  pass  no session context yields no submissions
+
+RESET
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ 663a428c-d82b-4331-b609-92cbdf28f8ad
+
+ business
+
+ a91059e6-f0df-446f-868f-8508f6023653
+
+SET
+psql:<repo>/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:<repo>/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:<repo>/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:<repo>/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:<repo>/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:<repo>/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:<repo>/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 5342ca81-c2cf-4c24-bf7f-4cc931dec908
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 79026530-3a5c-4555-a60a-394d1f2bc8b0
+(1 row)
+
+psql:<repo>/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:<repo>/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 79295540-5726-4f0d-aaa1-217eaa153036
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:<repo>/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:<repo>/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 1fe8c07a-f7f4-4261-8fc4-1fb0e3ad941d | 4889e140-e0a6-4ffa-8c36-68fdf00ea915 | cfe1c178-2ea4-4b39-8053-c210a8fd28e8 | 7b95399e-87e8-4917-8831-54b79dea7108
+(1 row)
+
+              set_config              
+--------------------------------------
+ 1fe8c07a-f7f4-4261-8fc4-1fb0e3ad941d
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:<repo>/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-27 06:49:35.873874+00
+(1 row)
+
+RESET
+psql:<repo>/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:<repo>/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:<repo>/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:<repo>/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite first_run_only: ok, passes 1/1, psql exit 0
+ set_config 
+------------
+ 0
+(1 row)
+
+psql:<repo>/artifacts/mutation/proofs/h-no-reproduce/fixture/first_run_only_test.sql:20: NOTICE:  pass  no failure to report
+DO

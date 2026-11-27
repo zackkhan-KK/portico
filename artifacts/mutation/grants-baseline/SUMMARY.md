@@ -1,14 +1,14 @@
-# Mutation gate 20261127T052009Z-b586a5d
+# Mutation gate 20261127T063205Z-def1fdd
 
 | | |
 |---|---|
-| git SHA | b586a5d |
-| gate sha256 | 6b7e9155af64594a7bffbc2dca19a90088d020c1bedd35c79af38925289c7bfb |
-| working tree (db/, setup.sh, gate) | DIRTY:  M db/tests/write_split_009_test.sql; M setup.sh; |
+| git SHA | def1fdd |
+| gate sha256 | 416a193840c562ae00f7ba8c1977a126b6487af102afc687439f0401ba875a04 |
+| working tree (db/, setup.sh, gate) | clean |
 | postgres | PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit |
 | migration superuser | postgres |
 | migrations | <repo>/db/migrations |
-| wall-clock | 82s |
+| wall-clock | 100s |
 | suites (from setup.sh) | 9 |
 | control | 8 parallel copies, all green |
 | scope | full |
