@@ -154,6 +154,52 @@ public sealed class StaffDocumentDownloadTests(PorticoFixture fx)
         Assert.Equal("submission_document", (string)row.entity_type);
     }
 
+    // ---- a prefetch is not a click (W1.2) ----
+
+    [Theory]
+    [InlineData("prefetch")]
+    [InlineData("prefetch;prerender")]
+    [InlineData("Prefetch")]
+    public async Task A_prefetch_of_the_download_link_is_refused_403_cross_site_request_and_opens_nothing_audits_nothing_and_does_not_count(string purpose)
+    {
+        // A page can ask the browser to fetch a link AHEAD of a click (<link rel=prefetch>, speculation rules). It is a same-origin GET, so the origin
+        // check lets it through, and the download is a counted, audited, once-only-ish action that nobody clicked. A prefetch must be refused BEFORE any of that.
+        var (submission, document, key) = await NewDocument(fx.LakeForestId, "clean");
+        var source = new FakeSource { Files = { [key] = Content } };
+        using var client = ClientWith(source, out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, Url(submission, document));
+        request.Headers.Add("Cookie", cookie);
+        request.Headers.Add("Sec-Purpose", purpose);
+        request.Headers.Add("Sec-Fetch-Site", "same-origin");   // the browser says it is OUR page asking: that is the case the origin check cannot catch
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("cross_site_request", await StaffBusinessesTests.ErrorCode(response));
+        Assert.Equal(0, source.Opens);                                                  // the file was never opened
+        await using var db = await fx.OpenPrivilegedAsync();
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>("select count(*) from audit_event where action = 'submission_document.downloaded' and entity_id = @document", new { document }));
+    }
+
+    [Fact]
+    public async Task The_same_download_without_a_prefetch_header_still_works_and_so_does_an_ordinary_navigation_purpose()
+    {
+        var (submission, document, key) = await NewDocument(fx.LakeForestId, "clean");
+        var source = new FakeSource { Files = { [key] = Content } };
+        using var client = ClientWith(source, out var factory);
+        await using var _ = factory;
+        var cookie = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+
+        Assert.Equal(HttpStatusCode.OK, (await StaffLogin.GetAsync(client, Url(submission, document), cookie)).StatusCode);
+
+        using var navigate = new HttpRequestMessage(HttpMethod.Get, Url(submission, document));
+        navigate.Headers.Add("Cookie", cookie);
+        navigate.Headers.Add("Sec-Purpose", "navigate");   // anything but a prefetch is an ordinary request
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(navigate)).StatusCode);
+    }
+
     [Fact]
     public async Task A_file_the_scanner_condemns_while_it_is_being_opened_is_not_sent()
     {
