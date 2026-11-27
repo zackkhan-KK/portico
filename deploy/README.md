@@ -1,74 +1,111 @@
 # Deploying Portico: one Linux VM, Docker Compose
 
 Owner ruling 1 (PILOT-READINESS gap 9). This directory builds the deployment and proves it locally. **Nothing here deploys anything**: there is no cloud account, no
-registry push and no remote host. Every proof runs on a developer machine under its own Compose project and tears down after itself.
+registry push and no remote host. Every proof runs on a developer machine under its own Compose project and tears down after itself. These are **pilot gates, not demo gates**.
 
 | File | What it is |
 |---|---|
-| `Dockerfile` | Three targets: `app` (non-root uid 10001, read-only root, a health check), `migrate` (postgres:16 client + migrations + seed), `build`. |
-| `compose.yaml` | `db` (Postgres 16), `migrate` (one-shot), `clamd` (ClamAV sidecar), `app`, and the named volumes `pgdata`, `attachments`, `keys`, `outbox`, `clamav`. |
+| `Dockerfile` | Three targets: `app` (non-root uid 10001, read-only root, a health check), `migrate` (postgres client + migrations; no seed), `build`. Base images pinned by digest. |
+| `compose.yaml` | `db`, `migrate` (one-shot), `clamd`, `app`; three networks (`dbnet`, `scannet`, `edge`); volumes `pgdata`, `attachments`, `keys`, `outbox`, `clamav`. |
+| `compose.scanner.yaml` | OVERLAY, for a build that has W2.4's `--role scanner`: the scan worker as a container of its own, and the web service without the scanner login. |
+| `proxy/Caddyfile` | The REFERENCE TLS proxy (runs on the VM, outside the stack). |
 | `.env.example` | Names only. Copy to `deploy/.env` (git-ignored, mode 600) and fill in. |
 | `migrate.sh`, `healthcheck.sh`, `clamd.conf` | The migration job, the container health check, the scanner's settings. |
-| `backup.sh`, `restore.sh` | `pg_dump` + roles + the three app volumes; restore into a fresh stack and verify. |
-| `proof/` | The proofs (`prove.sh`, `run-tier.sh`, `make-tree.sh`, `clamd-pdf-probe.py`). Logs are in `artifacts/w6/deploy-1/`, each starting with `git rev-parse HEAD`. |
+| `backup.sh`, `restore.sh` | Encrypted backup (age), restore that decrypts, verifies and refuses. |
+| `check-scanner.sh` | Deploy check: clamd refuses a password-protected PDF (`AlertEncrypted yes`). Fails when it is off. |
+| `proof/` | The proofs (`prove.sh`, `run-tier.sh`, `make-tree.sh`, `check-config.sh`, ...). Logs are in `artifacts/w6/deploy-1/`, each starting with `git rev-parse HEAD`. |
+| `compose.proof.yaml` | PROOF OVERLAY, never a deployment: publishes the database, loads the seed, and puts the reference proxy in front of a plain-HTTP app. |
 
 ## Quick start
 
 ```
 cp deploy/.env.example deploy/.env && chmod 600 deploy/.env    # fill in every CHANGE_ME (openssl rand -base64 36 | tr -d '/+=' | cut -c1-32)
 docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build --wait
+deploy/check-scanner.sh                                         # after every deploy: exit 0 or it is not safe to take uploads
 ```
 
-`up --wait` returns only when `db` and `clamd` are healthy, `migrate` has exited 0 and `app` is healthy. Always `--build` (or `docker compose build`) before a
-manual `docker compose run migrate`: a stale `migrate` image is an old script (it is how the T2 proof first met a seed collision; see "The seed").
+`up --wait` returns only when `db` and `clamd` are healthy, `migrate` has exited 0 and `app` is healthy. **The first start takes minutes**: clamd starts from the signature database baked
+into the image (weeks old) and the health check calls a database older than its limit unhealthy, so the app is not healthy until freshclam has fetched the current one and clamd has
+loaded it (`SelfCheck 60`). Always `--build` before a manual `docker compose run migrate`: a stale `migrate` image is an old script.
 
-**TLS is not in this stack.** The app listens on plain HTTP on `127.0.0.1:${PORTICO_PORT}`. A TLS-terminating proxy on the VM (outside this repository) forwards
-`https://<tenant>.<base domain>` to it, passes `Host`, and sets `X-Forwarded-Proto`. The staff and portal cookies are `__Host-` cookies and need HTTPS in the browser.
+## The proxy hop (TLS, forwarded headers, trusted proxies)
+
+**TLS is not in the Compose stack.** The app listens on plain HTTP on `127.0.0.1:${PORTICO_PORT}` and a TLS proxy ON THE VM forwards to it. `proxy/Caddyfile` is the reference
+(Caddy 2) and says in its header what it needs: a **wildcard certificate** for `*.<base domain>` supplied by file (a wildcard cannot be issued over the HTTP challenge: use your DNS
+provider's tooling and reload Caddy after a renewal), HSTS on every response, TLS 1.2 and 1.3 only, a permanent redirect from port 80, a **56 MiB body cap** (the public form's post limit)
+and a body timeout **equal to `INTAKE_BODY_DEADLINE_SECONDS`** (set `PORTICO_BODY_SECONDS` to the same number: the proxy cuts a slow body when the app would).
+
+**The proxy must OVERWRITE inbound `X-Forwarded-*` headers, never append.** The app believes `X-Forwarded-For` from the proxies named in `Http__TrustedProxies__<n>` and from nothing
+else. The reference sets `X-Forwarded-For`, `-Proto` and `-Host` from the connection itself and removes `Forwarded`. Any other proxy you use must do the same.
+
+**The trusted proxy is pinned.** `compose.yaml` gives the `edge` network a fixed subnet (172.28.0.0/24, gateway 172.28.0.1). A proxy on the VM reaches the published port, and the app
+sees the bridge gateway, so `PORTICO_TRUSTED_PROXY=172.28.0.1` (required in `deploy/.env`) names exactly that and nothing wider. If the subnet clashes with another on the VM change
+`PORTICO_EDGE_SUBNET`, `PORTICO_EDGE_GATEWAY` and `PORTICO_TRUSTED_PROXY` together. Why it matters: without it every client shares the proxy's address and the per-client limits become
+one budget for everyone (gap 18); with a wildcard anyone could pick their own address. `deploy/proof/check-config.sh` fails the build if a proxied stack has the list empty or too wide.
+The setting is read by the W1.1e build (`Http:TrustedProxies`); an older build ignores it and is unsafe behind a proxy.
+
+**Gap 24 is visible, on purpose.** Behind a TLS proxy the app sees plain HTTP. Until W1 makes the same-origin check honour `X-Forwarded-Proto`, a browser write through the proxy is
+refused with 403. The proof overlay serves the app exactly this way, so the served specs show it instead of hiding it behind an app that serves HTTPS itself.
 
 ## What the stack guarantees
 
 - **One app instance.** The invitation throttle is in memory, so N instances multiply its limits (gap 9a). Scale up, not out, until that moves to the database.
-- **Hardening.** User 10001, `read_only: true` (writes only `/tmp` tmpfs and the three volumes), `cap_drop: ALL`, `no-new-privileges`, attachments volume mode 700.
-- **`init: true` on the app, and why.** As PID 1 the .NET runtime ignores the abort signal an unhandled start-up exception raises: a refusing app spun at 100% CPU,
-  stayed "running" and served nothing. With an init process the container exits 134, `restart: unless-stopped` retries, and a bad configuration is visible.
-  The red record is `artifacts/w6/deploy-1/t0-refuse-red-no-init.txt` (without init the same missing setting "DOES NOT REFUSE"); `t0-refuse.txt` is the green.
-- **Fail-closed scanning.** The app is unhealthy until clamd answers a PING; a download of a file that is not `clean` is refused. With clamd down an upload is stored
-  `pending`, is never downloadable, and becomes `clean` once clamd is back (`artifacts/w6/deploy-1/t1-clamd-down.txt`, against the staff-triggered scan W2.2 has; re-prove
-  when the scan worker lands).
-- **Three logins, three passwords.** `portico_app` (requests), `portico_auth` (sign-in, after migration 010), `portico_scanner` (the scan worker, after 011). The migration
-  job refuses a placeholder, a short or a shared password, and fails if any `portico_%` role has SUPERUSER or BYPASSRLS. The migrations run as the real `postgres` superuser.
+- **Hardening.** App: user 10001, `read_only: true` (writes only `/tmp`, a tmpfs mounted `noexec,nosuid`, and the three volumes), `cap_drop: ALL`, `no-new-privileges`. `db`, `clamd` and
+  `migrate`: `cap_drop: ALL` and `no-new-privileges`; `db` and `clamd` add back only CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID (what their entrypoints take to fix ownership and drop to
+  their own user), `migrate` adds nothing. `proof/prove.sh up` shows every one of these from the RUNNING containers.
+- **Segmentation.** `dbnet` is `internal: true` (no route out) and holds app, db and migrate; Postgres is on no other network. `scannet` holds app and clamd (not internal: clamd must
+  reach the signature mirrors). `edge` holds the app alone. With the scanner overlay the scanner replaces the app on `scannet`.
+- **Resource limits.** `mem_limit` (= `memswap_limit`: no swap, so a runaway is killed, not slowed): db 2g, clamd 3g, app 1g, migrate 256m, scanner 512m; `pids_limit` on every service;
+  `oom_score_adj`: clamd +500 (the first victim: it restarts and the app fails closed while it is gone), app 0, db -500. Every service logs with json-file, 10 MB x 5.
+  Override with `DB_MEM_LIMIT`, `CLAMD_MEM_LIMIT`, `APP_MEM_LIMIT`. The numbers are starting points: measure under your own load before the pilot.
+- **`init: true` on the app, and why.** As PID 1 the .NET runtime ignores the abort signal an unhandled start-up exception raises: a refusing app spun at 100% CPU, stayed "running"
+  and served nothing. With an init process the container exits 134, `restart: unless-stopped` retries, and a bad configuration is visible. `prove.sh up` asserts `HostConfig.Init` on the
+  running container; `refuse-no-init` is the red record.
+- **Fail-closed scanning.** The app is unhealthy until clamd answers a PING; a download of a file that is not `clean` is refused. With clamd stopped BEFORE an upload, the file stays
+  `pending`, every probe across the down window is refused with 403, and it becomes `clean` and downloadable once clamd is back (`clamd-down`).
+- **Scanning refuses what it cannot read.** `clamd.conf` sets `AlertEncrypted yes`: without it clamd answers `OK` for a password-protected PDF (proved by W2 against clamd 1.5.4) and
+  the scanner would release it. `check-scanner.sh` sends an encrypted PDF through the running clamd and exits 1 unless it answers FOUND; it also reads the file, so a clamd that was not
+  restarted after the file changed fails too.
+- **Signature freshness.** The health check reads the build date clamd reports for its newest database (`VERSION`) and is unhealthy past `PORTICO_SIGNATURE_MAX_AGE_HOURS` (default 72),
+  or when the date cannot be read. `PORTICO_SIGNATURE_STALE=fail` (default, fail closed) or `warn`. **The owner sets both numbers.** clamd logs to stdout (no `LogFile`), and so does
+  freshclam, so a failing update is in `docker logs <project>-clamd-1`.
+- **Three logins, three passwords.** `portico_app`, `portico_auth` (after migration 010), `portico_scanner` (after 011). The migration job refuses a placeholder, a password shorter than 16
+  characters or a repeated one **for the superuser (`PGPASSWORD`) too**, and fails if any `portico_%` role has SUPERUSER or BYPASSRLS. Role passwords reach psql through `\getenv`, never
+  on a command line. The migrations run as the real `postgres` superuser.
+- **The dedicated scanner (gap 21c), when the build has it.** `docker compose -f deploy/compose.yaml -f deploy/compose.scanner.yaml ...`. The scanner is its own container (so its own PID
+  namespace and user: a compromise of the web process cannot read `/proc/<scanner>/environ`), takes `--role scanner` as its only argument, mounts the attachments read-only and holds the
+  scanner connection string and clamd's address. The web service gets neither (the web process refuses to start with the scanner credential). The scanner serves no HTTP: it is supervised
+  by Compose, its health check is clamd's, and you should alert when its `Scan pass N finished` log line stops appearing.
 
 ## Configuration, and whether the app refuses to start without it
 
-Outside Development the app must refuse to start when a required value is missing. Proved per key by `prove.sh refuse` (the container is started with that one variable
-removed and must exit; logs `t0-refuse.txt`, `t1-refuse.txt`, `t2-refuse.txt`). Each line below was run on the tree that has the key.
+Outside Development the app must refuse to start when a required value is missing. Proved per key by `prove.sh refuse`: the container is started with that one variable removed. Each
+tier PINS the keys it does not use (they must NOT refuse, so a tree that starts using one is noticed). Logs `t*-refuse.txt`.
 
 | Setting (compose env) | From | Refuses when missing? |
 |---|---|---|
-| `ConnectionStrings:App` | `POSTGRES_DB`, `PORTICO_APP_PASSWORD`, pool | yes (main, W2.2, W1.1c) |
+| `ConnectionStrings:App` | `POSTGRES_DB`, `PORTICO_APP_PASSWORD`, pool | yes |
 | `ConnectionStrings:Auth` | `PORTICO_AUTH_PASSWORD`, pool | yes (W1.1c) |
-| `ConnectionStrings:Scanner` | `PORTICO_SCANNER_PASSWORD`, pool | not tried: the role exists only after 011 (not in any tree proved so far) |
-| `DataProtection:KeysPath` | `keys` volume `/data/keys` | yes (main, W2.2, W1.1c) |
+| `ConnectionStrings:Scanner` | `PORTICO_SCANNER_PASSWORD`, pool | web: must NOT be set with the scanner overlay; scanner: see `scanner-separation` |
+| `DataProtection:KeysPath` | `keys` volume `/data/keys` | yes |
 | `Public:BaseUrlTemplate` | `https://{tenant}.${PORTICO_BASE_DOMAIN}` | yes (W1.1c) |
 | `Mail:OutboxPath` | `outbox` volume | yes (W1.1c) |
 | `Attachments:RootPath` | `attachments` volume | yes (W2.2) |
 | `Attachments:IpHashKey` | `ATTACHMENTS_IP_HASH_KEY` (32+ chars) | yes (W2.2) |
-| `Scanner:Clamd:Endpoint` | `tcp://clamd:3310` | **NO.** W2.2 defaults to `tcp://127.0.0.1:3310`. The deployment still fails closed: the app's health check pings clamd, so it is unhealthy, and uploads stay `pending`. |
-| `Intake:BodyDeadlineSeconds` | `INTAKE_BODY_DEADLINE_SECONDS` | **NO.** The app defaults to 300 s. Compose requires the variable, so a deployment cannot forget it; the app would not notice. |
-
-Neither W2.2 nor main logs `Attachments:RootPath` or `Intake:BodyDeadlineSeconds` at start-up, so the count probe (`bin/count-probe.sh`) cannot verify them on a served app.
+| `Scanner:Clamd:Endpoint` | `tcp://clamd:3310` | **NO.** W2.2 defaults to `tcp://127.0.0.1:3310`. The deployment still fails closed: the app's health check pings clamd. |
+| `Intake:BodyDeadlineSeconds` | `INTAKE_BODY_DEADLINE_SECONDS` | **NO.** The app defaults to 300 s. Compose requires the variable; the app would not notice. |
+| `Http:TrustedProxies:0` | `PORTICO_TRUSTED_PROXY` | Compose requires it; `check-config.sh` fails a proxied stack without it. The app (W1.1e) refuses an empty entry or a wildcard. |
 
 ## The seed
 
-`PORTICO_SEED_FILES` is set only by the proof overlay. A pilot loads its tenants another way. When it is set, `migrate.sh` seeds ONLY a database with no tenant, and loads
-the files in ONE transaction, so a seed that fails half way leaves nothing and the next run seeds again instead of skipping a half-seeded database.
-`prove.sh seed-once` shows it on a populated database: with the guard removed the job exits 3 on `tenant_slug_key` (red); the real script prints "seed skipped" and changes
-nothing (green); a half-failing seed leaves 0 tenants, the fixed seed loads once, and a re-run skips (`artifacts/w6/deploy-1/t2-seed-once.txt`, also `t0-`, `t1-`).
+`PORTICO_SEED_FILES` is set only by the proof overlay, and the migrate image carries no seed files: a production stack cannot seed. `check-config.sh` fails a combination without the proof
+overlay that sets it. When it is set, `migrate.sh` seeds ONLY a database with no tenant, in ONE transaction, so a seed that fails half way leaves nothing (`prove.sh seed-once`: red with the
+guard removed, green with it, and the half-failing seed).
 
-## Connection pools (gap 22)
+## Connection pools (gap 22): a CONFIGURATION budget
 
-Postgres runs with `max_connections=100` (set in `compose.yaml`, not the image default) and `idle_in_transaction_session_timeout=6min` (above the 300 s body deadline: a
-transaction a dead client left open is ended instead of holding a slot and locks). One app instance:
+Postgres runs with `max_connections=100` and `idle_in_transaction_session_timeout=6min`. **`prove.sh pool-budget` checks the arithmetic of the configured caps against the running database. It
+applies no load and is not evidence that the pools are big enough for any traffic.**
 
 | | pool | |
 |---|---|---|
@@ -79,46 +116,79 @@ transaction a dead client left open is ended instead of holding a slot and locks
 | reserve | 20 | `superuser_reserved_connections` 3, the migration job, `pg_dump`, an operator's `psql`, monitoring |
 | limit | 80 | `max_connections` - reserve |
 
-The rule: **App + Auth + Scanner <= max_connections - 20.** 44 <= 80, headroom 36. A second app instance, or a bigger pool, must keep the rule; change the numbers in
-`deploy/.env` (`PORTICO_APP_POOL`, `PORTICO_AUTH_POOL`, `PORTICO_SCANNER_POOL`) and re-run `prove.sh pool-budget`, which reads the pools from the running containers and the
-limit from the running database (`artifacts/w6/deploy-1/t*-pool-budget.txt`). Pool members open lazily, so the live count is a floor.
+The rule: **App + Auth + Scanner <= max_connections - 20.** Change the numbers in `deploy/.env` and re-run `pool-budget`.
 
-## Backup and restore
+## Backups
 
 ```
-deploy/backup.sh /var/backups/portico/2026-11-27       # a new directory, mode 700; safe on a running stack
-deploy/restore.sh /var/backups/portico/2026-11-27      # into a FRESH stack (new volumes); verifies, exit 0 only when it all matches
+export PORTICO_BACKUP_RECIPIENTS=/etc/portico/backup-recipients.txt     # age PUBLIC keys, holder 1
+export PORTICO_KEYRING_RECIPIENTS=/etc/portico/keyring-recipients.txt   # age PUBLIC keys, holder 2 (must differ: backup.sh refuses a shared recipient)
+deploy/backup.sh /var/backups/portico/2026-11-27       # a new directory, mode 700; safe on a running stack; needs `apt install age`
 ```
 
-A backup is `pg_dump -Fc`, the roles (no passwords), and tar files of the three volumes with owners and modes, plus a manifest (row counts, schema md5, file checksums) and
-`SHA256SUMS`. **The `keys` volume must be restored with the database**: staff TOTP secrets and sign-in cookies are protected by that key ring. The backup holds personal data and
-submitted documents: keep it as private as the database and copy it off the VM. **A backup that has not been restored is a hope.** Test a restore into a scratch stack after the
-first backup and then on a schedule; `artifacts/w6/deploy-1/t1-backup-restore.txt` shows one (counts, schema md5 and attachment checksums equal, app healthy), and
-`t1-restored-download.txt` and `t1-specs.txt` show a document downloading and the strict F1/F6/public-form specs passing against the restored stack.
+**Nothing leaves the VM unencrypted, and the keys to open it are not on the VM.** The output directory holds exactly two files:
+
+- `data.tar.age`: one tar stream with the database dump, the role definitions (no passwords), the attachments and the outbox, `manifest.txt` and `SHA256SUMS` (the checksums are inside the encryption).
+- `keyring.tar.age`: the data-protection key ring, a separate artefact for a DIFFERENT recipient. Whoever can read the data cannot, by that alone, read what the key ring protects (staff TOTP
+  secrets, session cookies), and the reverse. It must still be restored with the database: both are needed.
+
+**Hold the identities (private keys) off the VM**, with two different people or devices (a hardware token, a password manager of the owner, a sealed envelope). Only the recipient files
+(public keys) are on the VM. Back up the identities too (losing both makes the backups useless; losing one makes them useless without it).
+
+What the encryption does and does not do. A file does not open without the right identity, and a changed byte makes the file refuse (`age` authenticates every chunk). **It does not say who
+made a file:** anyone with the public recipient file can make a valid archive. Keep the recipient files as private as the identities if that is in your threat model, and compare the sha256 of
+the two `.age` files where they arrive with the values `backup.sh` printed on the VM.
+
+The manifest records the schema md5, the exact row count of every public table AT THE DUMP'S SNAPSHOT (one repeatable-read transaction: `pg_dump --snapshot` and the counts read the same
+snapshot, so a live app cannot make them disagree) and the sha256 of every file read from the attachments ARCHIVE, not from the live volume.
+
+```
+export PORTICO_BACKUP_IDENTITY=/secure/data.key PORTICO_KEYRING_IDENTITY=/secure/keyring.key       # brought for the restore, taken away after
+deploy/restore.sh /var/backups/portico/2026-11-27       # into a FRESH stack; exit 0 only when everything verifies
+deploy/restore.sh --force-volumes ...                   # empties the three FILE volumes first (never the database)
+```
+
+`restore.sh` decrypts first and refuses, before it changes anything: a file that does not decrypt, unexpected members, a checksum mismatch, a database with tables (it never drops), a target
+volume that is not empty (it names the volume and the flag). It then restores, and **compares the schema md5 and every row count straight after `pg_restore`, BEFORE the migration job runs**
+(a migration must not be able to repair a wrong restore unseen): on `DIFFER` it stops there with the app not started. After migrate and the app it verifies again, plus the attachment
+checksums and the key ring's owner and mode. Extraction uses `--no-same-owner --no-same-permissions` and then makes the files the app's (10001, 700/600): nothing in an archive chooses an
+owner or a mode. **Test a restore into a scratch stack after the first backup and then on a schedule: a backup that has not been restored is a hope.**
+
+Backups written by `backup.sh` as a normal user are owned by that user: the volumes are copied by `tar` to a pipe, never by a root container writing into a bind mount. (Run on a Linux host this
+has NOT been tested; the proofs ran on macOS with Docker Desktop.)
+
+## Updating a pin
+
+Images are pinned by digest: `postgres`, `clamav/clamav-debian`, `dotnet/sdk`, `dotnet/aspnet` (and `caddy` in the proof overlay). To move one: `docker pull <image>:<tag>`, read the digest
+(`docker images --digests`), edit the `@sha256:` in `compose.yaml` or `Dockerfile` (and `PORTICO_HELPER_IMAGE`'s default in `backup.sh` and `restore.sh` for postgres), run
+`deploy/proof/prove.sh config` and the proofs, and commit the change on its own. Do it on a schedule: a pin that is never moved is a CVE that is never fixed. A **chiseled** aspnet image
+with a compiled health probe (no shell, no curl) would shrink the runtime further; it needs a probe from the app and is not done.
 
 ## Monitoring (what to watch; no vendor)
 
 Alert on these, from the VM, with whatever you run:
 
-1. **App health.** `docker inspect -f '{{.State.Health.Status}}' portico-app-1` is `healthy`; restarts (`.RestartCount`) not climbing. The check sends a tenant Host and also needs clamd.
-2. **ClamAV signature age.** `docker exec portico-clamd-1 clamdscan --version` prints `ClamAV <version>/<db version>/<build date>`: alert when the date is more than 2 days old (the
-   sidecar updates itself with `freshclam` and needs outbound access to the ClamAV mirrors; a stale database scans clean what it does not know). A clamd that is down makes uploads
-   pile up as `pending`, never wrong, but they do not clear.
-3. **Scan backlog.** `select scan_status, count(*) from submission_document group by 1;` : `pending` that does not fall, and any `infected` (someone should look).
-4. **Connections.** `select usename, count(*) from pg_stat_activity group by 1;` against `max_connections` (100): alert at 70; any `idle in transaction` older than a minute.
-5. **Disk.** `pgdata`, `attachments` and the backup directory (`docker system df -v`); alert at 80% of the volume.
-6. **Backups.** Age of the last backup (alert at 26 h for a daily one) and of the last test restore (alert at 35 days).
-7. **Errors.** `docker logs portico-app-1` for unhandled exceptions; the audit log for repeated failed sign-ins or `document.scan_failed`.
-8. **The proxy's certificate expiry** (outside this stack).
+1. **App health.** `docker inspect -f '{{.State.Health.Status}}' portico-app-1` is `healthy`; restarts (`.RestartCount`) not climbing. The check sends a tenant Host, needs clamd to answer,
+   and is unhealthy when clamd's signatures are older than the limit.
+2. **ClamAV signatures and freshclam.** `docker logs portico-clamd-1` for freshclam errors (it logs to stdout); the health check already reports the age.
+3. **The scanner** (when the overlay is used): a `Scan pass N finished` line every `Scanner:Worker:IntervalSeconds`; silence is the alarm.
+4. **Scan backlog.** `select scan_status, count(*) from submission_document group by 1;` : `pending` that does not fall, and any `infected`.
+5. **Connections.** `select usename, count(*) from pg_stat_activity group by 1;` against `max_connections` (100): alert at 70; any `idle in transaction` older than a minute.
+6. **Disk.** `pgdata`, `attachments` and the backup directory; alert at 80%. Container logs are rotated (10 MB x 5 each).
+7. **Backups.** Age of the last backup (26 h for a daily one) and of the last test restore (35 days); the sha256 of the `.age` files where they arrive.
+8. **Errors.** `docker logs portico-app-1` for unhandled exceptions; the audit log for repeated failed sign-ins or `document.scan_failed`.
+9. **The proxy's certificate expiry** (outside this stack), and `deploy/check-scanner.sh` after every deploy.
 
 ## Running the proofs
 
 ```
-deploy/proof/run-tier.sh t0 up migrate-twice seed-once pool-budget provision ledger refuse refuse-no-init   # main: 9 migrations
-deploy/proof/run-tier.sh t1 up seed-once pool-budget provision clamd-down backup-restore restored-download specs refuse refuse-no-init   # W2.2: attachments, clamd
-deploy/proof/run-tier.sh t2 up migrate-twice seed-once pool-budget refuse refuse-no-init                    # W1.1c: 010/990, portico_auth
+deploy/proof/run-tier.sh t0 config up migrate-twice migrate-checks seed-once pool-budget refuse refuse-no-init signatures proxy-config
+deploy/proof/run-tier.sh t1 up provision clamd-down backup-restore restore-safety restored-download specs
+deploy/proof/run-tier.sh t3 up proxy                     # w1.1e: Http:TrustedProxies
+deploy/proof/run-tier.sh t4 up provision scanner-separation clamd-down    # w2.4-scanner, with the scanner overlay
+deploy/proof/prove.sh scanner-check                      # check-scanner.sh: red with AlertEncrypted off, green with it on
 ```
 
-Each tier is `git archive <branch>` plus this directory's `deploy/` (`proof/make-tree.sh`), and every log names its tree, the deploy commit and the time. They need Docker and
-Node; the served ledger run needs the tests' `npm ci`. The proof overlay (`compose.proof.yaml`) publishes the database, serves HTTPS with a throwaway certificate and loads the
-two seed tenants: it is never part of a deployment.
+Each tier is `git archive <ref>` plus this directory's `deploy/` (`proof/make-tree.sh`); every log names its tree, the archive's sha256, the deploy commit and the time, and every proof's exit code
+is read from its own `PASS`/`FAIL` verdict lines. A tree is built for testing only: nothing is merged. The specs and the ledger run from this checkout's `tests/`, whose tree id is printed
+beside main's. They need Docker and Node; the served ledger run needs the tests' `npm ci`. `compose.proof.yaml` is never part of a deployment.

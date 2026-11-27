@@ -16,12 +16,7 @@ export PGPORT="${PGPORT:-5432}" PGUSER="${PGUSER:-postgres}"
 fail() { echo "migrate: $*" >&2; exit 1; }
 psql_() { psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 
-echo "==> waiting for $PGHOST:$PGPORT"
-for _ in $(seq 1 60); do pg_isready -q && break; sleep 1; done
-pg_isready -q || fail "the database did not answer within 60 s"
-[[ "$(psql_ -At -c 'select rolsuper from pg_roles where rolname = current_user' postgres)" == t ]] || fail "$PGUSER is not a superuser: migration 008 refuses to run as anything else (owner ruling 1)"
-
-# ---- passwords: checked BEFORE anything is changed. The superuser's (PGPASSWORD) is held to the same rules as the roles': it is the most powerful login there is.
+# ---- passwords: checked BEFORE the database is even contacted, so a weak or shared one is named as such and not as a failed login. The superuser's (PGPASSWORD) is held to the same rules as the roles': it is the most powerful login there is.
 declare -A PW=( [postgres]="$PGPASSWORD" [portico_app]="${PORTICO_APP_PASSWORD:-}" [portico_auth]="${PORTICO_AUTH_PASSWORD:-}" [portico_scanner]="${PORTICO_SCANNER_PASSWORD:-}" )
 declare -A WHO=( [postgres]="the postgres superuser (PGPASSWORD)" [portico_app]="portico_app" [portico_auth]="portico_auth" [portico_scanner]="portico_scanner" )
 seen=""
@@ -34,6 +29,11 @@ for role in postgres portico_app portico_auth portico_scanner; do
   seen="$seen|$p|"
 done
 [[ -n "${PW[portico_app]}" ]] || fail "PORTICO_APP_PASSWORD is required"
+
+echo "==> waiting for $PGHOST:$PGPORT"
+for _ in $(seq 1 60); do pg_isready -q && break; sleep 1; done
+pg_isready -q || fail "the database did not answer within 60 s"
+[[ "$(psql_ -At -c 'select rolsuper from pg_roles where rolname = current_user' postgres)" == t ]] || fail "$PGUSER is not a superuser: migration 008 refuses to run as anything else (owner ruling 1)"
 
 echo "==> database $PGDATABASE"
 if [[ -z "$(psql_ -At -c "select 1 from pg_database where datname = '$PGDATABASE'" postgres)" ]]; then psql_ -c "create database \"$PGDATABASE\"" postgres; fi

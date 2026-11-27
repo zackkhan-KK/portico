@@ -177,10 +177,13 @@ case "$step" in
       try "app password equal to the superuser's"     nonzero -e "PORTICO_APP_PASSWORD=$sup"
       echo; echo "### the real configuration still migrates"
       try "real passwords" 0
+      echo; echo "### RED: the script as reviewed in round 1 (w6/deploy-1) put the role password on psql's command line, and did not look at PGPASSWORD"
+      old="$(git -C "$ROOT" show w6/deploy-1:deploy/migrate.sh | grep -v '^ *#')"
+      echo "old script, non-comment lines with 'psql ... -v pw=': $(grep -c -- '-v pw=' <<< "$old"); lines that check PGPASSWORD for a placeholder or length: $(grep -c 'PGPASSWORD' <<< "$old" | tr -d ' ') (only the required-variable test)"
       echo; echo "### the role passwords are not on any command line"
-      out="$(dc run --rm --no-deps --entrypoint sh migrate -c 'sed -n "/getenv/p;/-v pw/p" /usr/local/bin/migrate.sh')"; echo "$out" | cut -c1-200
+      out="$(dc run --rm --no-deps --entrypoint sh migrate -c 'grep -v "^ *#" /usr/local/bin/migrate.sh | grep -E "getenv|-v pw"')"; echo "$out" | cut -c1-200
       grep -q -- '-v pw=' <<< "$out" && { echo "psql -v pw= is still used"; bad=$((bad + 1)); }
-      grep -q '\\\\getenv' <<< "$out" || { echo "no \\getenv in migrate.sh"; bad=$((bad + 1)); }
+      grep -q 'getenv' <<< "$out" || { echo "no \\getenv in migrate.sh"; bad=$((bad + 1)); }
       echo; [[ $bad -eq 0 ]] && echo "MIGRATE CHECKS: PASS" || echo "MIGRATE CHECKS: FAIL ($bad unexpected)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
