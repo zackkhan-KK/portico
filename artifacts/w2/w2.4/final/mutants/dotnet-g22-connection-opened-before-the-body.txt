@@ -1,0 +1,34 @@
+eec04f377873c1183e18ad86da3a837b97fe258c
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~SlowUploadConnectionTests"
+mutant: gap 22: a connection is opened for every POST before its body is read
+files: src/Portico.Api/Web/PublicIntakePipeline.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Web/PublicIntakePipeline.cs b/src/Portico.Api/Web/PublicIntakePipeline.cs
+index bf2ce5c..ae36c60 100644
+--- a/src/Portico.Api/Web/PublicIntakePipeline.cs
++++ b/src/Portico.Api/Web/PublicIntakePipeline.cs
+@@ -40,7 +40,7 @@ public sealed class PublicIntakePipeline(IConfiguration configuration, IHostEnvi
+     {
+         var deadline = ResolveDeadline(configuration, environment);
+         log.LogInformation("Intake:BodyDeadlineSeconds={Seconds}", (int)deadline.TotalSeconds);     // the form bin/count-probe.sh reads
+-        app.UseRequestTimeouts();
++        app.UseRequestTimeouts(); app.Use(async (ctx, nxt) => { if (ctx.Request.Method == "POST") await ctx.RequestServices.GetRequiredService<Portico.Api.Infrastructure.Db.RequestDb>().BeginAsync(ctx.RequestServices.GetRequiredService<Npgsql.NpgsqlDataSource>(), ctx.RequestAborted); await nxt(); });   // MUTANT: the connection is opened first
+         // Before anything reads a body: the server's own cap on EVERY request, chunked or not. Only [RequestSizeLimit] on the form page raises it.
+         app.Use((context, nextMiddleware) => { LimitEveryBody(context); return nextMiddleware(); });
+         app.Use((context, nextMiddleware) => AnswerTooLargeAsync(context, () => nextMiddleware(), deadline));
+
+--- result ---
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.Twelve_visitors_with_bodies_half_sent_hold_no_application_connection_and_a_staff_request_completes [5 s]
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.A_request_whose_files_cannot_be_written_hands_its_connection_back_and_the_next_one_succeeds [283 ms]
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.Twelve_visitors_whose_files_are_being_written_hold_no_application_connection_and_a_staff_request_completes [11 s]
+Failed!  - Failed:     3, Passed:     0, Skipped:     0, Total:     3, Duration: 17 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 3
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.Twelve_visitors_with_bodies_half_sent_hold_no_application_connection_and_a_staff_request_completes [5 s]
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.A_request_whose_files_cannot_be_written_hands_its_connection_back_and_the_next_one_succeeds [283 ms]
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.Twelve_visitors_whose_files_are_being_written_hold_no_application_connection_and_a_staff_request_completes [11 s]
+
+verdict: KILLED
+tree after the restore: clean

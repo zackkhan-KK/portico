@@ -1,0 +1,30 @@
+eec04f377873c1183e18ad86da3a837b97fe258c
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~SlowUploadConnectionTests"
+mutant: gap 22: a request whose files cannot all be written leaves the ones it had written in the staging area
+files: src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+index 2233aff..f443589 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentService.cs
+@@ -86,7 +86,7 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
+         catch (Exception e) { failure ??= e; }
+         if (failure is not null)
+         {
+-            foreach (var one in staged) await store.DiscardAsync(one);
++            /* MUTANT: the staged files are not discarded */
+             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+         }
+ 
+
+--- result ---
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.A_request_whose_files_cannot_be_written_hands_its_connection_back_and_the_next_one_succeeds [542 ms]
+Failed!  - Failed:     1, Passed:     2, Skipped:     0, Total:     3, Duration: 5 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.A_request_whose_files_cannot_be_written_hands_its_connection_back_and_the_next_one_succeeds [542 ms]
+
+verdict: KILLED
+tree after the restore: clean

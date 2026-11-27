@@ -1,0 +1,32 @@
+eec04f377873c1183e18ad86da3a837b97fe258c
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~AttachmentRound1Tests"
+mutant: a missing Scanner:Clamd:Endpoint no longer stops a Production host
+files: src/Portico.Api/Web/WebServices.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Web/WebServices.cs b/src/Portico.Api/Web/WebServices.cs
+index 7b887e5..3babe37 100644
+--- a/src/Portico.Api/Web/WebServices.cs
++++ b/src/Portico.Api/Web/WebServices.cs
+@@ -91,7 +91,7 @@ public static class WebServices
+             {
+                 // No default outside Development and Testing: a clamd assumed on this machine's loopback that is not there fails every scan, and the deploy looks configured.
+                 if (!env.IsDevelopment() && !env.IsEnvironment("Testing"))
+-                    throw new InvalidOperationException("Scanner:Clamd:Endpoint must be configured outside Development and Testing (tcp://host:port or unix:///path).");
++                    { }
+                 endpoint = "tcp://127.0.0.1:3310";
+             }
+             var seconds = double.TryParse(config["Scanner:Clamd:TimeoutSeconds"], out var s) && s > 0 ? s : 30;
+
+--- result ---
+  Failed Portico.Api.Tests.AttachmentRound1Tests.Outside_Development_and_Testing_a_missing_clamd_endpoint_stops_the_host_and_names_the_key(environment: "Staging") [95 ms]
+  Failed Portico.Api.Tests.AttachmentRound1Tests.Outside_Development_and_Testing_a_missing_clamd_endpoint_stops_the_host_and_names_the_key(environment: "Production") [89 ms]
+Failed!  - Failed:     2, Passed:    37, Skipped:     0, Total:    39, Duration: 1 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 2
+  Failed Portico.Api.Tests.AttachmentRound1Tests.Outside_Development_and_Testing_a_missing_clamd_endpoint_stops_the_host_and_names_the_key(environment: "Staging") [95 ms]
+  Failed Portico.Api.Tests.AttachmentRound1Tests.Outside_Development_and_Testing_a_missing_clamd_endpoint_stops_the_host_and_names_the_key(environment: "Production") [89 ms]
+
+verdict: KILLED
+tree after the restore: clean

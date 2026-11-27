@@ -1,0 +1,42 @@
+eec04f377873c1183e18ad86da3a837b97fe258c
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~SlowUploadConnectionTests|FullyQualifiedName~Round4QuotaTests|FullyQualifiedName~FileLifecycle"
+mutant: gap 22: the connection taken again after the files are written carries no tenant
+files: src/Portico.Api/Infrastructure/Db/RequestDb.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Infrastructure/Db/RequestDb.cs b/src/Portico.Api/Infrastructure/Db/RequestDb.cs
+index 9a6e456..05e17e7 100644
+--- a/src/Portico.Api/Infrastructure/Db/RequestDb.cs
++++ b/src/Portico.Api/Infrastructure/Db/RequestDb.cs
+@@ -74,8 +74,6 @@ public class RequestDb : IAsyncDisposable
+         _connection = await _dataSource.OpenConnectionAsync(ct);
+         _transaction = await _connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+         _completed = false;
+-        foreach (var (name, value) in _settings)
+-            await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+         foreach (var (name, value) in _promoted)
+             await ExecuteAsync("select set_config(@name, @value, true)", new { name, value }, ct);
+     }
+
+--- result ---
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.Twelve_visitors_with_bodies_half_sent_hold_no_application_connection_and_a_staff_request_completes [2 s]
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.A_request_whose_files_cannot_be_written_hands_its_connection_back_and_the_next_one_succeeds [338 ms]
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.Twelve_visitors_whose_files_are_being_written_hold_no_application_connection_and_a_staff_request_completes [2 s]
+  Failed Portico.Api.Tests.Round4QuotaTests.Posts_that_cannot_get_the_tenant_lock_answer_429_within_seconds_and_a_staff_request_still_completes [20 s]
+  Failed Portico.Api.Tests.Round4QuotaTests.Every_file_of_a_request_is_on_disk_before_its_first_intent_is_asked_for [20 s]
+  Failed Portico.Api.Tests.Round4QuotaTests.The_51st_submission_of_one_source_inside_the_hour_is_a_429_page_and_another_source_is_not_affected [15 ms]
+  Failed Portico.Api.Tests.FileLifecycleRound2Tests.A_visitor_over_the_tenant_quota_gets_a_429_page_in_plain_words_and_nothing_is_left_behind [54 ms]
+Failed!  - Failed:     7, Passed:     8, Skipped:     0, Total:    15, Duration: 45 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 7
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.Twelve_visitors_with_bodies_half_sent_hold_no_application_connection_and_a_staff_request_completes [2 s]
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.A_request_whose_files_cannot_be_written_hands_its_connection_back_and_the_next_one_succeeds [338 ms]
+  Failed Portico.Api.Tests.SlowUploadConnectionTests.Twelve_visitors_whose_files_are_being_written_hold_no_application_connection_and_a_staff_request_completes [2 s]
+  Failed Portico.Api.Tests.Round4QuotaTests.Posts_that_cannot_get_the_tenant_lock_answer_429_within_seconds_and_a_staff_request_still_completes [20 s]
+  Failed Portico.Api.Tests.Round4QuotaTests.Every_file_of_a_request_is_on_disk_before_its_first_intent_is_asked_for [20 s]
+  Failed Portico.Api.Tests.Round4QuotaTests.The_51st_submission_of_one_source_inside_the_hour_is_a_429_page_and_another_source_is_not_affected [15 ms]
+  Failed Portico.Api.Tests.FileLifecycleRound2Tests.A_visitor_over_the_tenant_quota_gets_a_429_page_in_plain_words_and_nothing_is_left_behind [54 ms]
+
+verdict: KILLED
+tree after the restore: clean
