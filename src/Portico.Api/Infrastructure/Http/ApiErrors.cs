@@ -21,12 +21,18 @@ public static class ApiErrors
     public static IResult Forbidden() =>
         Of(StatusCodes.Status403Forbidden, "forbidden", "Your role does not allow this.");
 
-    /// <summary>429 for a throttled action (not the sign-in limiter, whose code is rate_limited). The caller can try again after the wait.</summary>
-    public static IResult RetryLater(HttpContext ctx, TimeSpan wait, string message = "Too many invitations just now. Try again later.")
+    /// <summary>429 for a throttled action (not the sign-in limiter, whose code is rate_limited). The caller can try again after the wait. The message is
+    /// REQUIRED: a default would say the wrong thing about whatever action a new caller throttles.</summary>
+    public static IResult RetryLater(HttpContext ctx, TimeSpan wait, string message)
     {
         ctx.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(wait.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
         return Of(StatusCodes.Status429TooManyRequests, "retry_later", message);
     }
+
+    /// <summary>400 unknown_field: the body has a member this endpoint does not accept. The member is named in <c>fields</c>, never silently ignored.</summary>
+    public static IResult UnknownField(string name) =>
+        Results.Json(new ErrorBody(new ErrorDetail("unknown_field", "The request has a field this endpoint does not accept.",
+            new Dictionary<string, string> { [name] = "Not accepted." })), statusCode: StatusCodes.Status400BadRequest);
 
     public static IResult PayloadTooLarge() =>
         Of(StatusCodes.Status413PayloadTooLarge, "payload_too_large", "That request is too large.");
@@ -58,9 +64,13 @@ public static class ApiErrors
         return false;
     }
 
-    public static IResult TemporarilyUnavailable(HttpContext ctx)
+    public static IResult TemporarilyUnavailable(HttpContext ctx) =>
+        TemporarilyUnavailable(ctx, "Busy right now. Nothing was saved. Try again in a moment.", 2);
+
+    /// <summary>503 temporarily_unavailable with its own message and the seconds to wait (Retry-After).</summary>
+    public static IResult TemporarilyUnavailable(HttpContext ctx, string message, int retryAfterSeconds)
     {
-        ctx.Response.Headers.RetryAfter = "2";
-        return Of(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", "Busy right now. Nothing was saved. Try again in a moment.");
+        ctx.Response.Headers.RetryAfter = retryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Of(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", message);
     }
 }

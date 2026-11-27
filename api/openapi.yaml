@@ -431,13 +431,15 @@ paths:
         while the tenant has an open export (queued, or running with a live lease) a repeat returns THAT job with `already_open: true`
         and writes no second job. A job queued for more than 15 minutes, or running with an expired lease, is abandoned and replaced.
         At most the configured number (default 3, ceiling 20) of NEW exports per tenant per 24 hours: the DATABASE counts the tenant's jobs in the
-        insert's own transaction and refuses (`export_rate_limited`); the API answers 429 `retry_later` with `Retry-After` computed from the oldest
-        counted job. A repeat of an OPEN job is not a new export. Refusals are audited (`export.request_refused`, at most one per staff, reason and
-        minute). Same-origin only: a cross-site request is 403 before anything is counted. A body that is present must be `application/json` (else
+        insert's own transaction and refuses (`export_rate_limited`); the API answers 429 `retry_later` with `Retry-After`, the seconds until the
+        (made - cap + 1)th oldest counted job leaves the window (with 3 made and a cap of 2, until the SECOND oldest does). The database also
+        clamps the number to its own ceiling of 20. A repeat of an OPEN job is not a new export. If the database asks the caller to retry
+        (`export_busy`, SQLSTATE 40001: three tries and no job) the answer is 503 `temporarily_unavailable` with `Retry-After`, never a 500. Refusals are audited (`export.request_refused`, at most one per staff, reason and
+        minute). Same-origin only: a cross-site request, or a prefetch (`Sec-Purpose: prefetch`), is 403 before anything is counted. A body that is present must be `application/json` (else
         415); only an empty body means the defaults; an unknown member is 400 `unknown_field`, with the member named in `fields`. The 202 carries
         `Location` (the status URL) and `Retry-After: 5` (when to look at it). CSV is UTF-8 with a BOM so Excel renders accented characters correctly. Backs the Data Portability
         Commitment, which is a contractual term, so this must stay self-service.
-      x-error-codes: [unknown_field, invalid_body, validation_failed, unsupported_media_type, unauthenticated, forbidden, retry_later]
+      x-error-codes: [unknown_field, invalid_body, validation_failed, unsupported_media_type, unauthenticated, forbidden, retry_later, temporarily_unavailable]
       requestBody:
         required: false
         content: { application/json: { schema: { $ref: "#/components/schemas/ExportCreate" } } }
@@ -453,6 +455,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
     get:
       tags: [staff]
       operationId: exportList
@@ -499,13 +502,14 @@ paths:
       x-error-codes: [unauthenticated, forbidden, not_found, export_expired, export_open_limit, temporarily_unavailable]
       description: >
         Min role staff_admin. A GET, so the console can offer a plain link that works without JavaScript. A cross-site request (`Sec-Fetch-Site`
-        other than same-origin or none) is 403 BEFORE anything is counted. The database opens the download (role, tenant, status, key prefix,
+        other than same-origin or none), or a prefetch (`Sec-Purpose: prefetch`), is 403 BEFORE anything is counted. The database opens the download (role, tenant, status, key prefix,
         completion time) and counts the open against the configured number (default 5, ceiling 50) of opens per job; the object is opened and
         only then is the transaction committed, and only then does the file stream, as a UTF-8 CSV attachment with `Cache-Control: no-store` and
         `X-Content-Type-Options: nosniff`. The storage key is never in a response. An export that does not exist, belongs to another tenant, or is not complete is
         the same 404; one completed more than an hour ago is 410 `export_expired`; one opened the maximum number of times is 429 `export_open_limit` with NO
-        Retry-After (request a new export); a job whose file cannot be read is 503 `temporarily_unavailable` and is NOT counted as an open. Every open is
-        audited (`export.downloaded`) and every refusal too (`export.download_refused`, `export.download_failed`). Nothing is complete until the export
+        Retry-After (request a new export); a job whose file is missing, or cannot be read (an I/O error or a permission error), is 503 `temporarily_unavailable` with `Retry-After` and is NOT counted as an open.
+        Every open is audited (`export.downloaded`) and every refusal too (`export.download_refused`; `export.download_failed` with the reason `object_missing` or
+        `object_unreadable`), each refusal or failure at most once per staff, job and reason per minute. Nothing is complete until the export
         worker exists.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:

@@ -145,6 +145,7 @@ SQL
 # Run two sessions so that B starts only once A has its row (A's backend is seen running pg_sleep, by A's own pid) and then wait until B's OWN
 # backend is seen waiting on a lock. A's row is uncommitted and so invisible to this connection: A is observable as the backend in pg_sleep.
 two_sessions() {   # <tenant> <staff> <cap>
+  rm -f "$work/A.pid" "$work/B.pid" "$work/A.out" "$work/B.out"   # a pid file left by an earlier round would name a backend that is long gone
   session A 3 "$1" "$2" "$3" &
   local pidA=$!
   local backendA; backendA="$(pid_of A)" || fail "session A never reported its backend pid"

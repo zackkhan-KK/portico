@@ -18,7 +18,8 @@ public interface IExportStore
 
 public sealed partial class LocalExportStore(IConfiguration config, IHostEnvironment env) : IExportStore
 {
-    private readonly string _root = Path.GetFullPath(config["Export:StoragePath"] is { Length: > 0 } p ? p : Path.Combine(env.ContentRootPath, "export-store"));
+    // The root WITHOUT a trailing separator: "/data/exports/" and "/data/exports" are the same place, and the prefix check below adds exactly one.
+    private readonly string _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(config["Export:StoragePath"] is { Length: > 0 } p ? p : Path.Combine(env.ContentRootPath, "export-store")));
 
     public Stream? OpenRead(Guid tenant, string key)
     {

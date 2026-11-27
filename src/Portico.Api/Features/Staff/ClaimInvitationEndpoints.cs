@@ -71,7 +71,7 @@ public sealed class ClaimInvitationEndpoints : IEndpointModule
         // that ends in a sent invitation, and is given back otherwise.
         if (session.StaffId is not { } staffId) return ApiErrors.Unauthenticated();
         var acquisition = throttle.TryAcquire(session.TenantId, staffId, businessId);
-        if (acquisition.Slot is not { } slot) return ApiErrors.RetryLater(ctx, acquisition.RetryAfter);
+        if (acquisition.Slot is not { } slot) return ApiErrors.RetryLater(ctx, acquisition.RetryAfter, "Too many invitations just now. Try again later.");
         var sent = false;
         try
         {

@@ -12,16 +12,21 @@
 //   GET  /api/staff/exports/{id}/download   staff_admin, same-origin or a plain navigation (Sec-Fetch-Site same-origin or none), so a link on a page works
 //                                           without JavaScript. The cross-site check runs BEFORE anything is counted. The DATABASE opens it (and counts the
 //                                           open against Exports:MaxDownloadOpensPerJob, default 5: export_open_limit, 429 with NO Retry-After, "request a
-//                                           new export"). Unknown, foreign and not complete: the same 404. Past the window: 410 export_expired.
+//                                           new export"). Unknown, foreign and not complete: the same 404. Past the window: 410 export_expired. A prefetch
+//                                           (Sec-Purpose: prefetch) is refused with the cross-site requests, before anything is counted.
 //
 // COMMIT ORDER AND THE MISSING FILE. The open (its count and its audit row) is made inside the request transaction. The store is opened BEFORE the
-// commit: if the object is missing the transaction is ROLLED BACK (so the open and its audit row are reversed: a missing file is never counted as a
-// download), `export.download_failed` (reason object_missing) is audited, and the answer is 503 temporarily_unavailable. Only when the file opens is the
+// commit: if the object is missing (reason object_missing) or cannot be read (an IOException or UnauthorizedAccessException: reason object_unreadable) the
+// transaction is ROLLED BACK (so the open and its audit row are reversed: such a file is never counted as a download), `export.download_failed` is audited
+// (at most one per job and reason per minute), and the answer is 503 temporarily_unavailable with Retry-After. Only when the file opens is the
 // transaction COMMITTED, and only then does a byte stream: a commit that fails means there is no download.
+//
+// THE ONE-HOUR WINDOW lives in two places: export_download_open decides the 410, and StatusColumns computes expires_at. The test
+// The_status_expiry_and_the_410_boundary_are_the_same_hour pins them together at the boundary (59 and 61 minutes).
 //
 // AUDIT OF REFUSALS. A database refusal is an exception, which aborts the transaction, so this layer restarts it and writes the audit row itself
 // (export.request_refused / export.download_refused, with the reason), at most one per (staff, job, reason) per minute so a loop cannot flood the
-// trail. A request refused by the ROLE filter (a viewer or reviewer on an admin route) or by the same-origin check never reaches the database and is
+// trail. export_busy (SQLSTATE 40001: the database asks the caller to retry) is a 503 with Retry-After, never a 500. A request refused by the ROLE filter (a viewer or reviewer on an admin route) or by the same-origin check never reaches the database and is
 // NOT audited here: it is refused before any handler runs.
 //
 // NOT IN THIS SLICE (recorded in PILOT-READINESS): a recent-MFA step-up before a download, and notifying the other admins of a tenant.
@@ -79,15 +84,16 @@ public sealed class StaffExportsEndpoints : IEndpointModule
         "insufficient_role" => ApiErrors.Forbidden(),
         "not_authenticated" or "tenant_mismatch" => ApiErrors.Unauthenticated(),
         "export_unsupported" => ApiBody.Invalid("scope", "Only a full export in CSV is available."),
+        "export_busy" => ApiErrors.TemporarilyUnavailable(ctx),
         "export_not_available" => NotFound(),
         "export_expired" => ApiErrors.Of(StatusCodes.Status410Gone, "export_expired", "This export is no longer available. Request a new one."),
-        "export_rate_limited" => ApiErrors.RetryLater(ctx, TimeSpan.FromSeconds(long.TryParse(ex.Detail, out var seconds) ? seconds : 3600),
+        "export_rate_limited" => ApiErrors.RetryLater(ctx, TimeSpan.FromSeconds(long.TryParse(ex.Hint ?? ex.Detail, out var seconds) ? seconds : 3600),
                                                        "You have reached the limit of new exports for today. Try again later."),
         "export_open_limit" => ApiErrors.Of(StatusCodes.Status429TooManyRequests, "export_open_limit", "This export has been opened as many times as allowed. Request a new export."),
         _ => null,
     };
 
-    /// <summary>Audits a refusal at most once per (staff, job, reason) per minute.</summary>
+    /// <summary>Audits a refusal or a failure at most once per (staff, job, reason) per minute.</summary>
     private static async Task AuditRefusalAsync(RequestDb db, AuditWriter audit, SessionContext session, string action, Guid? jobId, string reason, CancellationToken ct)
     {
         var seen = await db.ExecuteScalarAsync<bool>(
@@ -122,8 +128,7 @@ public sealed class StaffExportsEndpoints : IEndpointModule
                         case "format" when property.Value.ValueKind == JsonValueKind.String: format = property.Value.GetString()!; break;
                         case "scope" or "format": return ApiBody.Invalid(property.Name, "Must be a string.");
                         default:
-                            return Results.Json(new ApiErrors.ErrorBody(new ApiErrors.ErrorDetail("unknown_field", "The request has a field this endpoint does not accept.",
-                                new Dictionary<string, string> { [property.Name] = "Not accepted." })), statusCode: StatusCodes.Status400BadRequest);
+                            return ApiErrors.UnknownField(property.Name);
                     }
                 }
             }
@@ -179,13 +184,17 @@ public sealed class StaffExportsEndpoints : IEndpointModule
             return Refusal(ctx, ex)!;
         }
 
-        // The object is opened BEFORE the commit. Missing: roll the open (and its audit row) back, audit the failure, answer 503. Never counted.
-        var stream = store.OpenRead(session.TenantId, opened!.StorageKey);
+        // The object is opened BEFORE the commit. Missing or unreadable: roll the open (and its audit row) back, audit the failure (throttled), answer 503
+        // with Retry-After. Never counted.
+        Stream? stream;
+        var reason = "object_missing";
+        try { stream = store.OpenRead(session.TenantId, opened!.StorageKey); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { stream = null; reason = "object_unreadable"; }
         if (stream is null)
         {
             await db.RollbackAndRestartAsync(ct);
-            await audit.WriteAsync("export.download_failed", "export_job", jobId, after: new { reason = "object_missing" }, ct: ct);
-            return ApiErrors.Of(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", "This export cannot be read right now. Try again in a moment.");
+            await AuditRefusalAsync(db, audit, session, "export.download_failed", jobId, reason, ct);
+            return ApiErrors.TemporarilyUnavailable(ctx, "This export cannot be read right now. Try again in a moment.", 5);
         }
 
         try

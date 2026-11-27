@@ -19,13 +19,23 @@
 --   7. ONE OPEN FULL EXPORT PER TENANT IS ENFORCED BY THE SCHEMA (partial unique index export_job_one_open_full_csv), not by a
 --      lock: the index is the arbiter, there is no advisory lock to hold or to starve. Two concurrent requests give one row and
 --      the same job id (db/tests/export_legacy_and_concurrency_check.sh, part B).
---   7b. BOTH CAPS ARE THE DATABASE'S AND ATOMIC (W5.1 round 2). export_request counts the tenant's export_job rows of the last 24 hours,
+--   7b. BOTH CAPS ARE THE DATABASE'S AND ATOMIC (W5.1 rounds 2 and 3). export_request counts the tenant's export_job rows of the last 24 hours,
 --      after the abandon rule and in the insert's own transaction, against p_max_per_24h (default 3), and raises 22023
---      export_rate_limited with the seconds until the oldest counted job leaves the window in DETAIL. A repeat of a job that is OPEN is
---      not a new export and is never refused. export_download_open locks the job row (for update), compares the job's `opens` count
---      with p_max_opens (default 5), and raises 22023 export_open_limit; the count is a column on the job (written by this function,
---      never readable on the request path) rather than a count of audit rows, so the definer needs no read of audit_event. Both
---      arguments are clamped by the API to a documented range.
+--      export_rate_limited. A repeat of a job that is OPEN is not a new export and is never refused.
+--        - THE CEILINGS ARE THE DATABASE'S OWN: the caller's number is clamped to 1..20 (requests) and 1..50 (opens) INSIDE the functions
+--          (least(..., 20), least(..., 50)), so a caller that names a million still gets 20 and 50. The API clamps too, but is not trusted for it.
+--        - DETAIL (and HINT, which is what a .NET client can read) carries the seconds until the (made - cap + 1)th OLDEST counted job leaves the window: with 3 jobs made and a cap of 2, TWO
+--          must leave before one more is allowed, so the wait is until the second oldest does, not the oldest.
+--        - A REQUEST REFUSED BY THE CAP ROLLS BACK ITS ABANDON UPDATE: the exception aborts the transaction, so a stale queued job that the
+--          request would have marked abandoned stays queued (a refused request changes nothing; [X18b]).
+--        - TWO SESSIONS AT A CAP OF 1 MAKE ONE ROW: the partial unique index serialises them (the loser waits, then sees the winner's open
+--          job and returns it). RESIDUAL WINDOW: that holds only while the winner's job is still OPEN when the loser wakes. If a worker finished
+--          it between the winner's commit and the loser waking, the loser's insert would succeed and the cap would be exceeded by one. No worker
+--          exists yet; the worker half must re-check (db/tests/export_legacy_and_concurrency_check.sh, part D, proves the case that exists).
+--      export_download_open locks the job row (for update), compares the job's `opens` count with p_max_opens (default 5), and raises 22023
+--      export_open_limit. THE OPEN CAP IS THE `opens` COLUMN of the job row, written in the SAME transaction as the export.downloaded audit row
+--      (so a rolled-back open, such as a missing file, leaves neither), never readable on the request path; it is not a count of audit rows,
+--      so the definer needs no read of audit_event.
 --   8. A STUCK JOB NEVER BLOCKS A TENANT. A job queued for more than 15 minutes, or running with a lease that has expired, is
 --      abandoned: export_request marks it failed / 'abandoned' before it makes a new one. The 15 minutes is one constant, in
 --      export_request. A fresh job, or a running one with a live lease, still dedupes.
@@ -49,7 +59,7 @@
 --     42501 insufficient_role   an active staff member below staff_admin
 --     42501 tenant_mismatch     p_tenant is not the session's tenant (assert_session_tenant)
 --     22023 export_unsupported  anything but scope 'full' and format 'csv'
---     22023 export_rate_limited p_max_per_24h new exports already made in the last 24 hours (DETAIL: seconds until one leaves the window)
+--     22023 export_rate_limited p_max_per_24h (at most 20) new exports already made in the last 24 hours (DETAIL: seconds until the (made - cap + 1)th oldest leaves the window)
 --     Idempotent: while the tenant has an open (queued, or running with a live lease) full/csv export, asking again returns THAT job
 --     (already_open = true), makes no second row, and audits export.request_reused (who asked, and whose job it is).
 --   export_download_open(p_tenant uuid, p_job uuid, p_max_opens integer default 5) returns (storage_key text, row_count bigint)   portico_app
@@ -57,7 +67,7 @@
 --     22023 export_not_available   unknown job, another tenant's job, a job that is not complete, a key that is not under
 --                                  exports/<this tenant>/, or a completed_at in the future: ONE answer for all of them
 --     22023 export_expired         complete, but completed more than one hour ago (the download window)
---     22023 export_open_limit      the job has already been opened p_max_opens times (the API answers 429, with no Retry-After: request a new export)
+--     22023 export_open_limit      the job has already been opened p_max_opens (at most 50) times (the API answers 429, with no Retry-After: request a new export)
 --     Audits export.downloaded (who, scope, row count). The API streams the file from the returned key and never returns it.
 --   The definer holds COLUMN-level rights only (insert tenant_id, requested_by, scope, format; update status, failure_code; select the
 --   columns the two functions read): no table-level grant.
@@ -78,8 +88,19 @@
 -- (DbRoleGuard refuses a request role that can write export_job or read storage_key), the same pattern as staff_user.
 --
 -- ROLLBACK: db/rollback/012_down.sql (restores the 002 table privileges byte for byte; drops the functions, the index, the checks, the
--- columns, the marker table and its two pin rows). DELETE THE EXPORT FILES FIRST (the objects under the store's exports/ prefix): the
--- rollback removes the rows that name them, and nothing else would.
+-- columns, the marker table and its pin rows). DELETE THE EXPORT FILES FIRST (the objects under the store's exports/ prefix): the
+-- rollback removes the rows that name them, and nothing else would. A DOWN RESETS THE ONE-SHOT CLEANUP: it drops export_migration_marker,
+-- so a later 012 runs the legacy cleanup AGAIN (rollback_012_check step 5 plants a legacy-shaped row after a down and asserts exactly that).
+--
+-- export_migration_marker IS A DELIBERATE EXCEPTION to the rule that every table is tenant-scoped with row-level security: it has no tenant, it
+-- records that a migration ran, no application role is granted anything on it, and only the owner (the migration) reads or writes it.
+--
+-- MERGE ONTO 011 (numbers for the integration; recorded here so they are not re-derived). When 012 is rebased onto 011 (which creates
+-- portico_scanner): 990 pins portico_app 12 functions, portico_auth 14, portico_scanner 6, and the static roles array stays; definer_008:
+-- S1a 33, S4c 34, S5c 18 (the draft's 15 plus the 3 export_job columns attempts, lease_until, opens; the earlier "17" was wrong for the merged
+-- tree), plus the column-level pin for portico_definer on export_job; sessions_010 E2: 12 functions, sorted. The rollback order is
+-- 012_down, 990_down, 011_down, 010_down; rollback_011_check step 2 is 012_down, 990_down, 011_down, 990_before_011, and its step 5 is
+-- 011, 012, 990. db/rollback/990_before_012.sql is regenerated from the MERGED 990 minus the two export lines.
 --
 -- NOT VALID, said plainly: a NOT VALID check is enforced for every INSERT and for every UPDATE of a row, including a row that was already
 -- in the table. An old row that violates scope/format therefore cannot be UPDATEd at all until it is fixed or deleted (a legacy row is
@@ -162,6 +183,13 @@ grant select (id, tenant_id, requested_by, scope, format, status, storage_key, r
 grant update (status, failure_code, opens) on export_job to portico_definer;      -- the abandoned-job rule, and the count of opens
 
 -- ---------------------------------------------------------------------------
+-- 4b. The round 1 signatures (the caps were not arguments then). CREATE OR REPLACE with a new argument list makes a SECOND function, not a
+--     replacement, and the old one has no cap: drop both before the creates.
+-- ---------------------------------------------------------------------------
+drop function if exists export_request(uuid, text, text);
+drop function if exists export_download_open(uuid, uuid);
+
+-- ---------------------------------------------------------------------------
 -- 5. export_request
 -- ---------------------------------------------------------------------------
 create or replace function export_request(p_tenant uuid, p_scope text, p_format text, p_max_per_24h integer default 3)
@@ -177,6 +205,7 @@ declare
   v_owner    uuid;
   v_made     bigint;
   v_oldest   timestamptz;
+  v_wait     text;
   v_inserted boolean := false;
   v_try      int;
 begin
@@ -214,11 +243,19 @@ begin
   if v_id is null then
     -- The cap on NEW exports, counted here, after the abandon rule and in the transaction that inserts: no second request can slip between
     -- the count and the insert (the unique index below also serialises two requests for one tenant).
-    select count(*), min(j.created_at) into v_made, v_oldest from export_job j
+    select count(*) into v_made from export_job j
     where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours';
-    if v_made >= greatest(coalesce(p_max_per_24h, 3), 1) then
-      raise exception 'export_rate_limited' using errcode = '22023',
-        detail = greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
+    if v_made >= least(greatest(coalesce(p_max_per_24h, 3), 1), 20) then
+      -- (made - cap + 1) jobs must leave the window before one more is allowed: the wait is until the (made - cap + 1)th oldest does.
+      select j.created_at into v_oldest from export_job j
+      where j.tenant_id = p_tenant and j.created_at > now() - interval '24 hours'
+      order by j.created_at
+      offset greatest(v_made - least(greatest(coalesce(p_max_per_24h, 3), 1), 20), 0) limit 1;
+      v_wait := greatest(1, ceil(extract(epoch from (v_oldest + interval '24 hours' - now()))))::bigint::text;
+      -- The seconds are in DETAIL (the contract) AND in HINT: Npgsql does not hand a client the DETAIL of an error unless "Include Error Detail" is on
+      -- (it can carry data, so it is off), and the API reads this number for Retry-After. Found by the exact-seconds API test: without the hint the
+      -- header was always the 3600 s fallback.
+      raise exception 'export_rate_limited' using errcode = '22023', detail = v_wait, hint = v_wait;
     end if;
 
     -- One open export per tenant: the partial unique index is the arbiter. If another request won it, take THAT job; the retry covers the
@@ -296,7 +333,7 @@ begin
   if v_job.completed_at < now() - interval '1 hour' then
     raise exception 'export_expired' using errcode = '22023';
   end if;
-  if v_job.opens >= greatest(coalesce(p_max_opens, 5), 1) then
+  if v_job.opens >= least(greatest(coalesce(p_max_opens, 5), 1), 50) then
     raise exception 'export_open_limit' using errcode = '22023';
   end if;
 

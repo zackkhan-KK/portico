@@ -77,6 +77,18 @@ exception when others then
   return 'err=' || sqlstate || ': ' || sqlerrm;
 end $fn$;
 
+-- The HINT an exception carries (the same number: a .NET client cannot read DETAIL unless "Include Error Detail" is on).
+create function ej_hint(p_sql text)
+returns text language plpgsql as $fn$
+declare h text;
+begin
+  execute p_sql;
+  return 'no error';
+exception when others then
+  get stacked diagnostics h = pg_exception_hint;
+  return coalesce(h, '');
+end $fn$;
+
 -- The DETAIL an exception carries (export_rate_limited puts the seconds until the oldest counted job leaves the window there).
 create function ej_detail(p_sql text)
 returns text language plpgsql as $fn$
@@ -534,6 +546,8 @@ set role portico_app;
 select ej_ctx(:'tg', 'staff', '', :'sg');
 select ej_detail(format($q$select * from export_request(%L::uuid, 'full', 'csv', 2)$q$, :'tg')) as d \gset
 select ej_assert_eq((:'d' ~ '^[0-9]+$' and :'d'::bigint between 50300 and 50400)::int, 1, '[X20] the wait is until the (made - cap + 1)th oldest job leaves the window (about 14 h), not the oldest''s (4 h)');
+select ej_hint(format($q$select * from export_request(%L::uuid, 'full', 'csv', 2)$q$, :'tg')) as h \gset
+select ej_assert_eq((case when :'h' ~ '^[0-9]+$' then abs(:'h'::bigint - :'d'::bigint) <= 2 else false end)::int, 1, '[X20b] the same number is in HINT, which is what the API (Npgsql hides DETAIL) reads for Retry-After');
 reset role;
 
 -- The open ceiling: a job already opened 49 times allows one more with a cap of a million, then the 50th-open ceiling refuses.
@@ -550,6 +564,7 @@ reset role;
 
 -- ---------------------------------------------------------------- cleanup (superuser)
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b', :'slug' || '-c', :'slug' || '-d', :'slug' || '-e', :'slug' || '-f', :'slug' || '-g');
+drop function ej_hint(text);
 drop function ej_detail(text);
 drop function ej_run(text);
 drop function ej_ctx(text, text, text, text);

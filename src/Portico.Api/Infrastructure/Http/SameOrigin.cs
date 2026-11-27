@@ -8,6 +8,8 @@
 //   no Sec-Fetch-Site, but an Origin header:                  it must be exactly this request's scheme://host[:port]; "null" is refused.
 //   neither header:                                           not a browser (curl, a server-to-server call, the test client): accepted. The cookie
 //                                                             is what authenticates, and a script that can send a cookie is not the attack.
+// A PREFETCH (Sec-Purpose: prefetch, which a browser sends when a page asks it to fetch a link ahead of a click) is refused on these routes too:
+// it is a same-origin GET, so the check above would let it through, and the counted download would be spent by a request nobody clicked.
 using Portico.Api.Infrastructure.Http;
 
 namespace Portico.Api.Infrastructure;
@@ -24,10 +26,14 @@ public static class SameOrigin
         return string.Equals(origin, $"{request.Scheme}://{request.Host}", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>An endpoint filter that refuses a cross-origin request with 403 BEFORE the handler runs, so nothing is read, counted or written.</summary>
+    /// <summary>True for a request the browser made speculatively (Sec-Purpose: prefetch, or prefetch;prerender).</summary>
+    public static bool IsPrefetch(HttpRequest request) =>
+        request.Headers["Sec-Purpose"].ToString().Contains("prefetch", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>An endpoint filter that refuses a cross-origin request, or a prefetch, with 403 BEFORE the handler runs, so nothing is read, counted or written.</summary>
     public static TBuilder RequireSameOrigin<TBuilder>(this TBuilder builder) where TBuilder : IEndpointConventionBuilder
     {
-        builder.AddEndpointFilter(async (ctx, next) => IsAccepted(ctx.HttpContext.Request) ? await next(ctx) : ApiErrors.Forbidden());
+        builder.AddEndpointFilter(async (ctx, next) => IsAccepted(ctx.HttpContext.Request) && !IsPrefetch(ctx.HttpContext.Request) ? await next(ctx) : ApiErrors.Forbidden());
         return builder;
     }
 }
