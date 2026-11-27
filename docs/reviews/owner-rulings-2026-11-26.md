@@ -1,7 +1,8 @@
 # Owner rulings, 26 Nov 2026
 
 **APPLIED:** 1-10 (`fc106c2`, PILOT-READINESS gaps 9/10/11/15/16 + the 011 contract). Ruling 6 confirmed live (cycle 10 `Pushed:` line).
-**UNAPPLIED:** 11, 12. Cycle 11 dispatched without them. W3 is still idle against a contract decided four cycles ago, W5 has never started, and the parallelism cap is still in force. Apply at the next dispatch and update this line.
+**APPLIED, 27 Nov, cycle 22:** 13 (W8 dispatched: audit-lead, inspector-ux, inspector-code). 11(c) applied to W1.1e: there is no round 3; it is re-cut into W1.1e.1 (the blocker only) and W1.1e.2 (hardening, after merge).
+**UNAPPLIED (pending verification):** 11 and 12 look applied in practice (W3 and W5 running; every workstream runs at once; pipelined dispatch), but this line was never updated. W8's cycle 1 audit is verifying each sub-item, 11(a)-(e) and 12. This line is updated from that machine-checked result, not from memory.
 
 Issued by the technical lead on the owner's authority. These close four open
 escalations and set one standing rule. Charter section references are to
