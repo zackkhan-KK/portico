@@ -1,6 +1,7 @@
 import { test, expect } from '../fixtures/test.ts';
 import { ROUTES } from './routes.ts';
 import { fillForm, liveForm, syntheticValues, tinyPdf } from './helpers.ts';
+import { counts, rawRequest, writeInPieces } from '../lib/raw-http.ts';
 
 /**
  * The public form's file control, in a real browser (W2.2 review round 1: accessibility 10 to 16, QA 20).
@@ -14,6 +15,8 @@ const SUBMIT = /submit|register/i;
 const submitButton = (page: import('@playwright/test').Page) => page.locator('form button[type="submit"]');   // its name becomes "Uploading..." while files go
 const mb = (n: number) => Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(n * 1024 * 1024, 0x20), Buffer.from('\n%%EOF\n')]);
 const exe = (name: string) => ({ name, mimeType: 'application/pdf', buffer: Buffer.from('MZ\x90\0\x03\0\0\0 This program cannot be run in DOS mode.') });
+
+const runInfo = async (testInfo: import('@playwright/test').TestInfo, baseURL: string | undefined) => ({ baseURL: baseURL!, insecure: Boolean(testInfo.project.use.ignoreHTTPSErrors) });
 
 test.describe('public form: the file control', () => {
   test.beforeEach(async ({ surfaces }) => surfaces.require(['ui:public-form', 'api:public-forms']));
@@ -148,6 +151,114 @@ test.describe('public form: the file control', () => {
     await expect(submitButton(page)).not.toHaveAttribute('aria-busy', /.*/);
   });
 
+  // ---- round 2, accessibility 12 ----------------------------------------------------------------
+
+  test('the 413 page: titled Error, names the limits, links back to the form, and is axe clean', async ({ page, baseURL, a11y }, testInfo) => {
+    const { baseURL: base, insecure } = await runInfo(testInfo, baseURL);
+    const body = Buffer.from('f.legal_name=' + 'x'.repeat(300 * 1024));
+    const res = await rawRequest(base, insecure, 'POST', ROUTES.publicForm(FORM), { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': body.length }, (req) => writeInPieces(req, [body]));
+    expect(res.status).toBe(413);
+
+    await page.route('**/__413-snapshot', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: res.text }));
+    await page.goto('/__413-snapshot');
+
+    expect(await page.title()).toMatch(/^Error: /);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+    await expect(page.getByText(/up to 10 MB/)).toBeVisible();
+    await expect(page.getByText(/up to 5 files/)).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Back to the form' })).toHaveAttribute('href', ROUTES.publicForm(FORM));
+    await a11y('413 page');
+  });
+
+  /** The page a visitor lands on after the server refuses a file (renamed program with a 100-character name). */
+  async function refusedPage(page: import('@playwright/test').Page, request: import('@playwright/test').APIRequestContext) {
+    const form = await liveForm(request, FORM);
+    await page.goto(ROUTES.publicForm(FORM));
+    await fillForm(page, form.fields.filter((f) => f.type !== 'file_multi'), syntheticValues(form.fields));
+    const long = `${'b'.repeat(96)}.pdf`;
+    await page.locator(FIELD).setInputFiles({ ...exe(long), name: long });
+    await Promise.all([page.waitForResponse((r) => r.request().method() === 'POST'), page.getByRole('button', { name: SUBMIT }).click()]);
+    await expect(page.locator('#error-summary')).toBeVisible();
+    return long;
+  }
+
+  test('a long file name in the SERVER\'s error list wraps at 320 px too', async ({ page, request }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    const long = await refusedPage(page, request);
+
+    await expect(page.locator('#error-summary')).toContainText(long);
+    await expect(page.locator('#field-documents-error')).toContainText(long);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  });
+
+  test('an errored file input shows a heavier ring when focused than its error outline, so focus is never lost in the red', async ({ page, request }) => {
+    await refusedPage(page, request);
+    const input = page.locator(FIELD);
+    const resting = await input.evaluate((el) => ({ width: getComputedStyle(el).outlineWidth, color: getComputedStyle(el).outlineColor }));
+
+    // By KEYBOARD (a ring that shows for :focus-visible does not show for a mouse click): Tab on to the field.
+    await page.locator('#error-summary a').first().focus();
+    for (let i = 0; i < 80 && !(await input.evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press('Tab');
+    await expect(input).toBeFocused();
+    const focused = await input.evaluate((el) => ({ width: getComputedStyle(el).outlineWidth, color: getComputedStyle(el).outlineColor, style: getComputedStyle(el).outlineStyle }));
+
+    expect(focused.style).toBe('solid');
+    expect(parseFloat(focused.width)).toBeGreaterThan(parseFloat(resting.width));
+    expect(focused.color).not.toBe(resting.color);
+  });
+
+  test('choosing a valid file answers the server\'s error: the red, the message and aria-invalid go', async ({ page, request }) => {
+    await refusedPage(page, request);
+    const input = page.locator(FIELD);
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+
+    await input.setInputFiles(tinyPdf('lease.pdf'));
+
+    await expect(input).not.toHaveAttribute('aria-invalid', /.*/);
+    await expect(page.locator('#field-documents-error')).toBeHidden();
+    await expect(page.locator('.field--error:has(#field-documents)')).toHaveCount(0);
+    expect((await input.getAttribute('aria-describedby')) ?? '').not.toContain('field-documents-error');
+  });
+
+  test('clearing the choice on a REQUIRED file field keeps it invalid; on an optional one it clears', async ({ page }) => {
+    await page.goto(ROUTES.publicForm(FORM));
+    const input = page.locator(FIELD);
+
+    await input.evaluate((el) => el.setAttribute('aria-required', 'true'));
+    await input.setInputFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: mb(11) });
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+    await input.setInputFiles([]);
+    await expect(input).toHaveAttribute('aria-invalid', 'true');                 // required and now empty: still not satisfied
+
+    await input.evaluate((el) => el.removeAttribute('aria-required'));
+    await input.setInputFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: mb(11) });
+    await input.setInputFiles([]);
+    await expect(input).not.toHaveAttribute('aria-invalid', /.*/);               // optional and empty: nothing to fix
+  });
+
+  test('a send that never finishes gives the button back, and says sending again is safe', async ({ page }) => {
+    await page.clock.install();
+    const form = await liveForm(page.request, FORM);
+    await page.addInitScript(() => {
+      window.addEventListener('submit', (event) => event.preventDefault());       // the post is abandoned: nothing navigates, nothing answers
+    });
+    await page.goto(ROUTES.publicForm(FORM));
+    await fillForm(page, form.fields.filter((f) => f.type !== 'file_multi'), syntheticValues(form.fields));
+    await page.locator(FIELD).setInputFiles(tinyPdf('lease.pdf'));
+    const button = submitButton(page);
+
+    await button.click();
+    await expect(button).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.locator('#field-documents-status')).toContainText('Uploading 1 file');
+
+    await page.clock.fastForward(31_000);
+
+    await expect(button).not.toHaveAttribute('aria-disabled', /.*/);
+    await expect(button).toHaveText('Submit');
+    await expect(page.locator('#field-documents-status')).toContainText('taking a long time');
+    await expect(page.locator('#field-documents-status')).toContainText('not register you twice');
+  });
+
   test.describe('JavaScript off', () => {
     test.use({ javaScriptEnabled: false });
 
@@ -156,10 +267,15 @@ test.describe('public form: the file control', () => {
       await page.goto(ROUTES.publicForm(FORM));
       await fillForm(page, form.fields.filter((f) => f.type !== 'file_multi'), syntheticValues(form.fields));
       await page.locator(FIELD).setInputFiles(tinyPdf('lease.pdf'));
+      const before = counts();
       await page.getByRole('button', { name: SUBMIT }).click();
 
       await expect(page.getByRole('heading', { level: 1 })).toContainText(/received/i);
       await expect(page.getByText(/reference/i)).toContainText(/[A-Z0-9][A-Z0-9-]{5,}/);
+      // "received" alone would also be said for a form that posted only the file's NAME (no multipart enctype): the file itself must be there.
+      const after = counts();
+      expect(after.documents).toBe(before.documents + 1);
+      expect(after.files).toBe(before.files + 1);
       await page.goto('about:blank');   // the fixture runs axe after each test and axe needs script; the failed-state spec says the same
     });
   });

@@ -45,7 +45,7 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
         {
             StatusCode = StatusCodes.Status413PayloadTooLarge,
             ContentType = "text/html; charset=utf-8",
-            Content = Page(assets.CssUrl, Describe(limit)),
+            Content = Page(assets.CssUrl, Describe(limit), BackHref(context.HttpContext.Request)),
         };
     }
 
@@ -55,7 +55,7 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
             ? $"{bytes / 1_048_576} MB"
             : $"{Math.Max(1, bytes / 1024)} KB";
 
-    public static string TimedOutPage(string cssUrl) => $"""
+    public static string TimedOutPage(string cssUrl, string? backHref = null) => $"""
         <!DOCTYPE html>
         <html lang="en">
         <head>
@@ -69,27 +69,33 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
         <main id="main" class="wrap" tabindex="-1">
         <h1>Sending took too long</h1>
         <p>Nothing was saved. The form and its files were still arriving when we stopped waiting, usually because the connection is slow.</p>
-        <p>Go back and send the form again. If you attached large files, try a faster connection or fewer files.</p>
+        <p>Send the form again. If you attached large files, try a faster connection or fewer files.</p>
+        {(backHref is null ? "" : $"<p><a href=\"{WebUtility.HtmlEncode(backHref)}\">Back to the form</a></p>")}
         </main>
         </body>
         </html>
         """;
 
-    public static string Page(string cssUrl, string limit) => $"""
+    /// <summary>The form's own address when the request was for one of our forms (so "Back to the form" is honest), else null.</summary>
+    public static string? BackHref(HttpRequest request) =>
+        System.Text.RegularExpressions.Regex.IsMatch(request.Path.Value ?? "", "^/register/[a-z][a-z0-9_]*$") ? request.Path.Value : null;
+
+    public static string Page(string cssUrl, string limit, string? backHref = null) => $"""
         <!DOCTYPE html>
         <html lang="en">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="robots" content="noindex">
-        <title>Too large to send</title>
+        <title>Error: Too large to send</title>
         <link rel="stylesheet" href="{WebUtility.HtmlEncode(cssUrl)}">
         </head>
         <body>
         <main id="main" class="wrap" tabindex="-1">
         <h1>What you sent is too large</h1>
         <p>Nothing was saved. The most we can accept in one go is {limit}, and what you sent was bigger.</p>
-        <p>Go back, remove or shrink the largest files, and send the form again.</p>
+        <p>Each file can be up to {Portico.Api.Features.Public.Attachments.AttachmentRules.FormatSize(Portico.Api.Features.Public.Attachments.AttachmentRules.HardMaxBytes)}, and you can attach up to {Portico.Api.Features.Public.Attachments.AttachmentRules.Plural(Portico.Api.Features.Public.Attachments.AttachmentRules.DefaultMaxFiles, "file")}. To fit, remove or shrink the largest files, then send the form again.</p>
+        {(backHref is null ? "" : $"<p><a href=\"{WebUtility.HtmlEncode(backHref)}\">Back to the form</a></p>")}
         </main>
         </body>
         </html>

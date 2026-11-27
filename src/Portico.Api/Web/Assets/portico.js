@@ -76,14 +76,22 @@
 
     var invalid = Boolean(tooMany) || problems > 0;
     var serverError = document.getElementById(input.id + '-error');
+    var field = input.closest('.field');
     if (invalid) {
       input.setAttribute('aria-invalid', 'true');
       describe(input, status.id, true);
+      if (field) field.classList.add('field--error');
+    } else if (files.length === 0 && input.getAttribute('aria-required') === 'true' && input.hasAttribute('aria-invalid')) {
+      // The visitor cleared the choice, and a file is REQUIRED: nothing has fixed the problem, so the field stays invalid.
+      describe(input, status.id, false);
     } else {
       input.removeAttribute('aria-invalid');
       describe(input, status.id, false);
-      // A new valid choice answers the problem the server reported for the old one.
-      if (serverError && files.length > 0) { describe(input, serverError.id, false); serverError.hidden = true; }
+      // A new valid choice answers the problem the server reported for the old one: the message, the marking and the red go with it.
+      if (files.length > 0) {
+        if (serverError) { describe(input, serverError.id, false); serverError.hidden = true; }
+        if (field) field.classList.remove('field--error');
+      }
     }
   }
 
@@ -93,6 +101,28 @@
   });
 
   function busy(button) { return button && button.getAttribute('aria-disabled') === 'true'; }
+
+  // Nothing tells the page that a send was abandoned (the visitor pressed Stop, the connection dropped): the button would stay "Uploading" for
+  // good. So after a while it is given back, with the truth. Sending again is safe: the form carries a one-time key, so a second send of the same
+  // answers is the same registration, never two.
+  var SENDING_PATIENCE_MS = 30000;
+  var patience = null;
+
+  function restore(button) {
+    button.textContent = button.dataset.label || 'Submit';
+    button.removeAttribute('aria-disabled');
+    button.removeAttribute('aria-busy');
+  }
+
+  function recover(button) {
+    patience = null;
+    if (!busy(button)) return;
+    restore(button);
+    document.querySelectorAll('input[type="file"]').forEach(function (input) {
+      var status = document.getElementById(input.id + '-status');
+      if (status && input.files.length > 0) status.textContent = 'This is taking a long time. You can keep waiting, or choose ' + button.textContent + ' to send again: sending twice will not register you twice.';
+    });
+  }
 
   document.addEventListener('submit', function (event) {
     var form = event.target;
@@ -111,16 +141,15 @@
       button.textContent = 'Uploading...';
       button.setAttribute('aria-disabled', 'true');
       button.setAttribute('aria-busy', 'true');
+      if (patience) window.clearTimeout(patience);
+      patience = window.setTimeout(function () { recover(button); }, SENDING_PATIENCE_MS);
     }
   });
 
   window.addEventListener('pageshow', function (event) {
     if (!event.persisted) return;
-    document.querySelectorAll('button[aria-busy="true"]').forEach(function (button) {
-      button.textContent = button.dataset.label || 'Submit';
-      button.removeAttribute('aria-disabled');
-      button.removeAttribute('aria-busy');
-    });
+    if (patience) { window.clearTimeout(patience); patience = null; }
+    document.querySelectorAll('button[aria-busy="true"]').forEach(restore);
     // The page came back from the browser's cache: "Uploading..." is no longer true. Say what is true.
     document.querySelectorAll('input[type="file"]').forEach(render);
   });

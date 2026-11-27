@@ -107,10 +107,19 @@ public sealed class FileLifecycleRound2Tests(PorticoFixture fx) : IDisposable
             int Files() => Directory.Exists(dir) ? Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Length : 0;
             var before = Files();
 
-            var response = await page.PostMultipartAsync(client, "/register/commercial_registration", PublicForms.ValidCommercial($"CommitRefused {Guid.NewGuid():N}"),
-                [new UploadPart("f.documents", "a.pdf", AttachmentUnitTests.PdfBytes())]);
+            // The request FAILS (a 500, or the in-memory test server tearing the response down while it is being read: either is a failure, and
+            // which one is a race in the test host, not something this test is about). What it is about is what is left on disk.
+            HttpStatusCode? status = null;
+            try
+            {
+                var response = await page.PostMultipartAsync(client, "/register/commercial_registration", PublicForms.ValidCommercial($"CommitRefused {Guid.NewGuid():N}"),
+                    [new UploadPart("f.documents", "a.pdf", AttachmentUnitTests.PdfBytes())]);
+                status = response.StatusCode;
+            }
+            catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { }
 
-            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            Assert.True(status is null or HttpStatusCode.InternalServerError, $"the request must fail, not succeed: {status}");
+            for (var i = 0; i < 40 && Files() != before; i++) await Task.Delay(50);       // the cleanup runs as the request unwinds
             Assert.Equal(before, Files());
         }
         finally

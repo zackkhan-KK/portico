@@ -147,7 +147,7 @@ public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartu
         var assets = context.RequestServices.GetRequiredService<SiteAssets>();
         context.Response.Headers.CacheControl = "no-store";
         context.Response.ContentType = "text/html; charset=utf-8";
-        await context.Response.WriteAsync(RequestTooLargeGuardAttribute.TimedOutPage(assets.CssUrl));
+        await context.Response.WriteAsync(RequestTooLargeGuardAttribute.TimedOutPage(assets.CssUrl, RequestTooLargeGuardAttribute.BackHref(context.Request)));
     }
 
     private static async Task WriteTooLargeAsync(HttpContext context)
@@ -164,6 +164,6 @@ public sealed class PublicIntakePipeline(IConfiguration configuration) : IStartu
         var applied = context.Features.Get<IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize;
         context.Response.Headers.CacheControl = "no-store";
         context.Response.ContentType = "text/html; charset=utf-8";
-        await context.Response.WriteAsync(RequestTooLargeGuardAttribute.Page(assets.CssUrl, applied is { } bytes ? RequestTooLargeGuardAttribute.Describe(bytes) : "56 MB"));
+        await context.Response.WriteAsync(RequestTooLargeGuardAttribute.Page(assets.CssUrl, applied is { } bytes ? RequestTooLargeGuardAttribute.Describe(bytes) : "56 MB", RequestTooLargeGuardAttribute.BackHref(context.Request)));
     }
 }

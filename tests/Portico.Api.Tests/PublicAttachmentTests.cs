@@ -41,6 +41,12 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
         return Directory.Exists(dir) ? Directory.GetFiles(dir, "*", SearchOption.AllDirectories) : [];
     }
 
+    // The staging area is shared by every test in the collection: what a test asserts is that IT left nothing there (compared with
+    // what was there when it began), never that the area is empty.
+    private readonly HashSet<string> _stagedAtStart = Directory.GetFiles(Path.Combine(fx.Factory.Services.GetRequiredService<IAttachmentStore>().Root, "_staging")).ToHashSet();
+
+    private void AssertNoNewStaged() => Assert.Empty(Staged().Where(f => !_stagedAtStart.Contains(f)));
+
     private IReadOnlyList<string> Staged() =>
         Directory.GetFiles(Path.Combine(Store.Root, "_staging"));
 
@@ -142,7 +148,7 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
             Assert.Equal(d.ByteSize, new FileInfo(path).Length);
             Assert.StartsWith(Path.GetFullPath(Store.Root), path);
         }
-        Assert.Empty(Staged());
+        AssertNoNewStaged();
     }
 
     // ---- what a browser really sends ----------------------------------------------------------------
@@ -191,7 +197,7 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
         Assert.Equal(0, await SubmissionsNamedAsync(name));
         Assert.Equal(docsBefore, await DocumentsAsync(tenant));
         Assert.Equal(filesBefore, FilesFor(tenant).Count);
-        Assert.Empty(Staged());
+        AssertNoNewStaged();
     }
 
     [Fact]
@@ -268,7 +274,7 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
         Assert.Equal(0, await SubmissionsNamedAsync(name));
         Assert.Equal(docs, await DocumentsAsync(tenant));
         Assert.Equal(files, FilesFor(tenant).Count);
-        Assert.Empty(Staged());
+        AssertNoNewStaged();
     }
 
     [Fact]
@@ -367,7 +373,7 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
         Assert.Equal(docsAfterFirst, await DocumentsAsync(tenant));
         Assert.Equal(filesAfterFirst, FilesFor(tenant).Count);                       // the files of the refused request are gone
         Assert.Equal(intentsBefore, await check.ExecuteScalarAsync<long>("select count(*) from upload_intent where tenant_id = @tenant", new { tenant }));   // and so are its intents
-        Assert.Empty(Staged());
+        AssertNoNewStaged();
     }
 
     [Fact]
@@ -389,7 +395,7 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
         Assert.Equal(filesAfterFirst, FilesFor(tenant).Count);
         Assert.Equal(intentsAfterFirst, await UnconsumedIntentsAsync(tenant));        // the replay's intent was rolled away too
         Assert.Equal(1, await DocumentsForKeyAsync(page.IdempotencyKey!));
-        Assert.Empty(Staged());
+        AssertNoNewStaged();
     }
 
     [Fact]

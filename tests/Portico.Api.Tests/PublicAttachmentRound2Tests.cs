@@ -86,7 +86,7 @@ public sealed class PublicAttachmentRound2Tests(PorticoFixture fx)
         var (client, tenant) = await ClientAsync();
         var name = $"Five Big Files LLC {Guid.NewGuid():N}";
         var page = await RenderedForm.GetAsync(client, Commercial);
-        var filesBefore = FilesUnder(tenant);
+        var (filesBefore, stagedBefore) = (FilesUnder(tenant), StagedCount());
         var ten = PdfOfSize(10 * 1024 * 1024);
 
         var response = await page.PostMultipartAsync(client, Commercial, PublicForms.ValidCommercial(name),
@@ -99,7 +99,7 @@ public sealed class PublicAttachmentRound2Tests(PorticoFixture fx)
         Assert.Equal(5, sizes.Count);
         Assert.All(sizes, s => Assert.Equal(10L * 1024 * 1024, s));
         Assert.Equal(filesBefore + 5, FilesUnder(tenant));
-        Assert.Equal(0, StagedCount());
+        Assert.Equal(stagedBefore, StagedCount());
     }
 
     [Fact]
@@ -129,6 +129,7 @@ public sealed class PublicAttachmentRound2Tests(PorticoFixture fx)
     public async Task Exactly_five_small_files_are_accepted_and_a_sixth_is_refused_with_nothing_stored()
     {
         var (client, tenant) = await ClientAsync();
+        var stagedBefore = StagedCount();
         var page5 = await RenderedForm.GetAsync(client, Commercial);
         var name5 = $"Five Small LLC {Guid.NewGuid():N}";
 
@@ -137,6 +138,10 @@ public sealed class PublicAttachmentRound2Tests(PorticoFixture fx)
 
         Assert.Equal(HttpStatusCode.OK, five.StatusCode);
         Assert.Equal(1, await SubmissionsNamedAsync(name5));
+        await using (var docs = await fx.OpenPrivilegedAsync())
+            Assert.Equal(5, await docs.ExecuteScalarAsync<long>(
+                "select count(*) from submission_document d join submission s on s.id = d.submission_id where s.idempotency_key = @key", new { key = page5.IdempotencyKey }));
+        Assert.Equal(stagedBefore, StagedCount());
 
         var filesBefore = FilesUnder(tenant);
         var page6 = await RenderedForm.GetAsync(client, Commercial);
@@ -147,6 +152,7 @@ public sealed class PublicAttachmentRound2Tests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.BadRequest, six.StatusCode);
         Assert.Equal(0, await SubmissionsNamedAsync(name6));
         Assert.Equal(filesBefore, FilesUnder(tenant));
+        Assert.Equal(stagedBefore, StagedCount());                     // the refused set left nothing in staging either
     }
 
     // ---- accessibility 15: the wording of too many ----------------------------------------------------------------
