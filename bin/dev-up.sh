@@ -32,6 +32,23 @@ export PORTICO_APP_PASSWORD="${PORTICO_APP_PASSWORD:-portico-app-dev}"
 # setup.sh refuses equal app and auth passwords once migration 010 lands.
 export PORTICO_AUTH_PASSWORD="${PORTICO_AUTH_PASSWORD:-portico-auth-dev}"
 
+# Loopback guard. This script sets role passwords and runs setup.sh, which drops
+# and recreates databases. Two reviewers found the same defect in bin/serve-app.sh
+# independently: it did that against whatever PG* happened to point at. Refuse
+# anything but loopback unless the caller says so out loud.
+case "$PGHOST" in
+  localhost|127.0.0.1|::1|*.localhost) ;;
+  *)
+    if [[ "${PORTICO_DEV_UP_ALLOW_REMOTE:-}" != "1" ]]; then
+      echo "REFUSED: PGHOST is '$PGHOST', which is not loopback." >&2
+      echo "  This script sets role passwords and setup.sh drops and recreates databases." >&2
+      echo "  If you really mean a non-loopback host, set PORTICO_DEV_UP_ALLOW_REMOTE=1." >&2
+      exit 1
+    fi
+    echo "WARNING: running against non-loopback host '$PGHOST' because PORTICO_DEV_UP_ALLOW_REMOTE=1" >&2
+    ;;
+esac
+
 command -v docker >/dev/null || { echo "docker is not on PATH. Start Docker Desktop." >&2; exit 1; }
 docker info >/dev/null 2>&1 || { echo "the docker daemon is not responding. Start Docker Desktop." >&2; exit 1; }
 
