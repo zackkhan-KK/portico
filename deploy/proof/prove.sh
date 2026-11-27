@@ -16,7 +16,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PROJECT="${PROOF_PROJECT:-portico-proof}"
 DIR="${PROOF_DIR:-${TMPDIR:-/tmp}/portico-proof/$PROJECT}"
 PORT="${PROOF_PORT:-7870}"; DBPORT="${PROOF_DBPORT:-55876}"; TAG="${PROOF_TAG:-local}"
-SRC="${PROOF_SRC:-$ROOT}"; LABEL="${PROOF_LABEL:-this repository}"
+SRC="${PROOF_SRC:-$ROOT}"
+# The tree's label comes from the file deploy/proof/make-tree.sh wrote into it; PROOF_LABEL only for a tree made some other way.
+LABEL="${PROOF_LABEL:-$(cat "$SRC/.proof-source" 2>/dev/null || echo "this repository")}"
 OUT="${PROOF_OUT:-$ROOT/artifacts/w6/deploy-1}"; mkdir -p "$OUT"
 step="${1:-}"; shift || true
 LOG="$OUT/${PROOF_LOG:-$step}.txt"
