@@ -19,11 +19,17 @@
 // that is Development or Testing. Any other combination that has Enabled=false refuses to start, so a test
 // override that leaks into a production configuration (or an environment variable set by mistake) cannot
 // silently remove the limiter. The client address is the TCP peer (Connection.RemoteIpAddress);
-// X-Forwarded-For is never trusted here (a known proxy list is a deployment slice).
+// X-Forwarded-For is never trusted here.
+//
+// DEPLOYMENT: DO NOT DEPLOY THIS BEHIND A REVERSE PROXY OR LOAD BALANCER until ForwardedHeaders is configured with
+// KnownProxies. Behind one, every client's TCP peer is the proxy, so the per-IP limit becomes one shared budget for the
+// whole population (a single noisy client locks everyone out) and the audit rows record the proxy's address. Configure
+// ForwardedHeaders for the proxies you actually run, never "trust all" (PILOT-READINESS gap 18).
 //
 // Memory: expired windows are purged by a timer, not on the request path, and the key table has a hard cap.
-// Past the cap, a new key does not get its own counter: it shares one overflow counter per kind, so a flood
-// of unique addresses or emails cannot grow memory, and costs only the flood's own budget.
+// Past the cap, a new key does not get its own counter: it shares one of 64 overflow counters per kind (chosen by a hash of
+// the key), so a flood of unique addresses or emails cannot grow memory, and costs only the flood's own shard, not every
+// honest new client's budget at once.
 //
 // Emails are keyed the way the database's citext compares them (lower-cased, NOT trimmed), because the
 // per-account lock and the lockout use the same comparison; the handlers trim before they get here.

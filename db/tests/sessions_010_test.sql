@@ -1,11 +1,20 @@
--- Proves 010: server-side sessions, one-time tokens, the claim email binding and business sign-in, through
--- narrow definer functions. Every function is exercised AS portico_app against real fixture rows and its
--- EFFECT is asserted (rows, audit rows, counters); every definer policy 010 adds is exercised AS
--- portico_definer with tenant A in the session (reads, inserts and unfiltered updates of tenant B rows),
--- each denial with a tenant A control.
---
--- NOT YET RUN: written while Docker was down. The pass count registered in setup.sh, CI and bin/status.sh
--- is a static count and must be confirmed on the first run.
+-- Proves 010 (and 990, which pins who may execute what): server-side sessions, one-time tokens, the claim email
+-- binding and business sign-in, through narrow definer functions, on TWO login roles.
+--   * Every function is exercised AS the login role that may execute it: portico_auth for sign-in and claim
+--     (session_create, token_issue, token_consume, register_business_account, claim_business, the lockout functions),
+--     portico_app for the request path (session_validate, session_revoke, session_revoke_all, record_app_auth_event).
+--     Its EFFECT is asserted (rows, audit rows, counters), not just that the call did not error.
+--   * The contract: who can execute what is the pin in role_execute_pin (E2/E3/E5), portico_auth holds no privilege on any
+--     table, column or sequence (X1/X2), portico_app minting a session or a claim link is 42501 (X3), and portico_app can write
+--     none of staff_user, business_account, claim_token, app_session, auth_token, login_attempt, nor business.account_id
+--     (P1-P6, INJ, BA). INJ and BA are injection-shaped: the role sets a staff identity for itself and then tries.
+--   * Audit: auth.login_succeeded, auth.locked, auth.email_verified and the replaced-session revocation are written inside
+--     the function that did the work, with actor attribution that cannot name another actor (AU, AP), and the request path may
+--     record auth.logout only (AE).
+--   * Every definer policy 010 adds is exercised AS portico_definer with tenant A in the session (reads, inserts and
+--     unfiltered updates of tenant B rows), each denial with a tenant A control.
+--   * 990 is idempotent and fails closed (GR), 010 normalises a pre-existing portico_auth (RL).
+-- The pass count registered in setup.sh, CI and bin/status.sh is exact; registration fails if the three disagree.
 --
 -- Self-seeding under a unique slug, ids captured as the privileged role; pg_temp helpers are only ever
 -- called as the privileged role, never under `set role`.
@@ -1240,6 +1249,34 @@ select pg_temp.s010_true(
   and (select account_id is null from business where tenant_id = :'tb'::uuid and legal_name = 'Claim Co B2'),
   '[OR] the orphan token is still unconsumed and the tenant B business is still unclaimed');
 select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
+
+-- [BA] business.account_id is the CLAIM: whoever can write it can take over a business with no token. It is written only by
+-- claim_business (a definer function). The request path may still maintain the other columns (009's write split).
+select pg_temp.s010_true(
+  not has_column_privilege('portico_app', 'business', 'account_id', 'update')
+  and not has_column_privilege('portico_app', 'business', 'account_id', 'insert')
+  and has_column_privilege('portico_app', 'business', 'dba', 'update')
+  and has_column_privilege('portico_app', 'business', 'legal_name', 'insert'),
+  '[BA1] portico_app cannot write business.account_id but can still maintain the other business columns');
+select coalesce(account_id::text, '') as ba_before from business where id = :'biz_e'::uuid \gset
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
+set role portico_app;
+do $t$
+declare msg text; st text;
+begin
+  begin update business set account_id = current_setting('t010.acc_ok')::uuid where id = current_setting('t010.biz_e')::uuid;
+  exception when others then msg := sqlerrm; st := sqlstate; end;
+  if st is distinct from '42501' or msg not like 'permission denied for table business%' then
+    raise exception 'FAIL [BA2] portico_app with a forged staff identity bound a business to an account of its choosing: % %', coalesce(st, '-'), coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [BA2] a forged staff context cannot bind a business to an account (42501)';
+  update business set dba = 'Control Doing Business As' where id = current_setting('t010.biz_e')::uuid;
+  raise notice 'pass  [BA3] and can still update the columns it is meant to maintain';
+end $t$;
+reset role;
+select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
+select pg_temp.s010_true((select coalesce(account_id::text, '') = :'ba_before' from business where id = :'biz_e'::uuid),
+  '[BA4] the business is still unclaimed');
 
 -- [AE] record_auth_event writes the security-relevant actions (a sign-in, a lock, a verified address, a revoked session,
 -- an invitation). The request-path role may record only the ONE action it owns, through its own narrow function; the full

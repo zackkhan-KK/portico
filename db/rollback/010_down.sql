@@ -194,6 +194,16 @@ alter policy definer_insert_actor_type on audit_event to portico_definer
     (actor_type = 'system') or (actor_type = 'business' and app_actor_type() = 'business' and actor_id = app_account())
   );
 
+-- 8c. business: the column grants 010 replaced the table grant with go, and the table grant is back.
+do $r$
+declare cols text;
+begin
+  select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into cols
+  from information_schema.columns where table_schema = 'public' and table_name = 'business';
+  execute format('revoke insert (%s), update (%s) on business from portico_app', cols, cols);
+  grant insert, update on business to portico_app;
+end $r$;
+
 -- 9. portico_app's writes on the session, token and account tables, as 002-003 left them.
 grant insert, update on app_session, auth_token, login_attempt to portico_app;
 grant insert, update, delete on claim_token, business_account, staff_user to portico_app;

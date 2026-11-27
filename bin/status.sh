@@ -111,7 +111,7 @@ if psql -c 'select 1' >/dev/null 2>&1; then
   run_suite "auth audit 006" db/tests/auth_audit_006_test.sql 7  "" a006
   run_suite "staff login 007" db/tests/staff_login_007_test.sql 21 "" s007
   run_suite "definer 008"    db/tests/definer_008_test.sql    105 "" d008
-  run_suite "sessions 010"   db/tests/sessions_010_test.sql   178 "" s010
+  run_suite "sessions 010"   db/tests/sessions_010_test.sql   182 "" s010
   run_suite "control coverage" db/tests/control_coverage_test.sql 187 "" cc
   run_suite "write split 009" db/tests/write_split_009_test.sql 77 "" ws9
   # A suite file nobody registered here is reported, never silently skipped. Only real

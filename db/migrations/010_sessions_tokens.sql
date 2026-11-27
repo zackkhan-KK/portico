@@ -94,7 +94,20 @@
 -- (auth.session_revoked), a new lock (auth.locked) and a verified address (auth.email_verified) are audited INSIDE
 -- the function that did the work, in its transaction.
 --
+-- ALSO CLOSED (round 3): portico_app cannot write staff_user (an injection could otherwise have rewritten an administrator's
+-- password hash and MFA secret, or its own role, and then signed in normally), cannot write business.account_id (the claim
+-- itself: only claim_business writes it), and cannot call record_auth_event (it has record_app_auth_event, auth.logout only).
+-- portico_auth is normalised to an unprivileged role whenever 010 runs, whatever it was before.
+--
 -- KNOWN RESIDUALS (recorded so nobody assumes otherwise):
+--   * The API PROCESS holds both connection strings. The split protects against an injection in the request path; it does not
+--     protect against code execution in the API itself, which can use either. Owner risk acceptance (PILOT-READINESS gap 17).
+--   * DB-LOCKOUT VICTIM DoS: ten failures lock an account for 15 minutes, so anyone who knows an address can keep its owner
+--     out. Accepted for the demo; the per-email limiter and the lockout are the only brakes.
+--   * ATTRIBUTION IS CONTEXT-BOUND, NOT PROOF: app_staff() reads a setting the request-path role can set. "A staff audit row
+--     cannot name a different staff member than the context" is what is enforced, not "this staff member did it".
+--   * THE EMAIL-CHANGE TRIGGER needs app.tenant_id set (it raises tenant_mismatch under any other tenant's context, instead of
+--     silently burning nothing). A maintenance script that edits business.contact_email must set it first.
 --   * Anything that holds the portico_auth credentials can set an identity and mint a session. The role split
 --     reduces the blast radius of a request-path compromise; it does not remove the capability.
 --   * The remaining baseline: row-level security trusts identity settings that the application role can set for
@@ -159,6 +172,20 @@ revoke insert, update, delete on business_account from portico_app;
 -- raise its own role, and then SIGN IN normally: a login made by data rather than minted by a function. SELECT stays
 -- (under the tenant policy). Nothing in src writes staff_user; anything that needs to later goes through a definer function.
 revoke insert, update, delete, truncate on staff_user from portico_app;
+
+-- business.account_id IS the claim. With it writable, a request-path compromise that forges a staff identity could bind any
+-- business to an account of its choosing, with no token and no invitation. Only claim_business (a definer function) writes
+-- it. No endpoint writes business at all today; the other columns stay maintainable (009's write split) through COLUMN
+-- grants, so a column added later is denied until someone grants it on purpose.
+do $r$
+declare cols text;
+begin
+  revoke insert, update on business from portico_app;
+  select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into cols
+  from information_schema.columns
+  where table_schema = 'public' and table_name = 'business' and column_name <> 'account_id';
+  execute format('grant insert (%s), update (%s) on business to portico_app', cols, cols);
+end $r$;
 
 -- ---------------------------------------------------------------------------
 -- 2. Schema: recipient email, integrity constraints, indexes.

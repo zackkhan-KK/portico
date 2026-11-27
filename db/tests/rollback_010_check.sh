@@ -35,11 +35,11 @@ union all
 select 'tbl|' || t || '|' || coalesce((select string_agg(privilege_type, ',' order by privilege_type)
                                        from information_schema.role_table_grants g
                                        where g.grantee = 'portico_app' and g.table_name = t), '')
-from unnest(array['app_session','auth_token','login_attempt','claim_token','business_account','staff_user']) t
+from unnest(array['app_session','auth_token','login_attempt','claim_token','business_account','staff_user','business']) t
 union all
 select 'col|' || table_name || '|' || string_agg(column_name || ':' || privilege_type, ',' order by column_name, privilege_type)
 from information_schema.column_privileges
-where grantee = 'portico_app' and table_name in ('app_session','auth_token','login_attempt','claim_token','business_account','staff_user')
+where grantee = 'portico_app' and table_name in ('app_session','auth_token','login_attempt','claim_token','business_account','staff_user','business')
 group by table_name
 union all
 select 'pol|' || policyname || '|' || cmd || '|' || permissive || '|' || array_to_string(roles, ',') || '|' || coalesce(qual, '') || '|' || coalesce(with_check, '')
