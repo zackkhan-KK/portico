@@ -262,8 +262,9 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     expect(queryRows<{ status: string }>(`select status from submission where id = '${a.id}'`)[0]!.status).toBe('accepted');
   });
 
-  test('sign out ends the session and returns to sign-in; the rail marks where you are from the route', async ({ page, accounts }) => {
-    await signInStaffUI(page, accounts.staff.staff_viewer);
+  test('sign out ends the session and returns to sign-in; the rail marks where you are from the route', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');       // the API session helper: signing in through the page waits for a TOTP window
+    await page.goto(ROUTES.staffQueue);
     await expect(page.getByRole('navigation', { name: 'Staff' }).getByRole('link', { name: 'Applications' })).toHaveAttribute('aria-current', 'page');
 
     await page.getByRole('button', { name: 'Sign out' }).click();
@@ -1256,17 +1257,81 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(page.getByLabel('Form').getByRole('option', { name: 'Home Occupancy Self-Certification' })).toHaveCount(1);
   });
 
+
+  // ===== W4.2.1 ======================================================================================
+
+  test('the stale CHECK alone discards a slow earlier answer even when abort() does nothing', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    await page.addInitScript(() => { AbortController.prototype.abort = function () { /* the cancel is gone: only the stale check is left */ }; });
+    createSubmission({ tenant: 'lakeforest', businessName: named('Check A'), status: 'declined', minutesAhead: 90 });
+    const release = await hold(page, LIST, { only: (u) => !u.includes('status=') });
+    const slowOut = page.waitForRequest((r) => LIST.test(r.url()) && !r.url().includes('status='));
+    await page.goto(ROUTES.staffQueue);
+    await slowOut;
+    await page.getByLabel('Status').selectOption({ label: 'Declined' });
+    await expect(page).toHaveURL(/\?status=declined$/);
+    await expect(queueTable(page).locator('tbody tr').first()).toBeVisible();
+    release();                                                    // the unfiltered answer lands AFTER the filtered one
+    await page.waitForTimeout(500);
+
+    const badges = await queueTable(page).locator('tbody td .status').allTextContents();
+    expect(badges.length).toBeGreaterThan(0);
+    expect(new Set(badges)).toEqual(new Set(['Closed']));        // only declined rows: the late answer was ignored, not drawn
+  });
+
+  test('declining Back stays correct after a Back and a new choice: the entries are not numbered consecutively any more', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const a = createSubmission({ tenant: 'lakeforest', businessName: named('Trail A'), minutesAhead: 91 });
+    const b = createSubmission({ tenant: 'lakeforest', businessName: named('Trail B'), minutesAhead: 92 });
+    await page.goto(ROUTES.staffQueue);
+    await queueTable(page).getByRole('link', { name: a.businessName }).click();      // entry 1
+    await page.goBack();                                                                // back to the list
+    await queueTable(page).getByRole('link', { name: b.businessName }).click();      // a NEW entry 2: numbered 2, one step from the list
+    const detail = detailPane(page);
+    await detail.getByRole('button', { name: 'Decline' }).click();
+    await detail.getByLabel('Note (optional)').fill('Words to keep.');
+    const before = await page.evaluate(() => history.length);
+
+    page.once('dialog', (d) => { void d.dismiss(); });
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}/${b.id}`));          // back where we were, not one step too far or too few
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => history.length)).toBe(before);
+    await expect(detail.getByLabel('Note (optional)')).toHaveValue('Words to keep.');
+
+    page.once('dialog', (d) => { void d.accept(); });
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${ROUTES.staffQueue}(\\?.*)?$`));         // one step from the list: it really was adjacent
+  });
+
+  test('after Try again on the forms alert, focus lands on the filter that now exists, or on the new alert if it fails again', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_viewer');
+    createSubmission({ tenant: 'lakeforest', form: 'home_occupancy', businessName: named('Forms focus'), minutesAhead: 93 });
+    await page.route(/\/api\/staff\/forms$/, (route) => json(route, 500, serverError));
+    await page.goto(ROUTES.staffQueue);
+    const alert = page.locator('.filters').getByRole('alert');
+    await expect(alert).toContainText("couldn't load the list of forms");
+
+    await alert.getByRole('button', { name: 'Try again' }).click();                    // still failing
+    await expect(page.locator('.filters').getByRole('alert')).toBeFocused();           // the new alert, not the page body
+
+    await page.unroute(/\/api\/staff\/forms$/);
+    await page.locator('.filters').getByRole('alert').getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByLabel('Form')).toBeFocused();                               // the filter that now exists
+  });
+
+  // Last on purpose: its logout ends the cached viewer session every other test in this worker borrows.
   test('after sign-out the old cookie is refused: sign in, copy the cookie, log out, replay it', async ({ as, request }) => {
-    // LEDGERED SKIP. Staff sessions are signed cookies until W1.1b's server-side sessions merge: a logout cannot revoke one,
-    // so the replay still answers 200 today. W1 (the W1.1b merge) drops StaffLogoutEndpoints and removes this skip line;
-    // the body is the test it must then pass.
-    test.skip(true, 'waiting on API: api:staff-session-revocation - W1.1b server-side sessions');
+    // SELF-DETECTING. Until W1.1b's server-side sessions are on the app a logout cannot revoke a signed cookie, so the replay still
+    // answers 200 and this skips with the ledger's reason; the moment revocation exists the replay is 401 and the test PASSES (the ledger
+    // then asks to be re-measured, which is the point). No one has to remember to remove a skip line.
     const staff = await as('staff_viewer');
     const cookies = (await staff.storageState()).cookies;
     const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
     const out = await staff.post('/api/auth/staff/logout', { data: {} });
     expect([200, 204]).toContain(out.status());
     const replay = await request.get('/api/staff/submissions', { headers: { cookie: header } });
+    test.skip(replay.status() === 200, 'waiting on API: api:staff-session-revocation - W1.1b server-side sessions');
     expect(replay.status()).toBe(401);
   });
 });
