@@ -269,6 +269,9 @@ test.describe('with JavaScript off', () => {
 
 test.describe('another organisation', () => {
   test.beforeEach(async ({ surfaces }) => surfaces.require(['api:staff-auth', 'api:staff-businesses', 'api:business-auth', 'ui:business-portal', 'env:accounts']));
+  // Two tests here sign the other organisation's admin in with the same TOTP secret: the second waits for the next 30 s window, which the
+  // default 30 s timeout does not leave room for.
+  test.beforeEach(() => test.setTimeout(90_000));
 
   test("its staff get the same 404 for this organisation's business as for one that does not exist, on its own host", async ({ playwright, accounts }) => {
     const base = accounts.otherTenantBaseURL;
