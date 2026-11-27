@@ -134,6 +134,8 @@ var another = await Business("E2E Other Bakery LLC", otherAccount, "portal");
 const string UnclaimedEmail = "unclaimed@e2e.lakeforest.test";
 await conn.ExecuteAsync("delete from business_account where tenant_id = @lake and email = @email", new { lake, email = UnclaimedEmail });
 var unclaimed = await Business("E2E Unclaimed Consulting", null, "migration");
+// W1.1c's trigger on business.contact_email burns open claim tokens under the row's own tenant and refuses a change made with none in context.
+await conn.ExecuteAsync("select set_config('app.tenant_id', @lake::text, false)", new { lake });
 await conn.ExecuteAsync("update business set contact_email = @email where id = @unclaimed", new { unclaimed, email = UnclaimedEmail });
 await conn.ExecuteAsync("delete from claim_token where business_id = @unclaimed", new { unclaimed });
 
