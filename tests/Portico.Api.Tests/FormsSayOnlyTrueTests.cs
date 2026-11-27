@@ -66,7 +66,7 @@ public sealed partial class FormsSayOnlyTrueTests(PorticoFixture fx)
 
     private const string Schema = """{"sections":[{"title":"You","fields":[{"key":"legal_name","label":"Your name","type":"text","required":true,"maps_to":"business.legal_name"}]}]}""";
 
-    private async Task<(string Slug, string Name)> NewTownAsync(string name, string? brandingJson)
+    private async Task<(string Slug, string Name)> NewTownAsync(string name, string brandingJson)
     {
         var slug = $"w25-{Guid.NewGuid():N}"[..16];
         await using var db = await fx.OpenPrivilegedAsync();
@@ -117,7 +117,7 @@ public sealed partial class FormsSayOnlyTrueTests(PorticoFixture fx)
     public async Task A_tenant_with_only_an_email_gets_only_the_email_and_one_with_no_contact_details_gets_no_invented_one()
     {
         var (emailOnly, _) = await NewTownAsync("Village of Mail", """{"support_email":"office@mail.example"}""");
-        var (nothing, nothingName) = await NewTownAsync("Township of Silence", null);
+        var (nothing, nothingName) = await NewTownAsync("Township of Silence", "{}");
 
         var withEmail = await ReceivedPageAsync(emailOnly);
         var without = await ReceivedPageAsync(nothing);

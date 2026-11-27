@@ -31,7 +31,7 @@ select id, 'commercial_registration', 1, 'Business Registration Form', true, $js
     { "title": "Contact", "fields": [
       { "key": "contact_name",  "label": "Contact name",  "type": "text",  "required": true,  "maps_to": "business.contact_name" },
       { "key": "contact_email", "label": "Email",         "type": "email", "required": true,  "maps_to": "business.contact_email",
-        "help": "We use this to send your confirmation and to invite you to manage your registration." },
+        "help": "The City may use this to contact you about your registration." },
       { "key": "contact_phone", "label": "Phone",         "type": "phone", "required": false, "maps_to": "business.contact_phone" },
       { "key": "website",       "label": "Website",       "type": "url",   "required": false, "maps_to": "business.website" }
     ]},
@@ -58,7 +58,7 @@ from tenant where slug = 'lakeforest';
 insert into form_definition (tenant_id, key, version, title, is_active, schema)
 select id, 'home_occupancy', 1, 'Home Occupancy Self-Certification', true, $json$
 {
-  "description": "For home-based businesses. On acceptance the City issues a business registration letter. This is not a business license.",
+  "description": "For home-based businesses. The City reviews your self-certification. This is not a business license.",
   "sections": [
     { "title": "Business information", "fields": [
       { "key": "legal_name",    "label": "Business name", "type": "text", "required": true, "maps_to": "business.legal_name" },
@@ -85,7 +85,7 @@ select id, 'home_occupancy', 1, 'Home Occupancy Self-Certification', true, $json
     { "key": "submitted",  "label": "Received" },
     { "key": "in_review",  "label": "In review" },
     { "key": "needs_info", "label": "More information needed" },
-    { "key": "accepted",   "label": "Certified — letter issued" },
+    { "key": "accepted",   "label": "Certified" },
     { "key": "declined",   "label": "Closed" }
   ],
   "on_accepted": { "generate_document": "business_registration_letter" }

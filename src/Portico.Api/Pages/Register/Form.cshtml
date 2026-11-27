@@ -1,5 +1,6 @@
 @page "/register/{formKey:regex(^[a-z][a-z0-9_]*$)}"
 @model FormModel
+@inject TenantView Tenant
 @{
     var form = Model.Form;
     ViewData["Title"] = Model.PageTitle;
@@ -21,6 +22,32 @@
         <h1>Submission received</h1>
         <p>Your reference number is <strong class="reference">@Model.Reference</strong></p>
         <p>Keep this number. You will need it if you contact us about this submission.</p>
+        @* What happens next, in words that are true today: staff review the submission, and no confirmation is emailed (this page is the confirmation). The name and the contact
+           details are the TENANT's own (branding.support_email / support_phone, the same source as the footer): nothing here names a town, and a tenant with no contact details
+           gets no contact line rather than an invented one. *@
+        <p class="next-steps">@Tenant.Name will review your submission. This page is your confirmation: we do not send one by email, so keep your reference number.</p>
+        @if (Tenant.SupportEmail is not null || Tenant.SupportPhone is not null)
+        {
+            <p class="contact">
+                Questions? @if (Tenant.SupportEmail is not null)
+                {
+                    <text>Email <a href="mailto:@Tenant.SupportEmail">@Tenant.SupportEmail</a>@(Tenant.SupportPhone is not null ? " or " : ".")</text>
+                }
+                @if (Tenant.SupportPhone is not null)
+                {
+                    <text>@(Tenant.SupportEmail is not null ? "call " : "Call ")</text>
+                    if (Tenant.SupportPhoneHref is { } tel)
+                    {
+                        <a href="@tel">@Tenant.SupportPhone</a>
+                    }
+                    else
+                    {
+                        @Tenant.SupportPhone
+                    }
+                    <text>.</text>
+                }
+            </p>
+        }
         break;
 
     default:
