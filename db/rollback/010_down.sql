@@ -50,6 +50,7 @@ end $r$;
 drop function if exists invalidate_claim_tokens_on_email_change();
 
 -- 4. 010's functions.
+drop function if exists record_app_auth_event(uuid, text, citext, inet, jsonb);
 drop function if exists session_create(uuid, text, inet, text, text);
 drop function if exists session_validate(uuid, text);
 drop function if exists session_revoke(uuid, text);
@@ -204,7 +205,7 @@ do $r$
 declare f text;
 begin
   foreach f in array array[
-    'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)', 'record_login_attempt(uuid,text,citext,boolean,inet)',
+    'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)', 'record_auth_event(uuid,text,citext,inet,jsonb)', 'record_login_attempt(uuid,text,citext,boolean,inet)',
     'record_staff_login_failure(uuid,uuid)', 'resolve_business_login(uuid,citext)', 'resolve_session(uuid,text)',
     'resolve_staff_login(uuid,citext)'] loop
     if to_regprocedure(f) is not null then execute format('grant execute on function %s to portico_app', f); end if;

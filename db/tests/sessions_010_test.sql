@@ -1241,6 +1241,50 @@ select pg_temp.s010_true(
   '[OR] the orphan token is still unconsumed and the tenant B business is still unclaimed');
 select set_config('app.actor_type', '', false), set_config('app.account_id', '', false);
 
+-- [AE] record_auth_event writes the security-relevant actions (a sign-in, a lock, a verified address, a revoked session,
+-- an invitation). The request-path role may record only the ONE action it owns, through its own narrow function; the full
+-- function is portico_auth's. Otherwise an injection on the request path could write "claim.invited" or "auth.locked" rows
+-- under the closed list's own authority.
+select pg_temp.s010_true(
+  not has_function_privilege('portico_app', 'record_auth_event(uuid,text,citext,inet,jsonb)', 'execute')
+  and has_function_privilege('portico_auth', 'record_auth_event(uuid,text,citext,inet,jsonb)', 'execute')
+  and has_function_privilege('portico_app', 'record_app_auth_event(uuid,text,citext,inet,jsonb)', 'execute')
+  and not has_function_privilege('portico_auth', 'record_app_auth_event(uuid,text,citext,inet,jsonb)', 'execute'),
+  '[AE1] portico_app cannot execute record_auth_event; it has record_app_auth_event, and portico_auth has the full function');
+select count(*) as ae_before from audit_event where tenant_id = :'ta'::uuid and action like 'auth.%' or action like 'claim.%' \gset
+select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false), set_config('app.account_id', '', false);
+set role portico_app;
+do $t$
+declare a text; msg text; st text; ta uuid := current_setting('t010.ta')::uuid; refused int := 0;
+begin
+  foreach a in array array['auth.login_succeeded', 'auth.login_failed', 'auth.locked', 'auth.unlocked', 'auth.password_reset_requested',
+                           'auth.password_reset', 'auth.email_verification_sent', 'auth.email_verified', 'auth.mfa_enrolled',
+                           'auth.mfa_failed', 'auth.session_revoked', 'auth.staff_invited', 'claim.invited', 'claim.failed',
+                           'submission.accepted', 'not.an.action'] loop
+    msg := null; st := null;
+    begin perform record_app_auth_event(ta, a, null, null, null); exception when others then msg := sqlerrm; st := sqlstate; end;
+    if st is distinct from '42501' or msg not like 'auth_action_not_allowed%' then
+      raise exception 'FAIL [AE2] portico_app recorded % : % %', a, coalesce(st, '-'), coalesce(msg, '(accepted)');
+    end if;
+    refused := refused + 1;
+  end loop;
+  raise notice 'pass  [AE2] the request path is refused all % other actions (the closed list, and two that are not on it)', refused;
+
+  perform record_app_auth_event(ta, 'auth.logout', null, '10.7.0.1', '{"actor":"staff"}'::jsonb);
+  raise notice 'pass  [AE3] the request path may record auth.logout';
+
+  msg := null; st := null;
+  begin perform record_auth_event(ta, 'auth.logout', null, null, null); exception when others then msg := sqlerrm; st := sqlstate; end;
+  if st is distinct from '42501' or msg not like 'permission denied for function record_auth_event%' then
+    raise exception 'FAIL [AE4] portico_app called the full record_auth_event: % %', coalesce(st, '-'), coalesce(msg, '(accepted)');
+  end if;
+  raise notice 'pass  [AE4] and cannot call the full record_auth_event at all (42501)';
+end $t$;
+reset role;
+select pg_temp.s010_true(
+  (select count(*) from audit_event where tenant_id = :'ta'::uuid and action like 'auth.%' or action like 'claim.%') = :'ae_before'::bigint + 1,
+  '[AE5] exactly one audit row came out of all those calls: the auth.logout');
+
 -- [RB] "In the same transaction": a rolled-back sign-in leaves no session and no audit row behind.
 select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st1', false);
 begin;
@@ -1254,6 +1298,17 @@ select pg_temp.s010_true(:'inside_n' = '1'
   and not exists (select 1 from audit_event where action = 'auth.login_succeeded' and after->>'session_id' = :'rb_sid'),
   '[RB] a sign-in that is rolled back leaves no session and no auth.login_succeeded row (they commit or vanish together)');
 select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false);
+
+-- [RL] A role outlives databases: a portico_auth that already exists with attributes it must not have (left by another
+-- database, an experiment, or a hand-made role of the same name) is normalised by 010, and LOGIN is left as it was.
+select rolcanlogin as rl_login_before from pg_roles where rolname = 'portico_auth' \gset
+alter role portico_auth superuser bypassrls createrole createdb replication;
+\ir ../migrations/010_sessions_tokens.sql
+\ir ../migrations/990_role_grants.sql
+select pg_temp.s010_true(
+  exists (select 1 from pg_roles where rolname = 'portico_auth' and not rolsuper and not rolbypassrls and not rolcreaterole
+                                   and not rolcreatedb and not rolreplication and rolcanlogin = :'rl_login_before'::boolean),
+  '[RL1] re-applying 010 over a portico_auth with every dangerous attribute leaves it unprivileged and keeps its LOGIN setting');
 
 -- Cleanup (privileged): tenants cascade to every fixture row.
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');

@@ -19,7 +19,8 @@ set role portico_app;
 select set_config('app.actor_type','none',false);
 select set_config('app.account_id','',false);
 
--- The whole point: this must work with NO authenticated actor.
+-- The whole point: this must work with NO authenticated actor. (record_auth_event is the sign-in role's since 010.)
+set role portico_auth;
 do $t$ begin
   perform record_auth_event(current_setting('app.tenant_id')::uuid,
     'auth.login_failed','nobody@x.example','203.0.113.9'::inet,
@@ -27,6 +28,7 @@ do $t$ begin
   raise notice 'pass  [A1] failed login auditable before authentication';
 exception when others then raise exception 'FAIL [A1] %', sqlerrm; end $t$;
 
+set role portico_app;
 -- Read back as STAFF: 005 correctly denies anonymous actors any sight of the
 -- audit log, so asserting as 'none' would prove nothing either way.
 select set_config('app.actor_type','staff',false);
@@ -40,6 +42,7 @@ from audit_event where after ? 'email_hash';
 select set_config('app.actor_type','none',false);
 
 -- The closed list holds.
+set role portico_auth;
 do $t$ begin
   perform record_auth_event(current_setting('app.tenant_id')::uuid,
     'submission.accepted', null, null, null);
@@ -53,6 +56,7 @@ do $t$ begin
 exception when sqlstate '42501' then raise notice 'pass  [A4] foreign tenant refused';
 end $t$;
 
+set role portico_app;
 -- 005's forgery rule must still hold for everyone else.
 select set_config('app.actor_type','business',false);
 do $t$ begin

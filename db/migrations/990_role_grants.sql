@@ -58,7 +58,7 @@ declare
     ['portico_app',  'issue_upload_intent(uuid,text,bigint,text)'],
     ['portico_app',  'list_active_forms(uuid)'],
     ['portico_app',  'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)'],
-    ['portico_app',  'record_auth_event(uuid,text,citext,inet,jsonb)'],
+    ['portico_app',  'record_app_auth_event(uuid,text,citext,inet,jsonb)'],
     ['portico_app',  'resolve_tenant(text)'],
     ['portico_app',  'session_revoke(uuid,text)'],
     ['portico_app',  'session_revoke_all(uuid,text)'],

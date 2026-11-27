@@ -35,6 +35,9 @@ public class RequestDb : IAsyncDisposable
 
     public bool IsOpen => _transaction is not null && !_completed;
 
+    /// <summary>True only on the portico_auth connection (AuthDb). The audit writer uses it to pick the full or the narrow audit function.</summary>
+    internal virtual bool IsSignInConnection => false;
+
     private NpgsqlTransaction Tx => IsOpen
         ? _transaction!
         : throw new InvalidOperationException(

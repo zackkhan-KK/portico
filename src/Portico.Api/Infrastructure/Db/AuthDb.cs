@@ -32,6 +32,8 @@ public sealed class AuthDb : RequestDb
     private readonly NpgsqlDataSource _source;
     private readonly SessionContext _session;
 
+    internal override bool IsSignInConnection => true;
+
     /// <summary>Audit rows for the sign-in flows, written on THIS connection so they commit with the work they record.</summary>
     public AuditWriter Audit { get; }
 

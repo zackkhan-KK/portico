@@ -53,11 +53,18 @@ public sealed class AuditWriter(RequestDb db, SessionContext session, IHttpConte
     /// record_auth_event definer function. It accepts a closed list of actions, writes a
     /// 'system' row in the session's tenant, and stores only a hash of the email.
     /// </summary>
-    internal Task WriteAuthEventAsync(AuthAuditAction action, string? email, object? detail = null, CancellationToken ct = default) =>
-        db.ExecuteAsync("""
-            select record_auth_event(@tenantId, @action, @email::citext, @ip::inet, @detail::jsonb)
-            """,
+    internal Task WriteAuthEventAsync(AuthAuditAction action, string? email, object? detail = null, CancellationToken ct = default)
+    {
+        // Sign-in code (the portico_auth connection) calls the full function. The request path may record only the one
+        // action it owns, through its own narrow function (migration 010); anything else is refused here, before the
+        // database is asked, so a mistake fails in a test instead of as a permission error in production.
+        var onAuthConnection = db.IsSignInConnection;
+        if (!onAuthConnection && !action.IsRequestPathAction())
+            throw new InvalidOperationException($"{action.ToDbName()} may be recorded only on the sign-in connection.");
+        var function = onAuthConnection ? "record_auth_event" : "record_app_auth_event";
+        return db.ExecuteAsync($"select {function}(@tenantId, @action, @email::citext, @ip::inet, @detail::jsonb)",
             new { tenantId = RequireTenant(), action = action.ToDbName(), email, ip = Ip(), detail = Json(detail) }, ct);
+    }
 
     /// <summary>One row per entity in a single statement, e.g. business.read for a page of results.</summary>
     public Task WriteManyAsync(string action, string entityType, IReadOnlyCollection<Guid> entityIds, CancellationToken ct = default)
@@ -120,6 +127,12 @@ internal enum AuthAuditAction
 
 internal static class AuthAuditActionNames
 {
+    /// <summary>
+    /// The actions the REQUEST PATH (portico_app) may record, through record_app_auth_event. Pinned in sessions_010 [AE2]/[AE3]:
+    /// the database list and this one must agree. Everything else is the sign-in connection's (AuthDb).
+    /// </summary>
+    public static bool IsRequestPathAction(this AuthAuditAction action) => action is AuthAuditAction.Logout;
+
     public static string ToDbName(this AuthAuditAction action) => action switch
     {
         AuthAuditAction.LoginSucceeded => "auth.login_succeeded",

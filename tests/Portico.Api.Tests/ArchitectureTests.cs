@@ -60,24 +60,58 @@ public sealed partial class ArchitectureTests
         Assert.DoesNotContain("public async Task PromoteToVerified", requestDb);
     }
 
-    // The only places that may name AuthDb, the portico_auth connection that can mint sessions and claim links:
-    // the type itself, the route group that opens it, the sign-in endpoints, and the staff claim-invitation endpoint.
+    // The only places that may name AuthDb, AuthDataSource or the keyed service "auth": the portico_auth connection that can
+    // mint sessions and claim links. The type and its data source, the route group that opens it, the sign-in endpoints, and
+    // the startup guard that checks the connection is what it claims to be. (The staff claim-invitation endpoint joins this
+    // list in the commit that adds the file, W1.1c, not before.)
     private static readonly string[] MayNameAuthDb =
-        ["AuthDb.cs", "ApiRouting.cs", "StaffAuthEndpoints.cs", "BusinessAuthEndpoints.cs", "ClaimInvitationEndpoints.cs"];
+        ["AuthDb.cs", "ApiRouting.cs", "StaffAuthEndpoints.cs", "BusinessAuthEndpoints.cs", "DbRoleGuard.cs"];
+
+    [GeneratedRegex(@"\b(AuthDb|AuthDataSource)\b|FromKeyedServices\s*\(\s*""auth""|GetRequiredKeyedService<[^>]*>\s*\(\s*""auth""")]
+    private static partial Regex NamesTheAuthConnection();
 
     [Fact]
-    public void Only_the_sign_in_endpoints_and_the_claim_invitation_endpoint_may_name_AuthDb()
+    public void Only_the_sign_in_endpoints_the_route_group_and_the_guard_may_name_the_auth_connection()
     {
         // Comments may talk about it (RequestDb and the middleware explain why AuthDb exists); code may not use it.
         var offenders = Sources()
-            .Where(f => Regex.IsMatch(Regex.Replace(File.ReadAllText(f), @"//.*$", "", RegexOptions.Multiline), @"\bAuthDb\b"))
+            .Where(f => NamesTheAuthConnection().IsMatch(Regex.Replace(File.ReadAllText(f), @"//.*$", "", RegexOptions.Multiline)))
             .Select(Path.GetFileName)
             .Where(n => !MayNameAuthDb.Contains(n))
             .ToList();
 
         Assert.True(offenders.Count == 0,
             "AuthDb is the portico_auth connection: the only role that can execute session_create and token_issue. " +
-            "Only Features/Auth/** and the staff claim-invitation endpoint may use it. Offenders: " + string.Join(", ", offenders));
+            "Only Features/Auth/**, the route group and the startup guard may use it (or its data source, or the keyed service \"auth\"). Offenders: " + string.Join(", ", offenders));
+    }
+
+    [Fact]
+    public void An_endpoint_on_an_auth_group_is_a_named_method_never_a_lambda()
+    {
+        // A lambda can capture RequestDb (or any request-path service) from its closure without naming it in a signature
+        // this test reads, which is exactly how an auth endpoint would end up using two connections. Named methods only.
+        var lambdas = new List<string>();
+        foreach (var file in Sources().Where(f => File.ReadAllText(f).Contains("MapAuthApiGroup(") && !f.EndsWith("ApiRouting.cs")))
+        {
+            var text = File.ReadAllText(file);
+            foreach (var group in AuthGroupDeclaration().Matches(text).Select(m => m.Groups["group"].Value))
+                foreach (Match map in Regex.Matches(text, $@"\b{group}\s*\.Map(?:Post|Get|Put|Patch|Delete|Methods)\(\s*""[^""]*""\s*,\s*(?:async\s*)?(?:static\s*)?(?:\(|delegate\b|[A-Za-z_]\w*\s*=>)"))
+                    lambdas.Add($"{Path.GetFileName(file)}: {map.Value.Trim()}");
+        }
+        Assert.True(lambdas.Count == 0, "Auth-group handlers must be named methods: " + string.Join("; ", lambdas));
+    }
+
+    [Fact]
+    public void The_scanner_that_matches_lambda_handlers_does_match_one()
+    {
+        // The control for the rule above: it must be able to see the shape it forbids.
+        var sample = "var g = app.MapAuthApiGroup(\"/x\"); g.MapGet(\"\", async (AuthDb db) => Results.Ok());";
+        var group = AuthGroupDeclaration().Match(sample).Groups["group"].Value;
+        Assert.Equal("g", group);
+        Assert.True(Regex.IsMatch(sample, $@"\b{group}\s*\.Map(?:Post|Get|Put|Patch|Delete|Methods)\(\s*""[^""]*""\s*,\s*(?:async\s*)?(?:static\s*)?(?:\(|delegate\b|[A-Za-z_]\w*\s*=>)"));
+        Assert.True(NamesTheAuthConnection().IsMatch("[FromKeyedServices(\"auth\")] NpgsqlDataSource s"));
+        Assert.True(NamesTheAuthConnection().IsMatch("x = AuthDataSource.Key;"));
+        Assert.False(NamesTheAuthConnection().IsMatch("services.AddPorticoAuthDataSource();"));
     }
 
     [GeneratedRegex("""(?<group>\w+)\s*=\s*\w+\.MapAuthApiGroup\(""")]

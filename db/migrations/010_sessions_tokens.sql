@@ -133,6 +133,10 @@ begin
     create role portico_auth nologin nosuperuser nobypassrls nocreaterole nocreatedb noreplication;
   end if;
 end $r$;
+-- A role outlives databases, so portico_auth may already exist in this cluster with attributes it must not have (left by an
+-- earlier database, an experiment, or a hand-made role of the same name). Whatever it was, it ends up unprivileged. LOGIN is
+-- left as the environment set it (setup.sh grants it from PORTICO_AUTH_PASSWORD).
+alter role portico_auth nosuperuser nobypassrls nocreaterole nocreatedb noreplication;
 grant usage on schema public to portico_auth;
 revoke all on all tables    in schema public from portico_auth;
 revoke all on all sequences in schema public from portico_auth;
@@ -839,6 +843,23 @@ end $r$;
 -- grants run), and db/migrations/990_role_grants.sql, the last migration, pins and applies the per-role EXECUTE lists
 -- on every migrate (see docs/reviews/role-grants-contract.md): it survives a later migration that replaces a signature,
 -- which a list pinned here could not. DbRoleGuard and sessions_010 [E2]/[E3] read the pin that file records.
+
+-- The request path's audit function. record_auth_event (006) accepts the whole closed list, including the actions that
+-- mean "someone signed in", "an account locked", "an address was verified", "a link was issued": only sign-in code
+-- (portico_auth) may write those. portico_app records the ONE action it owns, here, and nothing else; it delegates to the
+-- full function so the row, the hashed email and the tenant assertion are exactly the same.
+create or replace function record_app_auth_event(
+  p_tenant uuid, p_action text, p_email citext default null, p_ip inet default null, p_detail jsonb default null)
+returns void
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+begin
+  if p_action is null or p_action <> all (array['auth.logout']) then
+    raise exception 'auth_action_not_allowed: %', coalesce(p_action, '(null)') using errcode = '42501';
+  end if;
+  perform record_auth_event(p_tenant, p_action, p_email, p_ip, p_detail);
+end $fn$;
+alter function record_app_auth_event(uuid, text, citext, inet, jsonb) owner to portico_definer;
+revoke all on function record_app_auth_event(uuid, text, citext, inet, jsonb) from public;
 
 -- The trigger function is owned by the definer too, executable by nobody directly.
 alter function invalidate_claim_tokens_on_email_change() owner to portico_definer;

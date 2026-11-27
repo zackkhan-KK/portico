@@ -86,7 +86,8 @@ with expected(fn) as (
     'record_business_login_failure(uuid,uuid)',
     'token_issue(uuid,text,text,uuid,citext)',
     'token_consume(uuid,text,text,boolean)',
-    'register_business_account(uuid,text,text)'])
+    'register_business_account(uuid,text,text)',
+    'record_app_auth_event(uuid,text,citext,inet,jsonb)'])
 ), actual(fn) as (
   select p.oid::regprocedure::text
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -99,7 +100,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the twenty-three expected (thirteen from 008, ten from 010); differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the twenty-four expected (thirteen from 008, eleven from 010); differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.
@@ -518,7 +519,7 @@ select pg_temp.s008_assert_eq((select count(*) from login_attempt
 
 -- [F5] record_auth_event writes a system audit row with a hashed email, and refuses
 -- an action outside its closed list.
-set role portico_app;
+set role portico_auth;
 select record_auth_event(:'ta'::uuid, 'auth.login_failed', 'Login@S008.test', '10.8.0.2', '{"reason":"bad_password"}');
 do $t$ declare msg text; begin
   begin perform record_auth_event(current_setting('t008.ta')::uuid, 'auth.not_on_the_list', null, null, null);
