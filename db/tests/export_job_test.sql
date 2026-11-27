@@ -55,9 +55,10 @@ begin
   raise notice 'pass  %', label;
 end $fn$;
 
-create function ej_ctx(p_tenant text, p_actor text, p_account text)
+create function ej_ctx(p_tenant text, p_actor text, p_account text, p_staff text default '')
 returns void language plpgsql as $fn$
 begin
+  perform set_config('app.staff_id',   coalesce(p_staff, ''), false);
   perform set_config('app.tenant_id',  coalesce(p_tenant, ''), false);
   perform set_config('app.actor_type', coalesce(p_actor, ''), false);
   perform set_config('app.account_id', coalesce(p_account, ''), false);
@@ -85,11 +86,16 @@ select (select id::text from tenant where slug = :'slug' || '-a') as ta,
 insert into staff_user (tenant_id, email, password_hash, display_name, role) values
   (:'ta'::uuid, 'sa@ej.test', 'HASH', 'SA', 'staff_admin'),
   (:'tb'::uuid, 'sb@ej.test', 'HASH', 'SB', 'staff_admin'),
-  (:'ta'::uuid, 'viewer@ej.test', 'HASH', 'SV', 'staff_viewer');
+  (:'ta'::uuid, 'viewer@ej.test', 'HASH', 'SV', 'staff_viewer'),
+  (:'ta'::uuid, 'reviewer@ej.test', 'HASH', 'SR', 'staff_reviewer');
+insert into staff_user (tenant_id, email, password_hash, display_name, role, status) values
+  (:'ta'::uuid, 'suspended@ej.test', 'HASH', 'SS', 'staff_admin', 'suspended');
 insert into business_account (tenant_id, email, status) values (:'ta'::uuid, 'acct@ej.test', 'active');
 select (select id::text from staff_user where email = 'sa@ej.test') as sa,
        (select id::text from staff_user where email = 'sb@ej.test') as sb,
        (select id::text from staff_user where email = 'viewer@ej.test') as sv,
+       (select id::text from staff_user where email = 'reviewer@ej.test') as srev,
+       (select id::text from staff_user where email = 'suspended@ej.test') as ssusp,
        (select id::text from business_account where email = 'acct@ej.test') as acct \gset
 
 -- Two jobs in tenant A, one in tenant B. The filter column carries a marker the negative-write checks look for.
@@ -132,77 +138,219 @@ select ej_assert_eq((select count(*) from export_job), 0, '[R12] the actor type 
 select ej_ctx(:'ta', 'admin', '');
 select ej_assert_eq((select count(*) from export_job), 0, '[R13] an unknown actor type (''admin'') sees no export job');
 
--- ================================================================ WRITES (portico_app)
--- INSERT: the staff-triggered export, and every way it must be refused.
-select ej_ctx(:'ta', 'staff', '');
-select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sa')) as r \gset
-select ej_assert_text(:'r', 'rows=1', '[W1] staff of tenant A can queue an export in its own tenant');
-select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'tb', :'sa')) as r \gset
-select ej_assert_text(:'r', 'err=42501: %row-level security%', '[W2] staff of tenant A cannot queue an export for tenant B (42501, row-level security)');
-select ej_ctx(:'tb', 'staff', '');
-select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sb')) as r \gset
-select ej_assert_text(:'r', 'err=42501: %row-level security%', '[W3] staff of tenant B cannot queue an export for tenant A (42501, row-level security)');
+-- ================================================================ DIRECT WRITES (portico_app): ALL REFUSED (012)
+-- Migration 012 revokes INSERT, UPDATE and DELETE on export_job from portico_app: a job is created only by
+-- export_request() and changed only by the worker's definer functions. So every direct write below is refused
+-- with 42501 (permission denied for table), whoever the actor is, and refused means unchanged ([V1]-[V5]).
+select ej_ctx(:'ta', 'staff', '', :'sa');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'csv')$q$, :'ta', :'sa')) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W1] a staff admin of tenant A can no longer INSERT a job directly (42501); export_request() is the way in');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'csv')$q$, :'tb', :'sa')) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W2] a direct INSERT for tenant B by tenant A staff is refused (42501)');
+select ej_ctx(:'tb', 'staff', '', :'sb');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'csv')$q$, :'ta', :'sb')) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W3] a direct INSERT for tenant A by tenant B staff is refused (42501)');
 select ej_ctx(:'ta', 'business', :'acct');
-select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sa')) as r \gset
-select ej_assert_text(:'r', 'err=42501: %row-level security%', '[W4] a business actor cannot queue an export (42501, row-level security)');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'csv')$q$, :'ta', :'sa')) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W4] a business actor''s direct INSERT is refused (42501)');
 select ej_ctx(:'ta', 'none', '');
-select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sa')) as r \gset
-select ej_assert_text(:'r', 'err=42501: %row-level security%', '[W5] an anonymous actor cannot queue an export (42501, row-level security)');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'csv')$q$, :'ta', :'sa')) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W5] an anonymous actor''s direct INSERT is refused (42501)');
 
--- DOCUMENTED CURRENT BEHAVIOUR (not endorsements; the W5 migration is expected to change both).
-select ej_ctx(:'ta', 'staff', '');
-select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sv')) as r \gset
-select ej_assert_text(:'r', 'rows=1', '[P1] TODAY: a staff session whose user is a staff_viewer can queue an export (role gating is the API''s, W5 API tests)');
-select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'zip')$q$, :'ta', :'sb')) as r \gset
-select ej_assert_text(:'r', 'rows=1', '[P2] TODAY: a tenant A export may name a tenant B staff user as requested_by (plain FK); the W5 migration flips this');
+-- [P1]-[P3] REWRITTEN (W5-prerequisites items 1, 5). They used to document three things the database allowed: a viewer could
+-- queue an export, a tenant-B user could be named as requested_by, and a random uuid hit the plain foreign key. Now the role is
+-- the database's gate and requested_by is never the caller's to name. export_request() is the only way in.
+select ej_ctx(:'ta', 'staff', '', :'sv');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: insufficient_role', '[P1] a staff_viewer session is refused by export_request (42501 insufficient_role); it used to queue an export');
+select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, %L::uuid, 'full', 'csv')$q$, :'ta', :'sb')) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[P2] a tenant A caller cannot name a tenant B staff user as requested_by: the column is not theirs to write at all (42501)');
+-- [P3] was "a random uuid is refused by the plain foreign key (23503)", which only held while the table took direct inserts, and is
+-- what made [P2] mean something. It is re-pointed at export_request: a requester that is not a real, active member of this tenant
+-- is refused, whatever the foreign key would have said.
+select ej_ctx(:'ta', 'staff', '', gen_random_uuid()::text);
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: not_authenticated', '[P3] an unknown staff id in the session is refused (42501 not_authenticated), not a foreign key error');
+select ej_ctx(:'ta', 'staff', '', :'sb');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: not_authenticated', '[P3b] a tenant B staff id in a tenant A session is refused the same way (P2''s meaning rests on this)');
+select ej_ctx(:'ta', 'staff', '', '');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: not_authenticated', '[P3c] a staff session with no staff id is refused the same way');
 
-select ej_run(format($q$insert into export_job (tenant_id, requested_by, scope, format) values (%L::uuid, gen_random_uuid(), 'full', 'zip')$q$, :'ta')) as r \gset
-select ej_assert_text(:'r', 'err=23503: %', '[P3] TODAY: requested_by is a plain foreign key: a random uuid is refused with 23503 (this is what [P2] being green rests on)');
-
--- UPDATE: unconditioned, so only the policy stands in the way. The marker is set on the filter column.
-select ej_ctx(:'tb', 'staff', '');
+-- UPDATE and DELETE: unconditioned, as before, but now no actor can change or remove a job directly.
+select ej_ctx(:'tb', 'staff', '', :'sb');
 select ej_run($q$update export_job set filter = '{"m":"marked"}'$q$) as r \gset
-select ej_assert_text(:'r', 'rows=1', '[W6] staff of tenant B''s unconditioned UPDATE lands on exactly its own job (positive control)');
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W6] staff of tenant B''s unconditioned UPDATE is refused (42501); it used to land on its own job');
 select ej_ctx(:'ta', 'business', :'acct');
 select ej_run($q$update export_job set filter = '{"m":"marked"}'$q$) as r \gset
-select ej_assert_text(:'r', 'rows=0', '[W7] a business actor''s unconditioned UPDATE changes no job');
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W7] a business actor''s unconditioned UPDATE is refused (42501)');
 select ej_ctx(:'ta', 'none', '');
 select ej_run($q$update export_job set filter = '{"m":"marked"}'$q$) as r \gset
-select ej_assert_text(:'r', 'rows=0', '[W8] an anonymous actor''s unconditioned UPDATE changes no job');
-select ej_ctx(:'ta', 'staff', '');
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W8] an anonymous actor''s unconditioned UPDATE is refused (42501)');
+select ej_ctx(:'ta', 'staff', '', :'sa');
 select ej_run(format($q$update export_job set tenant_id = %L::uuid$q$, :'tb')) as r \gset
-select ej_assert_text(:'r', 'err=42501: %row-level security%', '[W9] staff of tenant A cannot re-home its jobs to tenant B (42501, row-level security)');
-
--- DELETE: unconditioned. 002 grants DELETE on this table, so the policy is what refuses (rows=0).
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W9] staff of tenant A cannot re-home its jobs: no UPDATE at all (42501)');
+select ej_run($q$update export_job set status = 'complete', storage_key = 'exports/x', row_count = 1$q$) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W9b] staff cannot mark a job complete or set its storage key or row count (W5-prerequisites item 2)');
 select ej_ctx(:'tb', 'business', :'acct');
 select ej_run($q$delete from export_job$q$) as r \gset
-select ej_assert_text(:'r', 'rows=0', '[W10] a business actor''s unconditioned DELETE removes no job');
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W10] a business actor''s unconditioned DELETE is refused (42501)');
 select ej_ctx(:'ta', 'none', '');
 select ej_run($q$delete from export_job$q$) as r \gset
-select ej_assert_text(:'r', 'rows=0', '[W11] an anonymous actor''s unconditioned DELETE removes no job');
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W11] an anonymous actor''s unconditioned DELETE is refused (42501)');
 
--- Superuser's view: what the refused writes aimed at is untouched; the legitimate ones landed.
+-- Superuser's view: refused means unchanged.
 reset role;
 select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid and filter = '{"m":"orig"}'), 2,
                     '[V1] tenant A''s two original jobs are unchanged (no marker, not moved)');
-select ej_assert_eq((select count(*) from export_job where tenant_id = :'tb'::uuid and filter = '{"m":"marked"}'), 1,
-                    '[V2] tenant B''s own job carries the marker (the positive control landed)');
-select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid), 5,
-                    '[V3] tenant A has its two jobs plus the three staff queued ([W1], [P1], [P2]), and nothing else was added');
+select ej_assert_eq((select count(*) from export_job where tenant_id = :'tb'::uuid and filter = '{"m":"orig"}'), 1,
+                    '[V2] tenant B''s job is unchanged too: no actor''s UPDATE landed (the old positive control went with the privilege)');
+select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid), 2,
+                    '[V3] tenant A has exactly its two original jobs: no refused INSERT and no refused request added one');
 select ej_assert_eq((select count(*) from export_job where tenant_id = :'tb'::uuid), 1,
                     '[V4] tenant B still has exactly its one job');
+select ej_assert_eq((select count(*) from export_job where storage_key is not null), 0,
+                    '[V4b] no job was given a storage key');
 
--- Staff of tenant A can delete (002 grants it); the unconditioned DELETE removes exactly its own jobs.
 set role portico_app;
-select ej_ctx(:'tb', 'staff', '');
+select ej_ctx(:'tb', 'staff', '', :'sb');
 select ej_run($q$delete from export_job$q$) as r \gset
-select ej_assert_text(:'r', 'rows=1', '[W12] staff of tenant B''s unconditioned DELETE removes exactly its own job');
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[W12] staff of tenant B''s unconditioned DELETE is refused (42501): staff can no longer delete their own jobs (W5-prerequisites item 2)');
 reset role;
-select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid), 5, '[V5] tenant A''s jobs all survived tenant B''s DELETE');
+select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid), 2, '[V5] tenant A''s jobs all survived');
+select ej_assert_eq((select count(*) from export_job where tenant_id = :'tb'::uuid), 1, '[V5b] tenant B''s job survived its own staff''s DELETE');
+
+-- ================================================================ COLUMN-LEVEL SELECT (storage_key never reaches the request path)
+set role portico_app;
+select ej_ctx(:'ta', 'staff', '', :'sa');
+select ej_run($q$select storage_key from export_job$q$) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[C1] portico_app cannot SELECT storage_key (W5-prerequisites item 4)');
+select ej_run($q$select * from export_job$q$) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[C2] SELECT * is refused too: it includes storage_key');
+select ej_run($q$select attempts from export_job$q$) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[C3] the worker''s attempt counter is not readable on the request path');
+select ej_run($q$select lease_until from export_job$q$) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for table export_job', '[C4] nor is the lease');
+select ej_run($q$select id, tenant_id, requested_by, scope, format, filter, status, row_count, created_at, completed_at, failure_code from export_job$q$) as r \gset
+select ej_assert_text(:'r', 'rows=2', '[C5] the status columns staff need are readable, and tenant A staff see their two jobs (positive control)');
+
+-- ================================================================ export_request (012)
+select ej_ctx(:'ta', 'staff', '', :'sa');
+select job_id::text as job_id, status, already_open::text as already_open from export_request(:'ta'::uuid, 'full', 'csv') \gset x1_
+select ej_assert_text(:'x1_status', 'queued', '[X1] an admin''s request returns a queued job');
+select ej_assert_text(:'x1_already_open', 'false', '[X1b] and says it is new');
+select job_id::text as job_id, status, already_open::text as already_open from export_request(:'ta'::uuid, 'full', 'csv') \gset x2_
+select ej_assert_text(:'x2_job_id', :'x1_job_id', '[X2] asking again while one is open returns the SAME job (no duplicate export)');
+select ej_assert_text(:'x2_already_open', 'true', '[X2b] and says so');
+
+select ej_ctx(:'ta', 'staff', '', :'sv');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: insufficient_role', '[X3] a viewer is refused even while a job is open (no read of the open job through the request)');
+select ej_ctx(:'ta', 'staff', '', :'srev');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: insufficient_role', '[X4] a staff_reviewer is refused: a full export is admin only');
+select ej_ctx(:'ta', 'staff', '', :'ssusp');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: not_authenticated', '[X5] a suspended admin is refused');
+select ej_ctx(:'ta', 'business', :'acct', :'sa');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: not_authenticated', '[X6] a business actor is refused even holding a staff id setting');
+select ej_ctx(:'ta', 'none', '', :'sa');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: not_authenticated', '[X7] an anonymous actor is refused');
+select ej_ctx(:'ta', 'staff', '', :'sa');
+select ej_run(format($q$select * from export_request(%L::uuid, 'documents', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_unsupported', '[X8] only a full export is available: another scope is refused (22023)');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'zip')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_unsupported', '[X8b] only CSV is available: another format is refused (22023)');
+select ej_run(format($q$select * from export_request(%L::uuid, null, null)$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_unsupported', '[X8c] a missing scope or format is refused the same way');
+select ej_ctx(:'tb', 'staff', '', :'sb');
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: tenant_mismatch', '[X9] tenant B''s session cannot request an export for tenant A (42501 tenant_mismatch)');
+select job_id::text as job_id, already_open::text as already_open from export_request(:'tb'::uuid, 'full', 'csv') \gset x10_
+select ej_assert_text(:'x10_already_open', 'false', '[X10] tenant B''s admin gets its own, separate job (an open job in A does not answer B)');
+
+reset role;
+select ej_assert_eq((select count(*) from export_job where tenant_id = :'ta'::uuid and scope = 'full' and format = 'csv'), 1, '[V6] exactly one full/csv job exists for tenant A after two requests and every refusal');
+select ej_assert_text((select requested_by::text || ' ' || status from export_job where id = :'x1_job_id'::uuid), :'sa' || ' queued',
+                      '[V7] requested_by is the SESSION''s staff user (the caller named nobody), and the job is queued');
+select ej_assert_text((select requested_by::text from export_job where id = :'x10_job_id'::uuid), :'sb', '[V7b] tenant B''s job names tenant B''s admin');
+select ej_assert_eq((select count(*) from audit_event where entity_type = 'export_job' and entity_id = :'x1_job_id'::uuid and action = 'export.requested'), 1,
+                    '[A1] one export.requested audit row for the job, though it was asked for twice');
+select ej_assert_text((select actor_type || ' ' || actor_id::text || ' ' || (after->>'scope') || ' ' || (after->>'format') from audit_event
+                        where entity_id = :'x1_job_id'::uuid and action = 'export.requested'),
+                      'staff ' || :'sa' || ' full csv', '[A2] the audit row names who (actor staff, the admin), and what (scope, format)');
+select ej_assert_eq((select count(*) from audit_event where action = 'export.requested' and tenant_id = :'ta'::uuid), 1,
+                    '[A3] no audit row for a refused request');
+
+-- A role that is not portico_app cannot call it at all (990's pin).
+set role portico_auth;
+select ej_run(format($q$select * from export_request(%L::uuid, 'full', 'csv')$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for function export_request', '[G1] portico_auth cannot execute export_request');
+reset role;
+
+-- ================================================================ export_download_open (012)
+select gen_random_uuid()::text as dl_ok, gen_random_uuid()::text as dl_55, gen_random_uuid()::text as dl_65,
+       gen_random_uuid()::text as dl_b, gen_random_uuid()::text as dl_q \gset
+insert into export_job (id, tenant_id, requested_by, scope, format, status, storage_key, row_count, completed_at) values
+  (:'dl_ok'::uuid, :'ta'::uuid, :'sa'::uuid, 'full', 'csv', 'complete', 'exports/' || :'ta' || '/' || :'dl_ok' || '.csv', 7, now() - interval '5 minutes'),
+  (:'dl_55'::uuid, :'ta'::uuid, :'sa'::uuid, 'full', 'csv', 'complete', 'exports/' || :'ta' || '/' || :'dl_55' || '.csv', 3, now() - interval '55 minutes'),
+  (:'dl_65'::uuid, :'ta'::uuid, :'sa'::uuid, 'full', 'csv', 'complete', 'exports/' || :'ta' || '/' || :'dl_65' || '.csv', 3, now() - interval '65 minutes'),
+  (:'dl_b'::uuid,  :'tb'::uuid, :'sb'::uuid, 'full', 'csv', 'complete', 'exports/' || :'tb' || '/' || :'dl_b'  || '.csv', 9, now() - interval '5 minutes');
+insert into export_job (id, tenant_id, requested_by, scope, format, status) values
+  (:'dl_q'::uuid, :'ta'::uuid, :'sa'::uuid, 'businesses', 'csv', 'queued');
+
+set role portico_app;
+select ej_ctx(:'ta', 'staff', '', :'sa');
+select storage_key as storage_key, row_count::text as row_count from export_download_open(:'ta'::uuid, :'dl_ok'::uuid) \gset d1_
+select ej_assert_text(:'d1_storage_key', 'exports/' || :'ta' || '/' || :'dl_ok' || '.csv', '[D1] an admin gets the storage key of a complete job (server-side only: it is never in an API response)');
+select ej_assert_text(:'d1_row_count', '7', '[D1b] and the row count');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_55')) as r \gset
+select ej_assert_text(:'r', 'rows=1', '[D2] a job completed 55 minutes ago is still inside the one-hour window');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_65')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_expired', '[D3] a job completed 65 minutes ago has expired (22023 export_expired)');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_q')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_not_available', '[D4] a queued job cannot be downloaded (22023 export_not_available)');
+select ej_run(format($q$select * from export_download_open(%L::uuid, gen_random_uuid())$q$, :'ta')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_not_available', '[D5] an unknown job id says exactly the same');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_b')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_not_available', '[D6] tenant B''s complete job, asked for from tenant A, says exactly the same (no existence leak)');
+select ej_ctx(:'ta', 'staff', '', :'sv');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_ok')) as r \gset
+select ej_assert_text(:'r', 'err=42501: insufficient_role', '[D7] a viewer cannot download');
+select ej_ctx(:'ta', 'staff', '', :'srev');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_ok')) as r \gset
+select ej_assert_text(:'r', 'err=42501: insufficient_role', '[D8] a reviewer cannot download');
+select ej_ctx(:'ta', 'staff', '', :'ssusp');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_ok')) as r \gset
+select ej_assert_text(:'r', 'err=42501: not_authenticated', '[D9] a suspended admin cannot download');
+select ej_ctx(:'ta', 'business', :'acct', :'sa');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_ok')) as r \gset
+select ej_assert_text(:'r', 'err=42501: not_authenticated', '[D10] a business actor cannot download');
+select ej_ctx(:'tb', 'staff', '', :'sb');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_ok')) as r \gset
+select ej_assert_text(:'r', 'err=42501: tenant_mismatch', '[D11] tenant B''s session cannot reach into tenant A (tenant_mismatch)');
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'tb', :'dl_ok')) as r \gset
+select ej_assert_text(:'r', 'err=22023: export_not_available', '[D12] tenant B''s own session asking for tenant A''s job id finds nothing');
+set role portico_auth;
+select ej_run(format($q$select * from export_download_open(%L::uuid, %L::uuid)$q$, :'ta', :'dl_ok')) as r \gset
+select ej_assert_text(:'r', 'err=42501: permission denied for function export_download_open', '[G2] portico_auth cannot execute export_download_open');
+reset role;
+
+select ej_assert_eq((select count(*) from audit_event where action = 'export.downloaded' and tenant_id = :'ta'::uuid), 2,
+                    '[A4] exactly two export.downloaded rows: the two successful opens ([D1], [D2]); no row for any refusal');
+select ej_assert_text((select actor_type || ' ' || actor_id::text || ' ' || (after->>'row_count') || ' ' || (after->>'scope') from audit_event
+                        where entity_id = :'dl_ok'::uuid and action = 'export.downloaded'),
+                      'staff ' || :'sa' || ' 7 full', '[A5] the download row names who, the scope and the row count');
+select ej_assert_eq((select count(*) from audit_event where action like 'export.%' and tenant_id in (:'ta'::uuid, :'tb'::uuid)
+                       and (coalesce(after::text, '') like '%exports/%' or coalesce(before::text, '') like '%exports/%')), 0,
+                    '[A6] no audit row, of any export action, contains a storage key');
 
 -- ---------------------------------------------------------------- cleanup (superuser)
 delete from tenant where slug in (:'slug' || '-a', :'slug' || '-b');
 drop function ej_run(text);
-drop function ej_ctx(text, text, text);
+drop function ej_ctx(text, text, text, text);
 drop function ej_assert_text(text, text, text);
 drop function ej_assert_eq(bigint, bigint, text);
