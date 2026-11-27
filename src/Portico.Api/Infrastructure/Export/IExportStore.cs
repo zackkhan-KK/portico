@@ -55,6 +55,10 @@ public static class ExportFiles
 
     /// <summary>exports/&lt;tenant&gt;/&lt;job&gt;.zip: the one shape export_complete accepts and the store reads.</summary>
     public static string KeyFor(Guid tenant, Guid job) => $"exports/{tenant}/{job}.zip";
+
+    /// <summary>The file the store writes into exports/ when it creates that directory. A volume that is not mounted (or is mounted empty, or was restored without it) has none: the retention sweep
+    /// then REFUSES the directory instead of reading it as "no files", which would mark every expired export purged while the real files stay. It must survive backup and restore.</summary>
+    public const string RootMarker = ".portico-exports-root";
 }
 
 public sealed partial class LocalExportStore(IConfiguration config, IHostEnvironment env) : IExportStore
@@ -87,7 +91,10 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
     {
         var directory = Path.Combine(_root, "exports", tenant.ToString("D"));
         EnsurePrivateDirectory(_root);
-        EnsurePrivateDirectory(Path.Combine(_root, "exports"));
+        var exportsDirectory = Path.Combine(_root, "exports");
+        var createdExports = !Directory.Exists(exportsDirectory);
+        EnsurePrivateDirectory(exportsDirectory);
+        if (createdExports) WriteRootMarker(exportsDirectory);                   // only the store that CREATES exports/ vouches for it: an exports/ that is merely there (an empty mount point) is not vouched for
         EnsurePrivateDirectory(directory);
         var final = Path.Combine(directory, job.ToString("D") + ".zip");
         var part = Path.Combine(directory, $"{job:D}.{attempt}.zip.part");   // ONE temp name per ATTEMPT: a stale attempt and its replacement never share, truncate or delete each other's
@@ -128,15 +135,32 @@ public sealed partial class LocalExportStore(IConfiguration config, IHostEnviron
         return true;
     }
 
+    private static void WriteRootMarker(string exportsDirectory)
+    {
+        try
+        {
+            using var stream = new FileStream(Path.Combine(exportsDirectory, ExportFiles.RootMarker), new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                UnixCreateMode = OperatingSystem.IsWindows() ? null : PrivateFile,
+            });
+            stream.Write("Portico export store: written when this directory was created. The retention sweep refuses to purge while it is missing (an unmounted or empty volume). Keep it in backups.\n"u8);
+        }
+        catch (IOException) { /* another process created it first, or it is already there */ }
+    }
+
     private enum DirectoryState { Ok, Absent, Refused }
 
-    /// <summary>exports/&lt;tenant&gt; under the root: Ok with its path, Absent (nothing was ever written there), or Refused when exports/ or the tenant directory is a link (even a broken one):
-    /// nothing is listed or deleted through a link, and a refusal is NOT an empty directory.</summary>
+    /// <summary>exports/&lt;tenant&gt; under the root: Ok with its path, Absent (exports/ is there and vouched for by the marker, and this tenant never wrote anything), or Refused: exports/ missing, exports/ without the
+    /// marker the store writes when it creates it (an unmounted or empty volume), or exports/ or the tenant directory a link (even a broken one). Nothing is listed or deleted through a link,
+    /// and a refusal is NOT an empty directory: reading an unmounted volume as "no files" would mark every expired export purged while the real files stay.</summary>
     private (DirectoryState State, string? Path) TenantDirectory(Guid tenant)
     {
         var exports = new DirectoryInfo(Path.Combine(_root, "exports"));
         if (exports.LinkTarget is not null) return (DirectoryState.Refused, null);
-        if (!exports.Exists) return (DirectoryState.Absent, null);
+        if (!exports.Exists) return (DirectoryState.Refused, null);          // no exports/ at all: the volume is not mounted (or nothing was ever written, in which case nothing is lost by waiting)
+        var marker = new FileInfo(Path.Combine(exports.FullName, ExportFiles.RootMarker));
+        if (marker.LinkTarget is not null || !marker.Exists) return (DirectoryState.Refused, null);   // exports/ is there but the store did not create it: an empty volume mounted over it
         var directory = new DirectoryInfo(Path.Combine(_root, "exports", tenant.ToString("D")));
         if (directory.LinkTarget is not null) return (DirectoryState.Refused, null);
         if (!directory.Exists) return (DirectoryState.Absent, null);

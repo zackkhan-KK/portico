@@ -89,3 +89,16 @@ Six flows, nothing else. Submit a registration with an attachment; claim a
 record and update it; staff review with MFA and an audit row; the second form
 type with no form-specific code; a full export; the public form under a
 screen reader.
+
+## The export store: backup and restore
+
+The export store (`Export:StoragePath`) holds `exports/.portico-exports-root`, a
+marker the store writes when it creates `exports/`. **Keep it in every backup
+and restore it with the directory.** The retention sweep deletes expired export
+files only while it can see that marker; without it (an unmounted volume, an
+empty volume mounted over `exports/`, a restore that lost it) it refuses, counts
+the refusal in its log and marks nothing, instead of reading the empty directory
+as "no files" and recording every expired export as purged. If `exports/` exists
+without the marker for a legitimate reason (a volume mounted at `exports/` itself
+that the store did not create), create it once by hand as the service user:
+`touch exports/.portico-exports-root && chmod 600 exports/.portico-exports-root`.

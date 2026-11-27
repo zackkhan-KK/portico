@@ -126,9 +126,17 @@ end $r$;
 -- The page cursor's index (see the header): a page is an index range scan.
 create index if not exists business_tenant_id_idx on business (tenant_id, id);
 create index if not exists submission_tenant_id_idx on submission (tenant_id, id);
--- The retention sweep reads the rows not yet purged, per tenant, oldest first: a partial index keeps that read the size of the unpurged rows however many exports a tenant has made
--- (on a populated database create it CONCURRENTLY by hand first, as the header says for the two above).
-create index if not exists export_job_unpurged_idx on export_job (tenant_id, created_at) where purged_at is null;
+-- The retention sweep reads the rows not yet purged, per tenant, in id order after a cursor (export_purge_candidates: where tenant_id = $1 and purged_at is null and id > $2 order by id):
+-- a partial index on (tenant_id, id) is that query's own order, so it is a range scan with no sort, the size of the unpurged rows however many exports a tenant has made
+-- (artifacts/w5/w5.2/explain-pages.sh shows the plan; on a populated database create it CONCURRENTLY by hand first, as the header says for the two above). An earlier draft of this
+-- migration built it on (tenant_id, created_at): a database that has that one gets it replaced.
+do $r$
+begin
+  if exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'export_job_unpurged_idx' and indexdef not like '%(tenant_id, id)%') then
+    drop index export_job_unpurged_idx;
+  end if;
+end $r$;
+create index if not exists export_job_unpurged_idx on export_job (tenant_id, id) where purged_at is null;
 
 -- The key is bound to the row (see the header). NOT VALID here, validated in its own transaction at the end of the file.
 do $r$
