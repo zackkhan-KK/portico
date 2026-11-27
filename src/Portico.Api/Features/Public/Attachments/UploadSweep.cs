@@ -16,7 +16,7 @@ using Dapper;
 
 namespace Portico.Api.Features.Public.Attachments;
 
-public sealed record SweepResult(int IntentsDeleted, int FilesDeleted, int StagingDeleted);
+public sealed record SweepResult(int IntentsDeleted, int FilesDeleted, int StagingDeleted, int OrphanFilesDeleted = 0);
 
 public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore store, ILogger<UploadSweep> log)
 {
@@ -24,6 +24,9 @@ public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore st
     public static readonly TimeSpan IntentAge = TimeSpan.Zero;
     public const int BatchSize = 1000;
     public static readonly TimeSpan StagingAge = TimeSpan.FromHours(1);
+
+    /// <summary>A file this old that no intent and no document names is an orphan (an intent lives 24 hours; this is twice that).</summary>
+    public static readonly TimeSpan OrphanAge = TimeSpan.FromHours(48);
 
     public async Task<SweepResult> RunOnceAsync(CancellationToken ct)
     {
@@ -53,10 +56,63 @@ public sealed class UploadSweep(NpgsqlDataSource dataSource, IAttachmentStore st
             }
         }
 
+        // Reconcile: files that outlived every row that named them (a crash between the row and the file, a rollback that was never seen).
+        var orphans = 0;
+        foreach (var tenant in await ListTenantsAsync(ct))
+        {
+            ct.ThrowIfCancellationRequested();
+            try { orphans += await ReconcileAsync(tenant, ct); }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                log.LogError(e, "Upload reconcile failed for tenant {Tenant}; the next run retries", tenant);
+            }
+        }
+
         var staging = await store.SweepStagingAsync(StagingAge);
-        if (intents + files + staging > 0)
-            log.LogInformation("Upload sweep: {Intents} intents, {Files} files, {Staging} staging files removed", intents, files, staging);
-        return new SweepResult(intents, files, staging);
+        if (intents + files + staging + orphans > 0)
+            log.LogInformation("Upload sweep: {Intents} intents, {Files} files, {Staging} staging files, {Orphans} orphan files removed", intents, files, staging, orphans);
+        return new SweepResult(intents, files, staging, orphans);
+    }
+
+    /// <summary>
+    /// Removes this tenant's files older than OrphanAge that the database knows nothing about. The file's age is read BEFORE the question is
+    /// asked and checked again before the delete, so a file stored a moment ago is never judged by an old answer.
+    /// </summary>
+    private async Task<int> ReconcileAsync(Guid tenant, CancellationToken ct)
+    {
+        var cutoff = DateTime.UtcNow - OrphanAge;
+        var old = store.EnumerateTenantFiles(tenant).Where(f => f.LastWriteUtc < cutoff).ToList();
+        var removed = 0;
+        foreach (var batch in old.Chunk(500))
+        {
+            var known = await KnownKeysAsync(tenant, [.. batch.Select(f => f.Key)], ct);
+            foreach (var file in batch.Where(f => !known.Contains(f.Key)))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(store.PathFor(tenant, file.Key)) >= cutoff) continue;
+                    await store.DeleteAsync(tenant, file.Key);
+                    removed++;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    log.LogWarning(e, "Reconcile could not delete {Key}; the next run retries", file.Key);
+                }
+            }
+        }
+        return removed;
+    }
+
+    private async Task<HashSet<string>> KnownKeysAsync(Guid tenant, string[] keys, CancellationToken ct)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        await conn.ExecuteAsync(
+            "select set_config('app.tenant_id', @tenant, true), set_config('app.actor_type', '', true), set_config('app.account_id', '', true)",
+            new { tenant = tenant.ToString() }, tx);
+        var known = (await conn.QueryAsync<string>("select storage_key from known_storage_keys(@tenant, @keys::text[])", new { tenant, keys }, tx)).ToHashSet(StringComparer.Ordinal);
+        await tx.CommitAsync(ct);
+        return known;
     }
 
     private async Task<List<Guid>> ListTenantsAsync(CancellationToken ct)

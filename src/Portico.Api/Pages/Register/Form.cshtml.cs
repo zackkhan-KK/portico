@@ -182,7 +182,17 @@ public sealed class FormModel(PublicFormService forms, AttachmentService attachm
         }
 
         var ip = PublicFormService.ClientIp(HttpContext.Connection.RemoteIpAddress);
-        var stored = await attachments.StoreAsync(accepted, ip, ct);
+        StoredAttachments stored;
+        try { stored = await attachments.StoreAsync(accepted, ip, ct); }
+        catch (UploadQuotaException)
+        {
+            // The database's quota on files waiting to be processed: not the visitor's fault, not a server error. Their answers come back.
+            IdempotencyKey = key;
+            Values = Echo(form.Schema, posted);
+            NoticeTitlePrefix = "Try again later";
+            Notice = "Nothing was saved. Too many files are waiting to be processed right now, so we could not take yours. Please try again later.";
+            return PageWithStatus(StatusCodes.Status429TooManyRequests);
+        }
         try
         {
             var result = await forms.SubmitAsync(form, outcome.Data, key, ip, ct, stored.KeysOrNull, stored.Checksums);

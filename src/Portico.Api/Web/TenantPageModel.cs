@@ -41,10 +41,11 @@ public abstract class PublicPageModel : PageModel
         if (TenantResolved && executed.Exception is null)
         {
             try { await db.CommitAsync(http.RequestAborted); }
-            catch
+            catch (Exception e)
             {
-                // The files a handler stored are only referenced by rows that just failed to commit.
-                await services.GetService<Features.Public.Attachments.AttachmentService>()!.DeleteTrackedAsync();
+                // The files a handler stored are only referenced by rows that just failed to commit. They are removed only if the
+                // database definitely refused (a connection lost mid-commit may have committed); the reconcile pass deals with the rest.
+                await services.GetService<Features.Public.Attachments.AttachmentService>()!.DeleteTrackedAsync(e);
                 throw;
             }
         }

@@ -15,7 +15,12 @@ using System.Text;
 using Portico.Api.Infrastructure.Db;
 using Portico.Api.Infrastructure.Session;
 
+using Npgsql;
+
 namespace Portico.Api.Features.Public.Attachments;
+
+/// <summary>The database refused one more upload from this source or tenant (the 011 quota). The visitor is asked to try again later.</summary>
+public sealed class UploadQuotaException() : Exception("Too many uploads are waiting. Try again later.");
 
 public sealed record StoredAttachments(IReadOnlyList<string> Keys, IReadOnlyList<string> Checksums, bool HasSavepoint = false)
 {
@@ -55,10 +60,13 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
                 inFlight = null;
             }
         }
-        catch
+        catch (Exception e)
         {
             if (inFlight is not null) await store.DiscardAsync(inFlight);
             await DeleteAsync(new StoredAttachments(keys, checksums, HasSavepoint: true));
+            // The database's own backstop (011: 54000 upload_quota_exceeded) is the visitor's "try again later", not a server fault. (Not an SQLSTATE of class 53: Npgsql
+            // reads that class as transient and ends the transaction, which would take the savepoint rollback with it.)
+            if (e is PostgresException { SqlState: "54000" }) throw new UploadQuotaException();
             throw;
         }
         var stored = new StoredAttachments(keys, checksums, HasSavepoint: true);
@@ -117,12 +125,23 @@ public sealed class AttachmentService(RequestDb db, SessionContext session, IAtt
         if (ReferenceEquals(_tracked, stored)) _tracked = null;
     }
 
+    /// <summary>True when the failure is an ANSWER from the database (it said no, so nothing was committed), however it is wrapped.</summary>
+    public static bool IsDefiniteRollback(Exception e) => e switch
+    {
+        PostgresException => true,
+        AggregateException a => a.InnerExceptions.Any(IsDefiniteRollback),
+        _ => e.InnerException is not null && IsDefiniteRollback(e.InnerException),
+    };
+
     /// <summary>
     /// Called when the request's COMMIT fails after the files were stored: the intents are gone with the transaction, so
     /// every file this request stored is now unreferenced and is removed. Never throws.
     /// </summary>
-    public async Task DeleteTrackedAsync()
+    public async Task DeleteTrackedAsync(Exception cause)
     {
+        // Only when the database DEFINITELY refused the commit. A connection that broke or a call that timed out may have committed: then the rows
+        // exist and the files are theirs. Those are left for the reconcile pass, which asks the database before it removes anything.
+        if (!IsDefiniteRollback(cause)) { _tracked = null; return; }
         if (_tracked is null) return;
         foreach (var key in _tracked.Keys)
         {

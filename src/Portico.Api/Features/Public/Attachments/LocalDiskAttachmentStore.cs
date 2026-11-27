@@ -33,7 +33,15 @@ public interface IAttachmentStore
 
     /// <summary>The path for a key. Throws ArgumentException for any key the database does not issue.</summary>
     string PathFor(Guid tenantId, string storageKey);
+
+    /// <summary>
+    /// The files under one tenant's directory whose names are keys this system issues ("uuid/uuid"), with when each was last written.
+    /// Anything else in there is not ours and is not listed. The reconcile pass asks the database which of them it still knows about.
+    /// </summary>
+    IEnumerable<StoredFileInfo> EnumerateTenantFiles(Guid tenantId);
 }
+
+public sealed record StoredFileInfo(string Key, DateTime LastWriteUtc);
 
 public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
 {
@@ -42,7 +50,11 @@ public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
 
     public string Root { get; }
 
-    public LocalDiskAttachmentStore(string root, string contentRoot)
+    public LocalDiskAttachmentStore(string root, string contentRoot) : this(root, contentRoot, null, null) { }
+
+    /// <param name="ownerOf">Who owns a path (a Unix user id). Null: ask the operating system. A seam for tests.</param>
+    /// <param name="effectiveUser">The user id this process runs as. Null: ask the operating system.</param>
+    public LocalDiskAttachmentStore(string root, string contentRoot, Func<string, uint>? ownerOf, Func<uint>? effectiveUser)
     {
         if (!Path.IsPathRooted(root)) throw new InvalidOperationException("Attachments:RootPath must be an absolute path.");
         Root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
@@ -58,7 +70,20 @@ public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
         if (!OperatingSystem.IsWindows() && existed && File.GetUnixFileMode(Root) != DirMode)
             throw new InvalidOperationException(
                 $"Attachments:RootPath '{Root}' must have mode 0700 (owner only), but it is {Convert.ToString((int)File.GetUnixFileMode(Root), 8)}. Run: chmod 700 '{Root}'");
-        MakeDir(Path.Combine(Root, StagingDir));
+        if (!OperatingSystem.IsWindows())
+        {
+            // The root is private to THIS process's user: a directory somebody else owns (even at 0700) is theirs to read and to change.
+            var owner = (ownerOf ?? UnixOwner.Of)(Root);
+            var me = (effectiveUser ?? UnixOwner.EffectiveUser)();
+            if (owner != me)
+                throw new InvalidOperationException($"Attachments:RootPath '{Root}' is owned by user {owner} but this process runs as user {me}. Make this user the owner: chown '{Root}'");
+        }
+        var staging = Path.Combine(Root, StagingDir);
+        var stagingExisted = Directory.Exists(staging);
+        MakeDir(staging);
+        if (!OperatingSystem.IsWindows() && stagingExisted && File.GetUnixFileMode(staging) != DirMode)
+            throw new InvalidOperationException(
+                $"Attachments:RootPath '{Root}': the existing _staging directory must have mode 0700 (owner only), but it is {Convert.ToString((int)File.GetUnixFileMode(staging), 8)}. Run: chmod 700 '{staging}'");
     }
 
     public async Task<StagedFile> StageAsync(Stream content, CancellationToken ct)
@@ -134,6 +159,24 @@ public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
         return Task.FromResult(removed);
     }
 
+    public IEnumerable<StoredFileInfo> EnumerateTenantFiles(Guid tenantId)
+    {
+        var dir = Path.Combine(Root, tenantId.ToString("D"));
+        if (!Directory.Exists(dir)) yield break;
+        foreach (var first in Directory.EnumerateDirectories(dir))
+        {
+            var a = Path.GetFileName(first);
+            foreach (var file in Directory.EnumerateFiles(first))
+            {
+                var key = a + "/" + Path.GetFileName(file);
+                if (!KeyPattern().IsMatch(key)) continue;                  // only names this system issued
+                DateTime written;
+                try { written = File.GetLastWriteTimeUtc(file); } catch (IOException) { continue; }
+                yield return new StoredFileInfo(key, written);
+            }
+        }
+    }
+
     public string PathFor(Guid tenantId, string storageKey)
     {
         if (!KeyPattern().IsMatch(storageKey)) throw new ArgumentException("Not a storage key this system issues.", nameof(storageKey));
@@ -167,4 +210,50 @@ public sealed partial class LocalDiskAttachmentStore : IAttachmentStore
 
     [GeneratedRegex(@"\A[0-9a-f]{32}\z")]
     private static partial Regex StagingIdPattern();
+}
+
+/// <summary>Who owns a path, and who this process is, asked of the runtime's own native layer (no shelling out). Unix only.</summary>
+internal static class UnixOwner
+{
+    // The leading fields of the runtime's own FileStatus (Interop.Sys.FileStatus); only Uid is read. The layout up to Uid is the runtime's contract
+    // with its own native library and has been the same across versions. Fail CLOSED: if the probe cannot run, the store refuses to start.
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct FileStatus
+    {
+        public int Flags;
+        public int Mode;
+        public uint Uid;
+        public uint Gid;
+        public long Size;
+        public long ATime, ATimeNsec, MTime, MTimeNsec, CTime, CTimeNsec, BirthTime, BirthTimeNsec, Dev, RDev, Ino;
+        public uint UserFlags;
+    }
+
+    [System.Runtime.InteropServices.DllImport("libSystem.Native", EntryPoint = "SystemNative_Stat", SetLastError = true)]
+    private static extern int Stat([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, out FileStatus status);
+
+    [System.Runtime.InteropServices.DllImport("libSystem.Native", EntryPoint = "SystemNative_GetEUid")]
+    private static extern uint GetEUid();
+
+    public static uint Of(string path)
+    {
+        try
+        {
+            if (Stat(path, out var status) != 0) throw new InvalidOperationException($"Cannot read the owner of '{path}'.");
+            return status.Uid;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            throw new InvalidOperationException($"Cannot verify who owns '{path}' on this platform: {e.Message}");
+        }
+    }
+
+    public static uint EffectiveUser()
+    {
+        try { return GetEUid(); }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            throw new InvalidOperationException($"Cannot read the user this process runs as: {e.Message}");
+        }
+    }
 }
