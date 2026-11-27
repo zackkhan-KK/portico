@@ -36,30 +36,33 @@ test.describe(`${FLOWS.F4.id}: ${FLOWS.F4.title}`, () => {
     await a11y('certification received');
   });
 
-  // PENDING W4: the staff console, the decision, and the registration letter.
-  test('a home business certifies, a reviewer accepts, and a registration letter is issued', async ({ page, request, accounts, a11y, surfaces }) => {
-    await surfaces.require(FLOWS.F4.surfaces);
-    const form = await liveForm(request, FORM);
-    const values = syntheticValues(form.fields);
-    await page.goto(ROUTES.publicForm(FORM));
-    await fillForm(page, form.fields, values);
-    await page.getByRole('button', { name: /submit|certify/i }).click();
-    await expect(page.getByText(/reference/i)).toBeVisible();
-    await a11y('certification received');
-
-    await page.context().clearCookies();
-    await signInStaffUI(page, accounts.staff.staff_reviewer);
-    await page.goto(`${ROUTES.staffQueue}?form=${FORM}&status=submitted`);
-    await page.getByRole('link', { name: String(values.legal_name) }).click();
-    await a11y('submission detail');
-
-    await page.getByRole('button', { name: /accept|approve|certify/i }).click();
-    await page.getByRole('dialog').getByRole('button', { name: /confirm|accept/i }).click().catch(() => undefined);
-    await expect(page.getByText(statusLabel(form, 'accepted'))).toBeVisible();
-
-    const letter = page.getByRole('link', { name: /registration letter/i });
-    await expect(letter).toBeVisible();
-    const download = await Promise.all([page.waitForEvent('download'), letter.click()]).then(([d]) => d);
-    expect(download.suggestedFilename()).toMatch(/\.pdf$/i);
+  // PENDING W4: the staff console, the decision, and the registration letter. Its own block, so the surfaces are required BEFORE the
+  // `accounts` fixture is built (that fixture throws when no accounts file is configured, which would fail the test instead of skipping it).
+  test.describe('review half (waits on W4)', () => {
+    test.beforeEach(async ({ surfaces }) => surfaces.require(FLOWS.F4.surfaces));
+    test('a home business certifies, a reviewer accepts, and a registration letter is issued', async ({ page, request, accounts, a11y }) => {
+      const form = await liveForm(request, FORM);
+      const values = syntheticValues(form.fields);
+      await page.goto(ROUTES.publicForm(FORM));
+      await fillForm(page, form.fields, values);
+      await page.getByRole('button', { name: /submit|certify/i }).click();
+      await expect(page.getByText(/reference/i)).toBeVisible();
+      await a11y('certification received');
+  
+      await page.context().clearCookies();
+      await signInStaffUI(page, accounts.staff.staff_reviewer);
+      await page.goto(`${ROUTES.staffQueue}?form=${FORM}&status=submitted`);
+      await page.getByRole('link', { name: String(values.legal_name) }).click();
+      await a11y('submission detail');
+  
+      await page.getByRole('button', { name: /accept|approve|certify/i }).click();
+      await page.getByRole('dialog').getByRole('button', { name: /confirm|accept/i }).click().catch(() => undefined);
+      await expect(page.getByText(statusLabel(form, 'accepted'))).toBeVisible();
+  
+      const letter = page.getByRole('link', { name: /registration letter/i });
+      await expect(letter).toBeVisible();
+      const download = await Promise.all([page.waitForEvent('download'), letter.click()]).then(([d]) => d);
+      expect(download.suggestedFilename()).toMatch(/\.pdf$/i);
+    });
   });
 });

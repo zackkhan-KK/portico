@@ -15,13 +15,17 @@ import { MATRIX, ROLES, type MatrixRow, type Role } from './matrix.ts';
  * Ordering within the file is still sequential (workers: 1 in the config).
  */
 
-function resolvePath(path: string, row: MatrixRow): string {
+/** placeholderOk: with no accounts file an ANONYMOUS call has no fixture ids, and needs none: it is refused (401) before any lookup. */
+function resolvePath(path: string, row: MatrixRow, placeholderOk = false): string {
   const records = loadAccounts()?.records;
   return path.replace(/\{(\w+)\}/g, (_, name: string) => {
     const ref = row.params?.[name];
     if (!ref) throw new Error(`matrix row has no value for {${name}} in ${path}`);
     if (typeof ref === 'object') return encodeURIComponent(ref.literal);
-    if (!records) throw new Error(`{${name}} needs fixture record "${ref}" from PORTICO_TEST_ACCOUNTS`);
+    if (!records) {
+      if (placeholderOk) return '00000000-0000-4000-8000-000000000000';
+      throw new Error(`{${name}} needs fixture record "${ref}" from PORTICO_TEST_ACCOUNTS`);
+    }
     return records[ref];
   });
 }
@@ -61,7 +65,7 @@ for (const op of loadOperations()) {
         if (role !== 'anonymous' && !loadAccounts()) gate('waiting on Platform/DevOps: env:accounts - PORTICO_TEST_ACCOUNTS not set');
 
         const ctx = await as(role);
-        const res = await send(ctx, op.method, resolvePath(op.path, row!), row!);
+        const res = await send(ctx, op.method, resolvePath(op.path, row!, role === 'anonymous'), row!);
         const status = res.status();
         const body = await res.text();
 
