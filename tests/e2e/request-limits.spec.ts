@@ -51,6 +51,37 @@ test.describe('public form: request limits on the served app', () => {
     await expectNothingStored(before);
   });
 
+  test('a CHUNKED 5 MB urlencoded post to the form is a 413 (the 256 KB cap for non-multipart bodies holds with no declared length)', async ({ baseURL }, testInfo) => {
+    const { baseURL: base, insecure } = await run(testInfo, baseURL);
+    const before = counts();
+    // Many ordinary-sized values (50 KB each), not one giant one: the point is the BODY cap, not the per-value limit.
+    const piece = (n: number) => Buffer.from((n ? '&' : '') + `f.v${n}=` + 'x'.repeat(50_000));
+
+    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': 'application/x-www-form-urlencoded', 'Transfer-Encoding': 'chunked' }, (req) => writeInPieces(req, Array.from({ length: 105 }, (_, n) => piece(n))));
+
+    expect(res.status).toBe(413);
+    expect(res.headers['content-type']).toContain('text/html');
+    expect(res.text).toContain('Nothing was saved');
+    expect(res.text).toContain('256 KB');
+    await expectNothingStored(before);
+  });
+
+  for (const [how, headersFor] of [
+    ['declared', (n: number) => ({ 'Content-Length': n })],
+    ['chunked', () => ({ 'Transfer-Encoding': 'chunked' })],
+  ] as const) {
+    test(`a 1 MB JSON post (${how}) to staff sign-in is a 413 in the API's JSON, not read to the end`, async ({ baseURL }, testInfo) => {
+      const { baseURL: base, insecure } = await run(testInfo, baseURL);
+      const body = Buffer.from(JSON.stringify({ email: 'nobody@example.test', password: 'x'.repeat(MB) }));
+
+      const res = await rawRequest(base, insecure, 'POST', '/api/auth/staff/login', { 'Content-Type': 'application/json', ...headersFor(body.length) }, (req) => writeInPieces(req, [body]));
+
+      expect(res.status).toBe(413);
+      expect(res.headers['content-type']).toContain('json');
+      expect(res.text).toContain('payload_too_large');
+    });
+  }
+
   test('a 57 MB multipart post that declares its length is a 413 page and stores nothing', async ({ baseURL }, testInfo) => {
     const { baseURL: base, insecure } = await run(testInfo, baseURL);
     const before = counts();

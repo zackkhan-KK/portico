@@ -18,9 +18,30 @@ public sealed class PublicIntakePipeline : IStartupFilter
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
     {
         app.UseRequestTimeouts();
+        // Before anything reads a body: the server's own cap for every body that is not multipart, chunked or not.
+        app.Use((context, nextMiddleware) => { LimitNonMultipartBody(context); return nextMiddleware(); });
         app.Use((context, nextMiddleware) => AnswerTooLargeAsync(context, () => nextMiddleware()));
         next(app);
     };
+
+    /// <summary>A form with no files, a JSON call, a sign-in: none of them needs more than this. Only multipart (files) may be larger.</summary>
+    public const long NonMultipartLimit = RequestTooLargeGuardAttribute.NonMultipartLimit;
+
+    /// <summary>
+    /// Caps the request body at 256 KB unless the content type is multipart/form-data. It is the SERVER's limit
+    /// (IHttpMaxRequestBodySizeFeature), so it holds for a chunked body that declares no length, which the declared-length guard cannot see.
+    /// It never raises a lower limit, and it leaves a feature that can no longer be changed (the body was already started) alone.
+    /// </summary>
+    public static void LimitNonMultipartBody(HttpContext context)
+    {
+        if (IsMultipart(context.Request)) return;
+        var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (feature is null || feature.IsReadOnly) return;
+        if (feature.MaxRequestBodySize is null || feature.MaxRequestBodySize > NonMultipartLimit) feature.MaxRequestBodySize = NonMultipartLimit;
+    }
+
+    public static bool IsMultipart(HttpRequest request) =>
+        request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) == true;
 
     private const string TrippedKey = "Portico.RequestBodyLimitTripped";
 
@@ -76,7 +97,9 @@ public sealed class PublicIntakePipeline : IStartupFilter
         }
 
         // The limit tripped while something read the body and that something turned it into its own answer (a bare 400).
-        if (context.Items.ContainsKey(TrippedKey) && !context.Response.HasStarted && context.Response.StatusCode != StatusCodes.Status413PayloadTooLarge)
+        // A bare 413 (no body) is the framework's own answer to the same trip, from an endpoint that read the body itself: dress that too.
+        var bare413 = context.Response.StatusCode == StatusCodes.Status413PayloadTooLarge && context.Response.ContentType is null && context.Response.ContentLength is null;
+        if (context.Items.ContainsKey(TrippedKey) && !context.Response.HasStarted && (context.Response.StatusCode != StatusCodes.Status413PayloadTooLarge || bare413))
             await WriteTooLargeAsync(context);
     }
 

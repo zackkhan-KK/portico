@@ -32,8 +32,11 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
     {
         var request = context.HttpContext.Request;
         var length = request.ContentLength;
-        var multipart = request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) == true;
+        var multipart = PublicIntakePipeline.IsMultipart(request);
         var limit = multipart ? LimitBytes : Math.Min(LimitBytes, NonMultipartLimit);
+        // [RequestSizeLimit] (order 900) has just set the server's limit for the whole page, whatever the content type. Put the
+        // smaller cap back for a body that is not multipart: this is what stops a CHUNKED one, which declares nothing to look at.
+        if (!multipart) PublicIntakePipeline.LimitNonMultipartBody(context.HttpContext);
         if (length is not { } declared || declared <= limit) return;
 
         var assets = context.HttpContext.RequestServices.GetRequiredService<SiteAssets>();
