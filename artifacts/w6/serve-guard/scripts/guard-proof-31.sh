@@ -83,12 +83,12 @@ fi
 if [[ -n "$stdin" || $hascmd -eq 0 ]]; then printf '%s\n' "$stdin" | "$REAL" "$@"; else exec "$REAL" "$@"; fi
 SHIMEOF
 chmod +x "$SHIM/psql"
-shim_env() { env SHIM_COUNT="$T/shim.count" SHIM_LOG="$T/shim.log" SHIM_HOOKED="$T/shim.hooked" PATH="$SHIM:$PATH" "$@"; }
+export SHIM_COUNT="$T/shim.count" SHIM_LOG="$T/shim.log" SHIM_HOOKED="$T/shim.hooked"
 shim_reset() { : > "$T/shim.count"; : > "$T/shim.log"; rm -f "$T/shim.hooked"; }
 # throwaway_drop_database <db> in the tree, optionally with a fault (call N, mode) and a hook (the database whose comment changes before the drop)
 drop_try() {   # <db> <fault_n> <fault_mode> [hook_db]
   shim_reset
-  ( cd "$TREE" && shim_env FAULT_N="$2" FAULT_MODE="$3" HOOK_DB="${4:-}" envs bash -c '. bin/throwaway-guard.sh; throwaway_drop_database "$1"' _ "$1" ) > "$T/drop.out" 2>&1
+  ( cd "$TREE" && PATH="$SHIM:$PATH" FAULT_N="$2" FAULT_MODE="$3" HOOK_DB="${4:-}" envs bash -c '. bin/throwaway-guard.sh; throwaway_drop_database "$1"' _ "$1" ) > "$T/drop.out" 2>&1
   DROP_RC=$?
 }
 
@@ -115,12 +115,12 @@ drop_try() {   # <db> <fault_n> <fault_mode> [hook_db]
   echo; echo "### item 2. the existence probe must not fail open: a database that is NOT the rig's, and ANY read of the cluster that fails, comes back empty or returns garbage, at every call number: it must never be dropped"
   bad=""
   for kind in none foreign; do
-    for mode in fail empty garbage; do
+    for fmode in fail empty garbage; do
       for N in 1 2 3 4 5 6; do
         dx createdb -U postgres portico_victim; qd portico_victim "create table keep(id int); insert into keep values (1)" > /dev/null
         [[ "$kind" == foreign ]] && q "comment on database portico_victim is 'somebody-else'" > /dev/null
-        drop_try portico_victim "$N" "$mode"
-        [[ "$(exists_db portico_victim)" == 1 ]] || bad="$bad [$kind/$mode/call$N: DROPPED]"
+        drop_try portico_victim "$N" "$fmode"
+        [[ "$(exists_db portico_victim)" == 1 ]] || bad="$bad [$kind/$fmode/call$N: DROPPED]"
         reset_dbs
       done
     done
@@ -175,7 +175,7 @@ drop_try() {   # <db> <fault_n> <fault_mode> [hook_db]
     awk '/^# -+ shared helpers/{f=1} f{print} f&&/^clone_db\(\)/{c=1} c&&/^}/{exit}' "$G"; } > "$T/gatefn.sh"
   echo "   extracted $(wc -l < "$T/gatefn.sh") lines ($(grep -c '^[a-z_]*()' "$T/gatefn.sh") functions)"
   gate_call() {   # <function> <args...>: stdout+stderr in $T/g.out, exit in GRC, the shim's log in $T/shim.log
-    shim_reset; shim_env FAULT_N=0 envs bash -c '. "$1"; shift; "$@"' _ "$T/gatefn.sh" "$@" > "$T/g.out" 2>&1; GRC=$?
+    shim_reset; PATH="$SHIM:$PATH" FAULT_N=0 HOOK_DB= envs bash -c '. "$1"; shift; "$@"' _ "$T/gatefn.sh" "$@" > "$T/g.out" 2>&1; GRC=$?
   }
   echo "-- item 4: a database drop_db will not drop says so on stderr"
   dx createdb -U postgres zz_other
