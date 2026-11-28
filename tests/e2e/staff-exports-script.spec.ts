@@ -114,6 +114,25 @@ test.describe('export page script', () => {
     await expect(rows.nth(1)).toContainText('1234 records');
   });
 
+  test('an export past its hour reads Expired for every role, with no link and nothing that says it is ready', async ({ page }) => {
+    // W3.3b item 1 (W9 surface-export section 4 row 12, E3, 9b-8): "Expired" is derived from complete + expires_at in the past for EVERY role.
+    // Before this, a viewer or reviewer read "Ready to download" with no link, for ever, and an administrator read "Ready to download · expired".
+    const past = new Date(Date.now() - 60_000).toISOString();
+    await page.route('**/api/staff/exports', (route) => json(route, 200, { items: [
+      { id: 'x1', status: 'complete', row_count: 12, expires_at: past, created_at: new Date(Date.now() - 7200_000).toISOString() },
+    ] }));
+    const row = page.locator('#exports li');
+
+    for (const [admin, words] of [[true, 'Expired. Request a new one.'], [false, 'Expired. An administrator can request a new one.']] as const) {
+      await open(page, admin);
+      await expect(row).toHaveCount(1);
+      await expect(row, admin ? 'administrator' : 'viewer or reviewer').toContainText(words);
+      await expect(row).not.toContainText(/ready/i);
+      await expect(row).not.toContainText('available until');
+      await expect(row.getByRole('link')).toHaveCount(0);
+    }
+  });
+
 
   for (const status of [403, 404, 410]) {
     test(`polling an export stops for good on a ${status}`, async ({ page }) => {

@@ -182,28 +182,61 @@ public sealed class StaffBusinessExportPagesTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task The_page_and_its_script_say_what_is_downloaded_a_ZIP_of_two_CSV_files_and_count_records_not_rows()
+    public async Task The_page_lede_says_what_is_downloaded_spreadsheet_files_in_one_ZIP_and_promises_no_unlimited_requests()
     {
-        // W3.3a (W9 surface-export 3.1, E1, E2): the download is ONE ZIP (decision 8), the row says so, the link says so, the count is
-        // "N records" (decision 9: the total of both files; a record is a business or an application, never a "row"), and the lede no longer
-        // promises "a spreadsheet file" or that requesting is "always available" (three a day is the limit).
+        // W3.3a (W9 surface-export 3.1, E1, E2): the download is ONE ZIP (decision 8), and the lede no longer promises "a spreadsheet file" or
+        // that requesting is "always available" (three a day is the limit). What the ROW and the LINK say (Full export (ZIP of two CSV files),
+        // Download export (ZIP), "N records" never "rows", the export.zip fallback name) is proven where it is drawn, in a real browser:
+        // tests/e2e/staff-exports-script.spec.ts, "a download the API allows is saved as a file". W3.3b item 4 removed the assertions on the
+        // script's source text that stood here: they passed for a string anywhere in the file, used or not, and failed on a harmless re-quote.
         using var client = Client(true, out var factory);
         await using var _ = factory;
         var admin = await StaffLogin.SignInAsync(client, await NewStaffAsync("staff_admin"));
 
         var page = await Get(client, "/staff/exports", admin);
-        var script = await client.GetStringAsync(Regex.Match(page.Html, @"<script src=""(/assets/staff-exports\.js\?v=[0-9a-f]+)""").Groups[1].Value);
 
         Assert.Matches(@"A full copy of this organisation(?:'|&#x27;)s records, as spreadsheet files \(CSV\) in one ZIP download\. It is yours to keep\.", page.Html);
         Assert.DoesNotContain("always available", page.Html);
         Assert.DoesNotContain("a spreadsheet file", page.Html);
-        Assert.Contains("'Full export (ZIP of two CSV files)'", script);
-        Assert.Contains("'Download export (ZIP)'", script);
-        Assert.Contains("' records'", script);
-        Assert.DoesNotContain("Full export (CSV)", script);
-        Assert.DoesNotContain("Download CSV", script);
-        Assert.DoesNotContain("' rows'", script);
-        Assert.DoesNotContain("'export.csv'", script);            // the saved name falls back to a ZIP's, not a CSV's
+    }
+
+    [Fact]
+    public async Task Every_role_sees_the_What_you_will_get_card_in_the_server_rendered_page_so_it_is_there_with_script_off()
+    {
+        // W3.3b item 2 (W9 surface-export E2, E9, 9b-3): the card that says what the download holds is static text in the page as served, for
+        // every role, outside the parts only the script reveals (the hidden form and list) and outside <noscript>. So with JavaScript off a
+        // reader still learns what an export holds. The browser half (script on) is tests/e2e/flows/f5-full-export.spec.ts.
+        using var client = Client(true, out var factory);
+        await using var _ = factory;
+
+        foreach (var role in new[] { "staff_admin", "staff_reviewer", "staff_viewer" })
+        {
+            var page = await Get(client, "/staff/exports", await StaffLogin.SignInAsync(client, await NewStaffAsync(role)));
+            Assert.Equal(HttpStatusCode.OK, page.Status);
+
+            var card = Regex.Match(page.Html, @"<section class=""card""[^>]*aria-labelledby=""export-contents-heading""[^>]*>([\s\S]*?)</section>");
+            Assert.True(card.Success, $"{role}: no What you will get card in the served page");
+            var text = WebUtility.HtmlDecode(Regex.Replace(card.Groups[1].Value, @"<[^>]+>", " "));
+            text = Regex.Replace(text, @"\s+", " ");
+            Assert.Matches(@"<h2 id=""export-contents-heading"">What you will get</h2>", card.Groups[1].Value);
+            foreach (var words in new[]
+            {
+                "You download one ZIP file.", "three spreadsheet files (CSV)", "Dates and times in them are in UTC.",
+                "businesses.csv.", "category code (NAICS)", "submissions.csv.", "all the answers given, together in one column",
+                "manifest.csv.", "Not included.", "uploaded documents", "Keep it safe.", "one hour after it is ready",
+            })
+                Assert.Contains(words, text);
+            Assert.DoesNotMatch(@"\b[35] (?:times|exports|a day)\b", text);   // the limits are configuration; the page never prints them
+
+            // Outside everything script-dependent: not inside <noscript>, not inside an element that starts hidden.
+            var before = page.Html[..card.Index];
+            Assert.Equal(Regex.Matches(before, "<noscript").Count, Regex.Matches(before, "</noscript>").Count);
+            Assert.DoesNotMatch(@"<section class=""card""[^>]*\shidden[\s>]", card.Value);
+            Assert.True(page.Html.IndexOf("id=\"exports-section\"", StringComparison.Ordinal) > card.Index + card.Length,
+                $"{role}: the card must not sit inside the list section the script reveals");
+            var form = page.Html.IndexOf("id=\"export-form\"", StringComparison.Ordinal);
+            Assert.True(form < 0 || form > card.Index + card.Length, $"{role}: the card comes before the request form, not inside it");
+        }
     }
 
     [Fact]
