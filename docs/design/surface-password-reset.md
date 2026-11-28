@@ -19,16 +19,16 @@ Four surfaces, one handshake, the same shape as the claim invitation (staff make
 
 Flow: F2, the returning-owner branch. Nothing here changes flows 3 or 4. Staff password reset (the staff console's own sign-in) is not covered.
 
-## 0. Things outside W9's call (best reading used; none blocks)
+## 0. Answered by the supervisor (27 Nov), adopted here
 
-| # | Question, for W5 | Best reading used |
+| # | Question | Answer, and what the spec does with it |
 | --- | --- | --- |
-| Q1 | Which address does the mail go to: the **account's** sign-in email or the business's contact email? They can differ if the record's email was edited. The confirmation must name the address the mail will really use. | The server returns the address the link goes to; the page prints that one, labelled "the address this account signs in with". The page never prints the contact email there. |
-| Q2 | Can the business status (or a GET) say **when the last reset link was made**, so the page can show the throttled state at load without a failed click? | Yes: `reset_last_sent_at`. Without it the page shows the shorter throttled sentence (section A, state 8) and only after a click. |
-| Q3 | The refusals. | `202` made (body: `expires_at` only); `429` with `Retry-After` (throttle); `403` role; `401` session; one `404` for every "cannot": no such business, no account yet, no contact email, account not active, other tenant. The page words it once. |
-| Q4 | Maximum password length (the claim page spec asks the same). | 1,024 characters; message `Use no more than 1,024 characters.` |
-| Q5 | Does a successful reset sign out **this** browser too? | Yes. It revokes every session of the account, so the page says so. |
-| Q6 | **Not a design call, for the supervisor.** With the file outbox, whoever looks after the outbox can read a reset link, which is the owner's account. For the claim link that is a nuisance; for a reset it is an account takeover by anyone with outbox access. Gap 12 (a real mailer) should gate **real** use of this feature, not only its demo. | The staff wording is true for each mailer (section A) and says so plainly; nothing here hides it. |
+| Q1 | Which address gets the mail? | **The account's sign-in email**, the identity being reset, never the business contact email. The confirmation in A4 names that address, labelled "the address this account signs in with". |
+| Q2 | Can the page know when the last link was sent? | **Yes**, the API returns it. The throttled state shows "A link was sent {n} minutes ago. You can send another in {m} minutes." at load, without a failed click; the shorter sentence in A6 state 8 stays only as the fallback for a click that returns `429` with no timestamp. |
+| Q3 | Refusals | **One `404` for every "cannot send"** (no such business, no account, no address, account not active, other tenant), and `429` with `Retry-After` for the throttle. A6 states 7 and 8 are worded once for each. |
+| Q4 | Maximum password length | **The same as W1.1b's account policy.** W5 will give the number. B3 says "use no more than {N} characters" with `{N}` filled from that policy, not from this file; the earlier 1,024 was a placeholder. |
+| Q5 | Does a reset sign out this browser too? | **Yes, every session, the current browser included.** Section C2 and the success notice say so as written. |
+| Q6 | The file outbox | **Accepted and recorded** in PILOT-READINESS gap 12: before any real owner receives a link, the file outbox is replaced by a real mailer, or restricted to the app user and emptied once sent. The staff wording in A5 is kept as written. |
 
 ---
 
@@ -182,7 +182,7 @@ Errors: `div#error-summary.error-summary[role=group][tabindex=-1]` first in `mai
 | Case | List item |
 | --- | --- |
 | Under 12 characters | `New password: use at least 12 characters.` -> `#password` |
-| Over 1,024 characters | `New password: use no more than 1,024 characters.` -> `#password` |
+| Over the maximum | `New password: use no more than {N} characters.` -> `#password` ({N} from the W1.1b account policy) |
 | Differ | `Confirm new password: the two passwords are not the same. Type the new password again in both boxes.` -> `#password-confirm` |
 | Both | Both items |
 | Empty | `New password: enter a new password.` / `Confirm new password: enter the new password again.` |
