@@ -6,6 +6,9 @@
 //     the same pause the failure ledger always gave), and the reason is logged;
 //   * when clamd answers the canaries correctly again, scanning resumes on its own;
 //   * in Development and Testing the gate is off unless Scanner:Clamd:EncryptedCanary=true, so ordinary tests and rigs without clamd are unchanged.
+// W2.9.1: a clean answer is only as good as the daemon that gave it. Within a batch the canary passed at the START, but the daemon that answers the batch may be a different one (behind a
+// load balancer, during a rolling restart): so a batch's CLEAN verdicts are held back, not recorded, until the canaries pass AGAIN after the batch; if they do not, nothing from that
+// batch is clean and its documents stay pending. (An INFECTED answer is recorded at once: a refusal is safe from any daemon.)
 // A real ScanRunner, the real database and a FakeClamd that can change its mind (answer the canaries one way before a "restart" and another way after).
 using System.Text;
 using Dapper;
@@ -137,7 +140,7 @@ public sealed class ScanCanaryGateTests(PorticoFixture fx)
 
         Assert.Equal(1, pass.Clean);
         Assert.Equal("clean", await StatusAsync(id));
-        Assert.Equal(2, CanaryConnections(clamd));                               // asked at the start of the pass, once for each kind
+        Assert.Equal(4, CanaryConnections(clamd));                               // at the start of the pass (both kinds) and again after the batch, before its clean verdict is recorded (both kinds)
     }
 
     [Fact]
@@ -208,10 +211,12 @@ public sealed class ScanCanaryGateTests(PorticoFixture fx)
 
         var pass = await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
 
-        Assert.Equal("clean", await StatusAsync(first));                         // it was scanned while the last answer was fresh
-        Assert.Equal("pending", await StatusAsync(second));                       // the second was not: the answer was an hour old, the daemon had changed, and the new answer said so
-        Assert.Equal(1, pass.Clean);
+        // W2.9.1: the daemon changed while the first document was being scanned (it said OK to a file it cannot read). That OK is held, and the canary after the batch fails, so it is NOT clean.
+        Assert.Equal("pending", await StatusAsync(first));
+        Assert.Equal("pending", await StatusAsync(second));                       // the second was not even sent: the answer was an hour old, the daemon had changed, and the new answer said so
+        Assert.Equal(0, pass.Clean);
         Assert.StartsWith("scan_paused:", Assert.Single(await AuditAsync(second), a => a.Action == "document.scan_failed").Detail);
+        Assert.StartsWith("scan_paused:", Assert.Single(await AuditAsync(first), a => a.Action == "document.scan_failed").Detail);
     }
 
     [Fact]
@@ -226,7 +231,7 @@ public sealed class ScanCanaryGateTests(PorticoFixture fx)
         var pass = await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
 
         Assert.Equal(3, pass.Clean);
-        Assert.Equal(2, CanaryConnections(clamd));                               // the start of the pass, and no more
+        Assert.Equal(4, CanaryConnections(clamd));                               // the start of the pass and ONE more after the batch (not one per document)
     }
 
     [Fact]
@@ -302,5 +307,123 @@ public sealed class ScanCanaryGateTests(PorticoFixture fx)
 
         Assert.Equal(0, pass.Clean);
         Assert.Equal("pending", await StatusAsync(id));
+    }
+
+    // ---- W2.9.1: the clean answers of a batch wait for a canary AFTER the batch ---------------------------------------------------------
+
+    [Fact]
+    public async Task A_clean_answer_from_a_daemon_that_no_longer_passes_the_canaries_is_not_recorded_the_document_stays_pending()
+    {
+        var daemon = new Daemon();
+        var tenant = await NewTenantAsync();
+        var encrypted = await NewDocumentAsync(tenant, CustomersFile("a password-protected file that a different daemon answered OK"));
+        using var clamd = new FakeClamd();
+        clamd.ReplyFor = payload =>
+        {
+            if (SameBytes(payload, CustomersFile("a password-protected file that a different daemon answered OK"))) { daemon.AlertEncrypted = false; return "stream: OK"; }   // the batch is answered by another daemon: it says OK to what it cannot read
+            return daemon.Answer(payload);
+        };
+        var rig = NewRig(clamd);
+
+        var pass = await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
+
+        Assert.Equal("pending", await StatusAsync(encrypted));                    // the canary passed at the start of the pass, and it still is not clean
+        Assert.Equal(0, pass.Clean);
+        Assert.Equal(1, pass.Failed);
+        var audit = await AuditAsync(encrypted);
+        Assert.DoesNotContain(audit, a => a.Action == "document.scan_status_set");
+        Assert.StartsWith("scan_paused:", Assert.Single(audit, a => a.Action == "document.scan_failed").Detail);
+        Assert.Contains(clamd.Payloads, p => SameBytes(p, CustomersFile("a password-protected file that a different daemon answered OK")));   // it WAS sent: the answer is what was not trusted
+        Assert.NotEqual("", rig.Gate.Reason);                                     // and the scanner is paused until the canaries pass again
+        Assert.Contains("paused", rig.GateLog.All(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task The_clean_verdicts_of_a_batch_are_recorded_only_after_the_canaries_have_passed_again_and_then_all_of_them_are()
+    {
+        var daemon = new Daemon();
+        var tenant = await NewTenantAsync();
+        var ids = new List<Guid>();
+        for (var i = 0; i < 3; i++) ids.Add(await NewDocumentAsync(tenant, CustomersFile($"batch doc {i}")));
+        var seenAtThePostBatchCanary = new List<string>();
+        var pdfCanaries = 0;
+        using var clamd = new FakeClamd();
+        clamd.ReplyFor = payload =>
+        {
+            if (SameBytes(payload, ScanCanary.EncryptedPdf()) && ++pdfCanaries == 2)                                   // the second PDF canary is the one after the batch
+                foreach (var id in ids) seenAtThePostBatchCanary.Add(StatusAsync(id).GetAwaiter().GetResult());
+            return daemon.Answer(payload);
+        };
+        var rig = NewRig(clamd);
+
+        var pass = await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
+
+        Assert.Equal(["pending", "pending", "pending"], seenAtThePostBatchCanary);   // while the canary after the batch ran, nothing was recorded yet
+        foreach (var id in ids) Assert.Equal("clean", await StatusAsync(id));         // and once it passed, all three were
+        Assert.Equal(3, pass.Clean);
+        Assert.Equal(0, pass.Failed);
+    }
+
+    [Fact]
+    public async Task An_infected_answer_is_recorded_at_once_even_when_the_canary_after_the_batch_fails_and_only_the_clean_one_waits()
+    {
+        var daemon = new Daemon();
+        var tenant = await NewTenantAsync();
+        var infected = await NewDocumentAsync(tenant, CustomersFile("infected"));
+        var clean = await NewDocumentAsync(tenant, CustomersFile("looks clean"));
+        using var clamd = new FakeClamd();
+        clamd.ReplyFor = payload =>
+        {
+            if (SameBytes(payload, CustomersFile("infected"))) { daemon.AlertEncrypted = false; return "stream: Eicar-Test-Signature FOUND"; }   // then the daemon is not the one that passed the canary
+            return daemon.Answer(payload);
+        };
+        var rig = NewRig(clamd);
+
+        var pass = await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
+
+        Assert.Equal("infected", await StatusAsync(infected));                    // a refusal is safe from any daemon
+        Assert.Equal("pending", await StatusAsync(clean));                        // a release is not
+        Assert.Equal(1, pass.Infected);
+        Assert.Equal(0, pass.Clean);
+    }
+
+    [Fact]
+    public async Task A_batch_with_nothing_clean_in_it_does_not_ask_for_a_canary_after_it()
+    {
+        var daemon = new Daemon();
+        var tenant = await NewTenantAsync();
+        await NewDocumentAsync(tenant, CustomersFile("infected only"));
+        using var clamd = new FakeClamd();
+        clamd.ReplyFor = payload => SameBytes(payload, CustomersFile("infected only")) ? "stream: Eicar-Test-Signature FOUND" : daemon.Answer(payload);
+        var rig = NewRig(clamd);
+
+        var pass = await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
+
+        Assert.Equal(1, pass.Infected);
+        Assert.Equal(2, CanaryConnections(clamd));                               // the start of the pass only: there was no clean answer to confirm
+    }
+
+    [Fact]
+    public async Task A_document_held_back_by_a_failed_canary_is_cleared_by_the_next_pass_once_the_daemon_is_right_again()
+    {
+        var daemon = new Daemon();
+        var tenant = await NewTenantAsync();
+        var id = await NewDocumentAsync(tenant, CustomersFile("held once"));
+        var flip = true;
+        using var clamd = new FakeClamd();
+        clamd.ReplyFor = payload =>
+        {
+            if (flip && SameBytes(payload, CustomersFile("held once"))) { daemon.AlertEncrypted = false; return "stream: OK"; }
+            return daemon.Answer(payload);
+        };
+        var rig = NewRig(clamd);
+        Assert.Equal(0, (await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant))).Clean);
+        Assert.Equal("pending", await StatusAsync(id));
+
+        flip = false; daemon.AlertEncrypted = true;                              // the daemon is as it should be again
+        var again = await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
+
+        Assert.Equal("clean", await StatusAsync(id));                            // an outage of the daemon spends nothing of the document's: it is not given up on
+        Assert.Equal(1, again.Clean);
     }
 }

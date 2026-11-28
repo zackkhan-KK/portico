@@ -248,4 +248,23 @@ public sealed class ScannerCanaryTests
 
         Assert.Equal([typeof(ScannerStartupCheck), typeof(ScannerRoleGuard), typeof(ScanWorker), typeof(ScanWakeListener)], order);
     }
+
+    [Fact]
+    public void The_hosted_services_start_one_after_another_and_no_setting_can_start_them_together()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"portico-order-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        File.SetUnixFileMode(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using var host = ScannerHost.Build([], new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Scanner"] = "Host=127.0.0.1;Port=1;Database=none;Username=portico_scanner;Password=x",
+            ["Attachments:RootPath"] = root,
+            ["Scanner:Clamd:Endpoint"] = "tcp://127.0.0.1:1",
+            ["servicesStartConcurrently"] = "true",                            // the host's own key (DOTNET_SERVICESSTARTCONCURRENTLY in the environment): what a deployment could ask for
+        }, "Testing");
+
+        var options = host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<HostOptions>>().Value;
+
+        Assert.False(options.ServicesStartConcurrently);                          // the order above is only an order if each service has started before the next begins
+    }
 }
