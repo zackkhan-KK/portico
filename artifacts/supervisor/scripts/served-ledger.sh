@@ -12,7 +12,9 @@ HEAD=$(git rev-parse HEAD); echo "$HEAD" > "$OUT/head.txt"; echo "head $HEAD" > 
 stamp() { local f="$1"; shift; { echo "$HEAD"; echo "\$ $*"; } > "$f"; "$@" >> "$f" 2>&1; }
 note() { echo "$*" >> "$OUT/summary.txt"; }
 
-stamp "$OUT/docker-run.log" docker run --rm -d --name "$NAME" -p "127.0.0.1:$PGP:5432" -e POSTGRES_PASSWORD="$PW" postgres:16 \
+# Not stamped with the command line: it carries the throwaway password.
+{ echo "$HEAD"; echo "\$ docker run --rm -d --name $NAME -p 127.0.0.1:$PGP:5432 -e POSTGRES_PASSWORD=<redacted> postgres:16"; } > "$OUT/docker-run.log"
+docker run --rm -d --name "$NAME" -p "127.0.0.1:$PGP:5432" -e POSTGRES_PASSWORD="$PW" postgres:16 >> "$OUT/docker-run.log" 2>&1 \
   || { note "DOCKER RUN FAILED on $PGP; nothing measured"; exit 9; }
 for _ in $(seq 1 60); do docker exec "$NAME" pg_isready -U postgres -q && break; sleep 1; done
 export PGHOST=127.0.0.1 PGPORT=$PGP PGUSER=postgres PGPASSWORD=$PW APPDB=portico_ci_app
