@@ -44,8 +44,9 @@ header() {
   echo
 }
 tests_label() {   # the specs and the ledger come from main's tests/: print both tree ids and the verdict
-  local h m; h="$(git -C "$ROOT" rev-parse HEAD:tests)"; m="$(git -C "$ROOT" rev-parse main:tests)"
-  echo "tests/ tree: this checkout $h; main $m: $([[ "$h" == "$m" ]] && echo identical || echo "DIFFERENT (the specs are not main's)")"
+  # "main" is the PINNED t0 commit (deploy/proof/tiers.pin), not the moving branch: the branch moves under a proof, the pin does not.
+  local h m pin; h="$(git -C "$ROOT" rev-parse HEAD:tests)"; pin="$(awk '$1 == "t0" {print $2}' "$ROOT/deploy/proof/tiers.pin")"; m="$(git -C "$ROOT" rev-parse "$pin:tests")"
+  echo "tests/ tree: this checkout $h; main as pinned ($pin) $m: $([[ "$h" == "$m" ]] && echo identical || echo "DIFFERENT (the specs are not main's)")"
   [[ "$h" == "$m" ]]
 }
 ensure_env() { [[ -f "$DIR/env" && -f "$DIR/certs/cert.pfx" ]] && openssl x509 -noout -text -in "$DIR/certs/cert.pem" 2>/dev/null | grep -q '\*\.portico\.localhost' || "$ROOT/deploy/proof/make-env.sh" "$DIR" "$PROJECT" "$APPPORT" "$DBPORT" "$PORT" "$HTTPPORT" > /dev/null; }
@@ -140,7 +141,7 @@ case "$step" in
       header
       echo "### from clean: down -v, then up -d --build --wait"
       dc --profile '*' down -v --remove-orphans 2>&1 | tail -3
-      dc up -d --build --wait 2>&1 | grep -E "Healthy|Started|Exited|Error|error|unhealthy" | sort -u
+      dc up -d --build --wait --wait-timeout 1200 2>&1 | grep -E "Healthy|Started|Exited|Error|error|unhealthy" | sort -u
       lab="$(docker image inspect -f '{{index .Config.Labels "org.portico.archive-sha"}}' "portico-app:$TAG" 2>/dev/null)"; want_lab="${PORTICO_ARCHIVE_SHA:-}"
       echo "image label org.portico.archive-sha: ${lab:-none}; archive sha256 of the tree under test: ${want_lab:-unknown}"
       [[ -z "$want_lab" || "$lab" == "$want_lab" ]] && echo "image label matches the tree: yes" || echo "IMAGE LABEL: FAIL (the running image was not built from the tree under test)"

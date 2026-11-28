@@ -130,7 +130,7 @@ for v in attachments keys outbox; do
 done
 
 echo "==> migrate (idempotent) and app"
-dc up -d --wait
+dc up -d --wait --wait-timeout 1200      # the scanner's first health can take minutes: clamd loads a fresh signature database before it is healthy
 
 echo "==> verify after the migration job and the app are up"
 verify_db "after migrate"
