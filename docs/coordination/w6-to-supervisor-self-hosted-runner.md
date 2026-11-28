@@ -97,6 +97,17 @@ Evidence: `artifacts/w6-runner/ci-run-46100501102.log`.
    `owner-rulings-2026-11-26.md` goes from 16 to 18. I treated the pasted directive as the ruling.
    The tracker should say so.
 
+## Merge order with w6/serve-guard.3.1
+
+Merge `w6/serve-guard.3.1` first, then this branch. Both edit the `postgres16` job of `.github/workflows/portico-tests.yml`, and four lines conflict textually:
+
+- `psql -q -c "create database $db" postgres` inside `run_suite`;
+- `psql -q -c "create database portico_t_rollback_008" postgres`;
+- `psql -q -c "create database portico_t_rollback_009" postgres`;
+- `psql -q -c "create database portico" postgres` in the "Migrations and Lake Forest seed" step.
+
+serve-guard.3.1 replaces each with `../bin/create-rig-database.sh <name>`. Resolve by taking those four lines from serve-guard.3.1 and keeping everything else of this branch (the `pg16-throwaway.sh start` step, the `runs-on` lines, the `PGPORT` changes). Nothing else in the two diffs overlaps. This branch's per-job cluster is fresh and marked, so the `bin/create-rig-database.sh` calls pass the guard unchanged.
+
 ## Not progressed this session
 
 deploy-1.3, serve-guard.3.1 and the a11y-sweep teardown flake are unchanged and still queued.
