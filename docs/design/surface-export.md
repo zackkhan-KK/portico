@@ -1,12 +1,24 @@
 # Surface spec: data export (`/staff/exports`)
 
-Structural half (ux-designer), then the visual half (ui-designer), merged by design-lead, 27 Nov.
-Status: READY for dispatch. No code written. Visual delta ids carry a `V-` prefix; `R` ids are requests to frontend-architect. One decision is OPEN (section 3).
+Structural half (ux-designer), then the visual half (ui-designer), merged by design-lead, 27 Nov. Reconciled 27 Nov (`w9/specs-2r`).
+Status: READY for dispatch. No code written. Visual delta ids carry a `V-` prefix; `R` ids are requests to frontend-architect.
+No decision is open: supervisor decisions 8 to 11 settled the packaging (section 3.1).
+
+> **Supersedes** the earlier export spec merged to main at `5ef0be6` (`w9/specs-1`), which is replaced by this file. This version is
+> the base because it is read against the built page (BUILT and DELTA against `w3.2`) and carries the visual half; the earlier one was
+> written before decisions 8 to 11 and before `w5.3`. Folded in from it: the exact failure-state words for a job that did not start;
+> the wait said as "less than a minute", minutes or hours; the request-button hint about one export at a time and the one-hour window;
+> the static contents card that stays visible with JavaScript off (E9); the "Keep it safe" personal-data note (E10); the column names
+> from the single constant, as an optional disclosure (E2b); transition announcements; and its assertions (section 9, 9b).
+> **Dropped from it:** the rail item for administrators only (the built rail offers Data export to every staff role where the page is
+> served, and a viewer needs to watch progress); replacing the built `role="alert"` summaries with `role="group"` and a heading (the
+> unification is deferred, W8 triage #10, and would add a round for no demo gain); the two readings of the download (settled as one ZIP);
+> and its "D1 to D4" questions (answered by decisions 8 to 11).
 
 Flow: **F5, a full export** (`tests/e2e/flows.ts` F5, STATUS.md flow 5). Job: let a city administrator ask for a complete
 copy of the organisation's records, watch it get made, and take it away, and let every other staff member see where it stands.
 Decision 6 (`docs/reviews/supervisor-decisions-2026-11-27.md`): the v1 export is **one full CSV export made of `businesses.csv`
-and `submissions.csv`**. No other scope, no other format.
+and `submissions.csv`**. No other scope, no other format. Decisions 8 to 11 add: one ZIP, `row_count` is the total and the page says "N records", timestamps are UTC, the column list is one constant.
 
 Baseline: UI on branch `w3.2` at `09c7491e`; API and database on `w5.2`
 (`Features/Staff/StaffExportsEndpoints.cs`, `db/migrations/012_export.sql`). `Pages/` = `src/Portico.Api/Pages/`,
@@ -32,8 +44,8 @@ across the whole life of a job.
 | # | Part | Words | Built |
 | --- | --- | --- | --- |
 | 1 | h1 | "Data export" | BUILT `Exports.cshtml:13` |
-| 2 | Lede | "A full copy of this organisation's records, as spreadsheet files (CSV). It is yours to keep." (drop "requesting one is always available to administrators": three a day is the limit, so "always" is untrue) | BUILT with the untrue clause; **DELTA E1** |
-| 3 | No-script message | `role=alert`: "The export page needs JavaScript, and it isn't running. Turn it on in your browser, then reload this page." | BUILT `:15-19` (W3.2 item 13). With script off the form and the list stay hidden and nothing is dead or "Loading" for ever |
+| 2 | Lede | "A full copy of this organisation's records, as spreadsheet files (CSV) in one ZIP download. It is yours to keep." (drop "requesting one is always available to administrators": three a day is the limit, so "always" is untrue) | BUILT with the untrue clause; **DELTA E1** |
+| 3 | No-script message | `role=alert`: "The export page needs JavaScript, and it isn't running. Turn it on in your browser, then reload this page." | BUILT `:15-19` (W3.2 item 13). With script off the form and the list stay hidden and nothing is dead or "Loading" for ever. The **What you will get** card (row 6) is still shown: it is static text (E9) |
 | 4 | Live region | `<p id="export-status" class="notice" role="status" aria-atomic="true">`, empty, present from first paint | BUILT `:20` |
 | 5 | Alert slot | `#export-alert`: where a failure is told, focused (`tabindex=-1`) | BUILT `:21` |
 | 6 | **What the file contains** | New card, section 3 | **DELTA E2** (W8 ux 8) |
@@ -44,52 +56,60 @@ across the whole life of a job.
 
 **E2 (DELTA, answers W8 ux 8).** Delete the two single-option selects, **What to export** and **Format** (`Exports.cshtml:27-35`),
 and the hint "Only a full export in CSV is available today, so these two have one choice each." A person is not asked a question with
-one answer. In their place a `.card` headed **What you will get** states what the file holds, in a clerk's words.
-The contents come from the fixed column list in `db/migrations/012_export.sql` (the worker may not widen it).
+one answer. In their place a `.card` headed **What you will get** states what the download holds, in a clerk's words. The card is
+**server-rendered and always visible**, with JavaScript on or off (E9): it is static text, so nothing about it needs a script.
+The contents come from the fixed column lists in code (decision 11, `ExportCsv.BusinessColumns`, `SubmissionColumns`,
+`ManifestColumns` on `w5.3`; the worker may not widen them).
 
-**What you will get** (the same under both readings, then the one line that differs):
+**What you will get**
 
-> **Businesses.** Every business on record: legal name, trading name, business type and category code (NAICS), contact name, email
+> You download **one ZIP file**. Open it to find three spreadsheet files (CSV), which open in Excel, Numbers or any spreadsheet program.
+> Dates and times in them are in UTC.
+>
+> **businesses.csv.** Every business on record: legal name, trading name, business type and category code (NAICS), contact name, email
 > and phone, address, website, its status, where the record came from (online application, migrated or added by staff), whether the
 > owner has claimed it, and when it was created and last changed.
 >
-> **Applications.** Every application: the business it belongs to, the form and its version, its status, the email of whoever submitted
-> it, when it was submitted and decided, and all the answers given, together in one column.
+> **submissions.csv.** Every application: the business it belongs to, the form and its version, its status, the email of whoever
+> submitted it, when it was submitted and decided, and all the answers given, together in one column.
 >
-> **Not included.** Staff notes and names, uploaded documents, sign-in details and IP addresses.
+> **manifest.csv.** How many records each of the two files holds, and when the export was made.
 >
-> The files open in Excel or any spreadsheet program. Each export can be downloaded for one hour after it is ready, and only a few
-> times, so save it where you keep your records.
+> **Not included.** Staff notes and names, uploaded documents, sign-in details, security tokens and IP addresses.
+>
+> **Keep it safe.** The files hold names, email addresses and phone numbers. Store them securely and delete them when you no longer
+> need them. Each export can be downloaded for one hour after it is ready, and only a few times, so save it where you keep your records.
 
 Rules for these words: "NAICS" is shown only with "category code"; "answers" is the plain word for the JSON column; "uploaded
 documents" is named in **Not included** because the owner's openapi once promised them (owner item 10), so a clerk is not surprised.
-The page never prints the numbers 3, 5 or 1 as limits except the hour: the first two are configuration (`ExportLimits`,
-`StaffExportsEndpoints.cs`), and the hour is fixed in the database function.
+The page never prints the numbers 3 or 5 as limits: they are configuration (`ExportLimits`, `StaffExportsEndpoints.cs`). The hour is fixed
+in the database function and is printed.
 
-### 3.1 OPEN: one ZIP or two downloads
+**E2b (optional disclosure, answers "the columns as listed").** Under the card, a native `<details><summary>Column names in each
+file</summary>` holds two short lists of the exact column names in `<code>`, in file order. `details` is correct semantic HTML, works with
+no script, and needs no new class. The lists are written from the constants above (acceptance 9b-14), never retyped: a column added by
+the worker without the page fails a test. The names today: `businesses.csv` has `id, legal_name, dba, business_type, naics,
+contact_name, contact_email, contact_phone, address_line1, address_line2, city, state, postal_code, website, status, source, claimed,
+created_at_utc, updated_at_utc`; `submissions.csv` has `id, business_id, form_key, form_version, status, submitter_email,
+submitted_at_utc, reviewed_at_utc, answers`; `manifest.csv` has `file, rows, made_at_utc, note`.
 
-Nothing decides it. The built download is one file named `portico-export-{jobId}.csv`, `text/csv`
-(`StaffExportsEndpoints.cs:229`). Asked of W5.2 in `docs/coordination/w9-to-w5-export-download-shape.md` (OPEN). The spec holds both
-readings; when W5 answers, delete the other in the commit that marks the file ANSWERED.
+### 3.1 Packaging: settled, one ZIP
 
-| | **Reading A: one ZIP holding two CSVs** | **Reading B: two downloads, one link per file** |
-| --- | --- | --- |
-| Last line of **What you will get** | "You download one ZIP file. Open it to find businesses.csv and submissions.csv." | "You download two files, businesses.csv and submissions.csv. Each has its own button below. Download both before the link runs out." |
-| List row title | "Full export (ZIP of two CSV files)" | "Full export (two CSV files)" |
-| Links in a complete row | One: **Download export (ZIP)**, `data-download` | Two, adjacent: **Download businesses.csv**, **Download submissions.csv**, each `data-download`, each its own Tab stop and its own accessible name |
-| Spoken at a click | "Preparing the download…", then "The download started." | "Preparing businesses.csv…", then "The download of businesses.csv started." Same for the other file |
-| Partial state | None. It is one file | One file fetched and the other not. The API does not report which, so the row cannot show it. The line "Download both files before the link runs out." is the whole mitigation |
-| Row count (see below) | Labelled by what W5 says it counts | Same, and perhaps one count per file |
-| Saved file name | Requested: `portico-export-{date}.zip` | Requested: `businesses-{date}.csv` and `submissions-{date}.csv` |
-| Test | `f5-full-export.spec.ts` unzips and checks both entries | Clicks each link; `getByRole('link', {name: /download/i}).first()` no longer identifies one file |
+Decision 8: one ZIP (`application/zip`) holding `businesses.csv`, `submissions.csv` (and a `manifest.csv`, decision 9), each UTF-8 with a
+BOM. The download is **one link**. Built on `w5.3` (`StaffExportsEndpoints.cs:229`, `portico-export-{jobId}.zip`, `ExportRunner.cs`). The
+two-links reading, and every "per file" line in the earlier draft, are deleted. Consequences for the page:
 
-Questions for the W5 file ((1), (2) and (4) are already in it; (3) is new and should be appended): (1) which of A or B; (2) what
-`row_count` counts, businesses, applications or both; (3) **does the cap of 5 opens count each file link or the job**: the cap is one
-`opens` column on the job (`012_export.sql`, section 7b), so under B two files halve it, which would be a defect; (4) the saved file name.
+| Item | Words and behaviour |
+| --- | --- |
+| Row title | "Full export (ZIP of two CSV files)" |
+| Link in a complete row | One: **Download export (ZIP)**, `data-download`. Its name carries the request time (see E11) |
+| Spoken at a click | "Preparing the download…", then "The download started. Check your Downloads folder." |
+| Saved file name | The server's: `portico-export-{jobId}.zip`. The page does not rename it |
+| Partial state | None: it is one file |
+| Count in the row | **"{N} records"**, from `row_count` (decision 9: the total of both files). The page never says "rows" (a record is a business or an application). The per-file counts are in `manifest.csv`, inside the ZIP; the page does not show them |
+| Test | `f6-data-export.spec.ts` unzips and checks both files and the BOM (decision 8: the e2e changes) |
 
-**Row count, until W5 answers.** Do not print an unlabelled "N rows" (`Assets/staff-exports.js:85`): with two files it is ambiguous.
-If `row_count` is the business count: "{N} businesses". If it is a total: "{N} rows in all". If W5 gives two: "{N} businesses and
-{M} applications". The test `f5-full-export.spec.ts:34-37` reconciles businesses to the database and is the model.
+Open caps are per job, one `opens` column, and the cap counts the one link: fine under one ZIP.
 
 ## 4. The life of a job: every state
 
@@ -106,7 +126,7 @@ Status values come from the API: `queued`, `running`, `complete`, `failed`. They
 | 6 | **Queued** | `queued` | "Waiting to start" | on request: "Export requested. It is queued and will be listed here as Ready to download when it is done." | BUILT `:36,222`; polls every `Retry-After` (5 s) |
 | 7 | **Running** | `running` | "Being prepared" | none on the change (a change every few seconds is noise) | BUILT |
 | 8 | **Leave the page** | Any open job | A `.hint` under the h2 while a job is open: "You can leave this page. The export keeps going, and it is listed here when you come back." True: the list resumes on load (`:8-9,122`) | | **DELTA E5** |
-| 9 | **Ready** (administrator) | `complete`, before `expires_at` | "Ready to download · requested {t} · {count, 3.1} · available until {t}" then the download link(s) of 3.1 | "The export is ready to download." (only when watched to the end) | BUILT `:84-93`, `:156`; count words **E2** |
+| 9 | **Ready** (administrator) | `complete`, before `expires_at` | "Ready to download · requested {t} · {N} records · available until {t}" then the download link of 3.1 | "The export is ready to download." (only when watched to the end) | BUILT `:84-93`, `:156`; count words **E2** |
 | 10 | **Ready** (viewer, reviewer) | `complete`, before `expires_at` | "Ready · requested {t} · {count} · available until {t}. An administrator can download it." No link | | **DELTA E3** (now it says "Ready to download" with no link and no reason) |
 | 11 | **Downloading** | Click on a link | Link stays; a new tab or a modified click goes to the URL itself (works with no script) | "Preparing the download…" then "The download started." (the file is fetched, then saved from a blob) | BUILT `:176-207` |
 | 12 | **Expired** | `complete`, past `expires_at`; or a click that gets 410 | Row: "Expired. Request a new one." (others: "Expired. An administrator can request a new one.") No link. A click that gets 410: alert "This export has expired. Request a new one." | | BUILT for the administrator `:87,167`; non-administrators **E3**; the row flips with no reload **E6** |
@@ -131,7 +151,7 @@ no longer be followed here. The list below shows where things stand."; waits whi
 ### 4.1 The wait, said in words
 
 `Retry-After` is in seconds and can be as long as 24 hours (`012_export.sql:254`). The page says **minutes under an hour and hours
-above**, always rounded up, at least 1 (`staff-exports.js:99-105`): "about 1 minute", "about 12 minutes", "about 5 hours". W3.2
+above**, always rounded up, at least 1 (`staff-exports.js:99-105`): "less than a minute" (under 60 seconds), "about 1 minute", "about 12 minutes", "about 5 hours". W3.2
 round 1 item 18 asked for minutes; "about 300 minutes" is not a thing a clerk can use, so the built rounding stands.
 
 ## 5. Failure reasons, in plain words (E7)
@@ -166,6 +186,11 @@ for residents). **GAP X-G2**: the demo needs one named person.
 | E6 | DELTA | When the page is open and `expires_at` passes, the row changes to Expired by itself (a timer set at render). Today `downloadable()` is evaluated only when the list renders (`:71`), so a left-open tab offers a dead link and meets the 410. Optional; cheap. | Found here |
 | E7 | DELTA | Failure reasons from the real codes (section 5). | W8 ux 1 follow-through (worker real) |
 | E8 | DELTA | 429 and 503 on request name the limit and the wait; 503 honours `Retry-After`. | W3.2 item 18 follow-through |
+| E9 | DELTA | The **What you will get** card is server-rendered and visible with script off. With script off the page is otherwise the no-script message; a reader still learns what an export holds. | Folded from the earlier spec |
+| E10 | DELTA | The personal-data note ("Keep it safe") inside the card, and the one-hour window said once in the card and once in the hint under the request button (below). | Folded; found here |
+| E11 | DELTA | Several rows can each offer a download link. Each link's accessible name is "Download export (ZIP)" followed by a visually hidden " requested {date and time}", so two links are distinguishable (WCAG 2.4.4 and 2.5.3: the visible words come first). | Folded |
+| E12 | DELTA | Request-area words: hint under **Request export**: "Only one export can run at a time, and the number you can request each day is limited. A finished export can be downloaded for one hour, so download it soon after it is ready." While an export is open the button is `aria-disabled` and described by "An export is already in progress. This page updates by itself.", and is released when the export is ready, failed or did not start. | Folded; found here |
+| E13 | DELTA | The wait: under a minute reads "less than a minute"; a `Retry-After` of 2700 reads "about 45 minutes"; 18000 reads "about 5 hours" (section 4.1). The 429 never shows a number of seconds or a status code. | Folded; W3.2 item 18 |
 | X-G1 | **GAP** | **Failed exports count against the daily limit.** `export_request` counts every `export_job` row in 24 hours, whatever its status (`012_export.sql:246-247`). A worker that fails three times in a demo locks the administrator out for up to 24 hours with nothing to show for it, and the 429 words cannot honestly hide it. Recommended: W5 excludes `failed` (or `failed` with `abandoned` and `internal`) from the count, or the page says "a failed export counts". Backend, so a request to W5, not a design change. | Found here |
 | X-G2 | **GAP** | No support route for staff (section 5). | Found here |
 | X-G3 | **GAP** | Wording owed to owner item 10: the page now says what is *not* in the file (uploaded documents), narrower than the openapi's old "Data Portability Commitment". Whether that meets the contract is the owner's check (decision 6). | Decision 6 |
@@ -203,15 +228,33 @@ three short paragraphs.
 1. Reach the page by clicking the rail item **Data export**, not `goto` (today `:15` goes straight to `ROUTES.staffExports`, and `:44` does the same for the viewer).
 2. Assert the **What you will get** card names `businesses.csv` and `submissions.csv`; assert there is no `select` and no label **Format**.
 3. Click **Request export**; `role=status` says "queued" (BUILT `:18-19`).
-4. Wait for the link (BUILT `:22-26`), download, check the BOM and reconcile rows to the database (BUILT `:28-37`); under A also unzip.
+4. Wait for the link (BUILT `:22-26`), download, check the BOM and reconcile rows to the database (BUILT `:28-37`); unzip it and assert `businesses.csv`, `submissions.csv` and `manifest.csv` are all there and that `manifest.csv` counts match the database.
 5. A viewer and a reviewer: no **Request export** button (BUILT `:40-47`) and, with a complete export present, the E3 words and no link.
 6. With script off: the message and no form (W3.2 item 13).
 7. A failed job (fixture row with `failure_code = 'source_error'`): the row says "your records could not be read", not "it did not finish".
 8. The 429 words with a wait in minutes or hours (fixture: three jobs in 24 hours).
 
+### 9b. Assertions a test can make (folded and merged)
+
+1. From `/staff/submissions`, the rail has a link **Data export**; following it lands on `/staff/exports` with `aria-current="page"`. No `goto`.
+2. The page has no `<select>` and no label **Format** or **What to export**. (`f6-data-export.spec.ts` selects both by label today and changes with this page; the supervisor routes the test, W9 does not edit tests.)
+3. The **What you will get** card contains `businesses.csv`, `submissions.csv`, `manifest.csv`, `Not included` and `Keep it safe`, with script on and off.
+4. As `staff_viewer` and `staff_reviewer`: the page renders (not 404), no button named **Request export**, and no download link even for a complete export.
+5. Double-activating **Request export** sends one `POST`; the button is `aria-disabled` and keeps `document.activeElement`.
+6. A mocked 429 with `Retry-After: 2700` shows `about 45 minutes`; `59` shows `less than a minute`; `18000` shows `about 5 hours`; none shows `429` or `Retry-After`.
+7. A job with each of the six failure codes shows its row in section 5; none shows the code.
+8. A `complete` job past `expires_at` shows **Expired** and no link, for administrator and non-administrator alike.
+9. A complete row reads "{N} records" with `N` equal to `row_count`, never "rows"; `Download export (ZIP)` is the link name, followed by a hidden request time.
+10. A mocked 410, 429 `export_open_limit`, 404, 403 and 503 on download each focus the `#export-alert` summary with the section 4 words; none renders raw JSON.
+11. A status change with no user action does not move focus.
+12. With script off: the page contains the contents card, `needs JavaScript`, no "Loading exports" and no form. axe clean in both modes; 320 px, no horizontal scroll.
+13. The downloaded ZIP holds the three files, each starting with the BOM, and `manifest.csv` counts equal the database counts.
+14. The column names in the optional disclosure equal, as ordered lists, `ExportCsv.BusinessColumns`, `SubmissionColumns` and `ManifestColumns` (imported, not retyped).
+15. No page text contains `scope`, `JSON`, `Retry-After` or a status code.
+
 ## 10. Not verified
 
-- Whether the worker, when it lands, sets `row_count` for one file or both (OPEN, section 3.1).
+- Nothing about the row count is open: `row_count` is the total of both files (decision 9; `ExportRunner` passes `businesses + submissions`).
 - How long a real export takes; the page makes no promise about it (hence E5 says nothing about minutes).
 - The exact `Retry-After` the API sends on a download 503 (`StaffExportsEndpoints.cs:217` passes 5).
 
@@ -220,7 +263,7 @@ three short paragraphs.
 # Visual half
 
 Pairs with `export` (ux-designer). One surface: `/staff/exports` (console chrome, rail item "Data export"), built on w3.2 with
-`staff-exports.js`. Scope is one full CSV (supervisor decision 6). Solid; no glass; no new token; no new runtime. The page is a small
+`staff-exports.js`. Scope is one full export, a ZIP of CSV files (supervisor decisions 6 and 8). Solid; no glass; no new token; no new runtime. The page is a small
 tool for an administrator: a request, a wait, a file. Everything below was rendered at 1280, 640 and 320 CSS px from the w3.2 sheets plus the CSS in section 4.
 
 ### 1. Tokens, type, spacing
@@ -237,7 +280,7 @@ tool for an administrator: a request, a wait, a file. Everything below was rende
 
 ### 2. Hierarchy
 
-One primary on the page: **Request export** (filled). **Download CSV** is an outlined secondary (`button button--secondary`) in the row it
+One primary on the page: **Request export** (filled). **Download export (ZIP)** is an outlined secondary (`button button--secondary`) in the row it
 belongs to, with the label in words. A download is the follow-up to a request, not a competitor to it; the pill beside it carries the
 "ready" news. "Try again" inside an error summary is secondary as well (today `showAlert` builds it as a primary `.button`, so two filled
 buttons are on screen after a load failure: V-D2). Non-admins see the explanatory `.state` instead of the form, and rows without a download.
@@ -291,7 +334,7 @@ ul.exports > li { margin: 0; }                       /* each li is also .card */
 ul.exports > li > :last-child { margin-bottom: 0; }                          /* not rendered */
 ```
 
-Row markup the script should build (V-D2): `<li class="card"><p class="exports-head"><strong>Full export (CSV)</strong> <span class="status status--done">Ready to download</span></p><p class="exports-meta"><span>Requested ...</span><span>4,203 rows</span><span>Available until ...</span></p><p class="actions"><a class="button button--secondary" data-download href="...">Download CSV</a></p></li>`.
+Row markup the script should build (V-D2): `<li class="card"><p class="exports-head"><strong>Full export (ZIP of two CSV files)</strong> <span class="status status--done">Ready to download</span></p><p class="exports-meta"><span>Requested ...</span><span>4,203 records</span><span>Available until ...</span></p><p class="actions"><a class="button button--secondary" data-download href="...">Download export (ZIP)</a></p></li>`.
 
 ### 5. States
 
@@ -299,9 +342,9 @@ Row markup the script should build (V-D2): `<li class="card"><p class="exports-h
 | --- | --- | --- | --- |
 | Loading | solid-border box, muted text "Loading exports...", list `aria-busy` | `.state.state--loading` | built |
 | Empty | dashed box naming what goes here and how: "No export has been requested yet. Use the form above to request one." (non-admin: the first sentence only) | `.state` | built |
-| Populated | row cards, newest first, up to five | section 4 | **unstyled today** (browser bullets, one run-on line, "4203 rows" with no thousands separator) **(rendered)** |
+| Populated | row cards, newest first, up to five | section 4 | **unstyled today** (browser bullets, one run-on line, "4203 rows" with no thousands separator, and "rows" where the count is records) **(rendered)** |
 | In progress | the row shows `status--wait` or `--active`; the request button is `aria-disabled` only while the POST is in flight; the server answers `already_open` rather than starting a second | | built |
-| Complete, ready | `status--done`, meta with row count and expiry, outlined **Download CSV** | | restyle |
+| Complete, ready | `status--done`, meta with row count and expiry, outlined **Download export (ZIP)** | | restyle |
 | Expired | `status--ended`; no download control; meta says to request a new one | | V-D2 (derive for every role) |
 | Failed | `status--failed`; meta gives the reason in words ("it took too long") and "Request a new one." | | restyle |
 | Error, list fails to load | `.error-summary` in `#export-alert`, focus moves to it, sentence says what failed and "Nothing was changed", **secondary** "Try again" | `.error-summary` | V-D2 (button class) |
@@ -331,7 +374,7 @@ Row markup the script should build (V-D2): `<li class="card"><p class="exports-h
 
 | Id | Request | Why no existing component serves | Smallest version | Risk to flows 3 and 4 |
 | --- | --- | --- | --- | --- |
-| R1 | Button cascade re-order in `portico.css` | busy "Request export" unreadable under pointer; `button--secondary` for Download and Try again is dead | cut and paste 6 lines | visible on F3 decision buttons; before / after screenshot to the supervisor (ruling 14.6) |
+| R1 | **Taken: slice `w9/shell-3`.** Button cascade re-order in `portico.css` | busy "Request export" unreadable under pointer; `button--secondary` for Download and Try again is dead | cut and paste 6 lines | visible on F3 decision buttons; before / after screenshot to the supervisor (ruling 14.6) |
 | R2 | `.notice:empty {margin:0;padding:0;border:0}` | stray bar at the top of the page | 1 rule | none |
 | R3 | six status modifiers | the export list has no status component | 14 lines (section 4) | none: additive |
 | R5 | `.rail ul {flex-wrap:wrap}` | rail overflow at 320 px / 200 % text | 1 declaration | negligible |
@@ -343,4 +386,4 @@ Row markup the script should build (V-D2): `<li class="card"><p class="exports-h
 | --- | --- |
 | V-D2 | build the row as in section 4; give the pill its `status--*` class from the status (and `expired` derived for every role); `.toLocaleString()` the row count; "Try again" as `button button--secondary`; duration in `<strong>` on 429; `aria-busy` with `aria-disabled` on the request button |
 | V-D9 | replace the two single-option selects with a `dl.facts` describing the file (W8 #8); copy is the structural spec's |
-| V-D10 | `Request export` and the lede say "Businesses" and "full export" once; the list title says "Full export (CSV)" once per row |
+| V-D10 | `Request export` and the lede say "Businesses" and "full export" once; the list title says "Full export (ZIP of two CSV files)" once per row; the count reads "{N} records" |

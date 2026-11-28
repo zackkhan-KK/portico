@@ -1,5 +1,13 @@
 # Surface spec: the claim invitation (staff business page) and the claim page (`/account/claim`)
 
+> **Supersedes** the earlier claim-invitation spec merged to main at `5ef0be6` (`w9/specs-1`), which is replaced by this file. This
+> version is the base because it is read against the built pages (BUILT and DELTA against `w3.2`). Folded in from the earlier one:
+> **Part C, the invitation message text** (the earlier spec's section 4; this version had none); **B7, the claim page with scripting off**,
+> reached from the email link (the second thing that spec was asked for); and **B8, assertions** a test can make. **Dropped from it:**
+> reworded staff confirmations (the built words, pinned by the flow 2 e2e, stand); the `role="group"` error summary with a heading on
+> the claim page (unification is deferred, W8 triage #10); and the expiry-with-zone-abbreviation on the staff status line (the owner
+> is the reader of the expiry, so the zone belongs in the message, Part C). The earlier spec's footer finding is G5 in `surface-business-portal.md`.
+
 Structural half (ux-designer), then the visual half (ui-designer), merged by design-lead, 27 Nov.
 Status: READY for dispatch. No code written. Visual delta ids carry a `V-` prefix; `R` ids are requests to frontend-architect.
 
@@ -167,6 +175,71 @@ Portal-only: `_AccountHeader` (D5b adds it to state 3). New, requested: none.
   dead-link page, the wrong-account owner never sees state 9 and D5b's account line is what tells them.
 - Whether state 9 is reachable at all: accounts are created only by a claim, which verifies the mailbox
   (`PromoteToVerifiedBusinessAsync`), so an unverified account may not exist in v1.
+
+### B7. The claim page with scripting off, from the email link
+
+Everything on this page works with no script: the server decides the state, every action is a form post answered by a redirect or a
+page, and a **GET consumes nothing** (a mail scanner that opens the link does not spend it). Script only moves focus to the summary,
+makes a summary link focus its field, and blocks a double submit.
+
+| Behaviour | With script | Without script |
+| --- | --- | --- |
+| Focus after a failed post | To the summary (`portico.js`) | Stays at the top; the summary is the first content in `main` and the title carries `Error: `, so a screen reader reads the failure first |
+| A summary link | Focuses the field | Scrolls to the field (a bare `#fragment`) |
+| Double click on the button | Blocked (`data-once`, `aria-disabled`) | Two requests, one claim. The second finds the link spent and renders state 4, which is why state 4 offers **Sign in** and says so: "Already set your password? Sign in." (DELTA D7, below) |
+| Busy label | "Creating your account…" | None (the browser's progress) |
+| Success notice | Focused (`#form-notice`) | First content after the redirect |
+
+No field is hidden, nothing is injected, no password is checked in the browser: the server is the authority and the same message appears either way.
+
+| ID | Kind | Change |
+| --- | --- | --- |
+| D7 | DELTA | State 4 (Gone) adds a line, `Already set your password? <a href="/account/sign-in">Sign in</a>.` written for the person whose first click worked and whose second found the link spent. The built page has "or **sign in** if you already have an account" inside the paragraph; this makes it a line of its own, after the contact line. |
+
+### B8. Assertions a test can make (claim page)
+
+1. A `GET` of a valid link twice renders the form both times (nothing consumed).
+2. A post with a 5-character password and scripting off returns the summary first, `Error: ` in the title, one item starting `New password:` that links to `#password`; both boxes come back empty.
+3. Different passwords: an item starting `Confirm password:` linking to `#password-confirm`; both fields `aria-invalid="true"`.
+4. A used, expired, replaced or unknown link renders state 4 with the same words for each, a `mailto:` link to the tenant's `support_email` when set, and a **Sign in** link, and names no business.
+5. A mocked 429 shows `about N minutes` and no digit string `429`.
+6. After a successful claim the URL is `/account`, `#form-notice` holds the business name and is focused (script on); reloading does not show it again.
+7. With scripting off, the same journey completes and the e2e's `toHaveURL(businessHome)` passes.
+8. No sentence on these pages contains `outbox`, `mailer`, `token`, `Retry-After` or a status code (the word is **link**).
+9. axe clean in states 1 to 9; 320 px, no horizontal scroll with a 100-character business name.
+
+---
+
+## Part C. The invitation message (outbox file now, a real mailer later)
+
+The same words in both, so the demo shows what production will send. A real mailer must not change them. Built: subject
+`Claim your business record: {legal name}`, a plain-text body from `FileOutboxClaimMailer` that says "has a record with the City" and prints
+the expiry as `2026-11-28 14:05:00Z`. DELTA D8 replaces the body.
+
+**Subject (kept, the e2e reads by recipient and name):** `Claim your business record: {legal name}`
+
+**Body, plain text, one link, no HTML part:**
+
+```text
+Hello,
+
+{Tenant.Name} has a record for {legal name}. Use the link below to claim it, set a password,
+and keep its details up to date.
+
+{link}
+
+The link works once and expires on {Nov 28, 2026 at 2:05 PM UTC}. If you did not expect this
+email, you can ignore it: nothing changes unless you open the link.
+
+Questions? {Email support_email. Call support_phone.}
+{Tenant.Name}
+```
+
+| ID | Kind | Change |
+| --- | --- | --- |
+| D8 | DELTA | Body as above. `{Tenant.Name}` replaces the hard-coded "the City" (W3.2 round 1 item 11 fixed the pages, not the message). Expiry is a date and a time with the zone written ("UTC"), not an ISO string. The contact line uses the tenant's `support_email` and `support_phone`; a missing one is omitted, and with neither the line is dropped (nothing invented). The link is the only link; the business and tenant names are plain text, never part of it. `ClaimInvitationMessage` needs `TenantName`, `SupportEmail`, `SupportPhone` (the mailer's owner builds them). |
+
+Assertions: the outbox file's `text` contains the tenant's display name, the legal name, exactly one link, `expires on` and `If you did not expect this`; it does not contain `the City` unless that is the tenant's name, and the expiry contains no `T` separator and no `Z`.
 
 ---
 
