@@ -212,7 +212,7 @@ public sealed class PublicAttachmentTests(PorticoFixture fx)
 
         var response = await page.PostMultipartAsync(client, Commercial, PublicForms.ValidCommercial(name), [Pdf("huge.pdf", big)]);
 
-        await AssertRefusedAsync(response, name, tenant, docs, files, "huge.pdf is larger than 10 MB");
+        await AssertRefusedAsync(response, name, tenant, docs, files, "huge.pdf is 10.1 MB. Each file can be up to 10 MB. Choose a smaller file.");
     }
 
     [Fact]

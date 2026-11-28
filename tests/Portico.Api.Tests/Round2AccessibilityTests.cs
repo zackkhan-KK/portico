@@ -30,15 +30,15 @@ public sealed class Round2AccessibilityTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task The_413_page_says_Error_in_its_title_names_the_limits_per_file_and_per_set_and_links_back_to_the_form()
+    public async Task The_413_page_says_Error_in_its_title_names_the_cap_not_per_file_numbers_that_may_be_false_and_offers_Back_then_a_blank_form()
     {
         var html = await TooLargePageAsync("/register/commercial_registration");
 
         Assert.Matches("<title>Error: [^<]*</title>", html);
-        Assert.Contains("Back to the form", html);
-        Assert.Matches("<a href=\"/register/commercial_registration\">Back to the form</a>", html);
-        Assert.Contains("10 MB", html);                                   // each file
-        Assert.Contains("5 files", html);                                 // how many
+        Assert.Contains("browser's Back button", html);                   // the way that keeps the answers, first (W2.10, W9's spec P5)
+        Assert.Matches("<a href=\"/register/commercial_registration\">Or start a new blank form</a>", html);
+        Assert.DoesNotContain("10 MB", html);                             // a form may allow less than the default per file: the page says only what it knows
+        Assert.DoesNotContain("5 files", html);
         Assert.Contains("Nothing was saved", html);
         Assert.Single(Regex.Matches(html, "<h1>"));
     }
@@ -49,7 +49,7 @@ public sealed class Round2AccessibilityTests(PorticoFixture fx)
         var elsewhere = await TooLargePageAsync("/api/anything/else");
         var odd = await TooLargePageAsync("/register/x\"><script>alert(1)</script>");
 
-        Assert.DoesNotContain("Back to the form", elsewhere);              // not a form: nowhere honest to send them
+        Assert.DoesNotContain("Or start a new blank form", elsewhere);      // not a form: nowhere honest to send them
         Assert.DoesNotContain("<script>", odd);
     }
 

@@ -79,14 +79,14 @@ test.describe('public form: request limits on the served app', () => {
     expect(res.text).toContain('payload_too_large');
   });
 
-  test('5 MB urlencoded is a 413 page in plain words and stores nothing', async ({ baseURL }, testInfo) => {
+  test('5 MB urlencoded is a complete 413 page in plain words and stores nothing, with NO Expect: 100-continue (a browser sends none)', async ({ baseURL }, testInfo) => {
     const { baseURL: base, insecure } = await run(testInfo, baseURL);
     const before = counts();
     const body = 'f.legal_name=' + 'x'.repeat(5 * MB);
 
-    // Expect: 100-continue, as for the 57 MB post below: the declared length is over the cap, so the server answers on the headers alone and not one body byte is on the wire for its
-    // close to race (a 5 MB body written at once leaves megabytes unread at the server's close, and the RST can overtake the 413: W2.8.1).
-    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body), Expect: '100-continue' }, (req) => writeInPieces(req, [Buffer.from(body)]));
+    // The whole 5 MB is on the wire when the server answers, as for a browser. The server reads and discards what it will not use (up to a bound) before it closes, so its close finds nothing
+    // unread, no reset is sent, and the 413 arrives (W2.10, gap 27: this test used to need Expect: 100-continue to stay green, which hid that a visitor could see "connection reset").
+    const res = await rawRequest(base, insecure, 'POST', PATH, { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) }, (req) => writeInPieces(req, [Buffer.from(body)]));
 
     expect(res.status).toBe(413);
     expect(res.headers['content-type']).toContain('text/html');
@@ -127,13 +127,13 @@ test.describe('public form: request limits on the served app', () => {
     });
   }
 
-  test('a 57 MB multipart post that declares its length is a 413 page and stores nothing', async ({ baseURL }, testInfo) => {
+  test('a 57 MB multipart post that declares its length is a complete 413 page and stores nothing, with NO Expect: 100-continue', async ({ baseURL }, testInfo) => {
     const { baseURL: base, insecure } = await run(testInfo, baseURL);
     const before = counts();
     const head = Buffer.from(filePartHead('f.documents', 'huge.pdf')), body = pdf(57 * MB), end = Buffer.from(tail);
 
     const res = await rawRequest(base, insecure, 'POST', PATH,
-      { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': head.length + body.length + end.length, Expect: '100-continue' },
+      { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': head.length + body.length + end.length },
       (req) => writeInPieces(req, [head, body, end]));
 
     expect(res.status).toBe(413);

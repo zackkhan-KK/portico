@@ -55,6 +55,9 @@ public sealed record AttachmentRules(int MaxFiles, long MaxBytes, IReadOnlyList<
         return mb >= 1 ? $"{(mb % 1 == 0 ? mb.ToString("0") : mb.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))} MB" : $"{Math.Max(1, bytes / 1024)} KB";
     }
 
+    /// <summary>W2.10 red stub.</summary>
+    public static string FormatSizeAgainst(long bytes, long limit) => FormatSize(bytes);
+
     public static string Plural(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
 
     private static string JoinOr(IReadOnlyList<string> items) => items.Count switch

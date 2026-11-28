@@ -54,7 +54,7 @@ public sealed class Round3AccessibilityTests(PorticoFixture fx)
     // ---- "Back to the form" says what it does ----------------------------------------------------------------
 
     [Fact]
-    public async Task The_back_link_on_a_413_says_it_starts_a_blank_form()
+    public async Task The_way_back_on_a_413_is_the_browsers_Back_button_first_and_a_link_that_says_it_starts_a_blank_form()
     {
         var client = fx.ClientFor(PublicForms.Slug);
         await PublicForms.EnsureSeededAsync(fx);
@@ -70,8 +70,8 @@ public sealed class Round3AccessibilityTests(PorticoFixture fx)
 
         var html = await response.Content.ReadAsStringAsync();
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
-        Assert.Matches("<a href=\"/register/commercial_registration\">Back to the form</a>", html);
-        Assert.Contains("starts a blank form", html);
+        Assert.Matches("<a href=\"/register/commercial_registration\">Or start a new blank form</a>", html);
+        Assert.Contains("browser's Back button", html);
     }
 
     // ---- the stylesheet ----------------------------------------------------------------

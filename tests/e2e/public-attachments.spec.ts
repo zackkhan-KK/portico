@@ -21,10 +21,11 @@ const runInfo = async (testInfo: import('@playwright/test').TestInfo, baseURL: s
 test.describe('public form: the file control', () => {
   test.beforeEach(async ({ surfaces }) => surfaces.require(['ui:public-form', 'api:public-forms']));
 
-  test('the live region for file messages is in the HTML the server sends, before any script runs', async ({ request }) => {
+  test('the live region for file messages is the status line alone, and it is in the HTML the server sends, before any script runs', async ({ request }) => {
     const html = await (await request.get(ROUTES.publicForm(FORM))).text();
-    expect(html).toMatch(/<div[^>]*class="file-state"[^>]*aria-live="polite"/);
-    expect(html).toMatch(/id="field-documents-status"/);
+    expect(html).toMatch(/<p[^>]*id="field-documents-status"[^>]*role="status"|<p[^>]*role="status"[^>]*id="field-documents-status"/);
+    expect(html).not.toMatch(/class="file-state"[^>]*aria-live/);          // the list is not announced again whenever the choice changes
+    expect(html).not.toContain('aria-live');
   });
 
   test('a file that is too big is named, says what to do, and marks the INPUT invalid until it is fixed', async ({ page }) => {
@@ -32,16 +33,17 @@ test.describe('public form: the file control', () => {
     const input = page.locator(FIELD);
     await input.setInputFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: mb(11) });
 
-    await expect(page.locator('#field-documents-files li')).toContainText('scan.pdf');
-    await expect(page.locator('#field-documents-files li')).toContainText('larger than 10 MB. Choose a smaller file.');
-    await expect(page.locator('#field-documents-status')).toHaveText('Fix the problems listed before you submit.');
+    // mb(11) is 11 MB plus the PDF's head and tail bytes, so over 11 MB, and a size over its limit rounds UP: 11.1 MB.
+    await expect(page.locator('#field-documents-files li')).toContainText('scan.pdf (11.1 MB)');
+    await expect(page.locator('#field-documents-error')).toContainText('scan.pdf is 11.1 MB. Each file can be up to 10 MB. Choose a smaller file.');
+    await expect(page.locator('#field-documents-status')).toHaveText('1 of 1 files cannot be sent. Each problem is listed below.');
     await expect(input).toHaveAttribute('aria-invalid', 'true');
-    await expect(input).toHaveAttribute('aria-describedby', /field-documents-status/);
+    await expect(input).toHaveAttribute('aria-describedby', /field-documents-error/);
 
     await input.setInputFiles(tinyPdf('scan.pdf'));
     await expect(page.locator('#field-documents-status')).toHaveText('1 file chosen.');
     await expect(input).not.toHaveAttribute('aria-invalid', /.*/);
-    expect((await input.getAttribute('aria-describedby')) ?? '').not.toContain('field-documents-status');
+    expect((await input.getAttribute('aria-describedby')) ?? '').not.toContain('field-documents-error');
   });
 
   test('too many files says how many to choose again', async ({ page }) => {
@@ -164,11 +166,15 @@ test.describe('public form: the file control', () => {
 
     expect(await page.title()).toMatch(/^Error: /);
     await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
-    await expect(page.getByText(/up to 10 MB/)).toBeVisible();
-    await expect(page.getByText(/up to 5 files/)).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Back to the form' })).toHaveAttribute('href', ROUTES.publicForm(FORM));
-    await expect(page.getByText(/starts a blank form/)).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('What you sent is too large');
+    await expect(page.getByText(/Nothing was saved\. The most we can accept in one go is 56 MB/)).toBeVisible();
+    await expect(page.getByText(/browser's Back button/)).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Or start a new blank form' })).toHaveAttribute('href', ROUTES.publicForm(FORM));
+    expect(res.text).not.toContain('10 MB');                                     // a form may allow less per file: the page says only what it knows
+    expect(res.text).not.toContain('5 files');
     await a11y('413 page');
+    await page.setViewportSize({ width: 320, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   });
 
   /** The page a visitor lands on after the server refuses a file (renamed program with a 100-character name). */
