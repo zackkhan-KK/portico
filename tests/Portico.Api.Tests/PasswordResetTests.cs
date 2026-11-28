@@ -240,6 +240,7 @@ public sealed class PasswordResetTests(PorticoFixture fx)
         var client = Client(host);
         var owner = await OwnerAsync("Mailer Down Co");
         var cookie = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
+        if (Directory.Exists(host.OutboxPath)) Directory.Delete(host.OutboxPath, true);           // (the host may have made the empty directory at startup)
         File.WriteAllText(host.OutboxPath, "a file where the outbox directory should be");         // the file mailer cannot create its directory: it throws
 
         var failed = await BusinessLogin.PostAsync(client, StaffPath(owner.BusinessId!.Value), null, cookie);
@@ -523,7 +524,7 @@ public sealed class PasswordResetTests(PorticoFixture fx)
     }
 
     [Theory]
-    [InlineData("short pass 1", "11 characters")]
+    [InlineData("elevenchars", "11 characters")]
     [InlineData("", "empty")]
     [InlineData(null, "absent")]
     public async Task A_password_that_is_too_short_or_missing_is_400_on_the_password_field_and_the_link_still_works(string? password, string why)
@@ -540,7 +541,7 @@ public sealed class PasswordResetTests(PorticoFixture fx)
         Assert.Equal("validation_failed", doc.RootElement.GetProperty("error").GetProperty("code").GetString());
         Assert.True(doc.RootElement.GetProperty("error").GetProperty("fields").TryGetProperty("password", out _));
         Assert.Equal(HttpStatusCode.OK, (await VerifyAsync(client, token)).StatusCode);                                 // nothing was spent
-        Assert.Equal(HttpStatusCode.Unauthorized, (await BusinessLogin.LoginAsync(client, owner.Email, "short pass 1")).Response.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await BusinessLogin.LoginAsync(client, owner.Email, password ?? "")).Response.StatusCode);   // and the rejected password did not become the password
     }
 
     [Fact]

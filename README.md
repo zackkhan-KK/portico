@@ -51,6 +51,18 @@ dotnet test        # needs Docker: spins up postgres:16 via Testcontainers
 - Pipeline and rules: `src/Portico.Api/Program.cs` header, then
   `Infrastructure/Session/SessionContextMiddleware.cs`.
 
+### A forgotten business password (gap 25), and why a real mailer comes first
+
+A `staff_admin` presses "Send a reset link" on a business with an owner account; the owner opens the link (valid once, for an hour),
+chooses a new password, and is signed out everywhere. Design: `docs/design/gap25-business-password-reset.md`; pages:
+`docs/design/surface-password-reset.md`; migration `014_password_reset.sql` (rollback `db/rollback/014_down.sql`).
+
+**The only mailer today writes each message to a file outbox (`Mail:OutboxPath`). A reset link in that file lets whoever can read it take over
+the owner's account.** The files are mode 0600 in a 0700 directory owned by the app user and are swept after 24 hours (the link itself dies after
+one hour), but that is a hygiene measure, not a delivery: **a real mailer (PILOT-READINESS gap 12) is required before real owners are sent reset
+links.** Until then use it only with accounts you own. A real mailer implements `SendAsync(PasswordResetMessage, ...)` on `IClaimMailer`; an
+implementation that does not fails closed (the request is a 500 and nothing is stored).
+
 ## Layout
 
 ```

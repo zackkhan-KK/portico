@@ -89,6 +89,9 @@ services.AddSingleton<IEndpointModule, BusinessAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffSubmissionsEndpoints>();
 services.AddSingleton<IEndpointModule, ClaimInvitationEndpoints>();
 services.AddSingleton<InvitationThrottle>();
+services.AddSingleton<IEndpointModule, PasswordResetIssueEndpoints>();      // gap 25: a staff admin sends an owner a reset link
+services.AddSingleton<IEndpointModule, BusinessPasswordResetEndpoints>();   // gap 25: the owner's look-up and the new password
+services.AddSingleton<PasswordResetThrottle>();                             // its own counters: a reset and an invitation never spend each other's cooldown
 
 // Claim invitations are delivered through ONE interface. The only implementation writes to a local file outbox
 // (Mail:OutboxPath); a real mail provider is an owner decision and replaces this one registration.

@@ -17,6 +17,18 @@ public sealed class SessionContext
     public bool IsEstablished { get; private set; }
     public Guid TenantId { get; private set; }
     public string TenantSlug { get; private set; } = "";
+
+    /// <summary>The tenant's display name and public support contact, as resolve_tenant returned them this request (the portico_auth role reads no table, so this is how a message names its sender).</summary>
+    public string TenantName { get; private set; } = "";
+    public string? SupportEmail { get; private set; }
+    public string? SupportPhone { get; private set; }
+
+    internal void SetTenantDetails(string name, string? supportEmail, string? supportPhone)
+    {
+        TenantName = name;
+        SupportEmail = supportEmail;
+        SupportPhone = supportPhone;
+    }
     public ActorType Actor { get; private set; }
     public Guid? StaffId { get; private set; }
     public StaffRole? StaffRole { get; private set; }

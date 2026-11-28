@@ -800,7 +800,8 @@ do $t$ declare msg text; begin
   exception when others then msg := sqlerrm; end;
   if msg is distinct from 'token_hash_invalid' then raise exception 'FAIL [TI4] bad hash: %', coalesce(msg, '(accepted)'); end if;
   msg := null;
-  begin perform * from token_issue(current_setting('t010.ta')::uuid, 'password_reset', current_setting('t010.h_refuse'), null, null);
+  -- (014 gave 'password_reset' a branch of its own; 'staff_invitation' is a purpose auth_token allows and no function here issues)
+  begin perform * from token_issue(current_setting('t010.ta')::uuid, 'staff_invitation', current_setting('t010.h_refuse'), null, null);
   exception when others then msg := sqlerrm; end;
   reset role;
   if msg is distinct from 'token_purpose_invalid' then raise exception 'FAIL [TI4] bad purpose: %', coalesce(msg, '(accepted)'); end if;

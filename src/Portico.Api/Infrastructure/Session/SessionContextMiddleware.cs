@@ -49,13 +49,14 @@ public sealed class SessionContextMiddleware(RequestDelegate next)
         var ct = ctx.RequestAborted;
         await db.BeginAsync(dataSource, ct);
 
-        var tenantId = await db.QuerySingleOrDefaultAsync<Guid?>(
-            "select id from resolve_tenant(@slug)", new { slug }, ct);
-        if (tenantId is null)
+        var tenant = await db.QuerySingleOrDefaultAsync<TenantRow>(
+            "select id, name, branding::text as branding from resolve_tenant(@slug)", new { slug }, ct);
+        if (tenant is null)
         {
             await ApiErrors.TenantNotFound().ExecuteAsync(ctx);
             return;
         }
+        Guid? tenantId = tenant.Id;
 
         // Tenant, then the actor from the validated session (or none). The same steps run again on the
         // portico_auth connection for the sign-in endpoints (AuthDb), which never trust this connection's answer.
@@ -72,6 +73,8 @@ public sealed class SessionContextMiddleware(RequestDelegate next)
                 session.SetAnonymous(tenantId.Value, slug);
                 break;
         }
+        var (supportEmail, supportPhone) = SupportContact(tenant.Branding);
+        session.SetTenantDetails(tenant.Name, supportEmail, supportPhone);
 
         var path = ctx.Request.Path;
         if ((path.StartsWithSegments("/api/staff") && !session.IsStaff)
@@ -108,6 +111,24 @@ public sealed class SessionContextMiddleware(RequestDelegate next)
             default:
                 return null;
         }
+    }
+
+    private sealed record TenantRow(Guid Id, string Name, string? Branding);
+
+    /// <summary>The tenant's public support email and phone from its branding (tenant.branding), each null when absent or blank.</summary>
+    private static (string? Email, string? Phone) SupportContact(string? branding)
+    {
+        if (string.IsNullOrWhiteSpace(branding)) return (null, null);
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(branding);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return (null, null);
+            string? Read(string name) =>
+                doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString())
+                    ? v.GetString()!.Trim() : null;
+            return (Read("support_email"), Read("support_phone"));
+        }
+        catch (System.Text.Json.JsonException) { return (null, null); }
     }
 
     internal sealed record Validated(Guid SessionId, string ActorType, Guid? StaffId, Guid? AccountId, string? StaffRole, string? DisplayName)

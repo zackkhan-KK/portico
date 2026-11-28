@@ -1,0 +1,59 @@
+79fff16950e4a5c76c7cc6824e7ca3405aedf3df
+# command: DB=w13_red_db_25586 ./setup.sh   (PGHOST=127.0.0.1 PGPORT=55613 PGUSER=postgres)
+WARNING: PORTICO_AUTH_PASSWORD is not set. portico_auth stays NOLOGIN, so sign-in cannot work: the API refuses to start without ConnectionStrings:Auth.
+registration ok: every db suite, Playwright spec and .NET test project is wired into what CI runs
+==> creating database w13_red_db_25586
+==> migrations
+    db/migrations/001_schema.sql
+    db/migrations/002_rls.sql
+    db/migrations/003_fixes.sql
+    db/migrations/004_public_functions.sql
+    db/migrations/005_hardening.sql
+    db/migrations/006_auth_audit.sql
+    db/migrations/007_staff_login_result.sql
+    db/migrations/008_definer_hardening.sql
+    db/migrations/009_business_write_split.sql
+    db/migrations/010_sessions_tokens.sql
+    db/migrations/990_role_grants.sql
+==> seed
+    Lake Forest tenant and both form definitions loaded
+==> test suites (one database per suite, from migrations)
+---- definer_008: output (database w13_red_db_25586_t_definer_008 kept for inspection) ----
+psql:db/tests/definer_008_test.sql:59: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+psql:db/tests/definer_008_test.sql:105: ERROR:  FAIL [S1a] the security definer functions are exactly the twenty-five expected (thirteen from 008, eleven from 010, one from 014); differences: reset_business_password(uuid,text,text) is expected but not security definer : condition was f
+---- sessions_010: output (database w13_red_db_25586_t_sessions_010 kept for inspection) ----
+psql:db/tests/sessions_010_test.sql:156: NOTICE:  pass  [P1] portico_app may select app_session and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:163: NOTICE:  pass  [P2] portico_app may select auth_token and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:170: NOTICE:  pass  [P3] portico_app may select login_attempt and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:178: NOTICE:  pass  [P4] portico_app may select claim_token and may not insert, update, delete or truncate it
+psql:db/tests/sessions_010_test.sql:185: NOTICE:  pass  [P5] portico_app may select business_account and may not insert, update or delete it (accounts exist only through register_business_account)
+psql:db/tests/sessions_010_test.sql:191: NOTICE:  pass  [E1] PUBLIC may execute no security definer function
+psql:db/tests/sessions_010_test.sql:207: NOTICE:  pass  [E2] portico_app may execute exactly its pinned definer functions (nine)
+psql:db/tests/sessions_010_test.sql:222: ERROR:  FAIL [E3] portico_auth may execute exactly its pinned definer functions (fifteen) : condition was f
+---- password_reset_014: output (database w13_red_db_25586_t_password_reset_014 kept for inspection) ----
+psql:db/tests/password_reset_014_test.sql:188: ERROR:  FAIL [I1] a reviewer issued (or was refused for another reason): 22023 token_purpose_invalid
+---- rollback_008: output (database w13_red_db_25586_t_rollback_008 kept for inspection) ----
+ROLLBACK CHECK FAILED: the suite is not green BEFORE the rollback: psql:db/tests/definer_008_test.sql:105: ERROR:  FAIL [S1a] the security definer functions are exactly the twenty-five expected (thirteen from 008, eleven from 010, one from 014); differences: reset_business_password(uuid,text,text) is expected but not security definer : condition was f
+---- rollback_010: output (database w13_red_db_25586_t_rollback_010 kept for inspection) ----
+ROLLBACK 010 CHECK FAILED: after applying 010 and 990 twice: the suite is not green: psql:db/tests/sessions_010_test.sql:222: ERROR:  FAIL [E3] portico_auth may execute exactly its pinned definer functions (fifteen) : condition was f
+---- rollback_014: output (database w13_red_db_25586_t_rollback_014 kept for inspection) ----
+psql: error: db/rollback/990_before_014.sql: No such file or directory
+
+  isolation        10/10  ok
+  security_003     20/20  ok
+  hardening_005    12/12  ok
+  auth_audit_006   7/7  ok
+  staff_login_007  21/21  ok
+  definer_008      1/105  FAILED (psql exit 3)
+  sessions_010     7/184  FAILED (psql exit 3)
+  control_coverage 187/187  ok
+  write_split_009  77/77  ok
+  password_reset_014 0/50  FAILED (psql exit 3)
+  rollback_008     FAILED
+  rollback_009     down file ok, suite fails on [B1]
+  rollback_010     FAILED
+  rollback_014     FAILED
+  grants_990       applies three times with portico_scanner present
+
+TESTS FAILED: at least one suite did not pass with its exact expected count.
+# exit: 1

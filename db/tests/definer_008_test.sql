@@ -236,8 +236,8 @@ from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on
 where n.nspname = 'public' and c.relkind = 'r' and a.attnum > 0 and not a.attisdropped
   and has_column_privilege('portico_definer', c.oid, a.attnum, 'update') \gset s5c_
 select pg_temp.s008_assert_true(
-  :'s5c_s5_upd' = 'app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.status, claim_token.consumed_at, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, upload_intent.consumed_at',
-  '[S5] column-level UPDATE is exactly the fourteen columns listed in the check above (five from 008, nine from 010); got: ' || :'s5c_s5_upd');
+  :'s5c_s5_upd' = 'app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.password_changed_at, business_account.password_hash, business_account.status, claim_token.consumed_at, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, upload_intent.consumed_at',
+  '[S5] column-level UPDATE is exactly the sixteen columns listed in the check above (five from 008, nine from 010, two from 014); got: ' || :'s5c_s5_upd');
 
 -- SELECT on tenant is column level: id, slug, name, branding and nothing else.
 select coalesce(string_agg(a.attname, ', ' order by a.attname), 'none') as s5_ten

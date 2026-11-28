@@ -38,8 +38,9 @@ namespace Portico.Api.Features.Auth;
 public sealed class BusinessAuthEndpoints : IEndpointModule
 {
     private const int MaxEmailLength = 320;
-    private const int MaxPasswordLength = 1024;
-    private const int MinNewPasswordLength = 12;
+    /// <summary>The account password policy, one place: claim, sign-in and the password reset (gap 25) all use these two numbers.</summary>
+    public const int MaxPasswordLength = 1024;
+    public const int MinNewPasswordLength = 12;
     private const int MaxTokenLength = 256;
 
     public sealed record ClaimVerifyRequest(string? Token);

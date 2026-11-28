@@ -1,0 +1,136 @@
+-- The 990 role-grants file as it was BEFORE 014 (this branch's db/migrations/990_role_grants.sql at 2d5c0a9a, W1.1e.2), kept so the rollback of 014 can restore the
+-- previous per-role EXECUTE lists exactly (docs/reviews/role-grants-contract.md, point 6). Applied by db/tests/rollback_014_check.sh after 014_down.sql; an operator
+-- rolling 014 back by hand does the same: apply 990_down.sql, 014_down.sql, then this file.
+-- NOTHING BELOW THE NEXT LINE IS EDITED: it is the previous 990, byte for byte. AT INTEGRATION, when 011 to 013 have added their pins to 990, REFRESH THIS FILE FROM
+-- THE INTEGRATED 990 MINUS THE ONE reset_business_password LINE (git show <integration>:db/migrations/990_role_grants.sql), in the same commit as the merge.
+
+-- Portico 990: the ONLY place the per-role EXECUTE lists are pinned and applied. Runs last (lexical order), on every
+-- migrate, and is idempotent. See docs/reviews/role-grants-contract.md.
+--
+-- WHY A FILE OF ITS OWN. 010 used to pin the lists itself and raise if a named function did not exist. A later migration
+-- that replaces a signature (or adds a function) would make a SECOND apply of the chain abort in 010, and the startup
+-- guard would refuse to boot. Pinning in the newest file fixes that: it always sees the final schema. Every migration
+-- still does `revoke ... from public` on the functions it creates, so the gap between that migration and this file is
+-- default-deny.
+--
+-- WHAT IT DOES, each time it runs
+--   1. Raises if a listed signature does not exist (it is the newest file and must match the schema), and if a
+--      security-definer function in public is listed for NO role and not on the explicit "executable by nobody" list:
+--      a new function must be placed here deliberately.
+--   2. Revokes EXECUTE on every security-definer function in public from PUBLIC, portico_app, portico_auth (and
+--      portico_scanner when it exists).
+--   3. Grants exactly the pinned signatures to each role.
+--   4. Records the pin in role_execute_pin, the single list that DbRoleGuard reads at startup and that sessions_010
+--      [E2]/[E3] compare against. portico_app can read it; nothing but a superuser can write it.
+--
+-- WHO MAY EXECUTE WHAT
+--   portico_app   the request path: public forms, the tenant bootstrap, session_validate (the middleware), logout.
+--   portico_auth  sign-in and claim: the ONLY role that can execute session_create and token_issue, and the lockout,
+--                 account-creating and enumeration-capable functions (see 010's header for why).
+--   nobody        resolve_session (005, retired) and the email-change trigger function.
+--
+-- ADDING OR REPLACING A SECURITY-DEFINER FUNCTION: edit the lists below in the same commit as the migration that does it.
+-- ROLLBACK: db/rollback/990_down.sql drops role_execute_pin and nothing else; roll the migration that changed the lists
+-- back, restore the previous version of this file, and re-run it.
+
+begin;
+
+do $r$
+begin
+  if not (select rolsuper from pg_roles where rolname = current_user) then
+    raise exception '990 must run as a superuser (current role: %)', current_user;
+  end if;
+  if (select count(*) from pg_roles where rolname in ('portico_definer', 'portico_app', 'portico_auth')) <> 3 then
+    raise exception '990 needs portico_definer, portico_app and portico_auth: apply 002, 008 and 010 first';
+  end if;
+end $r$;
+
+create table if not exists role_execute_pin (
+  role_name text not null check (role_name in ('portico_app', 'portico_auth', 'portico_scanner')),
+  signature text not null,
+  primary key (role_name, signature)
+);
+revoke all on role_execute_pin from public;
+revoke all on role_execute_pin from portico_app, portico_auth;
+grant select on role_execute_pin to portico_app;
+-- portico_auth holds NO table privilege of any kind, this one included (DbRoleGuard and sessions_010 [X2] pin that).
+-- The startup guard reads both roles' pins over the portico_app connection.
+
+do $r$
+declare
+  pins constant text[][] := array[
+    -- role,           signature
+    ['portico_app',  'get_active_form(uuid,text)'],
+    ['portico_app',  'issue_upload_intent(uuid,text,bigint,text)'],
+    ['portico_app',  'list_active_forms(uuid)'],
+    ['portico_app',  'public_submit(uuid,text,jsonb,jsonb,text[],text,inet)'],
+    ['portico_app',  'record_app_auth_event(uuid,text,citext,inet,jsonb)'],
+    ['portico_app',  'resolve_tenant(text)'],
+    ['portico_app',  'session_revoke(uuid,text)'],
+    ['portico_app',  'session_revoke_all(uuid,text)'],
+    ['portico_app',  'session_validate(uuid,text)'],
+
+    ['portico_auth', 'begin_business_login(uuid,citext)'],
+    ['portico_auth', 'begin_staff_login(uuid,citext)'],
+    ['portico_auth', 'claim_business(uuid,text)'],
+    ['portico_auth', 'record_auth_event(uuid,text,citext,inet,jsonb)'],
+    ['portico_auth', 'record_business_login_failure(uuid,uuid)'],
+    ['portico_auth', 'record_login_attempt(uuid,text,citext,boolean,inet)'],
+    ['portico_auth', 'record_staff_login_failure(uuid,uuid)'],
+    ['portico_auth', 'register_business_account(uuid,text,text)'],
+    ['portico_auth', 'resolve_business_login(uuid,citext)'],
+    ['portico_auth', 'resolve_staff_login(uuid,citext)'],
+    ['portico_auth', 'session_create(uuid,text,inet,text,text)'],
+    ['portico_auth', 'session_validate(uuid,text)'],
+    ['portico_auth', 'token_consume(uuid,text,text,boolean)'],
+    ['portico_auth', 'token_issue(uuid,text,text,uuid,citext)']
+  ];
+  -- Security-definer functions that NO login role may execute (listed so that "not pinned" is a decision, not an omission).
+  nobody constant text[] := array['resolve_session(uuid,text)', 'invalidate_claim_tokens_on_email_change()'];
+  i int; sig text; p record; r text;
+  roles text[] := array['portico_app', 'portico_auth'];
+begin
+  if exists (select 1 from pg_roles where rolname = 'portico_scanner') then roles := array_append(roles, 'portico_scanner'::text); end if;
+
+  -- 1. Every listed signature must exist.
+  for i in 1 .. array_length(pins, 1) loop
+    if to_regprocedure(pins[i][2]) is null then
+      raise exception '990: % is pinned for % but does not exist; edit the lists in 990 together with the migration that changed it', pins[i][2], pins[i][1];
+    end if;
+  end loop;
+  foreach sig in array nobody loop
+    if to_regprocedure(sig) is null then raise exception '990: % is on the executable-by-nobody list but does not exist', sig; end if;
+  end loop;
+
+  -- 1b. No security-definer function may be left out of the decision.
+  for p in
+    select pr.oid::regprocedure::text as sig
+    from pg_proc pr join pg_namespace n on n.oid = pr.pronamespace
+    where n.nspname = 'public' and pr.prosecdef
+  loop
+    if not exists (select 1 from generate_subscripts(pins, 1) g where pins[g][2] = p.sig) and p.sig <> all (nobody) then
+      raise exception '990: security-definer function % is neither pinned to a role nor on the executable-by-nobody list', p.sig;
+    end if;
+  end loop;
+
+  -- 2. Take everything away from everybody, then 3. grant exactly the pin.
+  for p in
+    select pr.oid::regprocedure as fn
+    from pg_proc pr join pg_namespace n on n.oid = pr.pronamespace
+    where n.nspname = 'public' and pr.prosecdef
+  loop
+    execute format('revoke all on function %s from public', p.fn);
+    foreach r in array roles loop execute format('revoke all on function %s from %I', p.fn, r); end loop;
+  end loop;
+  for i in 1 .. array_length(pins, 1) loop
+    execute format('grant execute on function %s to %I', pins[i][2], pins[i][1]);
+  end loop;
+
+  -- 4. The pin, as data.
+  delete from role_execute_pin;
+  for i in 1 .. array_length(pins, 1) loop
+    insert into role_execute_pin (role_name, signature) values (pins[i][1], pins[i][2]);
+  end loop;
+end $r$;
+
+commit;

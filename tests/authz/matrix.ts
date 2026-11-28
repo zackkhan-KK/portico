@@ -98,4 +98,20 @@ export const MATRIX: Record<string, MatrixRow> = {
   'GET /api/staff/businesses/{id}': { params: { id: 'anyBusinessId' }, expect: staff(200, 200, 200) },
   'POST /api/staff/exports': { body: { scope: 'businesses', format: 'csv' }, expect: staff(403, 403, 202) },
   'POST /api/staff/businesses/{id}/claim-invitations': { params: { id: 'unclaimedBusinessId' }, expect: staff(403, 202, 202), why: 'reviewer and admin; a viewer is 403' },
+  'POST /api/staff/businesses/{id}/password-resets': {
+    params: { id: 'ownedBusinessId' },
+    expect: staff(403, 403, 202),
+    why: 'gap 25: staff_admin only (a reviewer is 403: a misused reset is an account takeover); the owned business has an account; every other audience is 401',
+  },
+  'GET /api/staff/businesses/{id}/password-resets': { params: { id: 'ownedBusinessId' }, expect: staff(403, 403, 200), why: 'gap 25: the same gate as the POST; reads when the last link was sent' },
+  'POST /api/auth/business/password-reset/verify': {
+    body: { token: 'authz-matrix-not-a-token' },
+    expect: all(410),
+    why: 'gap 25: an unknown link must be indistinguishable from an expired one',
+  },
+  'POST /api/auth/business/password-reset/complete': {
+    body: { token: 'authz-matrix-not-a-token', password: 'Matrix-probe-0000' },
+    expect: all(410),
+    why: 'gap 25: the link is checked first, so a dead link is a 410 for every audience',
+  },
 };

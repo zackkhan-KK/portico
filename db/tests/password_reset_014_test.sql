@@ -481,31 +481,38 @@ select pg_temp.p014_true(
   (select count(*) from auth_token where token_hash in (:'h3', :'h4', :'h5', :'h6') and consumed_at is null) = 4,
   '[D4] and none of them burned the dead link either (nothing was written)');
 
--- Another tenant's context cannot use this tenant's link (same hash, wrong tenant).
-select set_config('app.tenant_id', :'tb', false);
+-- Another tenant's context cannot use this tenant's LIVE link (same hash, wrong tenant), neither by being tenant B nor by naming tenant A.
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st_admin', false);
+set role portico_auth;
+do $t$ begin perform * from token_issue(current_setting('t014.ta')::uuid, 'password_reset', current_setting('t014.h7'), current_setting('t014.b_second')::uuid, null); end $t$;
+reset role;
+select set_config('app.actor_type', '', false), set_config('app.staff_id', '', false), set_config('app.tenant_id', :'tb', false);
 set role portico_auth;
 do $t$
 declare msg text; st text;
 begin
-  begin perform reset_business_password(current_setting('t014.tb')::uuid, current_setting('t014.h3'), '$argon2id$cross-tenant');
+  begin perform reset_business_password(current_setting('t014.tb')::uuid, current_setting('t014.h7'), '$argon2id$cross-tenant');
   exception when others then msg := sqlerrm; st := sqlstate; end;
   if st is distinct from '22023' or msg is distinct from 'token_invalid' then
-    raise exception 'FAIL [D5] tenant B used tenant A''s link: % %', st, coalesce(msg, '(accepted)'); end if;
+    raise exception 'FAIL [D5] tenant B used tenant A''s live link: % %', st, coalesce(msg, '(accepted)'); end if;
   msg := null; st := null;
-  begin perform * from token_consume(current_setting('t014.tb')::uuid, 'password_reset', current_setting('t014.h3'), false);
+  begin perform * from token_consume(current_setting('t014.tb')::uuid, 'password_reset', current_setting('t014.h7'), false);
   exception when others then msg := sqlerrm; st := sqlstate; end;
   if st is distinct from '22023' or msg is distinct from 'token_invalid' then
-    raise exception 'FAIL [D5] tenant B looked up tenant A''s link: % %', st, coalesce(msg, '(accepted)'); end if;
+    raise exception 'FAIL [D5] tenant B looked up tenant A''s live link: % %', st, coalesce(msg, '(accepted)'); end if;
   msg := null; st := null;
-  begin perform reset_business_password(current_setting('t014.ta')::uuid, current_setting('t014.h3'), '$argon2id$cross-tenant');   -- naming A while the context is B
+  begin perform reset_business_password(current_setting('t014.ta')::uuid, current_setting('t014.h7'), '$argon2id$cross-tenant');   -- naming A while the context is B
   exception when others then msg := sqlerrm; st := sqlstate; end;
-  if msg is null then raise exception 'FAIL [D5] a call naming tenant A under tenant B''s context was accepted'; end if;
-  raise notice 'pass  [D5] a link of tenant A cannot be used in tenant B''s context, nor by naming tenant A from tenant B''s';
+  if st is distinct from '42501' or msg is distinct from 'tenant_mismatch' then
+    raise exception 'FAIL [D5] a call naming tenant A under tenant B''s context was not tenant_mismatch: % %', st, coalesce(msg, '(accepted)'); end if;
+  raise notice 'pass  [D5] a LIVE link of tenant A cannot be used in tenant B''s context (token_invalid), nor by naming tenant A from tenant B''s (tenant_mismatch)';
 end $t$;
 reset role;
 select set_config('app.tenant_id', :'ta', false);
-select pg_temp.p014_true((select password_hash = '$argon2id$changed-elsewhere' from business_account where id = :'ac_chg'::uuid),
-  '[D6] and tenant A''s account is unchanged');
+select pg_temp.p014_true(
+  (select password_hash = '$argon2id$old' from business_account where id = :'ac_second'::uuid)
+  and (select consumed_at is null from auth_token where token_hash = :'h7'),
+  '[D6] and tenant A''s account is unchanged and its link was neither used nor burned');
 
 -- ===========================================================================
 -- Privileges and the existing purposes

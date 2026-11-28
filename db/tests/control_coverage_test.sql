@@ -268,9 +268,9 @@ insert into app_session (tenant_id, actor_type, staff_id, account_id, token_hash
   (:'ta'::uuid, 'business', null,        :'acct1'::uuid, cc_hex(:'slug' || '-as-a2'), now() + interval '1 day'),
   (:'tb'::uuid, 'staff',    :'sb'::uuid, null,          cc_hex(:'slug' || '-as-b1'), now() + interval '1 day');
 insert into auth_token (tenant_id, purpose, staff_id, account_id, email, token_hash, expires_at) values
-  (:'ta'::uuid, 'password_reset',     :'sa'::uuid, null,           'sa@cc.test',    cc_hex(:'slug' || '-at-a1'), now() + interval '1 day'),
+  (:'ta'::uuid, 'password_reset',     :'sa'::uuid, null,           'sa@cc.test',    cc_hex(:'slug' || '-at-a1'), now() + interval '30 minutes'),   -- a reset link lives at most an hour (014)
   (:'ta'::uuid, 'email_verification', null,        :'acct1'::uuid, 'acct1@cc.test', cc_hex(:'slug' || '-at-a2'), now() + interval '1 day'),
-  (:'tb'::uuid, 'password_reset',     :'sb'::uuid, null,           'sb@cc.test',    cc_hex(:'slug' || '-at-b1'), now() + interval '1 day');
+  (:'tb'::uuid, 'password_reset',     :'sb'::uuid, null,           'sb@cc.test',    cc_hex(:'slug' || '-at-b1'), now() + interval '30 minutes');
 insert into login_attempt (tenant_id, actor_type, email, succeeded) values
   (:'ta'::uuid, 'staff',    'cc-la-a1@cc.test', false),
   (:'ta'::uuid, 'business', 'cc-la-a2@cc.test', false),

@@ -14,11 +14,13 @@
 // store first; this is recorded in PILOT-READINESS (gap 9).
 namespace Portico.Api.Features.Staff;
 
-public class InvitationThrottle(IConfiguration config, TimeProvider clock)
+public class InvitationThrottle(IConfiguration config, TimeProvider clock, string section = "Invitations")
 {
     private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
-    private readonly TimeSpan _cooldown = TimeSpan.FromSeconds(Math.Max(0, config.GetValue("Invitations:PerBusinessCooldownSeconds", 600)));
-    private readonly int _perStaffPerHour = Math.Max(1, config.GetValue("Invitations:PerStaffPerHour", 30));
+    // `section` names the configuration section, so a second throttle (password-reset links, PasswordResets:*) is the same code with its OWN counters and
+    // its own settings: a reset link and a claim invitation for one business never spend each other's cooldown.
+    private readonly TimeSpan _cooldown = TimeSpan.FromSeconds(Math.Max(0, config.GetValue($"{section}:PerBusinessCooldownSeconds", 600)));
+    private readonly int _perStaffPerHour = Math.Max(1, config.GetValue($"{section}:PerStaffPerHour", 30));
 
     private static readonly TimeSpan PruneEvery = TimeSpan.FromMinutes(1);
     private readonly object _gate = new();

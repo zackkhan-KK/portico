@@ -66,6 +66,10 @@ public sealed partial class PublicUrls
     public string ClaimLink(string slug, string token) =>
         $"{_scheme}://{slug}.{_domain}{_port}/account/claim?token={Uri.EscapeDataString(token)}";
 
+    /// <summary>The page a password-reset email links to (gap 25). Built from the configured host, exactly as <see cref="ClaimLink"/> is.</summary>
+    public string ResetLink(string slug, string token) =>
+        $"{_scheme}://{slug}.{_domain}{_port}/account/reset?token={Uri.EscapeDataString(token)}";
+
     [GeneratedRegex(@"^(?<scheme>https?)://\{tenant\}\.(?<domain>[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::(?<port>[0-9]{1,5}))?$", RegexOptions.IgnoreCase)]
     private static partial Regex TemplatePattern();
 

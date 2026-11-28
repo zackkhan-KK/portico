@@ -457,6 +457,90 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
 
+  /api/staff/businesses/{id}/password-resets:
+    post:
+      tags: [staff]
+      operationId: passwordResetCreate
+      summary: Send a business owner a one-time link to choose a new password (staff-assisted reset)
+      x-min-role: staff_admin
+      security: [{ staffSession: [] }]
+      description: >
+        Min role staff_admin (a reviewer is 403: a misused reset is an account takeover). Issues a single-use token valid for ONE HOUR, stored
+        hashed and bound to the owner account and its SIGN-IN address (never the business contact address), and hands the message (with the
+        link) to the mailer. A new link retires the previous open one. The raw token is NEVER in the response: staff never see the link; it
+        exists only in the message the mailer delivers (until real mail is chosen, a file outbox that anyone who can read it can use to take over
+        the account: a real mailer is required before real owners get links). 404 not_found is the ONE answer for every "cannot send": an
+        unknown id, another tenant's business, a business with no account yet, an account that is not active and verified. The issue is
+        audited (auth.password_reset_requested: ids and an expiry, never the token or an address). Throttled: one link per business per 10 minutes
+        and 30 per staff member per hour (configurable), otherwise 429 `retry_later` with `Retry-After`, decided before anything is issued, so
+        the link already sent stays valid. If the mailer fails the request is a 500 and nothing is stored.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "202":
+          description: Link queued for delivery
+          content: { application/json: { schema: { $ref: "#/components/schemas/ClaimInvitationAccepted" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [staff]
+      operationId: passwordResetStatus
+      summary: When the last reset link for this business's owner was sent
+      x-min-role: staff_admin
+      security: [{ staffSession: [] }]
+      description: >
+        Min role staff_admin. `reset_last_sent_at` is null when no link was ever made, so the page can show the 10 minute cooldown at load
+        without a failed click. 404 not_found when the business is not in this tenant or has no account.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200":
+          description: Status
+          content: { application/json: { schema: { $ref: "#/components/schemas/PasswordResetStatus" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/auth/business/password-reset/verify:
+    post:
+      tags: [business]
+      operationId: passwordResetVerify
+      summary: Is this reset link still good? (consumes nothing, names nothing)
+      description: >
+        Anonymous. An unknown, expired, already-used, replaced, wrong-tenant and account-changed link are indistinguishable (all 410
+        `reset_token_invalid`, one body). A body with no token at all is 400. Rate limited per IP like every auth endpoint.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ClaimVerifyRequest" } } }
+      responses:
+        "200":
+          description: The link is good
+          content: { application/json: { schema: { $ref: "#/components/schemas/PasswordResetVerified" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
+  /api/auth/business/password-reset/complete:
+    post:
+      tags: [business]
+      operationId: passwordResetComplete
+      summary: Choose a new password with a reset link
+      description: >
+        Anonymous. The link is checked FIRST (a dead link is 410 whatever the password). Then the password against the account policy (12 to
+        1,024 characters, 400 validation_failed with `fields.password`). Sets the password, burns the link, clears the failure count and the
+        lock, and REVOKES EVERY SESSION of the account, the one in this browser included. No session is issued: the owner signs in with the
+        new password. Audited (auth.password_reset; auth.session_revoked): ids and counts, never the token, an address or a password.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/PasswordResetCompleteRequest" } } }
+      responses:
+        "204": { description: Password changed. Every session of the account ended. No cookie is set. }
+        "400": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     staffSession:
@@ -502,6 +586,7 @@ components:
                 - sign_in_required
                 - claim_account_not_eligible
                 - claim_token_invalid
+                - reset_token_invalid
                 - validation_failed
                 - invalid_limit
                 - invalid_cursor
@@ -571,7 +656,24 @@ components:
       type: object
       required: [expires_at]
       properties:
-        expires_at: { type: string, format: date-time, description: When the invitation stops working. }
+        expires_at: { type: string, format: date-time, description: When the invitation (or reset link) stops working. }
+    PasswordResetStatus:
+      type: object
+      required: [reset_last_sent_at]
+      properties:
+        reset_last_sent_at: { type: [string, "null"], format: date-time, description: When the most recent reset link for this owner was made; null when none was. }
+    PasswordResetVerified:
+      type: object
+      required: [valid]
+      properties:
+        valid: { type: boolean, const: true }
+    PasswordResetCompleteRequest:
+      type: object
+      required: [token, password]
+      additionalProperties: false
+      properties:
+        token: { type: string, minLength: 1, maxLength: 256 }
+        password: { type: string, minLength: 12, maxLength: 1024 }
     BusinessMe:
       type: object
       required: [account, businesses]

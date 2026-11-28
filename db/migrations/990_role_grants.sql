@@ -72,6 +72,7 @@ declare
     ['portico_auth', 'record_login_attempt(uuid,text,citext,boolean,inet)'],
     ['portico_auth', 'record_staff_login_failure(uuid,uuid)'],
     ['portico_auth', 'register_business_account(uuid,text,text)'],
+    ['portico_auth', 'reset_business_password(uuid,text,text)'],
     ['portico_auth', 'resolve_business_login(uuid,citext)'],
     ['portico_auth', 'resolve_staff_login(uuid,citext)'],
     ['portico_auth', 'session_create(uuid,text,inet,text,text)'],
