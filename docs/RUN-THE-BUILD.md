@@ -151,6 +151,19 @@ A password-protected PDF can never be released: nothing can look inside it. Two 
 it to a new PDF). The application does not tell the two apart: that needs the PDF security handler's key derivation (several revisions, RC4 and AES) to test the empty password,
 which is neither small nor safe to hand-roll on the upload path. clamd, with `AlertEncrypted`, does not flag such a file (it can open it), so the scanner is not what refuses it.
 
+## Large uploads: the pre-check, the 413 and the drain (gap 27)
+
+A registrant who chooses files that are too large should never send them, and one who does should still get a page, not "connection reset".
+- **Pre-check** (`portico.js`, to `docs/design/surface-upload-precheck.md`): on choosing files the script lists them and says, in the server's own sentences, which are too large, empty,
+  too many, or too big all together (the form carries `data-max-total`, the 56 MB post cap, and `data-total-headroom`, 256 KB, both written from the guard's constants). On Submit the
+  files are rechecked from the file inputs; a problem posts NOTHING, shows the error summary and moves focus to it. The server still checks everything.
+- **The 413 page** says only what is true for every form (the cap, never "10 MB each, 5 files"), puts the browser's Back button first, then a link to a blank form.
+- **The drain** (`BodyDrain`): after the 413 is sent the server reads and throws away the rest of the body, so the close finds nothing unread (an unread body makes the operating system
+  reset the connection, and the reset can overtake the 413). Bounded: at most twice the post cap (112 MB), never past `Intake:BodyDeadlineSeconds`, nothing read for a body that
+  declares more, none for `Expect: 100-continue`. A reverse proxy in front of the app should not buffer-and-reset a refused body either; check its own limits (nginx
+  `client_max_body_size` at least the post cap, `proxy_request_buffering` as the proxy's owner decides).
+- **Not measured** (needs a person; spec checks 15 to 18): the keyboard-only pass, NVDA and VoiceOver on the input, the blocked submit and the 413 page, and forced colours.
+
 ## Never merged on trust
 
 Tenant isolation. Authorization enforcement. Server-side validation. Audit
