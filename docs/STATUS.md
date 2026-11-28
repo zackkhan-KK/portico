@@ -687,3 +687,26 @@ Blocked:        W1.1b merge (owner) · W1 and W9 worktrees (owner) · W4.3's com
 Pushed:         yes, origin/main = this commit (CI did not run: billing)
 Demo flows:     2 of 6 on main (3, 4); flows 1, 2, 5 and 6 approved on branches behind the W1.1b merge.
 ```
+
+```
+Cycle:          27 Nov, cycle 28
+Merged:         37d12fd9 w9/specs-reset (surface spec for business password reset, docs only).
+Gate:           W1.1e.2 round-2 closure: all 7 items MET, APPROVE; W1.1e.3 accepted; merge input e3a7b8e2 (708/708
+                forward and reverse, 48/48 mutants). Gaps 18 and 24 built and approved on the branch; they close at
+                integration (I1-I4).
+                deploy-1 round 2: security APPROVE narrow, QA REJECT narrow; re-cut as deploy-1.3 (ruling 11(c)).
+                serve-guard.3 security REJECT narrow (the CI rollback steps refuse; the existence probe fails open):
+                serve-guard.3.1 queued. Supervisor trial c3d0914a: gate 73/79 (0 inert), dotnet 612/612, harness
+                201/300/0. served-2 clean (181/119/0). served-1 VOID: two staff-queue tests "timed out" at
+                130 s, 440 s and 926 s against a 30 s limit, so the runner's own timers were not firing (host
+                suspended or starved). It is not counted as a pass; everything is re-run with serve-guard.3.1.
+                Gap 25 design approved (staff-assisted reset first, migration 014); W1.3 build in progress.
+Merge held:     w9/specs-2 conflicts add/add with main on surface-claim-invite.md and surface-export.md (two W9
+                sessions wrote different full specs). Merge aborted; W9 reconciles on w9/specs-2r.
+New finding:    links written to the file outbox can take over an account (gap 12 note).
+In progress:    W2.9 · W6 deploy-1.3 · W5 W1.3 (reset) · W9 reconciliation and R1 (button styles).
+Blocked:        W1.1b merge (owner) · W1 and W9 agent worktrees (owner: uncommitted .claude/agents changes) ·
+                W4.3's commit (owner ruling).
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 on main (3, 4); flows 1, 2, 5 and 6 approved on branches behind the W1.1b merge.
+```
