@@ -233,9 +233,9 @@ public sealed class StaffDocumentSourceTests : IDisposable
 public sealed class StaffDocumentSourceRegistrationTests(PorticoFixture fx)
 {
     [Fact]
-    public void The_application_registers_the_production_source_and_nothing_fake_is_registered()
+    public async Task The_application_registers_the_production_source_and_nothing_fake_is_registered()
     {
-        using var scope = fx.Factory.Services.CreateScope();
+        await using var scope = fx.Factory.Services.CreateAsyncScope();                 // RequestDb is async-disposable
 
         var source = scope.ServiceProvider.GetService<IStaffDocumentSource>();
 

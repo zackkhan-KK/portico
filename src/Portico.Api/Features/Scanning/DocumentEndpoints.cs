@@ -12,6 +12,8 @@ using Portico.Api.Infrastructure;
 using Portico.Api.Infrastructure.Audit;
 using Portico.Api.Infrastructure.Auth;
 using Portico.Api.Features.Public.Attachments;
+using Portico.Api.Features.Staff;
+using Portico.Api.Infrastructure.Session;
 using Portico.Api.Infrastructure.Http;
 
 namespace Portico.Api.Features.Scanning;
@@ -31,7 +33,7 @@ public sealed class DocumentEndpoints : IEndpointModule
         group.MapPost("/{id}/scan", ScanAsync).RequireStaff(StaffRole.Reviewer);
     }
 
-    private static async Task<IResult> DownloadAsync(string id, HttpContext http, DocumentScanService scans, AuditWriter audit, CancellationToken ct)
+    private static async Task<IResult> DownloadAsync(string id, HttpContext http, DocumentScanService scans, AttachmentDocumentSource source, SessionContext session, AuditWriter audit, CancellationToken ct)
     {
         if (!Guid.TryParse(id, out var documentId)) return NotFound();
         var doc = await scans.FindAsync(documentId, ct);
@@ -47,12 +49,11 @@ public sealed class DocumentEndpoints : IEndpointModule
                 _ => "This file has not been checked for viruses yet, so it cannot be opened. It is being checked; try again in a minute.",
             });
 
-        var path = scans.PathFor(doc);
-        if (!File.Exists(path)) return ApiErrors.Of(StatusCodes.Status404NotFound, "file_missing", "The file for this document is not available.");
-
-        // 'clean' was a verdict about the bytes that were scanned. Before they are handed out, they are compared with the checksum stored at upload once more, so a file
-        // changed on disk AFTER its scan is never served on the strength of that scan.
-        if (doc.Checksum.Length > 0 && !await ChecksumMatchesAsync(path, doc.Checksum, ct))
+        // The bytes come through the production IStaffDocumentSource: it resolves the key only inside this tenant's area, opens only a 'clean' file, and compares the bytes it is about to
+        // hand out with the checksum stored at upload, so a file changed on disk AFTER its scan is never served on the strength of that scan (W2.6: the check moved there from here).
+        var read = await source.OpenVerifiedAsync(session.TenantId, doc.StorageKey, ct);
+        if (read.Status == DocumentReadStatus.Missing) return ApiErrors.Of(StatusCodes.Status404NotFound, "file_missing", "The file for this document is not available.");
+        if (read.Status == DocumentReadStatus.Changed)
         {
             await audit.WriteAsync("document.download_blocked", "submission_document", doc.Id, after: new { reason = "checksum_mismatch" }, ct: ct);
             return ApiErrors.Of(StatusCodes.Status403Forbidden, "document_not_released", "This file no longer matches what was uploaded, so it cannot be opened.");
@@ -62,8 +63,7 @@ public sealed class DocumentEndpoints : IEndpointModule
 
         http.Response.Headers.XContentTypeOptions = "nosniff";
         http.Response.Headers.CacheControl = "no-store";
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        return Results.File(stream, ServedTypes.Contains(doc.ContentType) ? doc.ContentType : "application/octet-stream",
+        return Results.File(read.Stream!, ServedTypes.Contains(doc.ContentType) ? doc.ContentType : "application/octet-stream",
             fileDownloadName: DownloadName(doc.Filename), enableRangeProcessing: false);
     }
 
@@ -90,12 +90,5 @@ public sealed class DocumentEndpoints : IEndpointModule
         // The same reduction every file name gets (last path segment, no control, formatting or separator characters, at most 100), then the characters a file system refuses.
         var name = new string(FileNames.Sanitize(stored).Select(c => "<>:\"|?*".Contains(c) ? '_' : c).ToArray()).Trim();
         return name.Length == 0 ? "document" : name;
-    }
-
-    private static async Task<bool> ChecksumMatchesAsync(string path, string expected, CancellationToken ct)
-    {
-        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        var hash = await System.Security.Cryptography.SHA256.HashDataAsync(file, ct);
-        return string.Equals(Convert.ToHexString(hash), expected, StringComparison.OrdinalIgnoreCase);
     }
 }

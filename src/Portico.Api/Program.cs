@@ -88,6 +88,10 @@ services.AddSingleton<IEndpointModule, StaffAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffBusinessesEndpoints>();
 services.AddSingleton<IEndpointModule, BusinessAuthEndpoints>();
 services.AddSingleton<IEndpointModule, StaffSubmissionsEndpoints>();
+// The bytes seam of a staff download (W2.6): main's route answers 503 downloads_unavailable unless an IStaffDocumentSource is registered. This is the production one, over IAttachmentStore.
+services.AddScoped<IStoredDocuments, RequestStoredDocuments>();
+services.AddScoped<AttachmentDocumentSource>();
+services.AddScoped<IStaffDocumentSource>(sp => sp.GetRequiredService<AttachmentDocumentSource>());
 
 var app = builder.Build();
 
