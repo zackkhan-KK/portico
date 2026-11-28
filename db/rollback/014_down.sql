@@ -26,7 +26,8 @@ end $r$;
 update auth_token set consumed_at = now() where purpose = 'password_reset' and consumed_at is null;
 
 -- 2. The function 014 added.
-drop function if exists reset_business_password(uuid, text, text);
+drop function if exists reset_business_password(uuid, text, text, inet, text);
+drop function if exists reset_business_password(uuid, text, text);   -- 014's first build had three arguments
 
 -- 3. 010's token_issue and token_consume, verbatim (CREATE OR REPLACE keeps the owner, the search_path and the ACL).
 create or replace function token_issue(
@@ -165,8 +166,9 @@ begin
   end if;
 end $fn$;
 
--- 4. The one-hour ceiling, and the definer's two column grants (010 granted the other five).
+-- 4. The one-hour ceiling, the status read's index, and the definer's two column grants (010 granted the other five).
 alter table auth_token drop constraint if exists auth_token_reset_expiry_max_1h;
+drop index if exists auth_token_account_purpose_created_idx;
 revoke update (password_hash, password_changed_at) on business_account from portico_definer;
 
 commit;

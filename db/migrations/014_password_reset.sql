@@ -5,13 +5,16 @@
 --   token_issue(..., 'password_reset', ...)   a staff_admin (and no other role) makes a one-time link for the business's owner
 --                                             account. ONE open reset token per account (a new one retires the old), 1 hour.
 --                                             The link goes to the account's own sign-in address, which the token is bound to.
---                                             Audited as auth.password_reset_requested; the audit row holds ids and an expiry,
---                                             never the token and never an address.
+--                                             Audited as auth.password_reset_requested, written AS the staff member (actor_type staff,
+--                                             actor_id); the row holds ids and an expiry, never the token and never an address.
 --   token_consume(..., 'password_reset', ..., false)   the reset page's look-up. It never consumes: the only thing that burns a
 --                                             reset token is reset_business_password, in the same transaction as the password.
---   reset_business_password(tenant, token_hash, new_hash)   portico_auth ONLY. Consumes the token and sets the new password,
---                                             clears the failure count and the lock, REVOKES EVERY SESSION of the account, and
---                                             writes auth.password_reset (and auth.session_revoked when any session ended).
+--   reset_business_password(tenant, token_hash, new_hash, ip, user_agent)   portico_auth ONLY. Takes the account's SIGN-IN lock (the one
+--                                             begin_business_login takes), so a sign-in and a reset of one account take turns; consumes the
+--                                             token and sets the new password (password_changed_at = the moment of the change), clears the
+--                                             failure count and the lock, REVOKES EVERY SESSION of the account, and writes auth.password_reset
+--                                             (and auth.session_revoked when any session ended), both with the owner's ip and user agent.
+--   auth_token_account_purpose_created_idx, and the one-hour CHECK added NOT VALID and then validated.
 --
 -- WHEN A RESET LINK STOPS WORKING (all checked when the link is used, from the CURRENT state of the account, so a change made by
 -- any route, an operator's SQL included, ends it; no trigger has to see the change):
@@ -21,8 +24,9 @@
 --   the account is no longer active and verified (suspended, or never verified), or the account is gone.
 -- An unknown, wrong-tenant or dead link is the same error.
 --
--- LOCK ORDER: business, then account, then token (token_issue); account, then token (reset_business_password, token_consume's
--- email_verification branch). No function takes them the other way round.
+-- LOCK ORDER: business, then account, then token (token_issue); sign-in advisory lock, then account, then token (reset_business_password; the
+-- advisory lock is the one a sign-in takes first, then the account row in session_create); account, then token (token_consume's email_verification
+-- branch). No function takes them the other way round, and token_issue takes no advisory lock.
 --
 -- 010 stays the source of the other two purposes: the bodies of token_issue and token_consume below are 010's, unchanged, with one
 -- branch added each. db/rollback/014_down.sql puts 010's two bodies back verbatim.
@@ -42,13 +46,36 @@ begin
 end $r$;
 
 -- A reset link lives at most an hour. (auth_token already requires expires_at > created_at.)
+-- ADDED NOT VALID, THEN VALIDATED, so that a database that already holds rows does not scan the table under the ADD's lock: ADD ... NOT VALID is a catalogue change, VALIDATE takes only
+-- SHARE UPDATE EXCLUSIVE (writes carry on). Before validating, the rows that would fail are COUNTED and the migration refuses with that number, rather than with
+-- Postgres's "check constraint is violated by some row", which names nothing. (No password_reset token existed before 014 mints them, so on a database that never ran
+-- a hand-made one the count is zero; the pre-check is for the one that did.) Re-running the file validates a constraint an earlier, failed run left NOT VALID.
 do $r$
+declare n bigint;
 begin
   if not exists (select 1 from pg_constraint where conname = 'auth_token_reset_expiry_max_1h' and conrelid = 'public.auth_token'::regclass) then
     alter table auth_token add constraint auth_token_reset_expiry_max_1h
-      check (purpose <> 'password_reset' or expires_at <= created_at + interval '1 hour');
+      check (purpose <> 'password_reset' or expires_at <= created_at + interval '1 hour') not valid;
+  end if;
+  if exists (select 1 from pg_constraint where conname = 'auth_token_reset_expiry_max_1h' and conrelid = 'public.auth_token'::regclass and not convalidated) then
+    select count(*) into n from auth_token where purpose = 'password_reset' and expires_at > created_at + interval '1 hour';
+    if n > 0 then
+      raise exception '014: % auth_token row(s) with purpose password_reset live longer than one hour (expires_at > created_at + 1 hour); burn or delete them, then apply 014 again', n;
+    end if;
+    alter table auth_token validate constraint auth_token_reset_expiry_max_1h;
   end if;
 end $r$;
+
+-- THE STATUS READ'S INDEX. GET /api/staff/businesses/{id}/password-resets answers "when was the last link made for this account?" with
+--   select max(created_at) from auth_token where account_id = $1 and purpose = 'password_reset'
+-- and the table's only other indexes are the unique token hash, (tenant_id, purpose) where open, and one open row per (account_id, purpose). This one makes that a single index probe
+-- however many tokens an account has accumulated (nothing deletes them yet: see FOLLOW-UP below). On a database that already holds data, create it CONCURRENTLY by hand
+-- BEFORE applying this file (a plain CREATE INDEX blocks writes to auth_token while it builds, and this file runs in a transaction, where CONCURRENTLY is not allowed):
+--   create index concurrently if not exists auth_token_account_purpose_created_idx on auth_token (account_id, purpose, created_at desc);
+-- the CREATE INDEX IF NOT EXISTS below is then a no-op.
+-- FOLLOW-UP, NOT BUILT HERE: a retention sweep for consumed and expired auth_token rows (they are bearer-token HASHES and an audit trail of who was sent what, so a policy is
+-- needed before anything deletes them). Recorded in artifacts/w1/w1.3/PAGES-TODO.md.
+create index if not exists auth_token_account_purpose_created_idx on auth_token (account_id, purpose, created_at desc);
 
 -- reset_business_password writes the password and its change time. Column level, on top of 010's grants.
 grant update (password_hash, password_changed_at) on business_account to portico_definer;
@@ -163,9 +190,10 @@ begin
     insert into auth_token (tenant_id, purpose, account_id, email, token_hash, expires_at)
     values (p_tenant, 'password_reset', v_acct.id, v_acct.email, p_token_hash, v_expires)
     returning id into v_id;
-    -- Ids and an expiry. No token, no address.
-    insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
-    values (p_tenant, 'system', 'auth.password_reset_requested', 'business_account', v_acct.id,
+    -- Written AS the staff member (actor_type 'staff', actor_id = the verified context's staff id: the audit policies let a definer write a staff row only for
+    -- exactly that actor), so the audit trail's actor column says who made the link, not only the `after` payload. Ids and an expiry. No token, no address.
+    insert into audit_event (tenant_id, actor_type, actor_id, action, entity_type, entity_id, after)
+    values (p_tenant, 'staff', app_staff(), 'auth.password_reset_requested', 'business_account', v_acct.id,
             jsonb_build_object('via', 'staff', 'staff_id', app_staff(), 'business_id', v_biz.id, 'expires_at', v_expires));
     -- The address returned is the one the token was bound to, from the same locked row.
     return query select v_id, v_expires, v_acct.email, v_biz.legal_name;
@@ -259,10 +287,16 @@ end $fn$;
 -- ---------------------------------------------------------------------------
 -- reset_business_password: the one place a reset token is burned and a password replaced.
 -- ---------------------------------------------------------------------------
-create or replace function reset_business_password(p_tenant uuid, p_token_hash text, p_password_hash text)
+-- 014's first build of this function took three arguments. Nothing shipped it, but a database that applied that build must not end up with two overloads
+-- (990 refuses a security-definer function nobody decided about): drop it, if it is there.
+drop function if exists reset_business_password(uuid, text, text);
+
+-- p_ip and p_user_agent are the owner's own request (the application passes the TCP peer, as session_create gets it, and the header, which is cut to 512
+-- characters here), recorded on BOTH audit rows this function writes, so "who reset this account, from where" is answerable. They are forensics, not a credential.
+create or replace function reset_business_password(p_tenant uuid, p_token_hash text, p_password_hash text, p_ip inet, p_user_agent text)
 returns uuid
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
-declare v_tok record; v_acct record; v_ended bigint;
+declare v_tok record; v_acct record; v_ended bigint; v_ua text := left(p_user_agent, 512);
 begin
   perform assert_session_tenant(p_tenant);
   -- The hash is made by the application (Argon2id, as at claim); anything else, an empty string included, is refused.
@@ -273,30 +307,42 @@ begin
     raise exception 'token_invalid' using errcode = '22023';
   end if;
 
-  -- Lock order: account first, token second (as token_consume's email_verification branch). The token is read unlocked to
-  -- find its account, the account is locked, then the token is locked and RE-CHECKED against the account as it is NOW: whatever
-  -- changed while the account lock was awaited (a second use of the same link, a newer link, a password change) is seen.
-  select t.id, t.account_id into v_tok from auth_token t
+  -- The token is read UNLOCKED, only to learn whose it is and which address it was issued to.
+  select t.id, t.account_id, t.email into v_tok from auth_token t
   where t.tenant_id = p_tenant and t.purpose = 'password_reset' and t.token_hash = p_token_hash
     and t.consumed_at is null and t.expires_at > now();
   if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
 
+  -- THE SIGN-IN LOCK. begin_business_login (010) takes this very lock, keyed the same way, for the whole of a sign-in's decision and its session insert. Taking it here
+  -- (BEFORE the account row lock, the order a sign-in takes them in: advisory lock, then the account row in session_create, so the two cannot deadlock) makes a sign-in
+  -- and a reset of one account take turns. Without it a sign-in that had already read the OLD hash could insert its session AFTER this function revoked the account's
+  -- sessions and with an issued_at later than password_changed_at, and the new password would not have ended it. Now a sign-in that began first has committed its session
+  -- before the revoke below runs (so the revoke ends it); one that begins after waits for this transaction and then reads the NEW hash (a stale sign-in, refused).
+  perform pg_advisory_xact_lock(hashtextextended('business:' || p_tenant::text || ':' || lower(v_tok.email::text), 0));
+
+  -- Lock order from here: account, then token (as token_consume's email_verification branch). The account is locked and checked AS IT IS NOW, after the wait for the
+  -- sign-in lock: still active and verified, and still signing in with the address the lock was taken for (if the address changed while we waited, we hold the wrong
+  -- key and the link is dead anyway).
   select a.id, a.email, a.password_changed_at into v_acct from business_account a
   where a.id = v_tok.account_id and a.tenant_id = p_tenant
     and a.status = 'active' and a.email_verified_at is not null
+    and a.email = v_tok.email
   for update;
   if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
 
+  -- Then the token is locked and RE-CHECKED: whatever happened while the two locks were awaited (a second use of the same link, a newer link, a password change,
+  -- the link expiring) is seen here.
   select t.id into v_tok from auth_token t
   where t.id = v_tok.id and t.tenant_id = p_tenant and t.consumed_at is null and t.expires_at > now()
-    and t.email = v_acct.email                                                              -- the address it was issued to is still the account's
     and coalesce(v_acct.password_changed_at, '-infinity'::timestamptz) <= t.created_at      -- no password change since it was issued
   for update;
   if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
 
   update auth_token t set consumed_at = now() where t.id = v_tok.id;
+  -- clock_timestamp(), not now(): now() is the START of this transaction, and a session whose own transaction started after that (a sign-in that waited on the
+  -- lock above) would carry an issued_at later than a password_changed_at that was taken before it. clock_timestamp() is the moment of the change.
   update business_account a
-  set password_hash = p_password_hash, password_changed_at = now(), failed_logins = 0, locked_until = null
+  set password_hash = p_password_hash, password_changed_at = clock_timestamp(), failed_logins = 0, locked_until = null
   where a.id = v_acct.id and a.tenant_id = p_tenant;
 
   -- EVERY session of the account ends, the one in this browser included (session_validate would refuse the older ones anyway,
@@ -305,15 +351,15 @@ begin
   where s.tenant_id = p_tenant and s.account_id = v_acct.id and s.revoked_at is null;
   get diagnostics v_ended = row_count;
   if v_ended > 0 then
-    insert into audit_event (tenant_id, actor_type, action, entity_type, after)
+    insert into audit_event (tenant_id, actor_type, action, entity_type, after, ip, user_agent)
     values (p_tenant, 'system', 'auth.session_revoked', 'app_session',
-            jsonb_build_object('scope', 'all', 'count', v_ended, 'actor_type', 'business', 'account_id', v_acct.id, 'reason', 'password_reset'));
+            jsonb_build_object('scope', 'all', 'count', v_ended, 'actor_type', 'business', 'account_id', v_acct.id, 'reason', 'password_reset'), p_ip, v_ua);
   end if;
 
   -- The token id and the account id: enough to tie this row to the request that made the link. Not the token, not an address.
-  insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
+  insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after, ip, user_agent)
   values (p_tenant, 'system', 'auth.password_reset', 'business_account', v_acct.id,
-          jsonb_build_object('via', 'reset_link', 'token_id', v_tok.id, 'sessions_revoked', v_ended));
+          jsonb_build_object('via', 'reset_link', 'token_id', v_tok.id, 'sessions_revoked', v_ended), p_ip, v_ua);
   return v_acct.id;
 end $fn$;
 
@@ -324,7 +370,7 @@ begin
   foreach f in array array[
     'token_issue(uuid, text, text, uuid, citext)'::regprocedure,
     'token_consume(uuid, text, text, boolean)'::regprocedure,
-    'reset_business_password(uuid, text, text)'::regprocedure
+    'reset_business_password(uuid, text, text, inet, text)'::regprocedure
   ] loop
     execute format('alter function %s owner to portico_definer', f);
     execute format('alter function %s set search_path = pg_catalog, public, pg_temp', f);

@@ -51,5 +51,11 @@ No endpoint: the owner page's `303` lands here. Exactly the value `done` shows `
 first in `main`; any other value shows nothing. It is static (a reload shows it again). The words are true because `reset_business_password` revokes every session of the account, this browser's included
 (tested: `Every_session_of_the_account_ends_the_one_in_this_browser_included_and_nobody_elses_does`). Acceptance 19.
 
+## Follow-ups recorded, not built (backend)
+- **Retention sweep for `auth_token`.** Consumed and expired rows (reset, email-verification and staff-invitation tokens) are never deleted: they are SHA-256 hashes of one-time secrets and the
+  trail of what was sent to whom. A retention policy (how long, and whether the audit rows are the trail instead) is an owner decision first; the status read's index
+  (`auth_token_account_purpose_created_idx`) keeps that read cheap in the meantime. Not built on `w1.3-reset`.
+- The reset's per-IP limit is the shared `/api/auth` per-IP limiter only; a per-account limit on `complete` is unnecessary (a link is 256 bits and dies on use) and is not built.
+
 ## Not in W1.3b
 Self-service ("type your email") waits for a real mailer (gap 12) and its own review. A real mailer is required before real owners get reset links (README, "A forgotten business password").

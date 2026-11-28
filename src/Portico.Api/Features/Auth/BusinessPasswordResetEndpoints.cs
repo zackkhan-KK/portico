@@ -64,7 +64,7 @@ public sealed class BusinessPasswordResetEndpoints : IEndpointModule
         return await LinkIsGoodAsync(db, session.TenantId, TokenHash.Of(token), ct) ? Results.Ok(new { valid = true }) : Gone();
     }
 
-    private static async Task<IResult> CompleteAsync(HttpRequest request, AuthDb db, SessionContext session, IPasswordHasher hasher, CancellationToken ct)
+    private static async Task<IResult> CompleteAsync(HttpRequest request, HttpContext ctx, AuthDb db, SessionContext session, IPasswordHasher hasher, CancellationToken ct)
     {
         var body = await ApiBody.ReadAsync<CompleteRequest>(request, ct);
         if (body?.Token is not { Length: > 0 and <= MaxTokenLength } token)
@@ -87,8 +87,13 @@ public sealed class BusinessPasswordResetEndpoints : IEndpointModule
         try
         {
             await db.ExecuteScalarAsync<Guid>(
-                "select reset_business_password(@tenantId, @tokenHash, @passwordHash)",
-                new { tenantId = session.TenantId, tokenHash, passwordHash }, ct);
+                "select reset_business_password(@tenantId, @tokenHash, @passwordHash, @ip::inet, @userAgent)",
+                new
+                {
+                    tenantId = session.TenantId, tokenHash, passwordHash,
+                    ip = ctx.Connection.RemoteIpAddress?.ToString(),                 // the TCP peer, as session_create gets it (forwarded headers only from a configured proxy)
+                    userAgent = ctx.Request.Headers.UserAgent.ToString(),            // cut to 512 characters by the function
+                }, ct);
         }
         catch (PostgresException ex) when ((ex.SqlState == PostgresErrorCodes.InvalidParameterValue && ex.MessageText == "token_invalid")
                                            || ex.SqlState == PostgresErrorCodes.DeadlockDetected)

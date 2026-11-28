@@ -69,6 +69,13 @@ implementation that does not fails closed (the request is a 500 and nothing is s
   `db/tests/rollback_014_check.sh` applies it to restore the pre-014 pins and compares snapshots, so a stale copy fails that check at integration.
 - `db/rollback/014_down.sql` restores 010's `token_issue` and `token_consume` bodies verbatim. If 011 to 013 (or a later migration) replace either
   function, 014 must be re-based on the replacement and the down file's bodies refreshed the same way; the rollback check compares function BODIES, so it will say so.
+- `reset_business_password` takes the SAME advisory lock as `begin_business_login` (keyed `business:{tenant}:{lower(email)}`), before the account row lock, so a sign-in and a
+  reset of one account take turns; do not take the two in the other order anywhere. The function has five arguments (the last two are the owner's ip and user agent for the audit rows);
+  a database that applied 014's first, three-argument build has it dropped by 014.
+- `014` creates `auth_token_account_purpose_created_idx`. On a populated database create it `CONCURRENTLY` by hand first (the migration's header has the statement); the migration's
+  `CREATE INDEX IF NOT EXISTS` is then a no-op. The one-hour CHECK is added `NOT VALID` and validated behind a count of offending rows; 014 refuses, naming the count, if there are any.
+- `db/tests/rollback_014_check.sh` diffs `990_before_014.sql` against `990_role_grants.sql` minus the reset pin on every run, and asserts that `014_down` leaves no open reset link;
+  `db/tests/rollback_014_deficient_check.sh` (CI) proves both assertions can go red.
 - The password limits are shared constants, not restated: `BusinessAuthEndpoints.MinNewPasswordLength` (12) and `MaxPasswordLength` (1,024), used by claim,
   sign-in and the reset.
 - No page is built here (`Pages/` is not on this lineage): `artifacts/w1/w1.3/PAGES-TODO.md` lists the four pages (W1.3b) and the endpoint each calls.
