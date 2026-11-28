@@ -1,8 +1,8 @@
 diff --git a/db/migrations/014_password_reset.sql b/db/migrations/014_password_reset.sql
-index a0fa1b1f..6e6858b1 100644
+index a0fa1b1f..baf1c1a4 100644
 --- a/db/migrations/014_password_reset.sql
 +++ b/db/migrations/014_password_reset.sql
-@@ -170,7 +170,7 @@ begin
+@@ -170,13 +170,13 @@ begin
      -- Business first, then its account. A business of another tenant, one with no account, and one whose account cannot sign in
      -- (suspended, never verified) are the same refusal: the caller learns nothing about which.
      select b.id, b.account_id, b.legal_name into v_biz from business b
@@ -11,3 +11,10 @@ index a0fa1b1f..6e6858b1 100644
      for update;
      if not found or v_biz.account_id is null then
        raise exception 'reset_not_available' using errcode = '22023';
+     end if;
+     select a.id, a.email into v_acct from business_account a
+-    where a.id = v_biz.account_id and a.tenant_id = p_tenant
++    where a.id = v_biz.account_id
+       and a.status = 'active' and a.email_verified_at is not null
+     for update;
+     if not found then

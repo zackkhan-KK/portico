@@ -8,7 +8,8 @@
 #   2. `git apply` the patch (it applies to the HEAD the patches were made against: the log's first line);
 #   3. kind sql:    a FRESH database on the cluster named by the PG* variables, every migration in order, then db/tests/password_reset_014_test.sql
 #                   (a migration that no longer applies is reported INVALID and fails the run);
-#      kind dotnet: build, then  dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~PasswordReset"  (a build that fails is INVALID);
+#      kind dotnet: build, then  dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~PasswordReset"  (a build that fails is INVALID; so is a test run that
+#                   prints no verdict, i.e. no summary line with a Total above zero: the output tail is then kept in the log);
 #      kind check:  db/tests/rollback_014_check.sh on a fresh database (the mutant is in 014 or in 014_down);
 #   4. the mutant is KILLED only if the run failed AND its output contains the TEXT named in the table ("FAIL [C6]": that assertion of the suite;
 #      a test name: that HTTP test is among the failures). A run that fails for any other reason does not count as a kill;
@@ -75,8 +76,16 @@ while IFS=$'\t' read -r name kind patch killer sha; do
       out=$(dotnet test tests/Portico.Api.Tests --no-build --filter "$filter" --blame-hang-timeout 120s 2>&1)
       failed=$(printf '%s\n' "$out" | grep -E '^  Failed ' | sed -E 's/^  Failed Portico\.Api\.Tests\.//; s/ \[.*//')
       count=$(printf '%s\n' "$failed" | grep -c . || true)
-      if printf '%s\n' "$failed" | grep -qF -- "$killer"; then result="KILLED ($count failed)"; else result="SURVIVED (named killer did not fail; $count failed)"; status=1; fi
+      # A VERDICT is the summary line dotnet test prints when tests ran ("Passed!  - Failed: 0, Passed: 54 ... Total: 54", or "Failed!  - ..."), with Total above zero.
+      # A run with no verdict (the test host crashed or hung, Testcontainers did not start, the filter matched nothing) proved nothing either way: it is INVALID, never
+      # "survived" and never "killed", and it fails the run until somebody explains it. Its output tail goes into the log.
+      verdict=$(printf '%s\n' "$out" | grep -E '^(Passed|Failed)! +- +Failed: +[0-9]+, Passed: +[0-9]+, Skipped: +[0-9]+, Total: +[1-9][0-9]*' | tail -1)
+      if [ -z "$verdict" ]; then
+        result="INVALID (no test verdict: dotnet test printed no summary with a Total above zero)"; status=1
+      elif printf '%s\n' "$failed" | grep -qF -- "$killer"; then result="KILLED ($count failed; $(printf '%s' "$verdict" | sed -E 's/^[A-Za-z]+! +- +//'))"
+      else result="SURVIVED (named killer did not fail; $count failed; $(printf '%s' "$verdict" | sed -E 's/^[A-Za-z]+! +- +//'))"; status=1; fi
       echo "$name | $result | $kind | $killer" | tee -a "$log"
+      case "$result" in KILLED*) ;; *) { echo "#   output tail of $name:"; printf '%s\n' "$out" | tail -40 | sed 's/^/#   /'; } >> "$log" ;; esac
     fi
   fi
   git apply -R "$dir/$patch"

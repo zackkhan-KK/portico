@@ -42,6 +42,11 @@ def within(marker, old, new, count=1):
     return f
 
 
+def both(first, second):
+    """Two changes to one file, applied in order: a mutant that must remove every wall of a defence in depth, not just the outer one."""
+    return lambda s: second(first(s))
+
+
 RESET_FN = 'create or replace function reset_business_password('
 LOOKUP = "elsif p_purpose = 'password_reset' then\n    -- The reset page's question"
 ISSUE = "-- STAFF ADMIN ONLY"
@@ -103,8 +108,11 @@ M = [
     ('sql-lookup-ignores-the-expiry-at-use', 'sql', M014,
      within(LOOKUP, "      and t.consumed_at is null and t.expires_at > now();", "      and t.consumed_at is null;"),
      'FAIL [D1]'),
+    # The issue path scopes to the tenant TWICE (the business, then its account). Removing only the business filter is an equivalent mutant: the account
+    # filter still refuses another tenant's business with the same answer. So the mutant removes both, and R1 ("another tenant's business") must catch it.
     ('sql-issue-without-the-tenant-filter', 'sql', M014,
-     within(ISSUE, "where b.id = p_business_id and b.tenant_id = p_tenant\n    for update;", "where b.id = p_business_id\n    for update;"),
+     both(within(ISSUE, "where b.id = p_business_id and b.tenant_id = p_tenant\n    for update;", "where b.id = p_business_id\n    for update;"),
+          within(ISSUE, "where a.id = v_biz.account_id and a.tenant_id = p_tenant\n      and a.status = 'active'", "where a.id = v_biz.account_id\n      and a.status = 'active'")),
      'FAIL [R1]'),
     ('sql-reset-audit-carries-the-address', 'sql', M014,
      sub("jsonb_build_object('via', 'reset_link', 'token_id'", "jsonb_build_object('via', 'reset_link:' || v_acct.email::text, 'token_id'"),
