@@ -784,3 +784,6 @@ Trial 9fa0678d (98bd305a with main 63207fda, using the newly committed artifacts
 w3/w8-reds:     the decision buttons fix 9dd33181 is confirmed by W8. W8 WITHDREW the shell-fixture red c8714d34 (its design was wrong, and ed75540a is the guard); W3 is deleting it with W8's words quoted. New condition for W4.3: the account name is asserted on the live page.
 Rulings:        W4 writes the 015 SQL suite without cleanup deletes (each suite gets its own database, setup.sh:41-43,114). W3's F5 proof comes first at integration step 8. W6 removes only compose project portico-w6proof (labels checked).
 GitHub:         all 78 branches are on origin (kodekinetics79/Portico, private), and every head was checked against local.
+
+## Cycle 35 (28 Nov)
+Reviewed:       W1.3 round 2 (w1.3-reset a0dd629a): security APPROVE (8 of 8 MET); database APPROVE narrow. W1.3.1 has 4 low items (the VALIDATE lock comment, a lock_timeout with 55P03 mapped to 410, a git apply -R exit check, if-exists in the deficient check); its full run is the second clean run. The integration count for password_reset_014 is 55. docs/reviews/W1.3-round2.md.
