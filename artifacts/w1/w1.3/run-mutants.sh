@@ -93,4 +93,7 @@ done < "$dir/mutants.tsv"
 
 if ! git diff --quiet HEAD -- src tests db; then echo "THE WORKING TREE WAS NOT RESTORED" | tee -a "$log"; status=1; fi
 echo "# $n mutants run" >> "$log"
+# The split by kind, counted from the results above (never typed by hand): how many of each kind ran and how many were KILLED.
+awk -F' \\| ' '/^#/ || NF < 3 {next} { split($2, r, " "); run[$3]++; if (r[1] == "KILLED") killed[$3]++ }
+  END { printf "# by kind:"; for (i = 1; i <= 3; i++) { k = (i == 1 ? "sql" : i == 2 ? "dotnet" : "check"); printf "%s %s %d run, %d killed", (i > 1 ? ";" : ""), k, run[k], killed[k] } printf "\n" }' "$log" >> "$log"
 exit $status
