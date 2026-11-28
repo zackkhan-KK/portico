@@ -57,16 +57,20 @@ test.describe('the axe gate waits for animations to finish', () => {
   });
 
   test('a transition that a finished transition starts is waited for too', async ({ page: p }) => {
-    // border-color is a short step; when it ends, the page starts the failing colour transition in the same handler.
+    // border-color is a short step; when it ends, the page starts the failing colour transition from that event's handler.
     const css = BUTTON_CSS.replace('transition:', 'transition: border-color 150ms linear,');
     await p.setContent(html(css + 'button.step { border-color: #333; }', BUTTON));
     await p.evaluate((at) => {
       const b = document.getElementById('b')!;
-      b.addEventListener('transitionend', (e) => {
-        if (e.propertyName !== 'border-color') return;
-        b.className = 'on';
-        document.getAnimations().forEach((a) => (a.currentTime = at));
-      });
+      // transitionend names the longhands (border-top-color, ...), so listen for the first one and chain once.
+      b.addEventListener(
+        'transitionend',
+        () => {
+          b.className = 'on';
+          document.getAnimations().forEach((a) => (a.currentTime = at));
+        },
+        { once: true },
+      );
       b.className = 'off step';
     }, MID_BLEND_MS);
     await assertNoBlockingViolations(p, 'chained transition');
