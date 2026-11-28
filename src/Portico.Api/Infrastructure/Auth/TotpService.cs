@@ -29,8 +29,16 @@ public sealed class TotpService(IDataProtectionProvider dataProtection)
     public static string ComputeCode(string base32Secret, DateTimeOffset at) =>
         Compute(FromBase32(base32Secret), at.ToUnixTimeSeconds() / StepSeconds);
 
-    public static bool Verify(string base32Secret, string code, DateTimeOffset now)
+    public static bool Verify(string base32Secret, string code, DateTimeOffset now) =>
+        TryVerify(base32Secret, code, now, out _);
+
+    /// <summary>
+    /// Like <see cref="Verify"/>, and also says WHICH 30 s step the code belongs to. A code is one-time, so the
+    /// caller must record that step (MfaStepGuard) and refuse any step it has already seen or passed.
+    /// </summary>
+    public static bool TryVerify(string base32Secret, string code, DateTimeOffset now, out long matchedStep)
     {
+        matchedStep = 0;
         if (code is not { Length: Digits } || !code.All(char.IsAsciiDigit)) return false;
 
         byte[] key;
@@ -38,14 +46,17 @@ public sealed class TotpService(IDataProtectionProvider dataProtection)
         catch (FormatException) { return false; }
 
         var current = now.ToUnixTimeSeconds() / StepSeconds;
-        var match = false;
+        var matched = false;
         for (var step = current - SkewSteps; step <= current + SkewSteps; step++)
         {
-            // Evaluate every step so timing does not reveal which window matched.
-            match |= CryptographicOperations.FixedTimeEquals(
+            // Evaluate every step so timing does not reveal which window matched. Ascending order, so if two
+            // steps ever produce the same six digits the later one is reported: the stored step can only rise.
+            var hit = CryptographicOperations.FixedTimeEquals(
                 Encoding.ASCII.GetBytes(Compute(key, step)), Encoding.ASCII.GetBytes(code));
+            matchedStep = hit ? step : matchedStep;
+            matched |= hit;
         }
-        return match;
+        return matched;
     }
 
     private static string Compute(byte[] key, long step)

@@ -72,6 +72,7 @@ public sealed class PorticoFixture : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await _pg.StartAsync();
+        StaffLogin.PrivilegedConnectionString = PrivilegedConnectionString;
         var root = RepoRoot();
 
         await using (var db = await OpenPrivilegedAsync())
@@ -152,6 +153,11 @@ public sealed class PorticoFixture : IAsyncLifetime
         HandleCookies = false,
         AllowAutoRedirect = false,
     });
+
+    /// <summary>A staff account of its own, for a test that spends or inspects TOTP steps and must not share them.</summary>
+    public Task<StaffSeed> SeedLakeStaffAsync(string localPart, string role) =>
+        SeedStaffAsync(Factory.Services.GetRequiredService<IPasswordHasher>(), Factory.Services.GetRequiredService<TotpService>(),
+            LakeForestId, $"{localPart}@lakeforest.test", role);
 
     private async Task<StaffSeed> SeedStaffAsync(IPasswordHasher hasher, TotpService totp, Guid tenantId, string email, string role)
     {

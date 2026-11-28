@@ -211,7 +211,7 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             return InvalidCode();
         }
 
-        if (!TotpService.Verify(totp.UnprotectSecret(user!.MfaSecret!), body.Code?.Trim() ?? "", DateTimeOffset.UtcNow))
+        if (!TotpService.TryVerify(totp.UnprotectSecret(user!.MfaSecret!), body.Code?.Trim() ?? "", DateTimeOffset.UtcNow, out var step))
         {
             await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.MfaFailed, "wrong_code", ct);
             return InvalidCode();
@@ -220,8 +220,19 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         // Password and TOTP are both verified. Only now does this request become the staff actor,
         // so the sign-in is audited under the staff policy with a real actor_id and the counters
         // are reset by a plain UPDATE. Never move this above the verification.
-        await RecordAttemptAsync(ctx, db, session.TenantId, email, succeeded: true, ct);
         await db.PromoteToVerifiedStaffAsync(user.Id, ct);
+
+        // A code is one-time. The step it matched is spent under a row lock (MfaStepGuard); a step at or below the
+        // last accepted one is a replay of the same code, or of an older one, and is refused exactly like a wrong
+        // code: same 401, same headers, no cookie, counted towards the lockout. This is still part of verification,
+        // so it comes BEFORE the attempt is recorded as a success and before any cookie is issued.
+        if (!await db.TryConsumeMfaStepAsync(session.TenantId, user.Id, step, ct))
+        {
+            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.MfaFailed, "replayed_code", ct);
+            return InvalidCode();
+        }
+
+        await RecordAttemptAsync(ctx, db, session.TenantId, email, succeeded: true, ct);
         await db.ExecuteAsync("""
             update staff_user set failed_logins = 0, locked_until = null, last_login_at = now()
             where id = @id and tenant_id = @tenantId
