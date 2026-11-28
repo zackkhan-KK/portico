@@ -751,3 +751,23 @@ Owner:          the W1.1b merge's old path is gone. It is now `git worktree prun
 Reviewed:       W2.9 (w2.4-scanner 22b4b53d..3ccae37e): security APPROVE narrow, 6 of 6 MET. W2.9.1 (6 items; medium: clean verdicts held until a post-batch canary) goes BEFORE the W2.10 final run, so that one run proves both. docs/reviews/W2.9-round1.md.
 Unblocked:      Docker is back (29.9.3). W6 is on serve-guard.3.1, then deploy-1.3. W2 has its own portico-w2-pg; it must not borrow pg16-throwaway.sh from W6's unmerged branch.
 Blocked:        the push to kk: still 403, and there is no pending invite from zackkhan-KK.
+
+## Cycle 32 (28 Nov): W8 audit of cycles 25-29 (at 1f61c99b), with corrections
+Verified true:   all 9 merges are on main, and each code merge equals its trial tree. Every count has a committed log: gate 73/79, dotnet 612 and 625, harness 201/300/0, served 181/119/0 twice per trial.
+Corrections (these replace what cycles 25-29 said):
+ 1. Gap 26 is NOT closed. It was approved at b2051007, and the merge input is 7ee78c0a. Between them, 013, the 990 grants, DbRoleGuard, ExportPurger and IExportStore all changed, and only the supervisor checked them. Closure reviews are now running (sme-database and sme-security on b2051007..7ee78c0a).
+ 2. Flows 1 and 6 are NOT "approved on branches". Each clean file returns 503 after integration until W2.6 (the production IStaffDocumentSource) is built. W2.6 is assigned to W2, before its final run.
+ 3. The W8 cycle-1 decisions were never recorded, so they are recorded now:
+    - TOTP replay is pilot-blocking for F3, not accepted debt. W4 has it (w4/totp-replay, from the red test at 5f5ebc00).
+    - The decision buttons (a88015d7) and the shell parity test (c8714d34) go to W3 (w3/w8-reds).
+    - The route-enumeration test has no owner yet.
+ 4. Cycle 28's trial c3d0914a has no committed log. Its counts and its VOID served-1 are recorded only here and are UNBACKED. The sg3-* directories are the serve-guard.2 trial (e0fc901e), not serve-guard.3.
+ 5. site/ (e5cbb329) was not reviewed. Two claims are corrected:
+    - "WCAG 2.2 AA … tested" now says WCAG 2.1 AA, designed to AA and checked with automated tests. The manual pass, gap 16, is still open.
+    - "Multi-factor sign-in protects" now says what staff actually do. TOTP replay is still red.
+ 6. w3.2→w3.3a: the src delta 09c7491..e86781ee had no SME review. Closure reviews are now running (sme-security and sme-frontend).
+ 7. Not recorded before: demo/seed-1 (e1c6f498, dotnet 621/621) and W10.2 (26a567fd, dotnet 625/625) are merged, so W10 is done, not in progress. e5cbb329 (site) and 1f61c99b (W1.3 review docs) are also on main.
+ 8. The F3 caveats still stand: the sign-out revocation skip (tests/expected-skips.json:727) and gap 19 are open. Flows on main are "2 of 6 (3 and 4, with the F3 caveats)".
+ 9. The format gap: the supervisor's logs carry the sha only in head.txt, and dotnet.log:1 names a path. From now on, the repro scripts write `git rev-parse HEAD` as the first line of every log.
+10. Plan drift: the merge inputs in integration-plan.md (w2.4-scanner 2a18decf, w5.1 895b78e) get refreshed when those branches hand back their evidence heads.
+11. Found by the supervisor: its own repro scripts, run-c6.sh and served-ledger.sh, lived only in the old TMPDIR and were never committed, and the reboot has removed them. That breaks the rule that evidence comes only from committed scripts, for every supervisor trial so far. The logs that are already committed stand, because they match the workstreams' own logs. Before the next reproduction, the scripts are rewritten and committed under artifacts/supervisor/scripts/, with `git rev-parse HEAD` as the first line of every log.
