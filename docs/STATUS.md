@@ -746,3 +746,8 @@ Reboot:         /private/tmp was wiped. Every worktree there is gone (12 prunabl
 Dispatched:     W2 (commit 147-path WIP; finish W2.10 / gap 27; then W2.9), W5 (re-create its worktree; finish the W1.3 round-2 list, items 1-8), W6 (commit 33-path WIP; deploy-1.3; then serve-guard.3.1), W8 (read-only audit of the claims in cycles 25-29).
 Blocked:        push to the owner's new remote kk: 403, kodekinetics79 has no write access.
 Owner:          the W1.1b merge's old path is gone. It is now `git worktree prune; git worktree add .claude/worktrees/w1.1b-run3 w1.1b; git -C .claude/worktrees/w1.1b-run3 merge main`.
+
+## Cycle 31 (28 Nov)
+Reviewed:       W2.9 (w2.4-scanner 22b4b53d..3ccae37e): security APPROVE narrow, 6 of 6 MET. W2.9.1 (6 items; medium: clean verdicts held until a post-batch canary) goes BEFORE the W2.10 final run, so that one run proves both. docs/reviews/W2.9-round1.md.
+Unblocked:      Docker is back (29.9.3). W6 is on serve-guard.3.1, then deploy-1.3. W2 has its own portico-w2-pg; it must not borrow pg16-throwaway.sh from W6's unmerged branch.
+Blocked:        the push to kk: still 403, and there is no pending invite from zackkhan-KK.
