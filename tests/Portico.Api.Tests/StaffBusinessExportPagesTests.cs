@@ -216,7 +216,9 @@ public sealed class StaffBusinessExportPagesTests(PorticoFixture fx)
 
             var card = Regex.Match(page.Html, @"<section class=""card""[^>]*aria-labelledby=""export-contents-heading""[^>]*>([\s\S]*?)</section>");
             Assert.True(card.Success, $"{role}: no What you will get card in the served page");
-            var text = WebUtility.HtmlDecode(Regex.Replace(card.Groups[1].Value, @"<[^>]+>", " "));
+            // Inline tags (strong, code, em) go without a trace, so "<strong>one ZIP file</strong>." reads "one ZIP file."; block tags become a space.
+            var inlineGone = Regex.Replace(card.Groups[1].Value, @"</?(?:strong|code|em)>", "");
+            var text = WebUtility.HtmlDecode(Regex.Replace(inlineGone, @"<[^>]+>", " "));
             text = Regex.Replace(text, @"\s+", " ");
             Assert.Matches(@"<h2 id=""export-contents-heading"">What you will get</h2>", card.Groups[1].Value);
             foreach (var words in new[]
