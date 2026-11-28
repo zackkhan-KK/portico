@@ -1,41 +1,31 @@
-46c642675e8b16b04e37ad6a98173ae18d3ddac1
-step: config; source tree: git archive main (14fc49c8985c9f008532760343779d2134aaa944, archive sha256 515fdc6a8bf5b9edd57a442c9613615459578147a5910512d61c550f7fca6ba2), with deploy/ and tests/fixtures/serve-othercity.sql from 46c642675e8b16b04e37ad6a98173ae18d3ddac1; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-27T19:05:39Z
+f7b50b5a18bd6897b2f3a7a7cf22c21f55dbd04e
+step: config; source tree: git archive 767207421c301db03f39d601c0af1abf361c528d (767207421c301db03f39d601c0af1abf361c528d, archive sha256 e7a843bc2e6f0e37e43f318775b8025af88386e61467331e3431828345e4452e), with deploy/ and tests/fixtures/serve-othercity.sql from f7b50b5a18bd6897b2f3a7a7cf22c21f55dbd04e; project portico-w6proof; proxy 127.0.0.1:7870, app 127.0.0.1:7871, db 127.0.0.1:55876; 2026-11-28T01:42:04Z
 
-### the real combinations must pass every rule
+### the real PRODUCTION combinations must pass every rule (the scanner is separated in compose.yaml itself)
 pass  base: no-testing-env
 pass  base: trusted-proxies
+pass  base: scanner-separated
+pass  base: loopback-only
 pass  base: no-seed-in-prod
 pass  base: limits-and-logs
 pass  base: hardening
 pass  base: segmentation
 pass  base: pins
 pass  base: oom
-pass  scanner: no-testing-env
-pass  scanner: trusted-proxies
-pass  scanner: no-seed-in-prod
-pass  scanner: limits-and-logs
-pass  scanner: hardening
-pass  scanner: segmentation
-pass  scanner: pins
-pass  scanner: oom
 pass  proof: no-testing-env
 pass  proof: trusted-proxies
+pass  proof: scanner-separated
+pass  proof: loopback-only
 pass  proof: no-seed-in-prod
 pass  proof: limits-and-logs
 pass  proof: hardening
 pass  proof: segmentation
 pass  proof: pins
 pass  proof: oom
-pass  scanner+proof: no-testing-env
-pass  scanner+proof: trusted-proxies
-pass  scanner+proof: no-seed-in-prod
-pass  scanner+proof: limits-and-logs
-pass  scanner+proof: hardening
-pass  scanner+proof: segmentation
-pass  scanner+proof: pins
-pass  scanner+proof: oom
 pass  proof+direct-tls: no-testing-env
 pass  proof+direct-tls: trusted-proxies
+pass  proof+direct-tls: scanner-separated
+pass  proof+direct-tls: loopback-only
 pass  proof+direct-tls: no-seed-in-prod
 pass  proof+direct-tls: limits-and-logs
 pass  proof+direct-tls: hardening
@@ -43,11 +33,40 @@ pass  proof+direct-tls: segmentation
 pass  proof+direct-tls: pins
 pass  proof+direct-tls: oom
 
-### the mutants: each rule-breaking overlay on the base file must FAIL the check (exit 1) and name its rule
-FAIL  mutant-empty-trusted-proxy: trusted-proxies - entries empty or too wide: [["Http__TrustedProxies__0",""]]
-FAIL  mutant-seed-in-production: no-seed-in-prod - PORTICO_SEED_FILES set on migrate without the proof overlay
-FAIL  mutant-testing-env: no-testing-env - ASPNETCORE_ENVIRONMENT=Testing on app
-FAIL  mutant-wildcard-trusted-proxy: trusted-proxies - entries empty or too wide: [["Http__TrustedProxies__0","0.0.0.0/0"]]
-mutants caught: 4 of 4
+### the LEGACY in-process scanner overlay (older trees only) must be REFUSED as a production combination, with the scanner-separated rule named
+FAIL  legacy: scanner-separated - this is the LEGACY in-process scanner overlay: never a production combination (it exists to prove older trees)
+legacy overlay refused as production: yes
 
-CONFIG: PASS (every combination passes; 4 of 4 mutants fail the check)
+### the mutants: each rule-breaking overlay on the base file must FAIL the check (exit 1) and name its rule
+FAIL  mutant-app-holds-scanner-login: scanner-separated - app has ConnectionStrings__Scanner; app has Scanner__Clamd__Endpoint
+   -> caught by the rule it names (scanner-separated)
+FAIL  mutant-app-on-scannet: scanner-separated - app is on scannet
+   -> caught by the rule it names (scanner-separated)
+FAIL  mutant-app-published-everywhere: loopback-only - app:8080 on 0.0.0.0
+   -> caught by the rule it names (loopback-only)
+FAIL  mutant-app-without-cap-drop: hardening - app: cap_drop ALL
+   -> caught by the rule it names (hardening)
+FAIL  mutant-clamd-not-the-first-victim: oom - clamd -900, app 0, db -500
+   -> caught by the rule it names (oom)
+FAIL  mutant-db-on-edge: segmentation - db is on dbnet,edge; edge holds app,db (only the app, plus the proof proxy)
+   -> caught by the rule it names (segmentation)
+FAIL  mutant-db-unpinned-image: pins - db (postgres:16)
+   -> caught by the rule it names (pins)
+FAIL  mutant-empty-trusted-proxy: trusted-proxies - entries empty or wider than one address: [["Http__TrustedProxies__0",""]]
+   -> caught by the rule it names (trusted-proxies)
+FAIL  mutant-no-log-rotation: limits-and-logs - missing on clamd
+   -> caught by the rule it names (limits-and-logs)
+FAIL  mutant-scanner-not-waiting: scanner-separated - scanner does not wait for a healthy clamd
+   -> caught by the rule it names (scanner-separated)
+FAIL  mutant-seed-in-production: no-seed-in-prod - PORTICO_SEED_FILES set on migrate without the proof overlay
+   -> caught by the rule it names (no-seed-in-prod)
+FAIL  mutant-testing-env: no-testing-env - ASPNETCORE_ENVIRONMENT=Testing on app
+   -> caught by the rule it names (no-testing-env)
+FAIL  mutant-wide-cidr-trusted-proxy: trusted-proxies - entries empty or wider than one address: [["Http__TrustedProxies__0","172.28.0.0/24"]]
+   -> caught by the rule it names (trusted-proxies)
+FAIL  mutant-wildcard-trusted-proxy: trusted-proxies - entries empty or wider than one address: [["Http__TrustedProxies__0","0.0.0.0/0"]]
+   -> caught by the rule it names (trusted-proxies)
+mutants caught: 14 of 14
+
+CONFIG: PASS (every combination passes; 14 of 14 mutants fail the check)
+PRIVACY: PASS (no local account or host name in this log)
