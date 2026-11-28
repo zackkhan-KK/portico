@@ -352,30 +352,76 @@ public sealed class PasswordResetTests(PorticoFixture fx)
     // ------------------------------------------------------------------------------------------------------------ staff: the status read
 
     [Fact]
-    public async Task The_status_read_gives_when_the_last_link_was_sent_and_only_to_an_admin()
+    public async Task The_status_read_gives_when_the_last_link_was_sent_and_the_address_it_would_go_to_and_only_to_an_admin()
     {
+        // W1.3b (surface-password-reset A4): the confirmation names the address BEFORE anything is sent, so the read that tells the page about the cooldown also
+        // returns the account's SIGN-IN address (the one the mail goes to), never the business's contact address. Same gate, same 404 rules as the POST.
         using var host = Host();
         var client = Client(host);
         var owner = await OwnerAsync("Status Co");
         var admin = await StaffLogin.SignInAsync(client, fx.LakeAdmin);
         var reviewer = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+        await using (var db = await fx.OpenPrivilegedAsync())
+            Assert.NotEqual(owner.Email, await db.ExecuteScalarAsync<string>("select contact_email::text from business where id = @id", new { id = owner.BusinessId }));
 
         var before = await StaffLogin.GetAsync(client, StaffPath(owner.BusinessId!.Value), admin);
         Assert.Equal(HttpStatusCode.OK, before.StatusCode);
         using (var doc = JsonDocument.Parse(await before.Content.ReadAsStringAsync()))
         {
-            Assert.Equal(["reset_last_sent_at"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToArray());
+            Assert.Equal(["reset_last_sent_at", "address"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToArray());
             Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("reset_last_sent_at").ValueKind);
+            Assert.Equal(owner.Email, doc.RootElement.GetProperty("address").GetString());          // the sign-in address, not the contact address
         }
+        Assert.Equal("no-store", before.Headers.CacheControl?.ToString());
 
         await IssueAsync(host, client, owner);
         var after = await StaffLogin.GetAsync(client, StaffPath(owner.BusinessId!.Value), admin);
         using (var doc = JsonDocument.Parse(await after.Content.ReadAsStringAsync()))
+        {
             Assert.InRange(doc.RootElement.GetProperty("reset_last_sent_at").GetDateTimeOffset(), DateTimeOffset.UtcNow.AddMinutes(-2), DateTimeOffset.UtcNow.AddSeconds(5));
+            Assert.Equal(owner.Email, doc.RootElement.GetProperty("address").GetString());
+        }
+        Assert.Equal(owner.Email, Assert.Single(host.Outbox()).GetProperty("to").GetString());       // the address the page printed is the address the mail went to
 
-        Assert.Equal(HttpStatusCode.Forbidden, (await StaffLogin.GetAsync(client, StaffPath(owner.BusinessId!.Value), reviewer)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await StaffLogin.GetAsync(client, StaffPath(owner.BusinessId!.Value), null)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await StaffLogin.GetAsync(client, StaffPath(Guid.NewGuid()), admin)).StatusCode);
+        // the address is the admin's alone: a reviewer, a viewer, a signed-out caller and the owner see no body that holds it
+        var viewer = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+        var ownerCookie = await BusinessLogin.SignInAsync(client, owner);
+        foreach (var (who, cookie, expected) in new (string, string?, HttpStatusCode)[]
+                 { ("reviewer", reviewer, HttpStatusCode.Forbidden), ("viewer", viewer, HttpStatusCode.Forbidden), ("nobody", null, HttpStatusCode.Unauthorized), ("the owner", ownerCookie, HttpStatusCode.Unauthorized) })
+        {
+            var refused = await StaffLogin.GetAsync(client, StaffPath(owner.BusinessId!.Value), cookie);
+            Assert.True(expected == refused.StatusCode, $"{who}: expected {expected}, got {refused.StatusCode}");
+            Assert.DoesNotContain(owner.Email, await refused.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task The_status_read_has_the_same_single_404_as_the_send_and_never_an_address_for_a_business_that_cannot_be_sent_to()
+    {
+        // No account yet, an account that never verified, a suspended one, another tenant's business, an unknown id and a malformed id: ONE answer, no address.
+        using var host = Host();
+        var lake = Client(host);
+        var admin = await StaffLogin.SignInAsync(lake, fx.LakeAdmin);
+        var unclaimed = await fx.SeedBusinessAsync(fx.LakeForestId, "Status Unclaimed Co", BusinessLogin.NewEmail("status-unclaimed"));
+        var pending = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("status-pending"), status: "pending", verified: false, legalName: "Status Pending Co");
+        var suspended = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("status-suspended"), status: "suspended", legalName: "Status Suspended Co");
+        var elsewhere = await fx.SeedBusinessAccountAsync(fx.OtherCityId, BusinessLogin.NewEmail("status-elsewhere"), legalName: "Status Elsewhere Co");
+        await BackdateAsync(unclaimed, pending.BusinessId, suspended.BusinessId);
+
+        var bodies = new List<string>();
+        foreach (var path in new[] { StaffPath(unclaimed), StaffPath(pending.BusinessId!.Value), StaffPath(suspended.BusinessId!.Value), StaffPath(elsewhere.BusinessId!.Value), StaffPath(Guid.NewGuid()), "/api/staff/businesses/not-a-guid/password-resets" })
+        {
+            var response = await StaffLogin.GetAsync(lake, path, admin);
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.Equal("not_found", JsonDocument.Parse(body).RootElement.GetProperty("error").GetProperty("code").GetString());
+            foreach (var address in new[] { pending.Email, suspended.Email, elsewhere.Email }) Assert.DoesNotContain(address, body, StringComparison.OrdinalIgnoreCase);
+            bodies.Add(body);
+        }
+        Assert.Single(bodies.Distinct());
+        var post = await BusinessLogin.PostAsync(lake, StaffPath(suspended.BusinessId!.Value), null, admin);      // the POST answers the same body: the page words one refusal for both
+        Assert.Equal(bodies[0], await post.Content.ReadAsStringAsync());
+        Assert.Empty(host.Outbox());
     }
 
     // ------------------------------------------------------------------------------------------------------------ audit, logs
