@@ -67,8 +67,9 @@
   function codeOf(r) { return r.data && r.data.error && r.data.error.code; }
   function endSession() { leaving = true; location.replace('/staff/sign-in?next=' + encodeURIComponent('/staff/exports') + '&reason=ended'); }
 
+  function expired(x) { return !!x.expires_at && new Date(x.expires_at).getTime() <= Date.now(); }
   /** Download only for an administrator, only when complete, and only before it expires. */
-  function downloadable(x) { return admin && x.status === 'complete' && (!x.expires_at || new Date(x.expires_at).getTime() > Date.now()); }
+  function downloadable(x) { return admin && x.status === 'complete' && !expired(x); }
 
   function render(items) {
     listEl.setAttribute('aria-busy', 'false');
@@ -79,17 +80,22 @@
     var ul = el('ul', { class: 'exports' });
     items.forEach(function (x) {
       var line = el('li', {});
-      line.appendChild(el('strong', { text: 'Full export (CSV)' }));
-      line.appendChild(document.createTextNode(' · ' + word(x.status)));
+      // What the row calls the download is what is downloaded: ONE ZIP holding two CSV files (decision 8; W9 surface-export 3.1).
+      line.appendChild(el('strong', { text: 'Full export (ZIP of two CSV files)' }));
+      // Someone who cannot download (a viewer or reviewer) reads "Ready" and why there is no link, not "Ready to download" with nothing to click (E3).
+      var ready = x.status === 'complete' && !admin && !expired(x);
+      line.appendChild(document.createTextNode(' · ' + (ready ? 'Ready' : word(x.status))));
       if (x.created_at) line.appendChild(el('span', { class: 'meta', text: ' · requested ' + when(x.created_at) }));
-      if (x.status === 'complete' && typeof x.row_count === 'number') line.appendChild(el('span', { class: 'meta', text: ' · ' + x.row_count + ' rows' }));
+      // row_count is the total of both files (decision 9): a record is a business or an application, never a "row".
+      if (x.status === 'complete' && typeof x.row_count === 'number') line.appendChild(el('span', { class: 'meta', text: ' · ' + x.row_count + (x.row_count === 1 ? ' record' : ' records') }));
       if (x.status === 'failed') line.appendChild(el('span', { class: 'meta', text: ' · ' + failureWord(x.failure_code) + '; request a new one' }));
       if (x.status === 'complete' && admin && !downloadable(x)) line.appendChild(el('span', { class: 'meta', text: ' · expired: request a new one' }));
+      if (ready && x.expires_at) line.appendChild(el('span', { class: 'meta', text: ' · available until ' + when(x.expires_at) + '. An administrator can download it.' }));
       if (downloadable(x)) {
         if (x.expires_at) line.appendChild(el('span', { class: 'meta', text: ' · available until ' + when(x.expires_at) }));
         // A plain link (a new tab or a modified click goes to it as it is), but an ordinary click is read here: a refusal is said in words
         // on this page, never shown as the API's raw JSON.
-        line.appendChild(el('span', {}, document.createTextNode(' · '), el('a', { href: '/api/staff/exports/' + encodeURIComponent(x.id) + '/download', 'data-download': '1', text: 'Download CSV' })));
+        line.appendChild(el('span', {}, document.createTextNode(' · '), el('a', { href: '/api/staff/exports/' + encodeURIComponent(x.id) + '/download', 'data-download': '1', text: 'Download export (ZIP)' })));
       }
       ul.appendChild(line);
     });
@@ -171,7 +177,7 @@
   };
   function fileName(res) {
     var m = /filename="?([^";]+)"?/i.exec(res.headers.get('Content-Disposition') || '');
-    return m ? m[1] : 'export.csv';
+    return m ? m[1] : 'export.zip';   // the server names the file (portico-export-{id}.zip); this is only the fallback, and it is a ZIP's
   }
   function download(url) {
     say('Preparing the download…');
