@@ -63,6 +63,17 @@ one hour), but that is a hygiene measure, not a delivery: **a real mailer (PILOT
 links.** Until then use it only with accounts you own. A real mailer implements `SendAsync(PasswordResetMessage, ...)` on `IClaimMailer`; an
 implementation that does not fails closed (the request is a 500 and nothing is stored).
 
+**Integration notes for this slice (gap 25, branch `w1.3-reset`):**
+- `db/rollback/990_before_014.sql` is the 990 of THIS lineage (2d5c0a9a) byte for byte. **At the integration merge, refresh it from the integrated
+  `db/migrations/990_role_grants.sql` minus the one `reset_business_password(uuid,text,text)` line**, in the same commit as the merge (its header says so).
+  `db/tests/rollback_014_check.sh` applies it to restore the pre-014 pins and compares snapshots, so a stale copy fails that check at integration.
+- `db/rollback/014_down.sql` restores 010's `token_issue` and `token_consume` bodies verbatim. If 011 to 013 (or a later migration) replace either
+  function, 014 must be re-based on the replacement and the down file's bodies refreshed the same way; the rollback check compares function BODIES, so it will say so.
+- The password limits are shared constants, not restated: `BusinessAuthEndpoints.MinNewPasswordLength` (12) and `MaxPasswordLength` (1,024), used by claim,
+  sign-in and the reset.
+- No page is built here (`Pages/` is not on this lineage): `artifacts/w1/w1.3/PAGES-TODO.md` lists the four pages (W1.3b) and the endpoint each calls.
+- The test-order switch on this lineage is `PORTICO_TEST_ORDER=reverse` (`ReversibleTestFramework`); the w3.2 lineage's `PORTICO_TEST_CLASS_ORDER` is not on this tree.
+
 ## Layout
 
 ```
