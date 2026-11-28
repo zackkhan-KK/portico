@@ -196,7 +196,7 @@ public sealed class MfaStepGuardTests(PorticoFixture fx)
             }
             Assert.False(b.IsCompleted && wait != "Lock", "B finished without ever waiting on A's lock");
         }
-        Assert.False(b.IsCompleted && !b.IsFaulted && b.Result, "B was accepted while A held the step");
+        Assert.False(b.IsCompletedSuccessfully && await b, "B was accepted while A held the step");
 
         await txA.CommitAsync();
         var acceptedB = await b.WaitAsync(TimeSpan.FromSeconds(15));
