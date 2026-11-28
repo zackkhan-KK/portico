@@ -82,14 +82,17 @@
       var line = el('li', {});
       // What the row calls the download is what is downloaded: ONE ZIP holding two CSV files (decision 8; W9 surface-export 3.1).
       line.appendChild(el('strong', { text: 'Full export (ZIP of two CSV files)' }));
+      // A complete export past its hour is Expired, for EVERY role (E3, 9b-8): never "Ready" of any kind, and no link. Who can do something
+      // about it is said: an administrator requests a new one; anyone else is told an administrator can (W9 surface-export section 4 row 12).
+      var gone = x.status === 'complete' && expired(x);
       // Someone who cannot download (a viewer or reviewer) reads "Ready" and why there is no link, not "Ready to download" with nothing to click (E3).
-      var ready = x.status === 'complete' && !admin && !expired(x);
-      line.appendChild(document.createTextNode(' · ' + (ready ? 'Ready' : word(x.status))));
+      var ready = x.status === 'complete' && !admin && !gone;
+      var stateWords = gone ? (admin ? 'Expired. Request a new one.' : 'Expired. An administrator can request a new one.') : ready ? 'Ready' : word(x.status);
+      line.appendChild(document.createTextNode(' · ' + stateWords));
       if (x.created_at) line.appendChild(el('span', { class: 'meta', text: ' · requested ' + when(x.created_at) }));
       // row_count is the total of both files (decision 9): a record is a business or an application, never a "row".
-      if (x.status === 'complete' && typeof x.row_count === 'number') line.appendChild(el('span', { class: 'meta', text: ' · ' + x.row_count + (x.row_count === 1 ? ' record' : ' records') }));
+      if (x.status === 'complete' && !gone && typeof x.row_count === 'number') line.appendChild(el('span', { class: 'meta', text: ' · ' + x.row_count + (x.row_count === 1 ? ' record' : ' records') }));
       if (x.status === 'failed') line.appendChild(el('span', { class: 'meta', text: ' · ' + failureWord(x.failure_code) + '; request a new one' }));
-      if (x.status === 'complete' && admin && !downloadable(x)) line.appendChild(el('span', { class: 'meta', text: ' · expired: request a new one' }));
       if (ready && x.expires_at) line.appendChild(el('span', { class: 'meta', text: ' · available until ' + when(x.expires_at) + '. An administrator can download it.' }));
       if (downloadable(x)) {
         if (x.expires_at) line.appendChild(el('span', { class: 'meta', text: ' · available until ' + when(x.expires_at) }));
