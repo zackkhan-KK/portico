@@ -11,7 +11,10 @@
 #      --profile at all, provisions database B and C. Their rows (bin/demo-seed-e2e-rows.sql) and their accounts JSON (ids and TOTP secrets masked, passwords kept) must be IDENTICAL.
 #   3  This tree's `--profile demo` provisions database B twice. The e2e rows in B must STILL equal A's. The demo summary is logged with every password and TOTP secret redacted,
 #      and the script then checks that no secret it was shown is anywhere in the log. The demo's rows are counted from the database.
-#   4  Refusals: the demo profile on a database without the marker, and an unknown --profile, both stop.
+#      It then simulates a rehearsal of flow 2 and 3 (an account on the migrated mailbox, a claim token, a decided application, an edited phone) and runs the demo again: the
+#      demo must be restored. A run with --out must warn and write nothing; every demo run's working directory is an empty directory that must still be empty.
+#   4  Refusals: the demo profile on a database without the marker, on non-loopback hosts (before any connection), and an unknown --profile, all stop.
+# Every path in the log is relative or a basename: the worktree and temp directories are cut from the output (scrub, below). No recursive delete anywhere; scratch is left.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT="$PWD"
@@ -100,7 +103,9 @@ main() {
 
   # ---- 3. the demo profile --------------------------------------------------------------------
   # The demo's stdout holds passwords: it is kept in shell variables, never in a file.
-  demo() { PORTICO_E2E_DB="$(cs portico_cmp_b)" dotnet "$WORK/new-out/E2eProvision.dll" --profile demo --keys "$WORK/keys" --port 7443 2>&1; }
+  # It runs with its working directory set to an EMPTY directory, which must still be empty afterwards: the demo profile writes no file anywhere.
+  EMPTY="$WORK/empty-cwd"; mkdir "$EMPTY"
+  demo() { ( cd "$EMPTY" && PORTICO_E2E_DB="$(cs portico_cmp_b)" dotnet "$WORK/new-out/E2eProvision.dll" --profile demo --keys "$WORK/keys" --port 7443 "$@" 2>&1 ); }
   DEMO1="$(demo)" && pass "demo profile run 1" || { fail "demo profile run 1"; echo "$DEMO1"; }
   snap() { psql -X -Atq -d portico_cmp_b -c "select (select count(*) from staff_user where tenant_id = t.id), (select count(*) from business_account where tenant_id = t.id), (select count(*) from business where tenant_id = t.id), (select count(*) from submission where tenant_id = t.id), (select count(*) from submission_note where tenant_id = t.id), (select count(*) from audit_event where tenant_id = t.id), (select count(*) from form_definition where tenant_id = t.id) from tenant t where t.slug = 'larkmoor'"; }
   s1="$(snap)"
@@ -112,9 +117,25 @@ main() {
   echo "demo applications by state:"; psql -X -Atq -d portico_cmp_b -c "select s.status, count(*) from submission s join tenant t on t.id = s.tenant_id where t.slug = 'larkmoor' group by 1 order by 1" | sed 's/^/    /'
   echo "demo summary as printed (passwords and TOTP secrets redacted by this script):"
   echo "$DEMO1" | sed -E 's/^( +(password|TOTP) +).*/\1<redacted>/' | sed 's/^/    /'
-  { echo "$DEMO1"; echo "$DEMO2"; } | grep -E '^ +(password|TOTP) ' | sed -E 's/^ +(password|TOTP) +//' > "$SECRETS"
+
+  # A rehearsal of flow 2, as the claim page leaves it: an account on the migrated business's mailbox, linked, with a claim token; and the phone edited. Then a re-run.
+  psql -X -q -v ON_ERROR_STOP=1 -d portico_cmp_b -c "with t as (select id from tenant where slug = 'larkmoor'), a as (insert into business_account (tenant_id, email, password_hash, email_verified_at, status) select id, 'hello@juniper-thread.example.com', 'x', now(), 'active' from t returning id, tenant_id) update business b set account_id = a.id, contact_phone = '(555) 010-0199' from a where b.tenant_id = a.tenant_id and b.legal_name = 'Juniper & Thread Studio'"
+  psql -X -q -v ON_ERROR_STOP=1 -d portico_cmp_b -c "insert into claim_token (tenant_id, business_id, token_hash, expires_at, consumed_at) select tenant_id, id, md5('rehearsal'), now() + interval '1 day', now() from business where legal_name = 'Juniper & Thread Studio' and tenant_id = (select id from tenant where slug = 'larkmoor')"
+  psql -X -q -v ON_ERROR_STOP=1 -d portico_cmp_b -c "update submission set status = 'accepted', reviewed_at = now() where tenant_id = (select id from tenant where slug = 'larkmoor') and status = 'submitted' and reference = (select min(reference) from submission where status = 'submitted' and tenant_id = (select id from tenant where slug = 'larkmoor'))"
+  echo "after the simulated rehearsal: $(psql -X -Atq -d portico_cmp_b -c "select (select count(*) from business_account where email = 'hello@juniper-thread.example.com'), (select count(*) from claim_token), (select count(*) from submission s join tenant t on t.id = s.tenant_id where t.slug = 'larkmoor' and s.status = 'submitted')") (juniper accounts | claim tokens | submitted applications)"
+  DEMO3="$(demo)" && pass "demo profile run 3 (a re-run after the simulated rehearsal)" || { fail "demo profile run 3"; echo "$DEMO3"; }
+  after="$(psql -X -Atq -d portico_cmp_b -c "select (select count(*) from business_account where email = 'hello@juniper-thread.example.com'), (select count(*) from claim_token), (select count(*) from submission s join tenant t on t.id = s.tenant_id where t.slug = 'larkmoor' and s.status = 'submitted'), (select contact_phone from business where legal_name = 'Juniper & Thread Studio' and account_id is null and tenant_id = (select id from tenant where slug = 'larkmoor'))")"
+  [[ "$after" == "0|0|3|(555) 010-0105" ]] && pass "a re-run restored flow 2 (no account on the migrated mailbox, no claim tokens, phone back) and flow 3 (3 applications submitted again): $after" || fail "a re-run did not restore the demo: $after"
+  [[ "$(snap)" == "$s1" ]] && pass "and the demo tenant's row counts are the seeded ones again" || fail "row counts after the re-run differ from the seeded ones"
+
+  # --out is not used by the demo profile: it says so, and writes nothing.
+  DEMO4="$(demo --out "$WORK/must-not-exist.json")" && pass "demo profile with --out given (run 4)" || { fail "demo profile run 4"; echo "$DEMO4"; }
+  if echo "$DEMO4" | grep -q "Warning: --out is ignored by the demo profile" && [[ ! -e "$WORK/must-not-exist.json" ]]; then pass "--out with the demo profile warns that it is ignored and creates no file"; else fail "--out with the demo profile did not warn, or a file was created"; fi
+  [[ -z "$(ls -A "$EMPTY")" ]] && pass "the working directory of all four demo runs is still empty: nothing was written beside the process" || fail "the demo profile wrote into its working directory: $(ls -A "$EMPTY")"
+
+  { echo "$DEMO1"; echo "$DEMO2"; echo "$DEMO3"; echo "$DEMO4"; } | grep -E '^ +(password|TOTP) ' | sed -E 's/^ +(password|TOTP) +//' > "$SECRETS"
   n_secrets="$(wc -l < "$SECRETS" | tr -d ' ')"
-  [[ "$n_secrets" == 14 ]] && pass "the demo printed $n_secrets secrets over two runs (4 passwords and 3 TOTP secrets per run), each to stdout" || fail "expected 14 printed secrets, saw $n_secrets"
+  [[ "$n_secrets" == 28 ]] && pass "the demo printed $n_secrets secrets over four runs (4 passwords and 3 TOTP secrets per run), each to stdout" || fail "expected 28 printed secrets, saw $n_secrets"
   [[ "$(sort -u "$SECRETS" | wc -l | tr -d ' ')" == "$n_secrets" ]] && pass "no printed secret repeated, within a run or between runs" || fail "a secret repeated"
   rows portico_cmp_b > "$WORK/b2.rows"
   cmp -s "$WORK/a.rows" "$WORK/b2.rows" && pass "e2e rows still identical to the baseline after two demo runs in the same database" || { fail "the demo profile changed an e2e row"; diff "$WORK/a.rows" "$WORK/b2.rows" | head -n 20; }
@@ -125,6 +146,11 @@ main() {
   PORTICO_E2E_DB="$(cs portico_cmp_unmarked)" dotnet "$WORK/new-out/E2eProvision.dll" --profile demo --keys "$WORK/keys" > "$WORK/refuse.out" 2>&1
   rc=$?
   if [[ $rc -ne 0 ]] && grep -q "not marked as a throwaway" "$WORK/refuse.out" && [[ "$(psql -X -Atq -d portico_cmp_unmarked -c 'select count(*) from tenant where slug = $$larkmoor$$')" == 0 ]]; then pass "demo profile refuses a database without the marker (exit $rc), and wrote nothing"; else fail "demo profile did not refuse an unmarked database (exit $rc)"; fi
+  for host in 192.0.2.10 db.example.com; do
+    PORTICO_E2E_DB="Host=$host;Database=portico;Username=postgres;Password=not-a-real-password" dotnet "$WORK/new-out/E2eProvision.dll" --profile demo --keys "$WORK/keys" > "$WORK/remote.out" 2>&1
+    rc=$?
+    if [[ $rc -ne 0 ]] && grep -q "is not this machine" "$WORK/remote.out"; then pass "demo profile refuses a non-loopback host ($host) before connecting (exit $rc)"; else fail "demo profile did not refuse the non-loopback host $host (exit $rc)"; fi
+  done
   PORTICO_E2E_DB="$(cs portico_cmp_b)" dotnet "$WORK/new-out/E2eProvision.dll" --profile nonsense --keys "$WORK/keys" > "$WORK/bad.out" 2>&1
   rc=$?
   if [[ $rc -ne 0 ]] && grep -q "must be 'e2e' or 'demo'" "$WORK/bad.out"; then pass "an unknown --profile is refused (exit $rc)"; else fail "unknown --profile not refused"; fi
@@ -135,15 +161,18 @@ main() {
 
 # The secrets the demo printed go to a file OUTSIDE the work directory, so that after the pipeline has closed the log they can be searched for in it.
 SECRETS="$(mktemp "${TMPDIR:-/tmp}/portico-demo-secrets.XXXXXX")"
+trap 'rm -f "$SECRETS"' EXIT
 STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/portico-demo-state.XXXXXX")"
-main 2>&1 | tee "$LOG"
+# What reaches the log names no directory of this machine: the worktree and the temp directory are cut from every path, so a path is relative or a basename.
+scrub() { sed -E -e "s#${ROOT}/##g" -e "s#${ROOT#/private}/##g" -e 's#(/private)?/var/folders/[^/ ]+/[^/ ]+/T/+##g' -e "s#(/private)?${TMPDIR:-/tmp}/+##g"; }
+main 2>&1 | scrub | tee "$LOG"
 status="${PIPESTATUS[0]}"
 # Stop OUR container, by the id it printed, and nothing else. (No recursive delete anywhere in this script: the scratch directory is left, and named in the log.)
 if [[ -s "$STATE_DIR/cid" ]]; then
   cid="$(cat "$STATE_DIR/cid")"
   if docker stop "$cid" > /dev/null 2>&1; then echo "stopped container ${cid:0:12} (by id)" | tee -a "$LOG"; else echo "FAIL  could not stop container ${cid:0:12}" | tee -a "$LOG"; status=$((status + 1)); fi
 fi
-[[ -s "$STATE_DIR/work" ]] && echo "scratch directory left at $(cat "$STATE_DIR/work") (throwaway data only: the e2e fixture passwords and a key ring for a database that no longer exists; no demo secret is in it)" | tee -a "$LOG"
+[[ -s "$STATE_DIR/work" ]] && echo "scratch directory left in the temp directory as $(basename "$(cat "$STATE_DIR/work")") (throwaway data only: the e2e fixture passwords and a key ring for a database that no longer exists; no demo secret is in it)" | tee -a "$LOG"
 if [[ -s "$SECRETS" ]] && grep -F -q -f "$SECRETS" "$LOG"; then
   echo "FAIL  the log holds a password or TOTP secret the demo printed" | tee -a "$LOG"; status=$((status + 1))
 elif [[ -s "$SECRETS" ]]; then
