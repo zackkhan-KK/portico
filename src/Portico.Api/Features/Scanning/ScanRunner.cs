@@ -49,7 +49,13 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         var tenants = (await ListTenantsAsync(ct)).Where(t => (scope?.Tenant is null || t == scope.Tenant) && (scope?.Tenants is null || scope.Tenants.Contains(t))).ToList();
         if (tenants.Count > 1) { var start = (int)((uint)Interlocked.Increment(ref _turn) % (uint)tenants.Count); tenants = [.. tenants.Skip(start), .. tenants.Take(start)]; }
         var timedOut = new List<(PendingDocument Doc, Guid Tenant, FailureCounts Counts, string Detail)>();
-        var firstDocument = true;                                   // the canaries are asked again at the start of every pass that has something to scan (ScanCanaryGate)
+        // The canaries are asked again at the start of every pass that has something pending (ScanCanaryGate), BEFORE the documents are listed: when clamd has just passed them again after a
+        // pause, the documents held back only by the outage are lifted from their pause now, so this very pass looks at them.
+        if (tenants.Count > 0 && _gate is not null)
+        {
+            var passing = await _gate.AllowsScanningAsync(atPassStart: true, ct);
+            if (passing && _gate.ConsumeRecovered()) ledger.ClearInfrastructurePauses();
+        }
         foreach (var tenant in tenants)
         {
             ct.ThrowIfCancellationRequested();
@@ -71,9 +77,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 try
                 {
                     // May this document be sent to clamd at all? Not while clamd fails the canaries: it would answer OK to a file it cannot read (ScanCanaryGate).
-                    var allowed = _gate is null || await _gate.AllowsScanningAsync(atPassStart: firstDocument, ct);
-                    firstDocument = false;
-                    if (allowed && _gate is not null && _gate.ConsumeRecovered()) ledger.ClearInfrastructurePauses();   // the canaries pass again: every pending document may be looked at now
+                    var allowed = _gate is null || await _gate.AllowsScanningAsync(atPassStart: false, ct);       // asked again here only if a clamd failure came since, or the answer is old
                     switch (await ScanOneAsync(tenant, doc, timedOut, allowed, ct))
                     {
                         case Outcome.Clean: clean++; break;

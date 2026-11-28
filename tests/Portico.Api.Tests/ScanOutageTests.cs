@@ -247,14 +247,16 @@ public sealed class ScanOutageTests(PorticoFixture fx)
 
         for (var interval = 0; interval < 10; interval++)
         {
+            if (interval > 0) rig.Advance(Step);
             var pass = await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
             Assert.Equal(0, pass.Clean);
             Assert.Equal("pending", await StatusAsync(id));
-            rig.Advance(Step);
         }
         clamd.ReplyFor = payload => SameBytes(payload, ScanCanary.EncryptedPdf()) ? PdfFound : SameBytes(payload, ScanCanary.EncryptedZip()) ? ZipFound : "stream: OK";   // fixed
 
-        var after = await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));      // no time has passed since the last paused pass
+        // NO time has passed since the last paused pass: the document is still inside the flat minute that pass gave it. It is scanned anyway, because the canaries passing again lifts
+        // the pause that was the infrastructure's (a registrant is not made to wait out a minute after the daemon is right again).
+        var after = await rig.Runner.RunOnceAsync(default, new ScanScope(Tenant: tenant));
 
         Assert.Equal(1, after.Clean);
         Assert.Equal("clean", await StatusAsync(id));
