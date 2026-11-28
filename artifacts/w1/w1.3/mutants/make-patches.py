@@ -32,8 +32,24 @@ def sub(old, new, count=1):
     return f
 
 
+def within(marker, old, new, count=1):
+    """sub(), but only in the text AFTER the first occurrence of `marker` (a function's own text), so a statement that other functions of the file also contain is changed where it belongs."""
+    def f(s):
+        i = s.index(marker)
+        head, tail = s[:i], s[i:]
+        assert tail.count(old) >= 1, 'missing after %r: %s' % (marker[:40], old[:100])
+        return head + tail.replace(old, new, count)
+    return f
+
+
+RESET_FN = 'create or replace function reset_business_password('
+LOOKUP = "elsif p_purpose = 'password_reset' then\n    -- The reset page's question"
+ISSUE = "-- STAFF ADMIN ONLY"
+
 # name, kind, file, the change, the text that must appear in the failure
-#   FAIL [X]  an assertion of the db suite named X failed;  a test name: that HTTP test failed
+#   kind sql:    a fresh database, every migration, db/tests/password_reset_014_test.sql;  the text is the assertion that fails ("FAIL [X]")
+#   kind dotnet: dotnet test (PasswordReset* classes);  the text is the name of a test that fails
+#   kind check:  db/tests/rollback_014_check.sh on a fresh database;  the text is in its failure message
 M = [
     # ---- reset_business_password (014) ----
     ('sql-reset-keeps-sessions', 'sql', M014,
@@ -43,17 +59,53 @@ M = [
      sub("where s.tenant_id = p_tenant and s.account_id = v_acct.id and s.revoked_at is null;", "where s.tenant_id = p_tenant and s.revoked_at is null;   -- MUTANT: every account's sessions"),
      'FAIL [C6]'),
     ('sql-reset-does-not-burn-the-token', 'sql', M014,
-     sub("  update auth_token t set consumed_at = now() where t.id = v_tok.id;\n  update business_account a\n  set password_hash", "  update business_account a\n  set password_hash"),
+     within(RESET_FN, "  update auth_token t set consumed_at = now() where t.id = v_tok.id;\n", "  -- MUTANT: the token is not burned\n"),
      'FAIL [C5]'),
     ('sql-reset-keeps-the-lock', 'sql', M014,
-     sub("set password_hash = p_password_hash, password_changed_at = now(), failed_logins = 0, locked_until = null", "set password_hash = p_password_hash, password_changed_at = now()"),
+     sub("set password_hash = p_password_hash, password_changed_at = clock_timestamp(), failed_logins = 0, locked_until = null", "set password_hash = p_password_hash, password_changed_at = clock_timestamp()"),
+     'FAIL [C4]'),
+    ('sql-reset-keeps-the-failure-count', 'sql', M014,
+     sub("password_changed_at = clock_timestamp(), failed_logins = 0, locked_until = null", "password_changed_at = clock_timestamp(), locked_until = null"),
+     'FAIL [C4]'),
+    ('sql-reset-keeps-the-lock-time', 'sql', M014,
+     sub("password_changed_at = clock_timestamp(), failed_logins = 0, locked_until = null", "password_changed_at = clock_timestamp(), failed_logins = 0"),
      'FAIL [C4]'),
     ('sql-reset-does-not-record-the-change-time', 'sql', M014,
-     sub("set password_hash = p_password_hash, password_changed_at = now(), failed_logins = 0", "set password_hash = p_password_hash, failed_logins = 0"),
+     sub("set password_hash = p_password_hash, password_changed_at = clock_timestamp(), failed_logins = 0", "set password_hash = p_password_hash, failed_logins = 0"),
      'FAIL [C4]'),
+    ('sql-reset-change-time-is-the-transaction-start', 'sql', M014,
+     sub("password_changed_at = clock_timestamp(),", "password_changed_at = now(),"),
+     'FAIL [C14]'),
     ('sql-reset-no-audit-row', 'sql', M014,
-     sub("  insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)\n  values (p_tenant, 'system', 'auth.password_reset', 'business_account', v_acct.id,\n          jsonb_build_object('via', 'reset_link', 'token_id', v_tok.id, 'sessions_revoked', v_ended));\n", "  -- MUTANT: no auth.password_reset row\n"),
+     within(RESET_FN, "  insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after, ip, user_agent)\n  values (p_tenant, 'system', 'auth.password_reset', 'business_account', v_acct.id,\n          jsonb_build_object('via', 'reset_link', 'token_id', v_tok.id, 'sessions_revoked', v_ended), p_ip, v_ua);\n", "  -- MUTANT: no auth.password_reset row\n"),
      'FAIL [C8]'),
+    ('sql-reset-no-session-revoked-audit-row', 'sql', M014,
+     within(RESET_FN, "  if v_ended > 0 then\n    insert into audit_event", "  if false then\n    insert into audit_event"),
+     'FAIL [C9]'),
+    ('sql-reset-audit-without-the-ip', 'sql', M014,
+     sub("'sessions_revoked', v_ended), p_ip, v_ua);", "'sessions_revoked', v_ended), null, v_ua);"),
+     'FAIL [C13]'),
+    ('sql-reset-revoke-audit-without-the-user-agent', 'sql', M014,
+     sub("'reason', 'password_reset'), p_ip, v_ua);", "'reason', 'password_reset'), p_ip, null);"),
+     'FAIL [C13]'),
+    ('sql-reset-has-no-sign-in-lock', 'dotnet', M014,
+     within(RESET_FN, "  perform pg_advisory_xact_lock(hashtextextended('business:' || p_tenant::text || ':' || lower(v_tok.email::text), 0));\n", "  -- MUTANT: no sign-in lock\n"),
+     'A_sign_in_held_open_across_a_reset_is_ended_by_it_the_reset_waits_for_the_sign_in_and_then_revokes_its_session'),
+    ('sql-reset-takes-another-lock-than-the-sign-in', 'dotnet', M014,
+     within(RESET_FN, "hashtextextended('business:' || p_tenant::text || ':' || lower(v_tok.email::text), 0)", "hashtextextended('reset:' || p_tenant::text || ':' || lower(v_tok.email::text), 0)"),
+     'A_sign_in_that_begins_after_the_reset_has_it_waits_for_the_reset_and_reads_the_NEW_hash'),
+    ('sql-reset-has-no-locked-recheck', 'dotnet', M014,
+     within(RESET_FN, "  select t.id into v_tok from auth_token t\n  where t.id = v_tok.id and t.tenant_id = p_tenant and t.consumed_at is null and t.expires_at > now()\n    and coalesce(v_acct.password_changed_at, '-infinity'::timestamptz) <= t.created_at      -- no password change since it was issued\n  for update;\n  if not found then raise exception 'token_invalid' using errcode = '22023'; end if;\n", "  -- MUTANT: the token is not re-checked after the locks\n"),
+     'A_link_used_by_someone_else_while_the_reset_waited_for_the_account_is_refused_when_the_wait_ends'),
+    ('sql-reset-ignores-the-expiry-at-use', 'sql', M014,
+     within(RESET_FN, " and t.expires_at > now()", "", count=2),
+     'FAIL [D2]'),
+    ('sql-lookup-ignores-the-expiry-at-use', 'sql', M014,
+     within(LOOKUP, "      and t.consumed_at is null and t.expires_at > now();", "      and t.consumed_at is null;"),
+     'FAIL [D1]'),
+    ('sql-issue-without-the-tenant-filter', 'sql', M014,
+     within(ISSUE, "where b.id = p_business_id and b.tenant_id = p_tenant\n    for update;", "where b.id = p_business_id\n    for update;"),
+     'FAIL [R1]'),
     ('sql-reset-audit-carries-the-address', 'sql', M014,
      sub("jsonb_build_object('via', 'reset_link', 'token_id'", "jsonb_build_object('via', 'reset_link:' || v_acct.email::text, 'token_id'"),
      'FAIL [C10]'),
@@ -61,13 +113,13 @@ M = [
      sub("if p_password_hash is null or p_password_hash not like '$argon2id$%' then", "if p_password_hash is null then"),
      'FAIL [C1]'),
     ('sql-reset-ignores-an-address-change', 'sql', M014,
-     sub("    and t.email = v_acct.email                                                              -- the address it was issued to is still the account's\n", ""),
+     within(RESET_FN, "    and a.email = v_tok.email\n", ""),
      'FAIL [D2]'),
     ('sql-reset-ignores-a-password-change', 'sql', M014,
      sub("    and coalesce(v_acct.password_changed_at, '-infinity'::timestamptz) <= t.created_at      -- no password change since it was issued\n", ""),
      'FAIL [D2]'),
     ('sql-reset-accepts-a-suspended-account', 'sql', M014,
-     sub("and a.status = 'active' and a.email_verified_at is not null\n  for update;\n  if not found then raise exception 'token_invalid'", "and a.email_verified_at is not null\n  for update;\n  if not found then raise exception 'token_invalid'"),
+     within(RESET_FN, "and a.status = 'active' and a.email_verified_at is not null\n    and a.email = v_tok.email", "and a.email_verified_at is not null\n    and a.email = v_tok.email"),
      'FAIL [D2]'),
     ('sql-reset-does-not-assert-the-tenant', 'sql', M014,
      sub("perform assert_session_tenant(p_tenant);\n  -- The hash is made by the application", "-- MUTANT: no tenant assertion\n  -- The hash is made by the application"),
@@ -104,13 +156,35 @@ M = [
     ('sql-issue-binds-no-address', 'sql', M014,
      sub("values (p_tenant, 'password_reset', v_acct.id, v_acct.email, p_token_hash, v_expires)", "values (p_tenant, 'password_reset', v_acct.id, null, p_token_hash, v_expires)"),
      'FAIL [T3]'),
+    ('sql-issue-audit-as-system', 'sql', M014,
+     sub("values (p_tenant, 'staff', app_staff(), 'auth.password_reset_requested'", "values (p_tenant, 'system', null, 'auth.password_reset_requested'"),
+     'FAIL [T5]'),
     ('sql-one-hour-ceiling-removed', 'sql', M014,
-     sub("check (purpose <> 'password_reset' or expires_at <= created_at + interval '1 hour')", "check (true)"),
+     sub("check (purpose <> 'password_reset' or expires_at <= created_at + interval '1 hour') not valid;", "check (true) not valid;"),
      'FAIL [T8]'),
+    ('sql-one-hour-ceiling-never-validated', 'sql', M014,
+     sub("    alter table auth_token validate constraint auth_token_reset_expiry_max_1h;\n", "    -- MUTANT: never validated\n"),
+     'FAIL [X2]'),
+    ('sql-one-hour-ceiling-validated-without-the-count', 'check', M014,
+     sub("    if n > 0 then\n      raise exception '014: % auth_token row(s) with purpose password_reset live longer than one hour (expires_at > created_at + 1 hour); burn or delete them, then apply 014 again', n;\n    end if;\n", "    -- MUTANT: no pre-check\n"),
+     '014 refused, but not with the count of offending rows'),
+    ('sql-status-index-removed', 'sql', M014,
+     sub("create index if not exists auth_token_account_purpose_created_idx on auth_token (account_id, purpose, created_at desc);\n", "-- MUTANT: no index\n"),
+     'FAIL [X1]'),
     # ---- 990 ----
     ('sql-990-pins-the-reset-for-the-request-path', 'sql', M990,
-     sub("    ['portico_auth', 'reset_business_password(uuid,text,text)'],", "    ['portico_auth', 'reset_business_password(uuid,text,text)'],\n    ['portico_app',  'reset_business_password(uuid,text,text)'],   -- MUTANT"),
+     sub("    ['portico_auth', 'reset_business_password(uuid,text,text,inet,text)'],", "    ['portico_auth', 'reset_business_password(uuid,text,text,inet,text)'],\n    ['portico_app',  'reset_business_password(uuid,text,text,inet,text)'],   -- MUTANT"),
      'FAIL [P1]'),
+    # ---- the rollback ----
+    ('rollback-down-does-not-drop-the-index', 'check', 'db/rollback/014_down.sql',
+     sub("drop index if exists auth_token_account_purpose_created_idx;\n", "-- MUTANT: the index stays\n"),
+     'not the database before 014'),
+    ('rollback-down-leaves-the-new-function', 'check', 'db/rollback/014_down.sql',
+     sub("drop function if exists reset_business_password(uuid, text, text, inet, text);\n", "-- MUTANT: the function stays\n"),
+     '990_before_014.sql failed'),
+    ('rollback-down-does-not-burn-the-open-links', 'check', 'db/rollback/014_down.sql',
+     sub("update auth_token set consumed_at = now() where purpose = 'password_reset' and consumed_at is null;\n", "-- MUTANT: the open links stay open\n"),
+     'open password_reset token(s) remain after 014_down'),
     # ---- the application ----
     ('app-status-read-open-to-a-reviewer', 'dotnet', STAFF,
      sub('MapGet("", StatusAsync).RequireStaff(StaffRole.Admin)', 'MapGet("", StatusAsync).RequireStaff(StaffRole.Reviewer)'),
@@ -163,6 +237,15 @@ M = [
     ('app-complete-stores-the-password-unhashed', 'dotnet', OWNER,
      sub("var passwordHash = hasher.Hash(password);", "var passwordHash = password;"),
      'Completing_sets_the_new_password_issues_no_session_burns_the_link_and_the_old_password_stops_working'),
+    ('app-issue-open-to-a-reviewer', 'dotnet', STAFF,
+     sub('issue.MapPost("", CreateAsync).RequireStaff(StaffRole.Admin);', 'issue.MapPost("", CreateAsync).RequireStaff(StaffRole.Reviewer);'),
+     'A_reviewer_is_refused_by_the_route_itself_before_the_throttle_is_asked_and_an_admin_is_not'),
+    ('app-complete-drops-the-owners-address', 'dotnet', OWNER,
+     sub("ip = ctx.Connection.RemoteIpAddress?.ToString(),", "ip = (string?)null,"),
+     'The_reset_audit_rows_carry_the_owners_address_and_browser_and_the_request_row_is_written_as_the_admin'),
+    ('app-complete-drops-the-owners-browser', 'dotnet', OWNER,
+     sub("userAgent = ctx.Request.Headers.UserAgent.ToString(),", "userAgent = (string?)null,"),
+     'The_reset_audit_rows_carry_the_owners_address_and_browser_and_the_request_row_is_written_as_the_admin'),
 ]
 
 rows = []

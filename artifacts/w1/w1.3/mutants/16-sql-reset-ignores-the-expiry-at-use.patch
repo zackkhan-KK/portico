@@ -1,0 +1,22 @@
+diff --git a/db/migrations/014_password_reset.sql b/db/migrations/014_password_reset.sql
+index a0fa1b1f..cecc39ac 100644
+--- a/db/migrations/014_password_reset.sql
++++ b/db/migrations/014_password_reset.sql
+@@ -310,7 +310,7 @@ begin
+   -- The token is read UNLOCKED, only to learn whose it is and which address it was issued to.
+   select t.id, t.account_id, t.email into v_tok from auth_token t
+   where t.tenant_id = p_tenant and t.purpose = 'password_reset' and t.token_hash = p_token_hash
+-    and t.consumed_at is null and t.expires_at > now();
++    and t.consumed_at is null;
+   if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
+ 
+   -- THE SIGN-IN LOCK. begin_business_login (010) takes this very lock, keyed the same way, for the whole of a sign-in's decision and its session insert. Taking it here
+@@ -333,7 +333,7 @@ begin
+   -- Then the token is locked and RE-CHECKED: whatever happened while the two locks were awaited (a second use of the same link, a newer link, a password change,
+   -- the link expiring) is seen here.
+   select t.id into v_tok from auth_token t
+-  where t.id = v_tok.id and t.tenant_id = p_tenant and t.consumed_at is null and t.expires_at > now()
++  where t.id = v_tok.id and t.tenant_id = p_tenant and t.consumed_at is null
+     and coalesce(v_acct.password_changed_at, '-infinity'::timestamptz) <= t.created_at      -- no password change since it was issued
+   for update;
+   if not found then raise exception 'token_invalid' using errcode = '22023'; end if;

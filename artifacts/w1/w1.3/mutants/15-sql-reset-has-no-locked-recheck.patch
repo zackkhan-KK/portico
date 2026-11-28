@@ -1,0 +1,17 @@
+diff --git a/db/migrations/014_password_reset.sql b/db/migrations/014_password_reset.sql
+index a0fa1b1f..a9327449 100644
+--- a/db/migrations/014_password_reset.sql
++++ b/db/migrations/014_password_reset.sql
+@@ -332,11 +332,7 @@ begin
+ 
+   -- Then the token is locked and RE-CHECKED: whatever happened while the two locks were awaited (a second use of the same link, a newer link, a password change,
+   -- the link expiring) is seen here.
+-  select t.id into v_tok from auth_token t
+-  where t.id = v_tok.id and t.tenant_id = p_tenant and t.consumed_at is null and t.expires_at > now()
+-    and coalesce(v_acct.password_changed_at, '-infinity'::timestamptz) <= t.created_at      -- no password change since it was issued
+-  for update;
+-  if not found then raise exception 'token_invalid' using errcode = '22023'; end if;
++  -- MUTANT: the token is not re-checked after the locks
+ 
+   update auth_token t set consumed_at = now() where t.id = v_tok.id;
+   -- clock_timestamp(), not now(): now() is the START of this transaction, and a session whose own transaction started after that (a sign-in that waited on the
