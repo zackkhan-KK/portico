@@ -78,6 +78,27 @@ Cobalt must be chosen to clear 4.5:1 on white for text and 3:1 for focus
 rings and non-text indicators (1.4.11). Pick the value from the contrast
 requirement, not from a screenshot.
 
+### 4.1 A tenant's own colour (amended 27 Nov, supervisor decision 5)
+
+A City seeing its own colour in the product is a selling point, so a tenant's
+brand colour stays. It is allowed to replace exactly two tokens, and only when
+it passes the same contrast the default passes. Otherwise the default stays.
+
+| Tenant setting | Replaces | Kept only if |
+| --- | --- | --- |
+| `primary` | `accent` (cobalt): links, focus rings, selected rows, primary buttons | 4.5:1 as text on `surface` and on `base`, and `accent-contrast` (white) reads 4.5:1 on it |
+| `ink` | `ink` (navy): body text, headings, the header | 4.5:1 on `surface`, `base` and `error-surface` |
+
+That is what `BrandPalette.From` in `Web/DesignTokens.cs` does today. This
+section describes the code, and the code is the control. A tenant colour that
+fails is dropped silently and the page renders in cobalt and navy; it is never
+lightened, darkened or "fixed".
+
+Gold, error, the neutrals and the borders are never replaced by a tenant
+setting. A tenant cannot make the product fail AA by saving a pale colour, and
+a screenshot taken for the proposal shows the default palette unless it is
+deliberately taken on a branded tenant.
+
 ## 5. Two of these are backend scope, not styling
 
 Do not let either be smuggled in as frontend work.
