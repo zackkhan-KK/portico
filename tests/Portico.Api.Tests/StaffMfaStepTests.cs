@@ -327,6 +327,45 @@ public sealed class StaffMfaStepHttpTests(PorticoFixture fx)
         Assert.Equal(failedBefore + 1, failedAfter);
     }
 
+    // consume_staff_mfa_step waits at most 3 s for the staff row's lock (lock_timeout) and then raises 55P03. That is "another
+    // transaction holds this account's row", never a server fault and never a replay: the answer is the SAME 401 as a wrong code,
+    // the transaction is rolled back so the code is NOT spent, the timeout is audited with its own reason, and the same code works
+    // once the row is free. The lock is held from a separate connection for longer than the timeout, so the request really queues.
+    [Fact]
+    public async Task A_contended_staff_row_answers_like_a_wrong_code_and_does_not_spend_the_code()
+    {
+        var staff = await fx.SeedLakeStaffAsync("mfastep-contended", "staff_reviewer");
+        var client = fx.ClientFor("lakeforest");
+        var code = StaffLogin.CurrentCode(staff);
+        var (step1, pending) = await StaffLogin.PasswordStepAsync(client, staff.Email, PorticoFixture.StaffPassword);
+        Assert.Equal(HttpStatusCode.OK, step1.StatusCode);
+        var timeoutsBefore = await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", staff.Email, "lock_timeout");
+        var wrong = await StaffLogin.VerifyStepAsync(client, pending!, code == "000000" ? "000001" : "000000");
+
+        HttpResponseMessage contended;
+        TimeSpan elapsed;
+        await using (var holder = await fx.OpenPrivilegedAsync())
+        await using (var tx = await holder.BeginTransactionAsync())
+        {
+            await holder.ExecuteAsync("select 1 from staff_user where id = @id for update", new { id = staff.Id }, tx);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            contended = await StaffLogin.VerifyStepAsync(client, pending!, code).WaitAsync(TimeSpan.FromSeconds(30));
+            elapsed = clock.Elapsed;
+            await tx.RollbackAsync();
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, contended.StatusCode);
+        Assert.Equal(await wrong.Content.ReadAsStringAsync(), await contended.Content.ReadAsStringAsync());
+        Assert.Null(StaffLogin.CookieHeader(contended));
+        Assert.InRange(elapsed, TimeSpan.FromSeconds(2.5), TimeSpan.FromSeconds(10));   // it really waited out the 3 s lock_timeout, and did not hang
+        Assert.Null(await StoredAsync(staff));                                          // rolled back: the code was not spent
+        Assert.Equal(timeoutsBefore + 1, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", staff.Email, "lock_timeout"));
+
+        var retry = await StaffLogin.VerifyStepAsync(client, pending!, code);           // the row is free: the same code signs in
+        Assert.Equal(HttpStatusCode.NoContent, retry.StatusCode);
+        Assert.NotNull(StaffLogin.CookieHeader(retry));
+    }
+
     [Fact]
     public async Task A_replay_looks_exactly_like_a_wrong_code_to_the_caller()
     {
