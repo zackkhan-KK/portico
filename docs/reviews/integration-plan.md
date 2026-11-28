@@ -123,6 +123,13 @@ Earlier STATUS blocks called every branch below "approved". That was false. A br
 - W1's and W5's scripts switch to `PORTICO_TEST_CLASS_ORDER` plus `PORTICO_TEST_CLASS_ORDER_LOG`.
 - Evidence asserts the logged order.
 
+**w1.3-reset (gap 25, staff-assisted password reset; migration 014)** merges after step 6, once its round 2 is approved. In the merge commit, conditions **R1-R4** from W1.3-round1.md:
+- R1: w5.3's rollback chains put 014_down first; the 012/013 mechanical diffs drop the reset pin; refresh 990_before_014; counts S1a 47, S5 26, E3 15.
+- R2: SameOriginWrites covers both new route groups, tested with a foreign Origin.
+- R3: the reset page sends no-referrer and drops the token from the URL; the proxy scrubs `token=` from its logs.
+- R4: SessionContext is reconciled with TenantView.
+- Then W1.3b builds the four pages on the integrated tree (`artifacts/w1/w1.3/PAGES-TODO.md`).
+
 **Step 8 (after integration): W3.3, UI deltas against W9's reconciled specs** (on main since 83affa16). W3.2 stays approved as it is. These are deltas to the specs, not defects in approved code.
 - **Export page** (`surface-export.md`, as built on w3.2):
   - remove the two single-option selects;
