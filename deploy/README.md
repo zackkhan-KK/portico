@@ -7,7 +7,8 @@ registry push and no remote host. Every proof runs on a developer machine under 
 |---|---|
 | `Dockerfile` | Three targets: `app` (non-root uid 10001, read-only root, a health check), `migrate` (postgres client + migrations; no seed), `build`. Base images pinned by digest. |
 | `compose.yaml` | `db`, `migrate` (one-shot), `clamd`, `app`; three networks (`dbnet`, `scannet`, `edge`); volumes `pgdata`, `attachments`, `keys`, `outbox`, `clamav`. |
-| `compose.scanner.yaml` | OVERLAY, for a build that has W2.4's `--role scanner`: the scan worker as a container of its own, and the web service without the scanner login. |
+| `compose.legacy-inprocess-scanner.yaml` | LEGACY overlay for source trees OLDER than W2.4 (no `--role scanner`), used only to prove them. `check-config.sh` refuses it as a production combination. |
+| `proof/pilot-preflight.sh` | The operator's GO-LIVE step on the pilot VM (see "Before go-live"). |
 | `proxy/Caddyfile` | The REFERENCE TLS proxy (runs on the VM, outside the stack). |
 | `.env.example` | Names only. Copy to `deploy/.env` (git-ignored, mode 600) and fill in. |
 | `migrate.sh`, `healthcheck.sh`, `clamd.conf` | The migration job, the container health check, the scanner's settings. |
@@ -22,7 +23,27 @@ registry push and no remote host. Every proof runs on a developer machine under 
 cp deploy/.env.example deploy/.env && chmod 600 deploy/.env    # fill in every CHANGE_ME (openssl rand -base64 36 | tr -d '/+=' | cut -c1-32)
 docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build --wait
 deploy/check-scanner.sh                                         # after every deploy: exit 0 or it is not safe to take uploads
+docker compose -f deploy/compose.yaml --env-file deploy/.env rm -f migrate   # the exited one-shot holds the superuser password in its environment; remove it once the stack is up
+deploy/proof/pilot-preflight.sh                                 # ON THE PILOT VM, before go-live: must print PILOT PREFLIGHT: PASS (see "Before go-live")
 ```
+
+## Before go-live (the pilot VM): `deploy/proof/pilot-preflight.sh` MUST PASS
+
+The proofs here ran on macOS with Docker Desktop. **Linux was NOT MEASURED**, and two things only a Linux host can show are what the app sees as the proxy's address on the published port (Docker
+Desktop's userland proxy and a Linux bridge present different peers) and whether the app's port is really bound to loopback only. So the go-live step is the operator's: on the pilot VM, with the stack up and the production TLS proxy
+running in front of `127.0.0.1:$PORTICO_PORT`, run `deploy/proof/pilot-preflight.sh`. It checks the host (Linux, Docker >= 20.10: older versions can publish a `127.0.0.1:` port on every interface in some
+setups), loopback-only publishing, that the edge gateway IS `PORTICO_TRUSTED_PROXY`, that the per-client limiter acts through the proxy, that an UNTRUSTED source's claimed `X-Forwarded-For` is ignored (the
+red: one shared budget), that the proxy overwrites the forwarded headers, and that the proxy has no admin API (`admin off`). It ends `PILOT PREFLIGHT: PASS` or `FAIL`, and a check it could not run prints
+`NOT MEASURED` and counts as a FAIL. **Do not take real traffic until it prints PASS on the pilot VM.** (On the macOS laptop it prints FAIL with the Linux checks NOT MEASURED: that is the correct answer there.)
+
+## Runbook: uploads stranded as `skipped` (until W2.9)
+
+Until W2.9 lands, a clamd outage longer than about 65 seconds can leave an upload as `skipped`: each failed scan spends an attempt, and after five the document is given up on and stays unreleased after clamd
+returns (never served: fail closed holds, it just does not recover). **The proofs state the limit they measured: the normal `clamd-down` run is an outage of about 60 s and PASSes; the long run (about
+150 s, `t1-clamd-down-long`, `t4-clamd-down-long`) is an EXPECTED-FAIL gate** until W2.9; when W2.9's sha is given, `PROOF_W29=<sha> deploy/proof/run-all.sh` re-runs both at that tip and they must PASS.
+Monitor: `select count(*), min(created_at) from submission_document where scan_status = 'skipped';` should be 0; alert when it is not. To put stranded rows back (after clamd is healthy again, and only for
+rows whose file you have confirmed is intact), as the database superuser: `update submission_document set scan_status = 'pending' where scan_status = 'skipped';` and let the scanner pick them up; check the
+audit rows for each. Do not set a row to `clean` by hand: only the scanner's verdict does that.
 
 `up --wait` returns only when `db` and `clamd` are healthy, `migrate` has exited 0 and `app` is healthy. **The first start takes minutes**: clamd starts from the signature database baked
 into the image (weeks old) and the health check calls a database older than its limit unhealthy, so the app is not healthy until freshclam has fetched the current one and clamd has
@@ -58,8 +79,10 @@ The setting is read by the W1.1e build (`Http:TrustedProxies`); an older build i
 
 **Gap 24 is visible, on purpose.** Behind a TLS proxy the app sees plain HTTP. **Measured** (`prove.sh proxy-form`): the trees that predate the W1.1e line (main, W2.2, W1.1c, W2.4) answer **500
 on every form page** behind the plain-HTTP proxy ("AntiforgeryOptions.Cookie.SecurePolicy = Always, but the current request is not an SSL request"), so they are served with TLS of their own in
-the proofs (`compose.proof-direct-tls.yaml`) and **cannot be deployed behind this proxy yet**. The W1.1e tree is served through the proxy by the proofs (`t3`): its pages do not answer 5xx and a
-same-origin write to `/api/staff/**` is not refused. W1.1e.2 (gap 24) is the end-to-end proof of that tier when it lands.
+the proofs (`compose.proof-direct-tls.yaml`) and **cannot be deployed behind this proxy yet**. **The W1.1e tree is NOT shown to serve a form page behind the proxy**: on it `proxy-form` found
+no public form page (the probed pages answer 404), so it prints `PROXY FORM: NOT MEASURED`, which is not a pass. All that was shown on W1.1e is that the sign-in limiter's per-client key follows
+X-Forwarded-For from the trusted proxy (`proxy`), and that a same-origin write to `/api/staff/**` is not refused as cross-origin (401, an unauthenticated answer). Whether the forms work behind
+the proxy is W1.1e.2's to close, and the supervisor's integration condition I3 (the combined tree behind this proxy) is the proof; it is not done here.
 
 ## What the stack guarantees
 
@@ -80,13 +103,18 @@ same-origin write to `/api/staff/**` is not refused. W1.1e.2 (gap 24) is the end
 - **Scanning refuses what it cannot read.** `clamd.conf` sets `AlertEncrypted yes`: without it clamd answers `OK` for a password-protected PDF (proved by W2 against clamd 1.5.4) and
   the scanner would release it. `check-scanner.sh` sends an encrypted PDF through the running clamd and exits 1 unless it answers FOUND; it also reads the file, so a clamd that was not
   restarted after the file changed fails too.
-- **Signature freshness.** The health check reads the build date clamd reports for its newest database (`VERSION`) and is unhealthy past `PORTICO_SIGNATURE_MAX_AGE_HOURS` (default 72),
-  or when the date cannot be read. `PORTICO_SIGNATURE_STALE=fail` (default, fail closed) or `warn`. **The owner sets both numbers.** clamd logs to stdout (no `LogFile`), and so does
-  freshclam, so a failing update is in `docker logs <project>-clamd-1`.
+- **Signature freshness is an ALARM, not a control.** The scanner's health check reads the build date clamd reports for its newest database (`VERSION`) and turns the container `unhealthy` past
+  `PORTICO_SIGNATURE_MAX_AGE_HOURS` (default 72), or when the date cannot be read (`PORTICO_SIGNATURE_STALE=fail`, default; `warn` only prints). **It does not stop the scanner from marking a file
+  clean against old signatures**: an unhealthy container keeps running and keeps scanning. Making the scanner refuse to mark clean while its signatures are stale is an application change
+  (routed to W2); until then the protection is that someone is told. **Wire it:** alert when `docker inspect -f '{{.State.Health.Status}}' <project>-scanner-1` is `unhealthy` for more than
+  15 minutes (any monitor that can run that command, or read the Docker events stream, will do), and read `docker logs <project>-clamd-1` for freshclam errors (clamd and freshclam both log to
+  stdout). **The owner sets both numbers.**
 - **Three logins, three passwords.** `portico_app`, `portico_auth` (after migration 010), `portico_scanner` (after 011). The migration job refuses a placeholder, a password shorter than 16
   characters or a repeated one **for the superuser (`PGPASSWORD`) too**, and fails if any `portico_%` role has SUPERUSER or BYPASSRLS. Role passwords reach psql through `\getenv`, never
   on a command line. The migrations run as the real `postgres` superuser.
-- **The dedicated scanner (gap 21c), when the build has it.** `docker compose -f deploy/compose.yaml -f deploy/compose.scanner.yaml ...`. The scanner is its own container (so its own PID
+- **The dedicated scanner (gap 21c) is the DEFAULT, in `compose.yaml` itself.** The build must have W2.4's `--role scanner` (a tree without it can only be proved with the legacy overlay, which `check-config.sh`
+  refuses as a production combination; `check-config.sh` also fails any production combination in which the web app holds `ConnectionStrings__Scanner` or `Scanner__Clamd__Endpoint` or is on `scannet`,
+  with a mutant for each). `backup.sh`, `restore.sh`, `check-scanner.sh` and the Quick Start need no overlay flag. The scanner is its own container (so its own PID
   namespace and user: a compromise of the web process cannot read `/proc/<scanner>/environ`), takes `--role scanner` as its only argument and holds the
   scanner connection string and clamd's address. The web service gets neither (the web process refuses to start with the scanner credential). The scanner serves no HTTP: it is supervised
   by Compose (`restart: unless-stopped`), its health check is clamd's, and you should alert when its `Scan pass N finished` log line stops appearing. It waits for a HEALTHY clamd, and at
@@ -166,9 +194,22 @@ snapshot, so a live app cannot make them disagree) and the sha256 of every file 
 
 ```
 export PORTICO_BACKUP_IDENTITY=/secure/data.key PORTICO_KEYRING_IDENTITY=/secure/keyring.key       # brought for the restore, taken away after
-deploy/restore.sh /var/backups/portico/2026-11-27       # into a FRESH stack; exit 0 only when everything verifies
-deploy/restore.sh --force-volumes ...                   # empties the three FILE volumes first (never the database)
+deploy/restore.sh --expect-sha256 /secure/records/2026-11-27.sha256 /var/backups/portico/2026-11-27   # into a FRESH stack; exit 0 only when everything verifies
+deploy/restore.sh --force-volumes --expect-sha256 ... ...                                              # empties the three FILE volumes first (never the database)
 ```
+
+**A forged archive is refused because you pinned the hashes, not because age signs.** age proves a file was not changed after it was made; it does not say who made it, and the public recipient that
+makes a valid archive is on the VM. So someone who can write the backup store could make a self-consistent archive (altered payload, regenerated checksums, encrypted to the recipient) that passes
+every internal check, and `restore.sh` runs `globals.sql` and `db.dump` as the database superuser. We chose **pinned hashes over signatures** (decision: one fewer tool and key pair to run offline, and
+the operator already copies two hash lines; the cost is one record per backup). `backup.sh` prints the sha256 of `data.tar.age` and `keyring.tar.age` when it finishes: **copy those two lines
+off the VM, into a place the backup store's writers cannot reach, the same day.** `restore.sh` refuses to start without `--expect-sha256 <that record>` (exit 64), compares both files BEFORE it
+decrypts anything, and exits 1 on a mismatch ("does NOT match the operator's record"). Behind that, it also refuses, whole and before any database or volume is touched: a `globals.sql` with any line outside
+`deploy/restore-globals.allow` (only comments, SET lines, `CREATE ROLE`, `ALTER ROLE ... WITH` the NO-forms of SUPERUSER, CREATEROLE, CREATEDB, REPLICATION and BYPASSRLS plus LOGIN/INHERIT, role
+settings and GRANTs: a psql metacommand or a role made superuser is refused), and an archive that holds a symlink or any member that is not a regular file or directory. After the post-migrate
+verification fails, it stops the app. **The recipient files are sensitive**: whoever can change them can decide who can read every future backup, so keep them as private as the identities.
+Staging for the plaintext is `/dev/shm` when it has room. `deploy/proof/prove.sh backup-restore` shows the consistent forgery refused by the record, no record refused, and forged globals, a superuser
+grant and a symlink refused by the allow-list and the member check, plus the three `backup.sh` refusals (shared recipient, a private key in a recipient file, an existing output directory: each exit 64
+and named).
 
 `restore.sh` decrypts first and refuses, before it changes anything: a file that does not decrypt, unexpected members, a checksum mismatch, a database with tables (it never drops), a target
 volume that is not empty (it names the volume and the flag). It then restores, and **compares the schema md5 and every row count straight after `pg_restore`, BEFORE the migration job runs**

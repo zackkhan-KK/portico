@@ -47,6 +47,13 @@ dc() { docker compose -p "$PROJECT" -f "$HERE/compose.yaml" ${PORTICO_COMPOSE_EX
 umask 077
 dc exec -T db true 2>/dev/null || { echo "backup: the db service of project $PROJECT is not running" >&2; exit 1; }
 mkdir -p "$out"; out="$(cd "$out" && pwd)"
+# The plaintext is assembled in memory-backed storage (/dev/shm) when there is room for it (the volumes plus the database, with a margin), else in the temp directory: it never sits on disk
+# longer than it must, and is removed when this script ends.
+if [[ -z "${PORTICO_BACKUP_STAGING:-}" && -d /dev/shm ]]; then
+  need_kb=$(( $(docker run --rm --network none -v "${PROJECT}_attachments:/a:ro" -v "${PROJECT}_outbox:/o:ro" --entrypoint sh "$HELPER" -c 'du -sk /a /o | awk "{s+=\$1} END {print s}"' 2> /dev/null || echo 0) * 2 + 262144 ))
+  have_kb="$(df -Pk /dev/shm 2> /dev/null | awk 'NR==2 {print $4}')"
+  [[ "${have_kb:-0}" -gt "$need_kb" ]] && PORTICO_BACKUP_STAGING=/dev/shm
+fi
 stage="$(mktemp -d "${PORTICO_BACKUP_STAGING:-${TMPDIR:-/tmp}}/portico-backup.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT   # the plaintext exists only here, only until this script ends
 

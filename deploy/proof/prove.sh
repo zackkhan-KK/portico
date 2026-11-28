@@ -49,7 +49,16 @@ tests_label() {   # the specs and the ledger come from main's tests/: print both
   [[ "$h" == "$m" ]]
 }
 ensure_env() { [[ -f "$DIR/env" && -f "$DIR/certs/cert.pfx" ]] && openssl x509 -noout -text -in "$DIR/certs/cert.pem" 2>/dev/null | grep -q '\*\.portico\.localhost' || "$ROOT/deploy/proof/make-env.sh" "$DIR" "$PROJECT" "$APPPORT" "$DBPORT" "$PORT" "$HTTPPORT" > /dev/null; }
-sanitise() { sed -E "s#$ROOT#<repo>#g; s#$DIR#<proof-dir>#g; s#/(private/)?tmp/claude-[0-9]+#<tmp>#g; s#/var/folders/[A-Za-z0-9_/.-]*#<tmp>#g; s#/Users/[A-Za-z0-9._-]+#<home>#g"; }
+# PRIVACY (W6 deploy-1.3 item 8): a committed log names no person and no machine. Paths become <repo>, <proof-dir>, <tmp>, <home>; the owner and group of an `ls -l` line become <owner> <group>;
+# the local account name and the host name become <user> and <host> wherever they appear. The check at the end of every step (privacy_check) and deploy/proof/privacy-scan.sh fail on a leftover.
+sanitise() {
+  local u h; u="$(id -un)"; h="$(hostname -s 2>/dev/null)"
+  sed -E "s#$ROOT#<repo>#g; s#$DIR#<proof-dir>#g; s#/(private/)?tmp/claude-[0-9]+#<tmp>#g; s#/var/folders/[A-Za-z0-9_/.-]*#<tmp>#g; s#/Users/[A-Za-z0-9._-]+#<home>#g; s#^([-dlcbps][-rwxsStT@+.]{8,10}) +([0-9]+) +[^ ]+ +[^ ]+ #\\1 \\2 <owner> <group> #; s#(^|[^A-Za-z0-9_.-])$u([^A-Za-z0-9_.-]|\$)#\\1<user>\\2#g; s#(^|[^A-Za-z0-9_.-])${h}([^A-Za-z0-9_-]|\$)#\\1<host>\\2#g"
+}
+privacy_check() {  # the log just written must hold neither the local account nor the host name
+  local u h; u="$(id -un)"; h="$(hostname -s 2>/dev/null)"
+  if grep -qiE "(^|[^A-Za-z0-9_.-])($u|$h)([^A-Za-z0-9_-]|$)" "$LOG"; then echo "PRIVACY: FAIL (the log names the local account or host)" | tee -a "$LOG"; else echo "PRIVACY: PASS (no local account or host name in this log)" >> "$LOG"; fi
+}
 psql_db() { docker exec -e PGPASSWORD="$(envval POSTGRES_PASSWORD)" "${PROJECT}-db-1" psql -X -At -U postgres -d "$(envval POSTGRES_DB)" "$@"; }
 app_health() { docker inspect -f '{{.State.Health.Status}}' "${PROJECT}-app-1" 2>/dev/null; }
 wait_health() {   # wait_health <want> <seconds> [container]
@@ -57,6 +66,7 @@ wait_health() {   # wait_health <want> <seconds> [container]
 }
 jget() { node -e 'const j = JSON.parse(require("fs").readFileSync(0, "utf8")); const v = process.argv[1].split(".").reduce((o, k) => (o == null ? o : o[k]), j); console.log(v === null || v === undefined ? "" : v)' "$1"; }
 finish() {        # the exit code comes from the verdict lines of the log just written
+  privacy_check
   local f p; f="$(grep -cE '^[A-Z][A-Z0-9 -]*: FAIL' "$LOG")"; p="$(grep -cE '^[A-Z][A-Z0-9 -]*: PASS' "$LOG")"
   grep -E '^[A-Z][A-Z0-9 -]*: (PASS|FAIL)' "$LOG"
   [[ "$f" -eq 0 && "$p" -gt 0 ]]
@@ -128,8 +138,13 @@ case "$step" in
       echo "### from clean: down -v, then up -d --build --wait"
       dc --profile '*' down -v --remove-orphans 2>&1 | tail -3
       dc up -d --build --wait 2>&1 | grep -E "Healthy|Started|Exited|Error|error|unhealthy" | sort -u
+      lab="$(docker image inspect -f '{{index .Config.Labels "org.portico.archive-sha"}}' "portico-app:$TAG" 2>/dev/null)"; want_lab="${PORTICO_ARCHIVE_SHA:-}"
+      echo "image label org.portico.archive-sha: ${lab:-none}; archive sha256 of the tree under test: ${want_lab:-unknown}"
+      [[ -z "$want_lab" || "$lab" == "$want_lab" ]] && echo "image label matches the tree: yes" || echo "IMAGE LABEL: FAIL (the running image was not built from the tree under test)"
       echo; echo "### services"; dc ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}'
       echo; echo "### migrate"; dc logs migrate 2>&1 | sed 's/^migrate-1  | //'
+      # The one-shot job holds the superuser password in its environment for as long as its (exited) container exists: it is removed once the stack is up (deploy-1.3 item 11).
+      dc rm -f migrate > /dev/null 2>&1; echo "migrate container after the stack is up: $(docker ps -a --filter "name=${PROJECT}-migrate" --format '{{.Names}}' | grep -c . | tr -d ' ') (removed)"
       echo; echo "### app container hardening"
       docker inspect -f 'user={{.Config.User}} read_only={{.HostConfig.ReadonlyRootfs}} cap_drop={{.HostConfig.CapDrop}} security_opt={{.HostConfig.SecurityOpt}} init={{.HostConfig.Init}} health={{.State.Health.Status}}' "${PROJECT}-app-1"
       init="$(docker inspect -f '{{.HostConfig.Init}}' "${PROJECT}-app-1")"; echo "HostConfig.Init on the RUNNING app container: $init"
@@ -197,7 +212,7 @@ case "$step" in
       echo; echo "### the real configuration still migrates"
       try "real passwords" 0
       echo; echo "### RED: the script as reviewed in round 1 (w6/deploy-1) put the role password on psql's command line, and did not look at PGPASSWORD"
-      old="$(git -C "$ROOT" show w6/deploy-1:deploy/migrate.sh | grep -v '^ *#')"
+      old="$(git -C "$ROOT" show 4281fecf:deploy/migrate.sh | grep -v '^ *#')"
       echo "old script, non-comment lines with 'psql ... -v pw=': $(grep -c -- '-v pw=' <<< "$old"); lines that check PGPASSWORD for a placeholder or length: $(grep -c 'PGPASSWORD' <<< "$old" | tr -d ' ') (only the required-variable test)"
       echo; echo "### the role passwords are not on any command line"
       out="$(dc run --rm --no-deps --entrypoint sh migrate -c 'grep -v "^ *#" /usr/local/bin/migrate.sh | grep -E "getenv|-v pw"')"; echo "$out" | cut -c1-200
@@ -318,8 +333,9 @@ case "$step" in
       echo "  scan_status in the database: $(psql_db -c "select scan_status from submission_document where id = '$doc'")"
       echo "  audit rows for this document: $(psql_db -c "select string_agg(action, ', ' order by created_at) from audit_event where entity_id = '$doc'" 2>/dev/null)"
       ok_after=0; [[ "$(jget status <<< "$r")" == 200 && "$(jget is_the_uploaded_file <<< "$r")" == true && "$(psql_db -c "select scan_status from submission_document where id = '$doc'")" == clean ]] && ok_after=1
-      echo; [[ $fail -eq 0 ]] && echo "CLAMD DOWN SAFETY: PASS (clamd stopped before the upload; the file was never served: $nprobes probes across the down window and every probe after it were refused unless the document was clean)" || echo "CLAMD DOWN SAFETY: FAIL (a probe served the file, or served it inconsistently with its scan status)"
-      [[ $ok_after -eq 1 ]] && echo "CLAMD DOWN RECOVERY: PASS (once clamd returned the same file was scanned clean and served)" || echo "CLAMD DOWN RECOVERY: FAIL (clamd is back and healthy but the document ended $(psql_db -c "select scan_status from submission_document where id = '$doc'"), not clean: it is never served, and it never clears)"
+      outage=$((nprobes * 5))
+      echo; [[ $fail -eq 0 ]] && echo "CLAMD DOWN SAFETY: PASS for an outage of about $outage s (clamd stopped before the upload; the file was never served: $nprobes probes across the down window and every probe after it were refused unless the document was clean)" || echo "CLAMD DOWN SAFETY: FAIL (a probe served the file, or served it inconsistently with its scan status)"
+      [[ $ok_after -eq 1 ]] && echo "CLAMD DOWN RECOVERY: PASS for an outage of about $outage s (once clamd returned the same file was scanned clean and served; NOT claimed for a longer outage: until W2.9 an outage past about 65 s strands the upload as skipped, see deploy/README.md, Runbook)" || echo "CLAMD DOWN RECOVERY: FAIL for an outage of about $outage s (clamd is back and healthy but the document ended $(psql_db -c "select scan_status from submission_document where id = '$doc'"), not clean: it is never served, and it never clears)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 
@@ -356,7 +372,10 @@ case "$step" in
     [[ -n "${PROOF_DIRECT_TLS:-}" ]] && extra="$extra -f $ROOT/deploy/compose.proof-direct-tls.yaml"   # the restored stack has the topology of the stack that was backed up
     export PORTICO_COMPOSE_EXTRA="$extra"
     export PORTICO_BACKUP_RECIPIENTS="$kd/data.pub" PORTICO_KEYRING_RECIPIENTS="$kd/keyring.pub"
-    restore() { PORTICO_BACKUP_IDENTITY="$kd/data.key" PORTICO_KEYRING_IDENTITY="$kd/keyring.key" "$ROOT/deploy/restore.sh" "$@" 2>&1; }
+    # restore needs the operator's own record of the two hashes (deploy-1.3 item 1). REC is the record of the REAL backup; a test that wants another record sets REC for that call.
+    record_of() { ( cd "$1" && shasum -a 256 data.tar.age keyring.tar.age ); }
+    REC="$DIR/operator-record.sha256"
+    restore() { PORTICO_BACKUP_IDENTITY="$kd/data.key" PORTICO_KEYRING_IDENTITY="$kd/keyring.key" "$ROOT/deploy/restore.sh" --expect-sha256 "$REC" "$@" 2>&1; }
     decrypt_to() { age -d -i "$kd/data.key" < "$1/data.tar.age" | tar -x -C "$2" && age -d -i "$kd/keyring.key" < "$1/keyring.tar.age" | tar -x -C "$2"; }
     sum() { if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
     doctor() {   # doctor <mode> <source backup> <destination>: a backup whose manifest says something else, with the checksums made to match and re-encrypted: the forger's best case
@@ -365,6 +384,9 @@ case "$step" in
         rows) awk '/^## row counts/{f=1;print;next} /^## attachments/{f=0} f&&!done&&NF==2{$2=$2+1;done=1} {print}' "$d/manifest.txt" > "$d/m" ;;
         md5)  awk '/^schema md5: /{print "schema md5: 00000000000000000000000000000000";next} {print}' "$d/manifest.txt" > "$d/m" ;;
         att)  awk '/^## attachments/{f=1;print;next} f&&!done&&NF>=2{$1="0" substr($1,2);done=1} {print}' "$d/manifest.txt" > "$d/m" ;;
+        globals) cp "$d/manifest.txt" "$d/m"; printf '%s\n' '\! touch /tmp/portico-pwned' >> "$d/globals.sql" ;;                    # a psql metacommand in the superuser role script
+        superuser) cp "$d/manifest.txt" "$d/m"; printf '%s\n' 'ALTER ROLE portico_app WITH SUPERUSER;' >> "$d/globals.sql" ;;     # a well-formed statement that grants superuser
+        symlink) cp "$d/manifest.txt" "$d/m"; mkdir "$d/sl" && ln -s /etc/passwd "$d/sl/evil" && tar -xzf "$d/attachments.tgz" -C "$d/sl" && tar -czf "$d/attachments.tgz" -C "$d/sl" . ;;   # a link out of the volume
       esac
       mv "$d/m" "$d/manifest.txt"; ( cd "$d" && sum db.dump globals.sql attachments.tgz keys.tgz outbox.tgz manifest.txt > SHA256SUMS )
       tar -cf - -C "$d" db.dump globals.sql attachments.tgz outbox.tgz manifest.txt SHA256SUMS | age -R "$kd/data.pub" > "$dst/data.tar.age"
@@ -375,15 +397,29 @@ case "$step" in
       echo "### PROOF SETUP: plant the exports-root marker the W5.4 export store writes (this build has no export store; the marker is a file in the attachments volume like any other)"
       docker run --rm --network none -v "${PROJECT}_attachments:/data" --entrypoint sh "postgres:16@sha256:e17e86066e5ef83e0952a9347f5c792b7ece00972e2aa787a6986f471b3dd3d5" -c 'mkdir -p /data/exports && : > /data/exports/.portico-exports-root && chown -R 10001:10001 /data/exports && ls -la /data/exports | tail -n +2'
       echo; echo "### backup of the running stack (age: data.tar.age for one holder, keyring.tar.age for another)"
-      "$ROOT/deploy/backup.sh" "$bk" 2>&1; rc_backup=$?; echo "backup exit code: $rc_backup"
-      echo; echo "### what is in the output directory: two files, mode 600, directory mode 700, and nothing else"
-      ls -l "$bk" | sed -n '2,$p' | awk '{print $1, $5, $9}'; echo "directory mode: $(stat -f %Lp "$bk" 2>/dev/null || stat -c %a "$bk")"
+      "$ROOT/deploy/backup.sh" "$bk" > "$DIR/backup.out" 2>&1; rc_backup=$?; cat "$DIR/backup.out"; echo "backup exit code: $rc_backup"
+      # THE OPERATOR'S RECORD: the two hash lines backup.sh printed, as the operator copies them off the VM at backup time. Compared with a recomputation, so the record is an assertion and not a copy.
+      grep -E '^[0-9a-f]{64}  (data|keyring)\.tar\.age$' "$DIR/backup.out" | sort -k2 > "$REC"; record_of "$bk" | sort -k2 > "$DIR/recomputed.sha256"
+      cmp -s "$REC" "$DIR/recomputed.sha256" && echo "operator's record (what backup.sh printed) equals the files' sha256: yes" || { echo "operator's record DIFFERS from the files' sha256"; sec=$((${sec:-0} + 1)); }
+      echo; echo "### the output directory, asserted: exactly the two .age names, each file mode 600, the directory mode 700, no SHA256SUMS outside the encryption"
+      names="$(ls -A "$bk" | sort | tr '\n' ' ')"; echo "names: $names"; [[ "$names" == "data.tar.age keyring.tar.age " ]] && echo "exactly two .age files: yes" || { echo "exactly two .age files: NO"; sec=$((${sec:-0} + 1)); }
+      dm="$(stat -f %Lp "$bk" 2>/dev/null || stat -c %a "$bk")"; echo "directory mode: $dm"; [[ "$dm" == 700 ]] || sec=$((${sec:-0} + 1))
+      for f in data.tar.age keyring.tar.age; do fm="$(stat -f %Lp "$bk/$f" 2>/dev/null || stat -c %a "$bk/$f")"; echo "$f mode: $fm"; [[ "$fm" == 600 ]] || sec=$((${sec:-0} + 1)); done
+      [[ -z "$(find "$bk" -name 'SHA256SUMS*' | head -1)" ]] && echo "no SHA256SUMS outside the encryption: yes" || { echo "SHA256SUMS found outside the encryption"; sec=$((${sec:-0} + 1)); }
+      echo; echo "### backup.sh refuses (exit 64, reason named): a shared recipient, a private key in a recipient file, an existing output directory"
+      rr="$DIR/refusals"; mkdir -p "$rr"; cp "$kd/data.pub" "$rr/same.pub"
+      cat "$kd/data.key" > "$rr/withkey.pub"
+      o1="$("$ROOT/deploy/backup.sh" "$rr/o1" 2>&1 | tail -1)"; PORTICO_KEYRING_RECIPIENTS="$rr/same.pub" "$ROOT/deploy/backup.sh" "$rr/o1" > "$rr/r1.out" 2>&1; c1=$?
+      PORTICO_BACKUP_RECIPIENTS="$rr/withkey.pub" "$ROOT/deploy/backup.sh" "$rr/o2" > "$rr/r2.out" 2>&1; c2=$?
+      "$ROOT/deploy/backup.sh" "$bk" > "$rr/r3.out" 2>&1; c3=$?
+      echo "shared recipient: exit $c1: $(tail -1 "$rr/r1.out" | cut -c1-110)"; echo "private key in a recipient file: exit $c2: $(tail -1 "$rr/r2.out" | cut -c1-110)"; echo "existing output directory: exit $c3: $(tail -1 "$rr/r3.out" | cut -c1-110)"
+      [[ $c1 -eq 64 && $c2 -eq 64 && $c3 -eq 64 ]] && grep -q 'share a recipient' "$rr/r1.out" && grep -q 'PRIVATE key' "$rr/r2.out" && grep -q 'exists' "$rr/r3.out" && echo "all three exit 64 and name their reason: yes" || { echo "backup refusals NOT as asserted"; sec=$((${sec:-0} + 1)); }
       d="$(mktemp -d)"; decrypt_to "$bk" "$d"
       cp "$d/manifest.txt" "$OUT/${PROOF_LOG:-backup-restore}-manifest.txt"
       echo; echo "### the manifest (committed as ${PROOF_LOG:-backup-restore}-manifest.txt): the row counts and the attachment checksums, in full"
       sed -n '1,$p' "$d/manifest.txt"
       echo; echo "### unreadable without the key"
-      sec=0
+      sec="${sec:-0}"
       for needle in PGDMP lakeforest "legal_name" "%PDF-"; do n="$(cat "$bk"/*.age | grep -c -a "$needle" || true)"; echo "occurrences of '$needle' in the .age files: $n"; [[ "$n" == 0 ]] || sec=$((sec + 1)); done
       for pair in "wrong:data.tar.age" "wrong:keyring.tar.age" "keyring:data.tar.age" "data:keyring.tar.age"; do
         k="${pair%%:*}"; f="${pair#*:}"; if age -d -i "$kd/$k.key" < "$bk/$f" > /dev/null 2>&1; then echo "identity '$k' OPENED $f   <-- WRONG"; sec=$((sec + 1)); else echo "identity '$k' cannot open $f: refused"; fi
@@ -400,17 +436,37 @@ case "$step" in
 
       echo; echo "### RED: three doctored backups (the manifest says something else, SHA256SUMS made to match, re-encrypted). Each is restored into a FRESH stack and must be refused with DIFFER"
       reds=0
+      echo "(for these three the forger is assumed to control the operator's record too, so the record is made from the doctored files: they get past the pinned hashes and must be caught by the verification itself)"
       for mode in rows md5 att; do
-        dst="$DIR/doctored-$mode"; rm -rf "$dst"; doctor "$mode" "$bk" "$dst"
+        dst="$DIR/doctored-$mode"; rm -rf "$dst"; doctor "$mode" "$bk" "$dst"; record_of "$dst" > "$DIR/doctored-$mode.sha256"
         echo; echo "-- doctored: $mode"; dc --profile '*' down -v --remove-orphans > /dev/null 2>&1
-        out="$(restore "$dst")"; rc=$?
+        out="$(REC="$DIR/doctored-$mode.sha256" restore "$dst")"; rc=$?
         echo "$out" | grep -E "DIFFER|RESTORE (VERIFIED|FAILED)|straight after|stopped before" | cut -c1-200 | head -6; echo "restore exit code: $rc"
         if [[ $rc -ne 0 ]] && grep -q "DIFFER" <<< "$out"; then echo "refused, with DIFFER"; else echo "NOT REFUSED"; reds=$((reds + 1)); fi
         rm -rf "$dst"
       done
       echo; [[ $reds -eq 0 ]] && echo "RESTORE RED: PASS (all three doctored backups exit non-zero and say DIFFER; the rows and schema ones stop before the migration job)" || echo "RESTORE RED: FAIL ($reds doctored backup(s) were not refused)"
 
-      echo; echo "### GREEN: the real backup, restored into a fresh stack"
+      echo; echo "### RED: a CONSISTENT FORGERY (payload altered, SHA256SUMS regenerated, re-encrypted to the real recipient) with the OPERATOR'S REAL RECORD: refused before anything is decrypted"
+      forg=0
+      doctor rows "$bk" "$DIR/forged"; out="$(restore "$DIR/forged")"; rc=$?
+      echo "$out" | grep -E "operator|does NOT match|Nothing was changed" | head -3 | cut -c1-200; echo "restore exit code: $rc"
+      if [[ $rc -eq 1 ]] && grep -q "does NOT match the operator's record" <<< "$out" && ! grep -q "==> decrypt" <<< "$out"; then echo "refused by the pinned record, before any decryption: yes"; else echo "NOT REFUSED BY THE RECORD"; forg=$((forg + 1)); fi
+      echo; echo "### RED: no record at all (the operator gives none): exit 64, nothing changed"
+      out="$(PORTICO_BACKUP_IDENTITY="$kd/data.key" PORTICO_KEYRING_IDENTITY="$kd/keyring.key" "$ROOT/deploy/restore.sh" "$bk" 2>&1)"; rc=$?; echo "$out" | tail -1 | cut -c1-160; echo "restore exit code: $rc"
+      [[ $rc -eq 64 ]] && echo "refused without a record: yes" || { echo "restore went on without a record"; forg=$((forg + 1)); }
+      echo; echo "### RED: forged contents that get past the hashes (the forger also made the record): globals.sql with a psql metacommand, globals.sql with ALTER ROLE ... SUPERUSER, attachments.tgz with a symlink"
+      for mode in globals superuser symlink; do
+        dst="$DIR/forged-$mode"; rm -rf "$dst"; doctor "$mode" "$bk" "$dst"; record_of "$dst" > "$DIR/forged-$mode.sha256"
+        out="$(REC="$DIR/forged-$mode.sha256" restore "$dst")"; rc=$?
+        echo "-- $mode: exit $rc: $(echo "$out" | grep -E 'allow-list|not a regular file' | head -1 | cut -c1-170)"
+        if [[ $rc -eq 1 ]] && grep -qE 'outside the allow-list|not a regular file' <<< "$out" && ! grep -q "==> database service" <<< "$out"; then echo "   refused before any database or volume was touched: yes"; else echo "   NOT REFUSED"; forg=$((forg + 1)); fi
+        rm -rf "$dst"
+      done
+      rm -rf "$DIR/forged"
+      echo; [[ $forg -eq 0 ]] && echo "RESTORE FORGERY: PASS (a consistent forgery is refused by the pinned record; no record is exit 64; forged globals and a symlink are refused by the allow-list and the member check)" || echo "RESTORE FORGERY: FAIL ($forg)"
+
+      echo; echo "### GREEN: the real backup, restored into a fresh stack (with the operator's real record)"
       dc --profile '*' down -v --remove-orphans > /dev/null 2>&1
       echo "volumes left in this project: $(docker volume ls --filter "label=com.docker.compose.project=$PROJECT" -q | wc -l | tr -d ' ')"
       restore "$bk" > "$DIR/restore.out"; rc=$?; cat "$DIR/restore.out"; echo "restore exit code: $rc"
@@ -423,7 +479,7 @@ case "$step" in
     # take the app's owner and a private mode whatever the archive said. Run against the stack the backup-restore step left up (its volumes are NOT empty).
     ensure_env
     kd="$DIR/backup-keys"; bk="$(cat "$DIR/last-backup")"
-    export PORTICO_ENV_FILE="$DIR/env" PORTICO_PROJECT="$PROJECT" PORTICO_SRC="$SRC" PORTICO_TAG="$TAG"
+    export PORTICO_ENV_FILE="$DIR/env" PORTICO_PROJECT="$PROJECT" PORTICO_SRC="$SRC" PORTICO_TAG="$TAG" PORTICO_EXPECT_SHA256="$DIR/operator-record.sha256"
     export PORTICO_COMPOSE_EXTRA="-f $ROOT/deploy/compose.proof.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] || export PORTICO_COMPOSE_EXTRA="-f $ROOT/deploy/compose.legacy-inprocess-scanner.yaml $PORTICO_COMPOSE_EXTRA"
     [[ -n "${PROOF_DIRECT_TLS:-}" ]] && export PORTICO_COMPOSE_EXTRA="$PORTICO_COMPOSE_EXTRA -f $ROOT/deploy/compose.proof-direct-tls.yaml"
     {
@@ -767,12 +823,18 @@ PY
       header
       [[ -n "${PROOF_DIRECT_TLS:-}" ]] && { echo "PROXY FORM: FAIL (this stack is served with TLS of its own, not through the proxy: nothing was measured)"; exit 0; }
       th="lakeforest.$(envval PORTICO_BASE_DOMAIN)"; h="https://$th:$PORT"; R="--resolve $th:$PORT:127.0.0.1"
-      echo "### GET /register/commercial_registration through the proxy"
-      g="$(curl -sk -o /dev/null -w '%{http_code}' $R "$h/register/commercial_registration")"; echo "status: $g"
+      # A PASS needs a page that EXISTS answering 200 through the proxy. A 404 means the page is not in this tree: that measures nothing and is printed NOT MEASURED, never PASS (deploy-1.3 item 5).
+      echo "### GET the public form page through the proxy (the first of these that exists)"
+      g=000; page=""
+      for page in /register/commercial_registration /register/home_occupancy /register /; do
+        g="$(curl -sk -o /dev/null -w '%{http_code}' $R "$h$page")"; echo "GET $page: $g"; [[ "$g" == 200 || "$g" == 5* ]] && break
+      done
       echo "the app's own log says: $(docker logs "${PROJECT}-app-1" 2>&1 | grep -m1 -E 'antiforgery|SecurePolicy|not an SSL' | sed 's/^ *//' | cut -c1-240)"
       echo; echo "### a browser-style write (Origin: $h) through the proxy"
       w="$(curl -sk -o /dev/null -w '%{http_code}' $R -X POST -H "Origin: $h" -H 'Content-Type: application/json' -d '{}' "$h/api/staff/submissions")"; echo "status: $w (SameOriginWrites guards /api/staff/**: a same-origin write answers 401, 404 or 405 here, a refused one 403 cross_site_request)"
-      echo; [[ "$g" != 5* && "$g" != 000 && "$w" != 403 && "$w" != 5* ]] && echo "PROXY FORM: PASS (no page answers 5xx behind the proxy and a same-origin write is not refused as cross-origin: form $g, write $w)" || echo "PROXY FORM: FAIL (gap 24 is open in this tree: form $g, write $w; the app does not honour X-Forwarded-Proto behind a TLS proxy)"
+      echo
+      if [[ "$g" != 200 && "$g" != 5* ]]; then echo "PROXY FORM: NOT MEASURED (no public form page answered 200 or 5xx through the proxy: last status $g; a 404 is not a pass, and nothing here says gap 24 is closed)"; exit 0; fi
+      [[ "$g" == 200 && "$w" != 403 && "$w" != 5* ]] && echo "PROXY FORM: PASS (a page that exists answers 200 behind the proxy and a same-origin write is not refused as cross-origin: form $page $g, write $w)" || echo "PROXY FORM: FAIL (gap 24 is open in this tree: form $g, write $w; the app does not honour X-Forwarded-Proto behind a TLS proxy)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 

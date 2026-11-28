@@ -27,16 +27,23 @@ case "$tier" in
   *) echo "unknown tier $tier" >&2; exit 64 ;;
 esac
 TREES="${PROOF_TREES:-${TMPDIR:-/tmp}/portico-trees}"
-sha="$(git -C "$ROOT" rev-parse "$ref")"; head="$(git -C "$ROOT" rev-parse HEAD)"; tree="$TREES/$tier-${sha:0:7}-d${head:0:7}"
+# Tiers are PINNED BY SHA (deploy/proof/tiers.pin), never by a moving branch name; PROOF_REF_<TIER> overrides one run (the log label then shows the sha that was used).
+pinned="$(awk -v t="$tier" '$1 == t {print $2}' "$ROOT/deploy/proof/tiers.pin")"; var="PROOF_REF_$(echo "$tier" | tr 'a-z' 'A-Z')"
+ref="${!var:-${pinned:-$ref}}"; [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "run-tier: tier $tier has no pinned sha in deploy/proof/tiers.pin (and $var is not a 40-hex sha)" >&2; exit 64; }
+# A clean tree for what the proofs read: a log names HEAD, so what ran must BE HEAD (deploy/, tests/ and the proof's own scripts).
+[[ -z "$(git -C "$ROOT" status --porcelain -- deploy tests)" ]] || { echo "run-tier: deploy/ or tests/ has uncommitted changes: commit first, the log stamp names HEAD" >&2; exit 1; }
+sha="$ref"; head="$(git -C "$ROOT" rev-parse HEAD)"; tree="$TREES/$tier-${sha:0:7}-d${head:0:7}"
 [[ -d "$tree" ]] || "$ROOT/deploy/proof/make-tree.sh" "$ref" "$tree" > /dev/null || exit 1
+# The image is labelled with the sha256 of the archive the tree was extracted from; the `up` step reads the label back from the running image and refuses a mismatch.
+export PORTICO_ARCHIVE_SHA="$(sed -n 's/.*archive sha256 \([0-9a-f]\{64\}\).*/\1/p' "$tree/.proof-source" | head -1)"
 export PROOF_PROJECT="${PROOF_PROJECT:-portico-w6proof}" PROOF_DIR="${PROOF_DIR_BASE:-${TMPDIR:-/tmp}/portico-proof}/$tier" PROOF_TAG="$tier" PROOF_SRC="$tree" PROOF_MANIFEST="$tier-backup-restore"
 export PROOF_PORT="${PORT:-7870}" PROOF_APPPORT="${APPPORT:-7871}" PROOF_HTTPPORT="${HTTPPORT:-7872}" PROOF_DBPORT="${DBPORT:-55876}"
 [[ -n "$scanner" ]] && export PROOF_SCANNER=1
 # t0, t1, t2 and t4 do not honour X-Forwarded-Proto (gap 24): behind a plain-HTTP proxy their form pages answer 500, so they are served with TLS of their own. Only t3 (w1.1e) is proved through the proxy.
 case "$tier" in t0|t1|t2|t4) [[ -n "${PROOF_PROXIED:-}" ]] || export PROOF_DIRECT_TLS=1 ;; esac   # PROOF_PROXIED=1 serves them through the proxy anyway (the proxy-form measurement)
 # The staff accounts the clamd-down, restored-download and specs steps sign in with are made by main's provisioner (tests/E2eProvision), whatever tree is served.
-msha="$(git -C "$ROOT" rev-parse main)"; ptree="$TREES/t0-${msha:0:7}-d${head:0:7}"
-[[ -d "$ptree" ]] || "$ROOT/deploy/proof/make-tree.sh" main "$ptree" > /dev/null || exit 1
+msha="$(awk '$1 == "t0" {print $2}' "$ROOT/deploy/proof/tiers.pin")"; ptree="$TREES/t0-${msha:0:7}-d${head:0:7}"
+[[ -d "$ptree" ]] || "$ROOT/deploy/proof/make-tree.sh" "$msha" "$ptree" > /dev/null || exit 1
 export PROOF_PROVISIONER_SRC="$ptree"
 cd "$ROOT" || exit 1
 rc=0
