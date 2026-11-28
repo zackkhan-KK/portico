@@ -32,11 +32,9 @@ main() {
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/portico-demo-proof.XXXXXX")"
   PW="$(openssl rand -hex 16)"
   CID=""
-  cleanup() {
-    if [[ -n "$CID" ]]; then docker stop "$CID" > /dev/null 2>&1 && echo "stopped container ${CID:0:12}"; fi
-    rm -rf "$WORK"
-  }
-  trap cleanup EXIT
+  # The container id is written to a file the caller reads after this function's pipeline has closed, because the caller stops the container (by id) and removes WORK:
+  # an EXIT trap inside a pipeline's subshell is not reliable across bash versions.
+  echo "$WORK" > "$STATE_DIR/work"
 
   # ---- the container: ours, loopback only, random password, random port -----------------------
   PORT=""
@@ -47,6 +45,7 @@ main() {
     CID=""
   done
   [[ -n "$PORT" ]] || { echo "could not start a throwaway container"; cat "$WORK/docker.err"; return 1; }
+  echo "$CID" > "$STATE_DIR/cid"
   echo "container $NAME (${CID:0:12}) on 127.0.0.1:$PORT"
   export PGHOST=127.0.0.1 PGPORT="$PORT" PGUSER=postgres PGPASSWORD="$PW"
   ready=0
@@ -64,7 +63,7 @@ main() {
 
   # ---- builds ---------------------------------------------------------------------------------
   mkdir -p "$WORK/base" "$WORK/keys"
-  git archive "$BASE" src tests/E2eProvision global.json | tar -x -C "$WORK/base"
+  git archive "$BASE" src design tests/E2eProvision global.json | tar -x -C "$WORK/base"
   if dotnet build "$WORK/base/tests/E2eProvision" -nologo -v q -o "$WORK/base-out" > "$WORK/build-base.log" 2>&1; then pass "baseline provisioner built from $BASE"; else fail "baseline build"; tail -n 20 "$WORK/build-base.log"; fi
   if dotnet build tests/E2eProvision -nologo -v q -o "$WORK/new-out" > "$WORK/build-new.log" 2>&1; then pass "current provisioner built from $HEAD_SHA"; else fail "current build"; tail -n 20 "$WORK/build-new.log"; fi
 
@@ -100,19 +99,20 @@ main() {
   done
 
   # ---- 3. the demo profile --------------------------------------------------------------------
-  demo() { PORTICO_E2E_DB="$(cs portico_cmp_b)" dotnet "$WORK/new-out/E2eProvision.dll" --profile demo --keys "$WORK/keys" --port 7443 > "$1" 2>&1; }
-  demo "$WORK/demo1.out" && pass "demo profile run 1" || { fail "demo profile run 1"; cat "$WORK/demo1.out"; }
+  # The demo's stdout holds passwords: it is kept in shell variables, never in a file.
+  demo() { PORTICO_E2E_DB="$(cs portico_cmp_b)" dotnet "$WORK/new-out/E2eProvision.dll" --profile demo --keys "$WORK/keys" --port 7443 2>&1; }
+  DEMO1="$(demo)" && pass "demo profile run 1" || { fail "demo profile run 1"; echo "$DEMO1"; }
   snap() { psql -X -Atq -d portico_cmp_b -c "select (select count(*) from staff_user where tenant_id = t.id), (select count(*) from business_account where tenant_id = t.id), (select count(*) from business where tenant_id = t.id), (select count(*) from submission where tenant_id = t.id), (select count(*) from submission_note where tenant_id = t.id), (select count(*) from audit_event where tenant_id = t.id), (select count(*) from form_definition where tenant_id = t.id) from tenant t where t.slug = 'larkmoor'"; }
   s1="$(snap)"
-  demo "$WORK/demo2.out" && pass "demo profile run 2" || { fail "demo profile run 2"; cat "$WORK/demo2.out"; }
+  DEMO2="$(demo)" && pass "demo profile run 2" || { fail "demo profile run 2"; echo "$DEMO2"; }
   s2="$(snap)"
   echo "demo tenant rows (staff|accounts|businesses|submissions|notes|audit|forms): after run 1 = $s1, after run 2 = $s2"
   [[ "$s1" == "$s2" ]] && pass "demo profile is idempotent: a second run added no rows" || fail "demo second run changed row counts"
   [[ "$s1" == "3|1|8|7|3|11|2" ]] && pass "demo rows are 3 staff, 1 business account, 8 businesses, 7 applications, 3 notes, 11 audit events, 2 forms" || fail "demo row counts are not what the walkthrough needs: $s1"
   echo "demo applications by state:"; psql -X -Atq -d portico_cmp_b -c "select s.status, count(*) from submission s join tenant t on t.id = s.tenant_id where t.slug = 'larkmoor' group by 1 order by 1" | sed 's/^/    /'
   echo "demo summary as printed (passwords and TOTP secrets redacted by this script):"
-  sed -E 's/^( +(password|TOTP) +).*/\1<redacted>/' "$WORK/demo1.out" | sed 's/^/    /'
-  grep -h -E '^ +(password|TOTP) ' "$WORK/demo1.out" "$WORK/demo2.out" | sed -E 's/^ +(password|TOTP) +//' > "$SECRETS"
+  echo "$DEMO1" | sed -E 's/^( +(password|TOTP) +).*/\1<redacted>/' | sed 's/^/    /'
+  { echo "$DEMO1"; echo "$DEMO2"; } | grep -E '^ +(password|TOTP) ' | sed -E 's/^ +(password|TOTP) +//' > "$SECRETS"
   n_secrets="$(wc -l < "$SECRETS" | tr -d ' ')"
   [[ "$n_secrets" == 14 ]] && pass "the demo printed $n_secrets secrets over two runs (4 passwords and 3 TOTP secrets per run), each to stdout" || fail "expected 14 printed secrets, saw $n_secrets"
   [[ "$(sort -u "$SECRETS" | wc -l | tr -d ' ')" == "$n_secrets" ]] && pass "no printed secret repeated, within a run or between runs" || fail "a secret repeated"
@@ -135,8 +135,15 @@ main() {
 
 # The secrets the demo printed go to a file OUTSIDE the work directory, so that after the pipeline has closed the log they can be searched for in it.
 SECRETS="$(mktemp "${TMPDIR:-/tmp}/portico-demo-secrets.XXXXXX")"
+STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/portico-demo-state.XXXXXX")"
 main 2>&1 | tee "$LOG"
 status="${PIPESTATUS[0]}"
+# Stop OUR container, by the id it printed, and nothing else. (No recursive delete anywhere in this script: the scratch directory is left, and named in the log.)
+if [[ -s "$STATE_DIR/cid" ]]; then
+  cid="$(cat "$STATE_DIR/cid")"
+  if docker stop "$cid" > /dev/null 2>&1; then echo "stopped container ${cid:0:12} (by id)" | tee -a "$LOG"; else echo "FAIL  could not stop container ${cid:0:12}" | tee -a "$LOG"; status=$((status + 1)); fi
+fi
+[[ -s "$STATE_DIR/work" ]] && echo "scratch directory left at $(cat "$STATE_DIR/work") (throwaway data only: the e2e fixture passwords and a key ring for a database that no longer exists; no demo secret is in it)" | tee -a "$LOG"
 if [[ -s "$SECRETS" ]] && grep -F -q -f "$SECRETS" "$LOG"; then
   echo "FAIL  the log holds a password or TOTP secret the demo printed" | tee -a "$LOG"; status=$((status + 1))
 elif [[ -s "$SECRETS" ]]; then
@@ -144,5 +151,6 @@ elif [[ -s "$SECRETS" ]]; then
 else
   echo "FAIL  no secrets were captured, so the log could not be checked" | tee -a "$LOG"; status=$((status + 1))
 fi
-rm -f "$SECRETS"
+rm -f "$STATE_DIR/cid" "$STATE_DIR/work" "$SECRETS"
+rmdir "$STATE_DIR"
 exit "$status"
