@@ -12,6 +12,7 @@ WRK=src/Portico.Api/Features/Scanning/ScanWorker.cs
 DOC=src/Portico.Api/Features/Scanning/DocumentEndpoints.cs
 CLD=src/Portico.Api/Features/Scanning/ClamdClient.cs
 SNF=src/Portico.Api/Features/Public/Attachments/FileSniffer.cs
+AS_CHK=src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
 MIG=db/migrations/011_submit_v2.sql
 F=FullyQualifiedName
 
@@ -209,6 +210,22 @@ python3 $M $SNF '{ failureKind = e.GetType().Name; return PdfEncryption.Unreadab
         finally' $O/dotnet-w29-unreadable-reported-as-password.txt "W2.9: a read failure is reported as a password" dotnet "$F~EncryptedPdfTests"
 python3 $M $ATC 'log?.LogWarning("An uploaded PDF could not be read to check it for a password, so it was refused (field {Field}, failure {Failure})", field.Key, failureKind);' '{ }' $O/dotnet-w29-unreadable-not-logged.txt "W2.9: a refused unreadable file is not logged" dotnet "$F~EncryptedPdfTests"
 python3 $M $ATC '(field {Field}, failure {Failure})", field.Key, failureKind);' '(field {Field}, failure {Failure})", name, failureKind);' $O/dotnet-w29-log-names-the-file.txt "W2.9: the warning carries the uploaded file's name" dotnet "$F~EncryptedPdfTests"
+# ---- W2.10 (gap 27): the size words, the drain, the 413 page, the form's cap, the one live region ----
+PRE="$F~UploadPrecheckServerTests|$F~BodyDrainTests|$F~Round2AccessibilityTests|$F~Round3AccessibilityTests|$F~PublicAttachmentTests"
+python3 $M $AS_CHK 'AttachmentRules.FormatSizeAgainst(file.Length, rules.MaxBytes)' 'AttachmentRules.FormatSize(file.Length)' $O/dotnet-w210-sentence-rounds-to-nearest.txt "W2.10: the per-file sentence rounds a size over its limit to the nearest (10.04 MB reads 10 MB)" dotnet "$PRE"
+python3 $M $AS_CHK 'var kb = Math.Max(1, roundUp ? (bytes + 1023) / 1024 : (bytes + 512) / 1024);' 'var kb = Math.Max(1, (bytes + 512) / 1024);' $O/dotnet-w210-kilobytes-never-round-up.txt "W2.10: KB sizes over their limit round to the nearest" dotnet "$PRE"
+python3 $M $AS_CHK 'var tenths = roundUp ? (bytes * 10 + Mb - 1) / Mb : (bytes * 10 + Mb / 2) / Mb;' 'var tenths = (bytes * 10 + Mb / 2) / Mb;' $O/dotnet-w210-megabytes-never-round-up.txt "W2.10: MB sizes over their limit round to the nearest" dotnet "$PRE"
+python3 $M $AS_CHK 'Each file can be up to {AttachmentRules.FormatSize(rules.MaxBytes)}. Choose a smaller file.' 'Choose a smaller file.' $O/dotnet-w210-sentence-without-the-limit.txt "W2.10: the server's per-file sentence does not name the limit" dotnet "$PRE"
+python3 $M src/Portico.Api/Web/RequestTooLargeGuard.cs 'public static long DrainBoundFor(long limit) => 2 * limit;' 'public static long DrainBoundFor(long limit) => limit;' $O/dotnet-w210-drain-bound-is-the-limit.txt "W2.10: the drain bound is the limit, not twice it" dotnet "$PRE"
+python3 $M src/Portico.Api/Web/BodyDrain.cs 'if (declared is { } d && d > bound) return DrainOutcome.OverTheBound;' '{ }' $O/dotnet-w210-drain-reads-a-body-over-the-bound.txt "W2.10: a body that declares more than the bound is read anyway" dotnet "$PRE"
+python3 $M src/Portico.Api/Web/BodyDrain.cs 'timeout.CancelAfter(budget);' '{ }' $O/dotnet-w210-drain-has-no-time-budget.txt "W2.10: the drain has no time budget" dotnet "$PRE"
+python3 $M src/Portico.Api/Web/BodyDrain.cs 'if (context.Request.Headers.Expect.ToString().Contains("100-continue", StringComparison.OrdinalIgnoreCase)) return;' '{ }' $O/dotnet-w210-drain-ignores-expect-continue.txt "W2.10: the drain waits for a body that was never sent (Expect: 100-continue)" dotnet "$PRE|$F~RequestTooLargeGuardTests"
+python3 $M src/Portico.Api/Web/RequestTooLargeGuard.cs '<p>To keep your answers, use your browser'"'"'s Back button. Most browsers keep what you typed, but you will need to choose your files again.</p>' '' $O/dotnet-w210-413-page-without-the-back-instruction.txt "W2.10: the 413 page drops the Back-button instruction" dotnet "$PRE"
+python3 $M src/Portico.Api/Web/RequestTooLargeGuard.cs 'The size limit for each file is shown under its file box on the form. Remove or shrink the largest files, then send the form again.' 'Each file can be up to 10 MB and you can attach up to 5 files. Remove or shrink the largest files, then send the form again.' $O/dotnet-w210-413-page-states-false-numbers.txt "W2.10: the 413 page states per-file numbers that can be false for a form" dotnet "$PRE"
+python3 $M src/Portico.Api/Pages/Register/Form.cshtml 'data-max-total="@(hasFiles ? FormModel.PostLimitBytes : null)"' '' $O/dotnet-w210-form-without-its-cap.txt "W2.10: the form does not carry the post cap" dotnet "$PRE|$F~PublicShellGoldenTests"
+python3 $M src/Portico.Api/Pages/Register/Form.cshtml 'data-total-headroom="@(hasFiles ? Portico.Api.Web.RequestTooLargeGuardAttribute.NonMultipartLimit : null)"' '' $O/dotnet-w210-form-without-its-headroom.txt "W2.10: the form does not carry the headroom" dotnet "$PRE|$F~PublicShellGoldenTests"
+python3 $M src/Portico.Api/Pages/Shared/_Field.cshtml '<p class="file-status" id="@(id)-status" role="status"></p>' '<p class="file-status" id="@(id)-status"></p>' $O/dotnet-w210-status-line-not-a-live-region.txt "W2.10: the status line is not a live region" dotnet "$PRE|$F~PublicShellGoldenTests"
+python3 $M src/Portico.Api/Pages/Shared/_Field.cshtml '<div class="file-state" data-files-for="@id">' '<div class="file-state" data-files-for="@id" aria-live="polite">' $O/dotnet-w210-wrapper-is-live-again.txt "W2.10: the wrapper around the list is a live region again (the list is re-read on every change)" dotnet "$PRE|$F~PublicShellGoldenTests"
 # ---- W2.9 addition A: an infrastructure failure spends nothing; B: the root must be writable ----
 LDG=src/Portico.Api/Features/Scanning/ScanFailureLedger.cs
 OUT="$F~ScanLedgerInfrastructureTests|$F~ScanOutageTests"
