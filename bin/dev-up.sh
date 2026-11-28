@@ -3,7 +3,9 @@
 #
 #   bin/dev-up.sh              database, setup.sh, then the app
 #   bin/dev-up.sh --no-app     stop after setup.sh
-#   bin/dev-up.sh --reset      destroy the database volume first
+#   bin/dev-up.sh --reset      destroy the database volume first (compose only)
+#
+# A Postgres already listening on PGPORT is used as it is; the compose one is started only when nothing answers there.
 #
 # Overridable: PGPORT, PGPASSWORD (superuser), PORTICO_APP_PASSWORD,
 # PORTICO_AUTH_PASSWORD, DB. Defaults are local-only development values.
@@ -21,7 +23,7 @@ for a in "$@"; do
   case "$a" in
     --no-app) RUN_APP=0 ;;
     --reset)  RESET=1 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown argument: $a" >&2; exit 2 ;;
   esac
 done
@@ -54,25 +56,49 @@ case "$PGHOST" in
     ;;
 esac
 
-command -v docker >/dev/null || { echo "docker is not on PATH. Start Docker Desktop." >&2; exit 1; }
-docker info >/dev/null 2>&1 || { echo "the docker daemon is not responding. Start Docker Desktop." >&2; exit 1; }
+# A Postgres already listening on PGPORT (a native Homebrew postgresql@16, another window's container) is USED, not fought: starting the compose one
+# beside it either dies on the bind (Linux) or, on Docker Desktop, starts a SECOND server on 0.0.0.0:PGPORT next to a native one on 127.0.0.1:PGPORT,
+# after which 127.0.0.1 and ::1 reach different databases. pg_isready needs no password: 0 accepting, 1 rejecting (starting up), 2 no answer.
+command -v pg_isready >/dev/null || { echo "pg_isready is not on PATH (it ships with psql: brew install postgresql@16)." >&2; exit 1; }
+set +e; pg_isready -q -h "$PGHOST" -p "$PGPORT" -t 3; ready=$?; set -e
+case "$ready" in
+  0)
+    if [[ "$RESET" == 1 ]]; then
+      echo "REFUSED: --reset destroys the compose database volume, but the Postgres on ${PGHOST}:${PGPORT} is already running and is not that volume." >&2
+      echo "  Stop it first, or run without --reset to use it." >&2
+      exit 1
+    fi
+    echo "==> using the Postgres already listening on ${PGHOST}:${PGPORT} (not starting the compose one)"
+    echo "    $(psql -X -At -d postgres -c 'select version()' 2>&1 | head -1)"
+    ;;
+  1)
+    echo "a Postgres on ${PGHOST}:${PGPORT} is rejecting connections (starting up or shutting down). Wait for it, or stop it, then re-run." >&2
+    exit 1 ;;
+  2)
+    command -v docker >/dev/null || { echo "nothing is listening on ${PGHOST}:${PGPORT} and docker is not on PATH. Start Docker Desktop, or a native postgresql@16 on that port." >&2; exit 1; }
+    docker info >/dev/null 2>&1 || { echo "nothing is listening on ${PGHOST}:${PGPORT} and the docker daemon is not responding. Start Docker Desktop." >&2; exit 1; }
 
-if [[ "$RESET" == 1 ]]; then
-  echo "==> destroying the database volume"
-  docker compose down -v
-fi
+    if [[ "$RESET" == 1 ]]; then
+      echo "==> destroying the database volume"
+      docker compose down -v
+    fi
 
-echo "==> starting postgres 16 on ${PGHOST}:${PGPORT}"
-if ! docker compose up -d --wait db 2>/dev/null; then
-  # --wait needs a recent Compose; fall back to polling.
-  docker compose up -d db
-  for _ in $(seq 1 40); do
-    docker compose exec -T db pg_isready -U postgres -d postgres >/dev/null 2>&1 && break
-    sleep 2
-  done
-fi
-docker compose exec -T db pg_isready -U postgres -d postgres >/dev/null \
-  || { echo "postgres did not become ready. 'docker compose logs db' has the reason." >&2; exit 1; }
+    echo "==> starting postgres 16 on ${PGHOST}:${PGPORT}"
+    if ! docker compose up -d --wait db 2>/dev/null; then
+      # --wait needs a recent Compose; fall back to polling.
+      docker compose up -d db
+      for _ in $(seq 1 40); do
+        docker compose exec -T db pg_isready -U postgres -d postgres >/dev/null 2>&1 && break
+        sleep 2
+      done
+    fi
+    docker compose exec -T db pg_isready -U postgres -d postgres >/dev/null \
+      || { echo "postgres did not become ready. 'docker compose logs db' has the reason." >&2; exit 1; }
+    ;;
+  *)
+    echo "pg_isready could not check ${PGHOST}:${PGPORT} (exit $ready: bad parameters)." >&2
+    exit 1 ;;
+esac
 
 echo "==> confirming the migration role is a true superuser (migration 008 requires it)"
 if [[ "$(psql -tAX -d postgres -c "select rolsuper from pg_roles where rolname = current_user")" != "t" ]]; then

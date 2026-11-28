@@ -1,0 +1,42 @@
+# RED: dev-up.sh on main against a Postgres already listening on PGPORT
+head 26e1edbac24b65029d3ac2238199841c7a3d89df
+sha256 7d96552ebf263a0def9980f6a3a8b78eef1022e22556dbcd6182c1856bf13f03  bin/dev-up.sh
+sha256 a5485504fd97ce016a179dd3c0c6670c7e3521c460dd8f8c6594bb9a6d1a9c54  bin/pg16-throwaway.sh
+sha256 2329086507ab358dbca1fba38c3a5255b3d643da08f25e770d761477d60db813  db/tests/repeatability_check.sh
+sha256 43d5757c80536aad5f4d6196b72df38d7a8ef78849c1153f9ccc611a6acc451b  setup.sh
+sha256 d659ca1de197c741fcf6ad0f7b3612c3ca1cea7319cac93871fc0359f3e344f8  .github/workflows/portico-tests.yml
+date 2026-11-28T02:19:01Z  host Darwin arm64  postgres (PostgreSQL) 16.16 (Homebrew)
+server: bin/pg16-throwaway.sh start (a new cluster for this run)
+  127.0.0.1:29936
+command: db/tests/repeatability_check.sh <tmp>
+
+==> run 1: bin/dev-up.sh --no-app against 127.0.0.1:29936
+    exit 1
+FAIL: run 1: bin/dev-up.sh exited 1
+==> starting postgres 16 on 127.0.0.1:29936
+Error response from daemon: failed to set up container networking: Bind for 0.0.0.0:29936 failed: port is already allocated
+FAIL: run 1: no 'All N suites passed' line
+FAIL: run 1: could not read the server's state
+    
+==> run 2: bin/dev-up.sh --no-app against 127.0.0.1:29936
+    exit 1
+FAIL: run 2: bin/dev-up.sh exited 1
+==> starting postgres 16 on 127.0.0.1:29936
+Error response from daemon: failed to set up container networking: Bind for 0.0.0.0:29936 failed: port is already allocated
+FAIL: run 2: no 'All N suites passed' line
+FAIL: run 2: could not read the server's state
+    
+FAIL: bin/dev-up.sh ran docker compose although a Postgres was listening on 29936: docker compose up -d --wait db;docker compose up -d db;
+REPEATABILITY FAILED (7): work dir <tmp>
+exit=1
+
+## Real Docker Desktop, same situation: native postgres 16 on 127.0.0.1:26177, then publish the compose port mapping on 26177
+$ docker run -d --rm -p 26177:5432 postgres:16
+exit=0 (container started: 229f66c2ece3)
+$ lsof -nP -iTCP:26177 -sTCP:LISTEN
+COMMAND NAME
+com.docke *:26177
+postgres 127.0.0.1:26177
+$ psql -h 127.0.0.1 -p 26177 -c 'select system_identifier'  -> native: 7713041230809969509
+$ psql -h ::1 -p 26177 (container password)  -> 7713041235960377382
+Conclusion: Docker Desktop does not refuse the port; it starts a second server. A bind error is Linux behaviour. The check asserts the docker compose CALL, which catches both.

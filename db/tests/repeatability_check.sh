@@ -40,7 +40,8 @@ snapshot() { # the server's state, one line per fact, sorted
   psql -X -At -d postgres -c "select 'role ' || rolname || ' login=' || rolcanlogin || ' super=' || rolsuper from pg_roles where rolname !~ '^pg_' order by 1"
   # The dump's exit status is checked and an empty dump is refused: a sha256 of nothing (e3b0c442...) would compare equal every time.
   local dump; dump="$(pg_dump --schema-only --no-owner -d "$DB")" || { echo "pg_dump of $DB failed" >&2; return 1; }
-  dump="$(grep -v '^-- Dumped' <<< "$dump")"
+  # pg_dump 16.10+ writes `\restrict <random key>` and `\unrestrict <key>` into every dump (CVE-2025-8714), so two dumps of one unchanged database differ there.
+  dump="$(grep -Ev '^(-- Dumped|\\(un)?restrict )' <<< "$dump")"
   [[ "$(grep -c '^CREATE ' <<< "$dump")" -gt 0 ]] || { echo "pg_dump of $DB has no CREATE statement" >&2; return 1; }
   echo "schema $(grep -c '^CREATE ' <<< "$dump") creates, sha256 $(shasum -a 256 <<< "$dump" | cut -d' ' -f1)"
   psql -X -At -d "$DB" -c "select format('rows %I.%I %s', n.nspname, c.relname, (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', n.nspname, c.relname), false, true, '')))[1]::text)
