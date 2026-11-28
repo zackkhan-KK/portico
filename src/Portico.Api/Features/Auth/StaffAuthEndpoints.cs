@@ -102,6 +102,30 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         }
     }
 
+    private enum StepOutcome { Spent, Replayed, TimedOut }
+
+    /// <summary>
+    /// Spends the matched TOTP step (consume_staff_mfa_step, 015). The function waits at most 3 s for the staff row's lock and then raises
+    /// 55P03: that is "another transaction holds this account's row", not a replay and not a server fault. As with the account lock in
+    /// <see cref="TryBeginAttemptAsync"/>, the aborted transaction is rolled back (so the code is NOT spent) and a fresh one is opened to
+    /// audit the timeout with reason lock_timeout; the caller answers with the same 401 as a wrong code and the same code works once the
+    /// row is free.
+    /// </summary>
+    private static async Task<StepOutcome> TrySpendStepAsync(AuthDb db, Guid tenantId, string email, Guid staffId, long step, CancellationToken ct)
+    {
+        try
+        {
+            return await db.TryConsumeMfaStepAsync(tenantId, staffId, step, ct) ? StepOutcome.Spent : StepOutcome.Replayed;
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.LockNotAvailable    // 55P03: lock_timeout (015)
+                                                       or PostgresErrorCodes.QueryCanceled)       // 57014: statement_timeout, if one is ever set
+        {
+            await db.RollbackAndRestartAsync(ct);
+            await db.Audit.WriteAuthEventAsync(AuthAuditAction.MfaFailed, email, new { reason = "lock_timeout" }, ct);
+            return StepOutcome.TimedOut;
+        }
+    }
+
     // Sign-in runs before any actor exists, so staff_user is read only through the
     // resolve_staff_login definer function (migration 005); a direct SELECT sees nothing.
     private static Task<StaffAuthRow?> ResolveAsync(AuthDb db, Guid tenantId, string email, CancellationToken ct) =>
@@ -255,10 +279,13 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         // replay of the same code, or of an older one, and is answered exactly like a wrong code: same 401, same
         // headers, no cookie, counted towards the lockout. It is part of verification, so it comes BEFORE the attempt is
         // recorded as a success, before the request becomes the staff actor, and before any session is issued.
-        if (!await db.TryConsumeMfaStepAsync(session.TenantId, user.Id, step, ct))
+        switch (await TrySpendStepAsync(db, session.TenantId, email, user.Id, step, ct))
         {
-            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.MfaFailed, "replayed_code", ct);
-            return InvalidCode();
+            case StepOutcome.Replayed:
+                await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.MfaFailed, "replayed_code", ct);
+                return InvalidCode();
+            case StepOutcome.TimedOut:
+                return InvalidCode();   // already rolled back and audited (lock_timeout): the code was not spent, and counts toward nothing
         }
 
         // Password and TOTP are both verified. Only now does this request become the staff actor, which is

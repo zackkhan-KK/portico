@@ -105,5 +105,9 @@ mutate m9-pin-the-function-for-the-request-path "$GRANTS" \
     ['portico_app',  'consume_staff_mfa_step(uuid,uuid,bigint)']," \
   '\[M11\]' ''
 
+mutate m10-endpoint-does-not-handle-the-lock-timeout "$ENDPOINT" \
+  'catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.LockNotAvailable    // 55P03: lock_timeout (015)' 'catch (PostgresException ex) when (false && ex.SqlState is PostgresErrorCodes.LockNotAvailable    // 55P03: lock_timeout (015)' \
+  '' 'A_contended_staff_row_answers_like_a_wrong_code_and_does_not_spend_the_code'
+
 echo "survivors: $survivors" | tee -a "$SUMMARY"
 [ "$survivors" -eq 0 ]
