@@ -1,5 +1,6 @@
 ---
 name: inspector-code
+model: sonnet
 description: Read-only code and architecture inspector for W8. Hunts defects and decay that cross slice boundaries: duplicated logic drifting apart, dead paths, boundary violations, error taxonomy inconsistency. Reports to the audit lead and never edits anything.
 tools: ["Read", "Grep", "Glob", "Bash"]
 ---

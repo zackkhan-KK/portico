@@ -1,5 +1,6 @@
 ---
 name: sme-security
+model: opus
 description: Read-only security review of a diff. Use on anything touching auth, sessions, uploads, RLS, secrets, or a public write path. Reports findings ranked by exploitability; never edits code.
 tools: ["Read", "Grep", "Glob", "Bash"]
 ---

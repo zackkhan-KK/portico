@@ -1,5 +1,6 @@
 ---
 name: sme-api
+model: sonnet
 description: Read-only review of endpoint design, contracts, auth guards and where business logic lives. Use on any diff adding or changing an endpoint. Never edits code.
 tools: ["Read", "Grep", "Glob", "Bash"]
 ---

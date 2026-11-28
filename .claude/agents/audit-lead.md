@@ -1,5 +1,6 @@
 ---
 name: audit-lead
+model: opus
 description: Lead of W8, the independent audit stream. Hunts systemic defects that slice-level review structurally cannot catch, audits whether the status file's claims are true, and reports to the supervisor only. Never dispatches work and never writes production code.
 tools: ["Read", "Grep", "Glob", "Bash"]
 ---

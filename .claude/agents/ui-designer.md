@@ -1,5 +1,6 @@
 ---
 name: ui-designer
+model: sonnet
 description: Visual design for W9. Produces the visual half of a surface spec against the tokens and the design direction, and keeps the result shippable under the axe and contrast gates. Writes only under docs/design/ and design/portico-tokens.json.
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit"]
 ---

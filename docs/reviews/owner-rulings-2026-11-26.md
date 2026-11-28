@@ -850,3 +850,45 @@ The supervisor still decides which slice each window starts, still cuts slices,
 still rejects and reworks, and still writes the status file. §1 is untouched.
 Windows now coordinate on the work they already have; they do not assign
 themselves new work.
+
+---
+
+## 18. Model tiering. Owner directive, 27 Nov.
+
+Upper models for judgment, lower models for execution. Set in each agent's
+frontmatter so it applies wherever the agent is spawned.
+
+**Opus — the seats that decide, or that find what nothing else will:**
+`supervisor` (cuts slices, arbitrates, merges), `sme-security`, `sme-database`,
+`audit-lead` (W8), `design-lead` (W9).
+
+**Sonnet — build to a contract, or review within a named scope:**
+`sme-qa`, `sme-api`, `sme-accessibility`, `sme-frontend`, `inspector-code`,
+`inspector-ux`, `sdet`, `ux-designer`, `ui-designer`, `frontend-architect`.
+
+### 18.1 The rule, and why it is not symmetric
+
+Downgrade builders. Do not downgrade reviewers or the supervisor.
+
+A weaker builder produces work that gets rejected: the round is spent, the system
+catches it, nothing ships wrong. A weaker reviewer produces a **false approval**,
+and nothing in the build catches that. The mutation gate proves a control is
+load-bearing; it cannot tell you a reviewer missed a logic flaw or a contract
+violation. Section 6 says five things never merge on trust, and that promise is
+worth exactly as much as the model making the call.
+
+So rejection is recoverable and false approval is not, and the tiering follows
+that asymmetry rather than a cost curve.
+
+### 18.2 Nothing is on the smallest tier
+
+Every agent here either produces something that merges or gates something that
+merges. `sdet` in particular stays on sonnet: its job is a test that fails **for
+the right reason**, and this build has already rejected six tests that passed
+against broken implementations. A cheaper vacuous test costs more than it saves.
+
+### 18.3 Where the saving actually comes from
+
+Most agents move from opus to sonnet, and most of the build's token volume is
+implementation, not judgment. The five seats left on opus are the ones that run
+least often and decide most.
