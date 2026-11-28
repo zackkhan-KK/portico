@@ -219,6 +219,32 @@ select pg_temp.p014_true(current_setting('t014.refusals') = repeat('22023:reset_
 select pg_temp.p014_true(not exists (select 1 from auth_token where purpose = 'password_reset' and tenant_id in (:'ta'::uuid, :'tb'::uuid)),
   '[R3] no token was written by any of the refusals');
 
+-- [R4] The explicit tenant filters hold WITHOUT row-level security. token_issue scopes to the tenant three times: row-level security (FORCE, and portico_definer
+-- does not bypass it), the business filter, and the account filter. Each alone gives another tenant's business the same refusal, so while RLS is on, a change
+-- that removes both filters cannot be seen (R1 stays green). This takes RLS out of the picture inside a transaction that is rolled back: the function's owner
+-- becomes a BYPASSRLS member of portico_definer, and another tenant's business is asked for. Now only the filters can refuse it.
+select 'p014_off_' || substr(md5(random()::text), 1, 10) as roff \gset
+begin;
+create role :"roff" nologin bypassrls in role portico_definer;
+alter function token_issue(uuid, text, text, uuid, citext) owner to :"roff";
+select set_config('app.actor_type', 'staff', false), set_config('app.staff_id', :'st_admin', false);
+set role portico_auth;
+do $t$
+declare msg text; st text; bypass boolean;
+begin
+  select r.rolbypassrls into bypass from pg_proc p join pg_roles r on r.oid = p.proowner where p.oid = 'public.token_issue(uuid,text,text,uuid,citext)'::regprocedure;
+  if bypass is distinct from true then
+    raise exception 'FAIL [R4] the setup did not take row-level security away from token_issue (owner bypassrls: %): the check would prove nothing', bypass; end if;
+  begin perform * from token_issue(current_setting('t014.ta')::uuid, 'password_reset', current_setting('t014.h1'), current_setting('t014.b_b')::uuid, null);
+  exception when others then msg := sqlerrm; st := sqlstate; end;
+  perform set_config('t014.r4', coalesce(st, '(accepted)') || ':' || coalesce(msg, ''), false);
+end $t$;
+reset role;
+select pg_temp.p014_true(current_setting('t014.r4') = '22023:reset_not_available'
+                         and not exists (select 1 from auth_token where purpose = 'password_reset' and account_id = :'ac_b'::uuid),
+  '[R4] with row-level security bypassed, another tenant''s business is still refused by the explicit tenant filters (reset_not_available, 22023) and nothing is written');
+rollback;
+
 -- ===========================================================================
 -- Issuing
 -- ===========================================================================

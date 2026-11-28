@@ -109,11 +109,12 @@ M = [
      within(LOOKUP, "      and t.consumed_at is null and t.expires_at > now();", "      and t.consumed_at is null;"),
      'FAIL [D1]'),
     # The issue path scopes to the tenant TWICE (the business, then its account). Removing only the business filter is an equivalent mutant: the account
-    # filter still refuses another tenant's business with the same answer. So the mutant removes both, and R1 ("another tenant's business") must catch it.
+    # filter still refuses another tenant's business with the same answer, and with both gone row-level security (FORCE, a definer that does not bypass it) still does, so R1
+    # cannot see it either. [R4] takes RLS away (the owner becomes BYPASSRLS, inside a rolled-back transaction) and asks for another tenant's business: only the filters can refuse it.
     ('sql-issue-without-the-tenant-filter', 'sql', M014,
      both(within(ISSUE, "where b.id = p_business_id and b.tenant_id = p_tenant\n    for update;", "where b.id = p_business_id\n    for update;"),
           within(ISSUE, "where a.id = v_biz.account_id and a.tenant_id = p_tenant\n      and a.status = 'active'", "where a.id = v_biz.account_id\n      and a.status = 'active'")),
-     'FAIL [R1]'),
+     'FAIL [R4]'),
     ('sql-reset-audit-carries-the-address', 'sql', M014,
      sub("jsonb_build_object('via', 'reset_link', 'token_id'", "jsonb_build_object('via', 'reset_link:' || v_acct.email::text, 'token_id'"),
      'FAIL [C10]'),
