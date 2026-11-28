@@ -459,8 +459,8 @@ case "$step" in
       for mode in globals superuser symlink; do
         dst="$DIR/forged-$mode"; rm -rf "$dst"; doctor "$mode" "$bk" "$dst"; record_of "$dst" > "$DIR/forged-$mode.sha256"
         out="$(REC="$DIR/forged-$mode.sha256" restore "$dst")"; rc=$?
-        echo "-- $mode: exit $rc: $(echo "$out" | grep -E 'allow-list|not a regular file' | head -1 | cut -c1-170)"
-        if [[ $rc -eq 1 ]] && grep -qE 'outside the allow-list|not a regular file' <<< "$out" && ! grep -q "==> database service" <<< "$out"; then echo "   refused before any database or volume was touched: yes"; else echo "   NOT REFUSED"; forg=$((forg + 1)); fi
+        echo "-- $mode: exit $rc: $(echo "$out" | grep -E '^restore: ' | head -1 | cut -c1-170)"
+        if [[ $rc -eq 1 ]] && grep -qE '^restore: (globals.sql holds a line outside the allow-list|attachments.tgz holds a member that is not a regular file)' <<< "$out" && ! grep -q "==> database service" <<< "$out"; then echo "   refused before any database or volume was touched: yes"; else echo "   NOT REFUSED"; forg=$((forg + 1)); fi
         rm -rf "$dst"
       done
       rm -rf "$DIR/forged"
