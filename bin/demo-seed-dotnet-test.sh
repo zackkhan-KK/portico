@@ -8,6 +8,9 @@ HEAD_SHA="$(git rev-parse HEAD)"
 LOG_DIR="artifacts/demo-seed"
 LOG="$LOG_DIR/${HEAD_SHA:0:8}-dotnet-test.log"
 mkdir -p "$LOG_DIR"
+ROOT="$PWD"
+# The worktree and temp directories are cut from every path in the log, so it holds relative paths and basenames only.
+scrub() { sed -E -e "s#${ROOT}/##g" -e "s#${ROOT#/private}/##g" -e 's#(/private)?/var/folders/[^/ ]+/[^/ ]+/T/+##g' -e "s#(/private)?${TMPDIR:-/tmp}/+##g"; }
 {
   echo "$HEAD_SHA"
   echo "tree state (src tests db bin): $( [[ -z "$(git status --porcelain -- src tests db bin)" ]] && echo clean || echo DIRTY )"
@@ -18,5 +21,5 @@ mkdir -p "$LOG_DIR"
   echo "dotnet test exit status $rc"
   echo "finished $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   exit "$rc"
-} 2>&1 | tee "$LOG"
+} 2>&1 | scrub | tee "$LOG"
 exit "${PIPESTATUS[0]}"

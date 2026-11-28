@@ -1,0 +1,1885 @@
+mutant 035  kind=P  target=submission.submission_select  cmd/name=SELECT
+mutation: alter policy submission_select on public.submission using (true)
+state before: SELECT|{public}|PERMISSIVE|((tenant_id = app_tenant()) AND ((app_actor_type() = 'staff'::text) OR ((app_actor_type() = 'business'::text) AND (business_id IN ( SELECT business.id
+   FROM business
+  WHERE (business.account_id = app_account()))))))|
+state after:  SELECT|{public}|PERMISSIVE|true|
+---- suite isolation: fail, passes 9/10, psql exit 3  [psql:isolation_test.sql:63: ERROR:  FAIL no session context yields no submissions : expected 0, got 1]
+CREATE FUNCTION
+Output format is unaligned.
+SET
+a86483a7-946e-412f-aaac-0a45b7e68b22
+staff
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+73160f1a-8476-4471-81bb-0a3b5c73ac3c
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+a86483a7-946e-412f-aaac-0a45b7e68b22
+business
+d40624da-e57b-48d9-a091-2a34926a2d28
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+90baac81-1f93-4cbc-9a31-c022d3a9aeb9
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:63: ERROR:  FAIL no session context yields no submissions : expected 0, got 1
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+---- suite security_003: ok, passes 20/20, psql exit 0
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+ 53201135-b625-4be0-85a0-cacf9601d7d8
+
+ business
+
+ 51036a24-14c3-4cc8-9049-365f033d927c
+
+SET
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:42: NOTICE:  pass  [D1] business cannot read staff_user password hashes
+ 
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:43: NOTICE:  pass  [D1] business sees only its own account row
+ 
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:44: NOTICE:  pass  [D1] business cannot read claim_token
+ 
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:45: NOTICE:  pass  [D1] business cannot read export_job
+ 
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:46: NOTICE:  pass  [D1] business cannot read contact_segment
+ 
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:47: NOTICE:  pass  [D1] business cannot read other internal notes
+ 
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:48: NOTICE:  pass  [D1] business cannot read the tenant row
+ 
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:49: NOTICE:  pass  [D1] business CAN read the active public form
+ 
+
+INSERT 0 1
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit UPDATE denied
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:68: NOTICE:  pass  [D2] audit DELETE denied
+DO
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:69: NOTICE:  pass  [D2] business cannot READ the audit log
+ 
+
+ none
+
+ 
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous reads the active form
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous obtains an upload key
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] anonymous submission succeeds, reference 2026-000001
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] double submit is idempotent
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:109: NOTICE:  pass  [D3] consumed upload key rejected
+DO
+ staff
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:116: NOTICE:  pass  [D4] pre-submission upload bound to its submission
+ 
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:118: NOTICE:  pass  [D4] upload intent marked consumed
+ 
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:120: NOTICE:  pass  [D4] submission.created audit row written
+ 
+
+ none
+
+psql:/private/tmp/ds2-trial/db/tests/security_003_test.sql:135: NOTICE:  pass  [D3] stranger cannot attach to a claimed business
+DO
+RESET
+---- suite hardening_005: ok, passes 12/12, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              
+--------------------------------------
+ fe4cfca7-cdb3-49f9-8ee7-db537f4e9f79
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:33: NOTICE:  pass  [H1] staff login resolves the account before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:35: NOTICE:  pass  [H1] business login resolves before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:36: NOTICE:  pass  [H1] staff_user itself is still unreadable
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:38: NOTICE:  pass  [H1] login attempts recordable before auth
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 95b4ff57-c94b-4588-b3bc-24c6a20da3a4
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:48: NOTICE:  pass  [H2] forged staff audit row rejected
+DO
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:54: NOTICE:  pass  [H2] audit row for another account rejected
+DO
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:61: NOTICE:  pass  [H2] a business CAN write its own audit row
+DO
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:69: NOTICE:  pass  [H3] business form creation rejected
+DO
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:75: NOTICE:  pass  [H3] business account creation rejected
+DO
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:82: NOTICE:  pass  [H4] get_active_form refuses a foreign tenant
+DO
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:88: NOTICE:  pass  [H4] public_submit refuses a foreign tenant
+DO
+psql:/private/tmp/ds2-trial/db/tests/hardening_005_test.sql:93: NOTICE:  pass  [H4] resolve_staff_login refuses a foreign tenant
+DO
+RESET
+---- suite auth_audit_006: ok, passes 7/7, psql exit 0
+CREATE FUNCTION
+INSERT 0 1
+              set_config              
+--------------------------------------
+ 05c6c32e-a0be-40ea-90c1-a35a101c0742
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/auth_audit_006_test.sql:28: NOTICE:  pass  [A1] failed login auditable before authentication
+DO
+ set_config 
+------------
+ staff
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/auth_audit_006_test.sql:34: NOTICE:  pass  [A1] the row landed as a system event
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/auth_audit_006_test.sql:37: NOTICE:  pass  [A2] the raw email is NOT stored
+ assert_eq 
+-----------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/auth_audit_006_test.sql:39: NOTICE:  pass  [A2] a hash is stored instead
+ assert_eq 
+-----------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/auth_audit_006_test.sql:48: NOTICE:  pass  [A3] non-auth action refused
+DO
+psql:/private/tmp/ds2-trial/db/tests/auth_audit_006_test.sql:54: NOTICE:  pass  [A4] foreign tenant refused
+DO
+ set_config 
+------------
+ business
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/auth_audit_006_test.sql:63: NOTICE:  pass  [A5] direct forgery still blocked
+DO
+RESET
+---- suite staff_login_007: ok, passes 21/21, psql exit 0
+CREATE FUNCTION
+CREATE FUNCTION
+INSERT 0 2
+INSERT 0 4
+INSERT 0 1
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 5a48116e-cdda-47ad-afa8-90842e7c83dd | 211d22e6-b709-44d5-b368-16986ed80d06 | b68669af-a595-4834-96c0-97f55b0a469b | 77ccb46a-8ccd-46cc-8be0-ba47058d0337
+(1 row)
+
+              set_config              
+--------------------------------------
+ 5a48116e-cdda-47ad-afa8-90842e7c83dd
+(1 row)
+
+SET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:61: NOTICE:  pass  [L1] foreign tenant refused
+DO
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:65: NOTICE:  pass  [L2] a staff id from another tenant returns null
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:68: NOTICE:  pass  [L2] the other tenant's staff row is untouched
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:70: NOTICE:  pass  [L2] the other tenant's staff row is not locked
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+DO
+RESET
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:83: NOTICE:  pass  [L3] nine failures are counted
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:85: NOTICE:  pass  [L3] nine failures do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:92: NOTICE:  pass  [L3] the tenth failure locks for 15 minutes
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:94: NOTICE:  pass  [L3] the function returns the persisted locked_until
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:99: NOTICE:  pass  [L4] the signature carries no caller-supplied count
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_staff_login_failure 
+----------------------------
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+(25 rows)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:104: NOTICE:  pass  [L4] 25 calls with no login_attempt rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+                   11
+                   12
+                   13
+                   14
+                   15
+                   16
+                   17
+                   18
+                   19
+                   20
+(20 rows)
+
+RESET
+INSERT 0 20
+SET
+ record_login_attempt 
+----------------------
+                    1
+(1 row)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:127: NOTICE:  pass  [L5] successes, other actors, other emails and stale rows do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:131: NOTICE:  pass  [L6] portico_app may execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:133: NOTICE:  pass  [L6] public may not execute record_staff_login_failure
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:135: NOTICE:  pass  [L6] portico_app may execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:137: NOTICE:  pass  [L6] public may not execute begin_staff_login
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:147: NOTICE:  pass  [L7] 10 window failures after a sign-in reset do not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+ record_staff_login_failure 
+----------------------------
+ 
+(1 row)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:158: NOTICE:  pass  [L8] failed_logins 9 with 10 window failures does not lock
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   11
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-28 02:55:52.418528+00
+(1 row)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:165: NOTICE:  pass  [L8] the next failure, making it 10 consecutive, locks
+ s007_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:174: NOTICE:  pass  [L9] begin_staff_login refuses a foreign tenant
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:178: NOTICE:  pass  [L9] begin_staff_login holds an advisory lock for the transaction
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+COMMIT
+psql:/private/tmp/ds2-trial/db/tests/staff_login_007_test.sql:181: NOTICE:  pass  [L9] the lock is released when the transaction ends
+ s007_assert_eq 
+----------------
+ 
+(1 row)
+
+RESET
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+---- suite definer_008: fail, passes 77/105, psql exit 3  [psql:definer_008_test.sql:802: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from submission]
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:79: NOTICE:  pass  [S1a] the security definer functions are exactly the thirteen expected; differences: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:86: NOTICE:  pass  [S1c] claim_business(uuid,text,uuid) is gone; only claim_business(uuid,text) remains
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:95: NOTICE:  pass  [S1b] every security definer function is owned by portico_definer; not yet: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:101: NOTICE:  pass  [S2] portico_definer exists as NOLOGIN, not superuser, not bypassrls
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:112: NOTICE:  pass  [S3] every security definer function has search_path = pg_catalog, public, pg_temp; missing: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:121: NOTICE:  pass  [S4] portico_app is not a member of portico_definer
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:127: NOTICE:  pass  [S4b] portico_definer is a member of no role
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:132: NOTICE:  pass  [S4b] nobody but the owner can create objects in schema public
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:174: NOTICE:  pass  [S4c] the definer policies are exactly the 23 expected (table, name, command, kind); differences: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:201: NOTICE:  pass  [S5] table-level SELECT and INSERT match the matrix exactly; mismatches: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:213: NOTICE:  pass  [S5] no table-level UPDATE, and no DELETE, TRUNCATE, REFERENCES or TRIGGER anywhere; found on: none
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:222: NOTICE:  pass  [S5] column-level UPDATE is exactly business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at; got: business.account_id, claim_token.consumed_at, staff_user.failed_logins, staff_user.locked_until, upload_intent.consumed_at
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:230: NOTICE:  pass  [S5] SELECT on tenant is exactly (id, slug, name, branding); got: branding, id, name, slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:239: NOTICE:  pass  [S5] no UPDATE on staff_user credentials, and no SELECT or UPDATE on audit_event
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:249: NOTICE:  pass  [S6] mfa_last_used_step and both password_changed_at columns exist
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:256: NOTICE:  pass  [S7] begin_staff_login has lock_timeout=3s
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:262: NOTICE:  pass  [S8] TEMP on the database is revoked from public
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:274: NOTICE:  pass  [S10] portico_definer has an explicit EXECUTE grant on all six helper functions
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+INSERT 0 2
+INSERT 0 4
+INSERT 0 5
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 2
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ 027313ba-b49f-4700-95a3-11f0a3f54bcb | c95168b3-2c18-4252-a851-4ae56b14e9c4
+(1 row)
+
+   set_config    |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+-----------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ s008-3c5f8b8742 | e8d72a31-4cb9-4192-b03c-67eb8f163046 | ad3ba398-8ce0-44f6-a3f9-794bebd32eec | 6014c4ef-34c2-4436-a547-4524ee702b86 | 415e7377-6e90-497b-8475-82c3e198aff1 | f1d3f847-e91f-4078-8b19-691f8d7283a7 | afcbabb5-cdef-40c9-9819-71169c4e7428 | c229cf92-3833-455f-8bc6-c6bcb1a67344 | a4752b7b-738d-4a5a-9854-b046cb46db9c | 831dfa4a-6522-4546-93c7-410f85a12ce1 | 7c8073b5-0ec5-4b36-94e1-397d08e81036 | e32a586b-b0bc-4353-a8bf-26e88fa02d39
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:356: NOTICE:  pass  [S9] auth_token carries the num_nonnulls(staff_id, account_id) <= 1 check
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:376: NOTICE:  pass  [S9] a token with both actors is refused
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:376: NOTICE:  pass  [S9] a token with one actor, or none, is accepted
+DO
+              set_config              
+--------------------------------------
+ e8d72a31-4cb9-4192-b03c-67eb8f163046
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:394: NOTICE:  pass  [F1] resolve_tenant returns the tenant for its slug
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:395: NOTICE:  pass  [F1] resolve_tenant returns nothing for an unknown slug
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              
+--------------------------------------
+ e8d72a31-4cb9-4192-b03c-67eb8f163046
+(1 row)
+
+SET
+ set_config 
+------------
+ staff
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:409: NOTICE:  pass  [F1] portico_app with no actor cannot read tenant directly
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:411: NOTICE:  pass  [F1] control: the same read as a staff actor does see the tenant row
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:427: NOTICE:  pass  [F2] resolve_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:430: NOTICE:  pass  [F2] resolve_staff_login returns the staff row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:431: NOTICE:  pass  [F2] resolve_staff_login does not return another tenant's staff
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:433: NOTICE:  pass  [F2] portico_app with no actor cannot read staff_user directly (a staff actor sees its 3)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:442: NOTICE:  pass  [F3] resolve_business_login returns the account
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:444: NOTICE:  pass  [F3] resolve_session returns the session joined to its staff user
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:462: NOTICE:  pass  [F3x] public_submit refuses tenant B's form key with form_not_found
+DO
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:464: NOTICE:  pass  [F3x] resolve_session does not return tenant B's session
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:465: NOTICE:  pass  [F3x] resolve_business_login does not return tenant B's account
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:466: NOTICE:  pass  [F3x] get_active_form does not return tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:467: NOTICE:  pass  [F3x] list_active_forms does not list tenant B's form
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:469: NOTICE:  pass  [F3x] the refused cross-tenant submission created nothing
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:477: NOTICE:  pass  [F4] record_login_attempt returns the running failure count
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:480: NOTICE:  pass  [F4] record_login_attempt persisted both rows
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+ record_auth_event 
+-------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:493: NOTICE:  pass  [F5] record_auth_event refuses an unlisted action with auth_action_not_allowed
+DO
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:502: NOTICE:  pass  [F5] record_auth_event wrote one system audit row with a hashed, lowercased email and no raw address
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+                   10
+(10 rows)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:514: NOTICE:  pass  [F6] record_staff_login_failure locks the account and returns the persisted time
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+UPDATE 1
+SET
+ record_login_attempt 
+----------------------
+                    1
+                    2
+                    3
+                    4
+                    5
+                    6
+                    7
+                    8
+                    9
+(9 rows)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:527: NOTICE:  pass  [F7] failed_logins 10 with only 9 window failures does not lock
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+ record_login_attempt 
+----------------------
+                   10
+(1 row)
+
+  record_staff_login_failure   
+-------------------------------
+ 2026-11-28 02:55:52.950554+00
+(1 row)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:535: NOTICE:  pass  [F7] the tenth window failure, with failed_logins past 10, locks
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:544: NOTICE:  pass  [F7b] another tenant's staff row is untouched
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:556: NOTICE:  pass  [F8] begin_staff_login refuses a foreign tenant with tenant_mismatch
+DO
+BEGIN
+ begin_staff_login 
+-------------------
+ 
+(1 row)
+
+COMMIT
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:563: NOTICE:  pass  [F8] begin_staff_login holds an advisory lock for the transaction
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:564: NOTICE:  pass  [F8] the lock is released when the transaction ends
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:573: NOTICE:  pass  [F9] get_active_form returns the active form
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:574: NOTICE:  pass  [F9] list_active_forms lists it, and not tenant B's
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:579: NOTICE:  pass  [F9] issue_upload_intent persisted an unconsumed intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:606: NOTICE:  pass  [F10] public_submit created the business and the submission with a reference
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:609: NOTICE:  pass  [F10] a replayed idempotency key returns the same submission and creates no second one
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:611: NOTICE:  pass  [F10] a second submission matches the existing unclaimed business
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:615: NOTICE:  pass  [F10] public_submit attached the document and consumed the upload intent
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:619: NOTICE:  pass  [F10] public_submit wrote one audit row per created submission
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+              set_config              |              set_config              
+--------------------------------------+--------------------------------------
+ dead3f19-9527-4d64-b89e-792e25d36d4f | d109702f-4405-4be2-92e1-f5e08d92ce95
+(1 row)
+
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 415e7377-6e90-497b-8475-82c3e198aff1
+(1 row)
+
+SET
+DO
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:649: NOTICE:  pass  [X1] a caller-supplied account can no longer be passed to claim_business (3-arg call: undefined_function)
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:652: NOTICE:  pass  [X1] the business was NOT bound to the account the caller passed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:655: NOTICE:  pass  [X1] no audit row names the passed account as its actor
+ s008_assert_eq 
+----------------
+ 
+(1 row)
+
+SET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a session with no actor
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a staff actor
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a business actor with no account in the session
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a session account of another tenant
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a session account that does not exist
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses an account whose email is not verified
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a suspended account
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:697: NOTICE:  pass  [F11] claim_business refuses a foreign tenant argument
+DO
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:703: NOTICE:  pass  [F11] none of the refusals consumed the token, claimed the business, or wrote an audit row
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+ set_config 
+------------
+ none
+(1 row)
+
+SET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:725: NOTICE:  pass  [F11] the definer role cannot set account_id to another tenant's account
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:725: NOTICE:  pass  [F11] control: the definer role can set account_id to the tenant's own account
+DO
+RESET
+UPDATE 1
+ set_config 
+------------
+ business
+(1 row)
+
+              set_config              
+--------------------------------------
+ 415e7377-6e90-497b-8475-82c3e198aff1
+(1 row)
+
+SET
+RESET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:740: NOTICE:  pass  [F11] claim_business bound the session's own account and consumed the token
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:744: NOTICE:  pass  [F11] claim_business wrote the audit row with the session's account as the actor
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+INSERT 0 2
+              set_config              
+--------------------------------------
+ f1d3f847-e91f-4078-8b19-691f8d7283a7
+(1 row)
+
+SET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:771: NOTICE:  pass  [F11] claim_business refuses a business that is already claimed
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:771: NOTICE:  pass  [F11] claim_business refuses a consumed claim token
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:771: NOTICE:  pass  [F11] claim_business refuses another tenant's claim token
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:771: NOTICE:  pass  [F11] claim_business refuses a token whose business is not in the tenant
+DO
+RESET
+ set_config 
+------------
+ none
+(1 row)
+
+ set_config 
+------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:778: NOTICE:  pass  [F11] the first claimant keeps the business, and the other tenant's business is still unclaimed
+ s008_assert_true 
+------------------
+ 
+(1 row)
+
+SET
+psql:/private/tmp/ds2-trial/db/tests/definer_008_test.sql:802: ERROR:  FAIL [A1] the definer read 1 tenant B row(s) from submission
+CONTEXT:  PL/pgSQL function inline_code_block line 10 at RAISE
+---- suite control_coverage: ok, passes 181/181, psql exit 0
+DO
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:41: NOTICE:  function cc_expect_refused(text,text) does not exist, skipping
+DROP FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+REVOKE
+REVOKE
+GRANT
+GRANT
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 2
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ 5614f43c-3ce7-4d72-ab9e-cd64748cb5f6 | 3b704896-c9ab-4f28-9b7d-3c7e5b147e23 | ed48a3a9-1141-4858-a455-05202b9c3a81 | d952f7a8-bc36-4c2d-bfb9-257cb48eb52b | 294e2fc4-93e9-4601-b900-b256a1c910c3 | 61a2544e-7392-45a9-a043-4b9472403eb5 | 92f1f83a-dbcb-41a4-9b22-91c78d062343 | 34aa71a6-e966-4085-8f61-7272f17d64c0
+(1 row)
+
+                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              | set_config | set_config | set_config |                                set_config                                 |                                set_config                                 |              set_config              |                                set_config                                 |              set_config              |              set_config              |                                set_config                                 |                                set_config                                 |              set_config              
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+------------+------------+------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------+---------------------------------------------------------------------------+--------------------------------------+--------------------------------------+---------------------------------------------------------------------------+---------------------------------------------------------------------------+--------------------------------------
+ 2e2cf3f5-f8d0-48cd-9bf0-79eb154b0e6a,5aacb3ce-fac4-401e-bf93-58323cb0909b | 2e2cf3f5-f8d0-48cd-9bf0-79eb154b0e6a,5aacb3ce-fac4-401e-bf93-58323cb0909b | 3049c8a0-807c-4012-92f2-dd552a7f4c4d | 3963df9d-98ed-4129-8c26-2e3df29a07d8,52295dff-bd3b-447c-8b22-e679283a02d6 | 3963df9d-98ed-4129-8c26-2e3df29a07d8,52295dff-bd3b-447c-8b22-e679283a02d6 | 63a3f439-9906-4098-adf1-756e018bb4d8 | 1,2        | 1,2        | 3          | aeb2d83f-2b38-4b4e-b337-01927e7a02e6,6dfc2a44-da6b-4cef-a115-1d3eebea3844 | aeb2d83f-2b38-4b4e-b337-01927e7a02e6,6dfc2a44-da6b-4cef-a115-1d3eebea3844 | 4eafe938-38ae-44e4-adb9-1d6666fc2101 | fd436b7f-7de2-4758-bdd5-06e5af557e55,d603bc2b-a6a5-42cd-80b1-5a679ef4d3be | d603bc2b-a6a5-42cd-80b1-5a679ef4d3be | 517ef14e-cd9c-421b-9c73-4932094fc355 | dd4c15e9-7ff0-4f7a-80d7-1fa3b949702a,6f44fd11-6c89-439f-8cdf-bac17449b53b | dd4c15e9-7ff0-4f7a-80d7-1fa3b949702a,6f44fd11-6c89-439f-8cdf-bac17449b53b | 28297b84-bd7c-43e1-93bc-2782f9524004
+(1 row)
+
+DO
+SET
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 app_session] staff of tenant A sees both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 app_session] staff of tenant A sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 app_session] staff of tenant B sees none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 app_session] staff of tenant B sees its own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 app_session] business (account 1) sees exactly 0 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 app_session] business (account 1) sees none of the rows that are not its own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 app_session] business (account 1) sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 app_session] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 app_session] a business actor with no account sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 app_session] an anonymous (none) actor sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 app_session] staff with no tenant in the session sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 app_session] business (account 2) sees exactly 0 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 auth_token] staff of tenant A sees both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 auth_token] staff of tenant A sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 auth_token] staff of tenant B sees none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 auth_token] staff of tenant B sees its own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 auth_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 auth_token] business (account 1) sees none of the rows that are not its own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 auth_token] business (account 1) sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 auth_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 auth_token] a business actor with no account sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 auth_token] an anonymous (none) actor sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 auth_token] staff with no tenant in the session sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 auth_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 login_attempt] staff of tenant A sees both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 login_attempt] staff of tenant A sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 login_attempt] staff of tenant B sees none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 login_attempt] staff of tenant B sees its own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 login_attempt] business (account 1) sees exactly 0 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 login_attempt] business (account 1) sees none of the rows that are not its own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 login_attempt] business (account 1) sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 login_attempt] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 login_attempt] a business actor with no account sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 login_attempt] an anonymous (none) actor sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 login_attempt] staff with no tenant in the session sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 login_attempt] business (account 2) sees exactly 0 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 claim_token] staff of tenant A sees both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 claim_token] staff of tenant A sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 claim_token] staff of tenant B sees none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 claim_token] staff of tenant B sees its own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 claim_token] business (account 1) sees exactly 0 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 claim_token] business (account 1) sees none of the rows that are not its own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 claim_token] business (account 1) sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 claim_token] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 claim_token] a business actor with no account sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 claim_token] an anonymous (none) actor sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 claim_token] staff with no tenant in the session sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 claim_token] business (account 2) sees exactly 0 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 submission_document] staff of tenant A sees both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 submission_document] staff of tenant A sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 submission_document] staff of tenant B sees none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 submission_document] staff of tenant B sees its own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 submission_document] business (account 1) sees exactly 1 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 submission_document] business (account 1) sees none of the rows that are not its own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 submission_document] business (account 1) sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 submission_document] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 submission_document] a business actor with no account sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 submission_document] an anonymous (none) actor sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 submission_document] staff with no tenant in the session sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 submission_document] business (account 2) sees exactly 1 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R13 submission_document] business (account 2) sees its own document
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R1 upload_intent] staff of tenant A sees both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R2 upload_intent] staff of tenant A sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R3 upload_intent] staff of tenant B sees none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R4 upload_intent] staff of tenant B sees its own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R5 upload_intent] business (account 1) sees exactly 0 of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R6 upload_intent] business (account 1) sees none of the rows that are not its own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R7 upload_intent] business (account 1) sees none of tenant B's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R8 upload_intent] a business actor in tenant B, given tenant A's account id, sees nothing of tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R9 upload_intent] a business actor with no account sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R10 upload_intent] an anonymous (none) actor sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R11 upload_intent] staff with no tenant in the session sees nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:375: NOTICE:  pass  [R12 upload_intent] business (account 2) sees exactly 0 of tenant A's rows
+DO
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W1 app_session] staff of tenant A can insert a row in its tenant
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W2 app_session] staff of tenant A cannot insert a row for tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W3 app_session] staff of tenant B cannot insert a row for tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W4 app_session] a business actor cannot insert a row it does not own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W5 app_session] an anonymous actor cannot insert
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W6 app_session] staff of tenant A can update both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W7 app_session] staff of tenant A cannot re-home a row to tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8 app_session] staff of tenant B updates none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8b app_session] the marker update does land on tenant B staff's own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W9 app_session] a business actor updates none of tenant A's rows, its own included
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W10 app_session] an anonymous actor updates nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W11 app_session] staff of tenant B deletes none of tenant A's rows (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W12 app_session] a business actor deletes none of the rows that are not its own (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W13 app_session] an anonymous actor deletes nothing (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W15 app_session] unconditioned deletes by tenant B staff, a business and an anonymous actor leave tenant A's rows alone
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W14 app_session] staff of tenant A holds no DELETE grant either
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W1 auth_token] staff of tenant A can insert a row in its tenant
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W2 auth_token] staff of tenant A cannot insert a row for tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W3 auth_token] staff of tenant B cannot insert a row for tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W4 auth_token] a business actor cannot insert a row it does not own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W5 auth_token] an anonymous actor cannot insert
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W6 auth_token] staff of tenant A can update both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W7 auth_token] staff of tenant A cannot re-home a row to tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8 auth_token] staff of tenant B updates none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8b auth_token] the marker update does land on tenant B staff's own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W9 auth_token] a business actor updates none of tenant A's rows, its own included
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W10 auth_token] an anonymous actor updates nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W11 auth_token] staff of tenant B deletes none of tenant A's rows (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W12 auth_token] a business actor deletes none of the rows that are not its own (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W13 auth_token] an anonymous actor deletes nothing (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W15 auth_token] unconditioned deletes by tenant B staff, a business and an anonymous actor leave tenant A's rows alone
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W14 auth_token] staff of tenant A holds no DELETE grant either
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W1 login_attempt] staff of tenant A can insert a row in its tenant
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W2 login_attempt] staff of tenant A cannot insert a row for tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W3 login_attempt] staff of tenant B cannot insert a row for tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W4 login_attempt] a business actor cannot insert a row it does not own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W5 login_attempt] an anonymous actor cannot insert
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W6 login_attempt] staff of tenant A can update both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W7 login_attempt] staff of tenant A cannot re-home a row to tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8 login_attempt] staff of tenant B updates none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8b login_attempt] the marker update does land on tenant B staff's own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W9 login_attempt] a business actor updates none of tenant A's rows, its own included
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W10 login_attempt] an anonymous actor updates nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W11 login_attempt] staff of tenant B deletes none of tenant A's rows (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W12 login_attempt] a business actor deletes none of the rows that are not its own (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W13 login_attempt] an anonymous actor deletes nothing (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W15 login_attempt] unconditioned deletes by tenant B staff, a business and an anonymous actor leave tenant A's rows alone
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W14 login_attempt] staff of tenant A holds no DELETE grant either
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W1 claim_token] staff of tenant A can insert a row in its tenant
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W2 claim_token] staff of tenant A cannot insert a row for tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W3 claim_token] staff of tenant B cannot insert a row for tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W4 claim_token] a business actor cannot insert a row it does not own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W5 claim_token] an anonymous actor cannot insert
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W6 claim_token] staff of tenant A can update both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W7 claim_token] staff of tenant A cannot re-home a row to tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8 claim_token] staff of tenant B updates none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8b claim_token] the marker update does land on tenant B staff's own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W9 claim_token] a business actor updates none of tenant A's rows, its own included
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W10 claim_token] an anonymous actor updates nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W11 claim_token] staff of tenant B deletes none of tenant A's rows (0)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W12 claim_token] a business actor deletes none of the rows that are not its own (0)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W13 claim_token] an anonymous actor deletes nothing (0)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W15 claim_token] unconditioned deletes by tenant B staff, a business and an anonymous actor leave tenant A's rows alone
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W14 claim_token] staff of tenant A can delete the row it inserted
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W1 submission_document] staff of tenant A can insert a row in its tenant
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W2 submission_document] staff of tenant A cannot insert a row for tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W3 submission_document] staff of tenant B cannot insert a row for tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W4 submission_document] a business actor cannot insert a row it does not own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W5 submission_document] an anonymous actor cannot insert
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W6 submission_document] staff of tenant A cannot update a document (no UPDATE grant)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W7 submission_document] staff of tenant A cannot re-home a row to tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8 submission_document] staff of tenant B updates none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8b submission_document] the marker update does land on tenant B staff's own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W9 submission_document] a business actor updates none of tenant A's rows, its own included
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W10 submission_document] an anonymous actor updates nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W11 submission_document] staff of tenant B deletes none of tenant A's rows (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W12 submission_document] a business actor deletes none of the rows that are not its own (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W13 submission_document] an anonymous actor deletes nothing (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W15 submission_document] unconditioned deletes by tenant B staff, a business and an anonymous actor leave tenant A's rows alone
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W14 submission_document] staff of tenant A holds no DELETE grant either
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W1 upload_intent] staff of tenant A can insert a row in its tenant
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W2 upload_intent] staff of tenant A cannot insert a row for tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W3 upload_intent] staff of tenant B cannot insert a row for tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W4 upload_intent] a business actor cannot insert a row it does not own
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W5 upload_intent] an anonymous actor cannot insert
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W6 upload_intent] staff of tenant A can update both tenant A rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W7 upload_intent] staff of tenant A cannot re-home a row to tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8 upload_intent] staff of tenant B updates none of tenant A's rows
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W8b upload_intent] the marker update does land on tenant B staff's own row
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W9 upload_intent] a business actor updates none of tenant A's rows, its own included
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W10 upload_intent] an anonymous actor updates nothing
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W11 upload_intent] staff of tenant B deletes none of tenant A's rows (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W12 upload_intent] a business actor deletes none of the rows that are not its own (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W13 upload_intent] an anonymous actor deletes nothing (-1)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W15 upload_intent] unconditioned deletes by tenant B staff, a business and an anonymous actor leave tenant A's rows alone
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:475: NOTICE:  pass  [W14 upload_intent] staff of tenant A holds no DELETE grant either
+DO
+RESET
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I1 app_session] both tenant A rows are still there, still in tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I2 app_session] the tenant B row is still there, still in tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I1 auth_token] both tenant A rows are still there, still in tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I2 auth_token] the tenant B row is still there, still in tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I1 login_attempt] both tenant A rows are still there, still in tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I2 login_attempt] the tenant B row is still there, still in tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I1 claim_token] both tenant A rows are still there, still in tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I2 claim_token] the tenant B row is gone: tenant B staff removed its own (W15)
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I1 submission_document] both tenant A rows are still there, still in tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I2 submission_document] the tenant B row is still there, still in tenant B
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I1 upload_intent] both tenant A rows are still there, still in tenant A
+psql:/private/tmp/ds2-trial/db/tests/control_coverage_test.sql:493: NOTICE:  pass  [I2 upload_intent] the tenant B row is still there, still in tenant B
+DO
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+---- suite write_split_009: fail, passes 1/77, psql exit 3  [psql:write_split_009_test.sql:180: ERROR:  FAIL [A2] staff of tenant A reads no tenant B submission : expected 0, got 1]
+DO
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+INSERT 0 2
+INSERT 0 2
+INSERT 0 5
+INSERT 0 5
+INSERT 0 2
+INSERT 0 5
+INSERT 0 2
+INSERT 0 6
+              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |              set_config              |    set_config     
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------+-------------------
+ ce785334-a443-4f38-bcab-019f194dc329 | fa0a99c0-e0ba-48a1-bfef-89e0e0a11674 | 478c199f-7611-4d46-8365-d5f50702cd51 | 8ee89e98-02ee-4243-b5c7-7be1c7093c5d | c153569f-98c3-40ea-a23b-2316cb50d3b6 | c85160c8-8eaa-4415-9b87-1e9e11425ae4 | cf833582-97fd-4756-8d39-bc630c3e53a0 | c61274e7-97af-4b4d-9ec1-fa07557094d8 | 06ae4505-f84c-4f4d-9db1-02213a2ec81d | cbc4c812-762f-423b-9d9f-0912900bee32 | 221c4698-6c20-40de-b20b-ef08918e2574 | f582ad26-f420-45da-a6bd-0523b83c42b9 | 449292d0-9b69-4c91-a140-a53b81630ce6 | 1095358a-d6fd-4de2-a5e9-c22c7cfb9e2a | 58abdf82-7964-4a01-8fc2-e613943b3481 | ca0a7f1b-be78-49d1-beb9-7a6eb70b35fe | ws-009-475fc242e3
+(1 row)
+
+SET
+ ws_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/write_split_009_test.sql:179: NOTICE:  pass  [A1] staff of tenant A reads its four submissions
+ ws_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/write_split_009_test.sql:180: ERROR:  FAIL [A2] staff of tenant A reads no tenant B submission : expected 0, got 1
+CONTEXT:  PL/pgSQL function ws_assert_eq(bigint,bigint,text) line 4 at RAISE
+---- suite export_job: ok, passes 35/35, psql exit 0
+DO
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DELETE 0
+INSERT 0 2
+INSERT 0 3
+INSERT 0 1
+INSERT 0 3
+              set_config              |              set_config              |              set_config              |              set_config              
+--------------------------------------+--------------------------------------+--------------------------------------+--------------------------------------
+ e4d26a98-6dad-4e9d-b834-29cfe81456c3 | db300826-c5b5-4c70-b5e3-23d972771bdd | f9350aaf-ec64-46a0-afc5-f9aa6c2f08e3 | cdeddc48-0dfe-450d-ac36-bfa8fa4ce7dd
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:104: NOTICE:  pass  [F1] fixture: two tenant A jobs
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:105: NOTICE:  pass  [F2] fixture: one tenant B job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+SET
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:111: NOTICE:  pass  [R1] staff of tenant A sees both tenant A jobs
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:112: NOTICE:  pass  [R2] staff of tenant A sees no tenant B job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:113: NOTICE:  pass  [R3] an unfiltered read by tenant A staff returns exactly tenant A's jobs
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:115: NOTICE:  pass  [R4] staff of tenant B sees no tenant A job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:116: NOTICE:  pass  [R5] staff of tenant B sees exactly its own job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:118: NOTICE:  pass  [R6] a business actor sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:120: NOTICE:  pass  [R7] a business actor with no account sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:122: NOTICE:  pass  [R8] a business actor in tenant B holding a tenant A account id sees none
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:124: NOTICE:  pass  [R9] an anonymous (none) actor sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:126: NOTICE:  pass  [R10] staff with no tenant in the session sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:129: NOTICE:  pass  [R11] an empty actor type sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:131: NOTICE:  pass  [R12] the actor type 'STAFF' (wrong case) sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:133: NOTICE:  pass  [R13] an unknown actor type ('admin') sees no export job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:139: NOTICE:  pass  [W1] staff of tenant A can queue an export in its own tenant
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:141: NOTICE:  pass  [W2] staff of tenant A cannot queue an export for tenant B (42501, row-level security)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:144: NOTICE:  pass  [W3] staff of tenant B cannot queue an export for tenant A (42501, row-level security)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:147: NOTICE:  pass  [W4] a business actor cannot queue an export (42501, row-level security)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:150: NOTICE:  pass  [W5] an anonymous actor cannot queue an export (42501, row-level security)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:155: NOTICE:  pass  [P1] TODAY: a staff session whose user is a staff_viewer can queue an export (role gating is the API's, W5 API tests)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:157: NOTICE:  pass  [P2] TODAY: a tenant A export may name a tenant B staff user as requested_by (plain FK); the W5 migration flips this
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:160: NOTICE:  pass  [P3] TODAY: requested_by is a plain foreign key: a random uuid is refused with 23503 (this is what [P2] being green rests on)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:165: NOTICE:  pass  [W6] staff of tenant B's unconditioned UPDATE lands on exactly its own job (positive control)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:168: NOTICE:  pass  [W7] a business actor's unconditioned UPDATE changes no job
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:171: NOTICE:  pass  [W8] an anonymous actor's unconditioned UPDATE changes no job
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:174: NOTICE:  pass  [W9] staff of tenant A cannot re-home its jobs to tenant B (42501, row-level security)
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:179: NOTICE:  pass  [W10] a business actor's unconditioned DELETE removes no job
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:182: NOTICE:  pass  [W11] an anonymous actor's unconditioned DELETE removes no job
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:187: NOTICE:  pass  [V1] tenant A's two original jobs are unchanged (no marker, not moved)
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:189: NOTICE:  pass  [V2] tenant B's own job carries the marker (the positive control landed)
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:191: NOTICE:  pass  [V3] tenant A has its two jobs plus the three staff queued ([W1], [P1], [P2]), and nothing else was added
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:193: NOTICE:  pass  [V4] tenant B still has exactly its one job
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+SET
+ ej_ctx 
+--------
+ 
+(1 row)
+
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:199: NOTICE:  pass  [W12] staff of tenant B's unconditioned DELETE removes exactly its own job
+ ej_assert_text 
+----------------
+ 
+(1 row)
+
+RESET
+psql:/private/tmp/ds2-trial/db/tests/export_job_test.sql:201: NOTICE:  pass  [V5] tenant A's jobs all survived tenant B's DELETE
+ ej_assert_eq 
+--------------
+ 
+(1 row)
+
+DELETE 2
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+DROP FUNCTION
+---- confirming kill (1 of 3): re-running suite isolation on a fresh clone of the mutant
+---- suite isolation: fail, passes 9/10, psql exit 3  [psql:isolation_test.sql:63: ERROR:  FAIL no session context yields no submissions : expected 0, got 1]
+CREATE FUNCTION
+Output format is unaligned.
+SET
+19c9802d-d77c-4cb7-8904-5a4fa2af2a99
+staff
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+e91f2524-3631-496d-a13c-faca267da464
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+19c9802d-d77c-4cb7-8904-5a4fa2af2a99
+business
+7876df34-cdca-4c12-ac06-4d13d83a6165
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+79141e29-d911-4d30-a173-73fe50a0cf9c
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:63: ERROR:  FAIL no session context yields no submissions : expected 0, got 1
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+---- confirming kill (2 of 3): re-running suite isolation on a fresh clone of the mutant
+---- suite isolation: fail, passes 9/10, psql exit 3  [psql:isolation_test.sql:63: ERROR:  FAIL no session context yields no submissions : expected 0, got 1]
+CREATE FUNCTION
+Output format is unaligned.
+SET
+876f7ea2-e835-4a9c-9f8c-431ac6f98523
+staff
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+8aca62a7-d222-4a3e-b0d6-26ccce06a1ef
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+876f7ea2-e835-4a9c-9f8c-431ac6f98523
+business
+0c5215dc-e5a7-4820-8a0f-44317b97bf01
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+59e571da-6cf7-4ed3-b608-5f1ffb1f9af4
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:63: ERROR:  FAIL no session context yields no submissions : expected 0, got 1
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+---- confirming kill (3 of 3): re-running suite isolation on a fresh clone of the mutant
+---- suite isolation: fail, passes 9/10, psql exit 3  [psql:isolation_test.sql:63: ERROR:  FAIL no session context yields no submissions : expected 0, got 1]
+CREATE FUNCTION
+Output format is unaligned.
+SET
+1f36daa8-d7cd-431b-b506-9376ee0b9842
+staff
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:36: NOTICE:  pass  staff in tenant A sees all 3 businesses
+
+0731b363-8b8c-4f29-8862-527b56f71156
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:39: NOTICE:  pass  staff in tenant B sees only its own 1 business
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:42: NOTICE:  pass  tenant B cannot read a tenant A business by id
+
+1f36daa8-d7cd-431b-b506-9376ee0b9842
+business
+26fe99cb-cce5-4fe5-819d-30cc6d7e3e47
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:47: NOTICE:  pass  business actor sees exactly its own record
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:49: NOTICE:  pass  business actor cannot see another business
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:51: NOTICE:  pass  business actor sees only its own submission
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:54: NOTICE:  pass  business actor sees no foreign documents
+
+b7da2924-b0a6-4b95-87bb-3ff12d3aece5
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:58: NOTICE:  pass  unclaimed record is not visible to a business actor
+
+
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:62: NOTICE:  pass  no session context yields no rows
+
+psql:/private/tmp/ds2-trial/db/tests/isolation_test.sql:63: ERROR:  FAIL no session context yields no submissions : expected 0, got 1
+CONTEXT:  PL/pgSQL function assert_eq(bigint,bigint,text) line 4 at RAISE
+RESULT: KILLED by suite isolation (reproduced 3 of 3 reruns): psql:isolation_test.sql:63: ERROR:  FAIL no session context yields no submissions : expected 0, got 1

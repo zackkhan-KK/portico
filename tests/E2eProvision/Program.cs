@@ -54,6 +54,7 @@ await conn.OpenAsync();
 
 if (profile == "demo")
 {
+    if (arguments.ContainsKey("out")) Console.Error.WriteLine("Warning: --out is ignored by the demo profile. Its passwords and TOTP secrets are printed once to stdout and no file is written.");
     foreach (var line in DemoProfile.Describe(await DemoProfile.RunAsync(conn, hasher, totp), domain, port)) Console.WriteLine(line);
     return;
 }

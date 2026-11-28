@@ -15,7 +15,12 @@
 //     shape the app is proven on) with the city's name swapped. It needs db/seed/001_lakeforest.sql to have been loaded, as the e2e profile does.
 //   - Submissions are written the way the app writes them (public_submit's rows: a reference from next_reference, a system 'submission.created'
 //     audit event; the staff decision's rows: status, reviewer, an internal note, a 'submission.decided' audit event with before and after),
-//     and each carries an idempotency key, so a second run adds nothing. The e2e profile creates a fresh 'submitted' row per run; this one does not.
+//     and each carries an idempotency key, so a second run adds no row. The e2e profile creates a fresh 'submitted' row per run; this one does not.
+//     Every audit row it writes has "seeded": "demo" in its `after`, so a seeded row is told from a real one.
+//   - A RE-RUN RESETS THE DEMO TENANT (and only that tenant: every statement is filtered by its id). It removes the claim tokens and the accounts a claim
+//     created (so flow 2's mailbox is free again), puts the seven applications back as seeded (same ids and references, decisions and notes
+//     re-written, so flow 3 has its undecided ones), restores the businesses' details, and restarts every "N hours ago" from now. See ResetRehearsalAsync
+//     for what it cannot reset (applications a rehearsal submitted through the public form, exports, the outbox on disk): provision a fresh database for those.
 //
 // SYNTHETIC ONLY (PILOT-READINESS gap 17). Every name is invented; every address of a mailbox is on example.com or example.org (RFC 2606); every
 // phone number is in the reserved 555-01xx range; the street names and the city do not exist. Nothing here is, or is derived from, a real person.
@@ -105,6 +110,7 @@ public static class DemoProfile
         await using var tx = await conn.BeginTransactionAsync();
 
         var tenant = await ProvisionTenantAsync(conn, tx);
+        await ResetRehearsalAsync(conn, tx, tenant);
         var staff = new List<DemoCredential>();
         var staffIds = new Dictionary<string, Guid>();
         foreach (var s in Staff)
@@ -179,6 +185,21 @@ public static class DemoProfile
         return tenant;
     }
 
+    // ---- reset ------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Undoes what a rehearsal of flow 2 leaves behind, so that "run it again" restores the demo. EVERY statement here is filtered by the DEMO tenant's id: no row of Lake Forest,
+    /// of the e2e fixtures or of any other tenant can be named by it (DemoProfileResetTests fingerprints those tables before and after). What it removes: the claim tokens, and the
+    /// business accounts other than the owner's, which are the accounts a claim creates (a business's link to a removed account is cleared by the foreign key; its sessions and
+    /// sign-in tokens go with it). The decided applications are re-opened, and the clock refreshed, in EnsureApplicationAsync. NOT reset, because nothing here can know them: applications a
+    /// rehearsal submitted through the public form, exports requested, the mail outbox directory on disk. A database that needs those gone is re-provisioned from scratch.
+    /// </summary>
+    private static async Task ResetRehearsalAsync(NpgsqlConnection conn, NpgsqlTransaction tx, Guid tenant)
+    {
+        await conn.ExecuteAsync("delete from claim_token where tenant_id = @tenant", new { tenant }, tx);
+        await conn.ExecuteAsync("delete from business_account where tenant_id = @tenant and email <> @OwnerEmail", new { tenant, OwnerEmail }, tx);
+    }
+
     // ---- businesses and applications -------------------------------------------------------------
 
     private static async Task<Guid> UpsertBusinessAsync(NpgsqlConnection conn, NpgsqlTransaction tx, Guid tenant, Biz b, Guid? account)
@@ -209,23 +230,43 @@ public static class DemoProfile
     private static async Task EnsureApplicationAsync(NpgsqlConnection conn, NpgsqlTransaction tx, Guid tenant, App a, Biz b, Guid businessId, Guid reviewer)
     {
         var key = KeyPrefix + a.Key;
-        if (await conn.ExecuteScalarAsync<Guid?>("select id from submission where tenant_id = @tenant and idempotency_key = @key", new { tenant, key }, tx) is not null)
-            return; // already there: a second run adds nothing, and does not undo a decision made in a rehearsal
-
         var form = await conn.QuerySingleAsync<(Guid Id, int Version)>(
             "select id, version from form_definition where tenant_id = @tenant and key = @form and is_active", new { tenant, form = a.Form }, tx);
-        var reference = await conn.ExecuteScalarAsync<string>("select next_reference(@tenant)", new { tenant }, tx);
+        var data = AnswersFor(a, b);
+        var existing = await conn.ExecuteScalarAsync<Guid?>("select id from submission where tenant_id = @tenant and idempotency_key = @key", new { tenant, key }, tx);
 
-        // What public_submit writes: the row, with the submitter's email and the idempotency key, and one system event.
-        var submission = await conn.ExecuteScalarAsync<Guid>("""
-            insert into submission (tenant_id, business_id, form_definition_id, form_version, data, submitter_email, idempotency_key, reference, submitted_at)
-            values (@tenant, @businessId, @formId, @version, @data::jsonb, @email, @key, @reference, now() - make_interval(hours => @hoursAgo))
-            returning id
-            """, new { tenant, businessId, formId = form.Id, version = form.Version, data = AnswersFor(a, b), email = b.Email, key, reference, hoursAgo = a.HoursAgo }, tx);
+        Guid submission;
+        string reference;
+        if (existing is { } existingId)
+        {
+            // Already there, so this is a RE-RUN: put it back as seeded. Same row, same id, same reference; its rehearsal history (decision, notes, every audit event of
+            // this submission, including the 'submission.read' rows the staff screens write) is removed and written again below, and its clock is restarted.
+            submission = existingId;
+            reference = await conn.ExecuteScalarAsync<string>("select reference from submission where id = @submission", new { submission }, tx) ?? throw new InvalidOperationException("A seeded submission has no reference.");
+            await conn.ExecuteAsync("delete from submission_note where tenant_id = @tenant and submission_id = @submission", new { tenant, submission }, tx);
+            await conn.ExecuteAsync("delete from audit_event where tenant_id = @tenant and entity_type = 'submission' and entity_id = @submission", new { tenant, submission }, tx);
+            await conn.ExecuteAsync("""
+                update submission set business_id = @businessId, form_definition_id = @formId, form_version = @version, data = @data::jsonb, submitter_email = @email,
+                       status = 'submitted', reviewed_by = null, reviewed_at = null, assigned_to = null,
+                       submitted_at = now() - make_interval(hours => @hoursAgo)
+                where id = @submission
+                """, new { submission, businessId, formId = form.Id, version = form.Version, data, email = b.Email, hoursAgo = a.HoursAgo }, tx);
+        }
+        else
+        {
+            reference = await conn.ExecuteScalarAsync<string>("select next_reference(@tenant)", new { tenant }, tx) ?? throw new InvalidOperationException("next_reference returned nothing.");
+            // What public_submit writes: the row, with the submitter's email and the idempotency key.
+            submission = await conn.ExecuteScalarAsync<Guid>("""
+                insert into submission (tenant_id, business_id, form_definition_id, form_version, data, submitter_email, idempotency_key, reference, submitted_at)
+                values (@tenant, @businessId, @formId, @version, @data::jsonb, @email, @key, @reference, now() - make_interval(hours => @hoursAgo))
+                returning id
+                """, new { tenant, businessId, formId = form.Id, version = form.Version, data, email = b.Email, key, reference, hoursAgo = a.HoursAgo }, tx);
+        }
+        // and one system event. 'seeded' marks the row as demo data (every audit row this profile writes carries it), so it can be told from a real one.
         await conn.ExecuteAsync("""
             insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after, created_at)
             values (@tenant, 'system', 'submission.created', 'submission', @submission,
-                    jsonb_build_object('reference', @reference, 'form', @form), now() - make_interval(hours => @hoursAgo))
+                    jsonb_build_object('reference', @reference, 'form', @form, 'seeded', 'demo'), now() - make_interval(hours => @hoursAgo))
             """, new { tenant, submission, reference, form = a.Form, hoursAgo = a.HoursAgo }, tx);
 
         if (a.Status == "submitted") return;
@@ -252,7 +293,7 @@ public static class DemoProfile
                     jsonb_build_object('status', 'submitted', 'reviewed_by', null, 'reviewed_at', null),
                     jsonb_build_object('status', @status, 'reviewed_by', case when @final then @reviewer else null end,
                                        'reviewed_at', case when @final then now() - make_interval(hours => @decided) else null end,
-                                       'note_id', @noteId),
+                                       'note_id', @noteId, 'seeded', 'demo'),
                     now() - make_interval(hours => @decided))
             """, new { tenant, reviewer, submission, status = a.Status, final, noteId, decided = a.DecidedHoursAgo }, tx);
     }

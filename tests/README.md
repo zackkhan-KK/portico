@@ -46,6 +46,8 @@ it serves). No variable set when the tool runs can stand in for it. `--keys` mus
 `DataProtection:KeysPath` (serve-app.sh: `<work dir>/keys`), because the TOTP secrets are protected with that key ring. For a local run
 with its own app, `tests/scripts/e2e-local.sh` does all of this.
 
+`--profile demo` (default `e2e`, which is everything above) provisions a fictional demo city, "Larkmoor", behind the same guard, with generated passwords printed once to stdout and no `--out` file (re-running it resets the demo tenant only); see "Demo data" in `docs/design/demo-walkthrough.md`.
+
 Every script that creates or drops databases, or sets role passwords, from `PG*` applies one rule (`bin/throwaway-guard.sh`): `bin/serve-app.sh`, `setup.sh`, `db/tests/mutation_gate.sh` (and so `mutation-ledger-red.sh`),
 `bin/mark-throwaway-cluster.sh`, and the database sections of `bin/status.sh` (skipped, not stopped, when the rule fails).
 

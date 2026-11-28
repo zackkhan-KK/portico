@@ -29,7 +29,9 @@ PORTICO_E2E_DB="Host=127.0.0.1;Port=<port>;Database=<the database serve-app.sh p
   dotnet run --project tests/E2eProvision -- --profile demo --keys <serve work dir>/keys --port <app port>
 ```
 
-Passwords and TOTP secrets are generated when you run it and **printed once to stdout**: copy them into the authenticator and your notes then, nothing else holds them (no file, nothing committed). Running it again is safe, adds no rows and issues new passwords and secrets. Open `https://larkmoor.localhost:<port>`.
+Passwords and TOTP secrets are generated when you run it and **printed once to stdout**: copy them into the authenticator and your notes then, nothing else holds them (no file, nothing committed). Open `https://larkmoor.localhost:<port>`.
+
+**Running it again resets the demo** (the demo city only; no other tenant's row is touched, and a test proves it). It adds no rows, issues new passwords and secrets, and puts back what a rehearsal changed: the claim tokens and the account a claim created (so `hello@juniper-thread.example.com` can be claimed again), the seven applications as seeded (same ids and references, decisions and notes re-written, so the three `submitted` ones are open again), the businesses' details, and every "hours ago" restarted from now. It does **not** undo what it cannot know: applications you submitted through the public form (flows 1 and 4), exports you requested (the three-a-day limit), and the files in the outbox directory. After a rehearsal that used those, provision a fresh database instead.
 
 | Account | Role | Sign in |
 | --- | --- | --- |
