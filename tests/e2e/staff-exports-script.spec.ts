@@ -62,7 +62,7 @@ test.describe('export page script', () => {
     await page.route('**/api/staff/exports/e1/download', (route) => json(route, 410, { error: { code: 'export_expired', message: 'raw' } }));
     await open(page);
 
-    await page.getByRole('link', { name: 'Download CSV' }).click();
+    await page.getByRole('link', { name: 'Download export (ZIP)' }).click();
 
     await expect(page.getByRole('alert')).toContainText('This export has expired. Request a new one.');
     await expect(page.getByRole('alert')).not.toContainText('export_expired');           // never the API's own words or its JSON
@@ -70,15 +70,50 @@ test.describe('export page script', () => {
   });
 
   test('a download the API allows is saved as a file', async ({ page }) => {
-    await page.route('**/api/staff/exports', (route) => json(route, 200, { items: [{ id: 'e2', status: 'complete', row_count: 3, expires_at: future(), created_at: new Date().toISOString() }] }));
+    // W3.3a (W9 surface-export 3.1, E3): the list has two finished exports. The one-ZIP download, what the row calls it and how it counts it, and what a
+    // reader without the download link is told, are asserted here, in this existing test, so the committed skip ledger (which pins test titles) is unchanged.
+    await page.route('**/api/staff/exports', (route) => json(route, 200, { items: [
+      { id: 'e2', status: 'complete', row_count: 1, expires_at: future(), created_at: new Date().toISOString() },
+      { id: 'e3', status: 'complete', row_count: 1234, expires_at: future(), created_at: new Date().toISOString() },
+    ] }));
     await page.route('**/api/staff/exports/e2/download', (route) =>
-      route.fulfill({ status: 200, contentType: 'text/csv', headers: { 'Content-Disposition': 'attachment; filename="businesses-2026.csv"' }, body: 'id,name\n1,Acme\n' }));
+      route.fulfill({ status: 200, contentType: 'application/zip', headers: { 'Content-Disposition': 'attachment; filename="portico-export-e2.zip"' }, body: 'PK' }));
+    await page.route('**/api/staff/exports/e3/download', (route) => route.fulfill({ status: 200, contentType: 'application/zip', body: 'PK' }));   // no file name from the server
     await open(page);
+    const rows = page.locator('#exports li');
 
-    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'Download CSV' }).click()]);
+    // what the row says the download IS: one ZIP of two CSV files, counted in records (a business or an application), never "rows", never a CSV link
+    await expect(rows).toHaveCount(2);
+    for (const row of await rows.all()) {
+      await expect(row).toContainText('Full export (ZIP of two CSV files)');
+      await expect(row).not.toContainText(/rows/i);
+      await expect(row).not.toContainText('Full export (CSV)');
+      await expect(row.getByRole('link')).toHaveCount(1);
+      await expect(row.getByRole('link')).toHaveText('Download export (ZIP)');
+    }
+    await expect(rows.nth(0)).toContainText(/\b1 record\b(?!s)/);
+    await expect(rows.nth(1)).toContainText('1234 records');
+    await expect(page.getByRole('link', { name: /Download CSV/i })).toHaveCount(0);
+    await expect(rows.first()).toContainText('Ready to download');                  // an administrator
+    await expect(rows.first()).not.toContainText('An administrator can download it.');
 
-    expect(download.suggestedFilename()).toBe('businesses-2026.csv');
+    const [first] = await Promise.all([page.waitForEvent('download'), rows.nth(0).getByRole('link', { name: 'Download export (ZIP)' }).click()]);
+    expect(first.suggestedFilename()).toBe('portico-export-e2.zip');                // the server's name for it; the page does not rename it
+    const [second] = await Promise.all([page.waitForEvent('download'), rows.nth(1).getByRole('link', { name: 'Download export (ZIP)' }).click()]);
+    expect(second.suggestedFilename()).toBe('export.zip');                          // with no name from the server it is still a ZIP's
+
+    // the same list for someone without the link (a viewer or reviewer): "Ready", and WHY there is no link
+    await open(page, false);
+    for (const row of await rows.all()) {
+      await expect(row).toContainText('Ready');
+      await expect(row).not.toContainText('Ready to download');
+      await expect(row).toContainText('available until');
+      await expect(row).toContainText('An administrator can download it.');
+      await expect(row.getByRole('link')).toHaveCount(0);
+    }
+    await expect(rows.nth(1)).toContainText('1234 records');
   });
+
 
   for (const status of [403, 404, 410]) {
     test(`polling an export stops for good on a ${status}`, async ({ page }) => {

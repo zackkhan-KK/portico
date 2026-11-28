@@ -17,13 +17,13 @@ test.describe(`${FLOWS.F5.id}: ${FLOWS.F5.title}`, () => {
     await rail.getByRole('link', { name: 'Data export' }).click();
     await expect(page).toHaveURL(new RegExp(`${ROUTES.staffExports}$`));
     await expect(rail.getByRole('link', { name: 'Data export' }), 'the rail marks where you are').toHaveAttribute('aria-current', 'page');
-    await page.getByLabel(/scope|what to export/i).selectOption({ label: 'Businesses' });
-    await page.getByLabel(/format/i).selectOption({ label: 'CSV' });
+    // The request is always the one full export, so nobody is asked a question with a single answer (W9 surface-export E2, W3.3a): no dropdowns.
+    await expect(page.getByRole('combobox'), 'no dead one-option dropdowns on the request form').toHaveCount(0);
     await page.getByRole('button', { name: /request|start|export/i }).click();
     await expect(page.getByRole('status')).toContainText(/queued|requested|preparing/i);
     await a11y('export queued');
 
-    const link = page.getByRole('link', { name: /download/i }).first();
+    const link = page.getByRole('link', { name: 'Download export (ZIP)' }).first();   // the label says what the download is: one ZIP
     await expect(async () => {
       await page.reload();
       await expect(link).toBeVisible({ timeout: 1_000 });

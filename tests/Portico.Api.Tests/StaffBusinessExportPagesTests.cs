@@ -166,8 +166,12 @@ public sealed class StaffBusinessExportPagesTests(PorticoFixture fx)
         var reviewerPage = await Get(client, "/staff/exports", reviewer);
 
         Assert.Equal(HttpStatusCode.OK, adminPage.Status);
-        Assert.Matches(@"<label for=""export-scope"">What to export</label>", adminPage.Html);
-        Assert.Matches(@"<label for=""export-format"">Format</label>", adminPage.Html);
+        // W3.3a (W9 surface-export E2): the request is always the one full export, so nobody is asked a question with a single answer.
+        Assert.DoesNotContain("<select", adminPage.Html);
+        Assert.DoesNotContain("export-scope", adminPage.Html);
+        Assert.DoesNotContain("export-format", adminPage.Html);
+        Assert.DoesNotContain("What to export", adminPage.Html);
+        Assert.DoesNotContain("one choice each", adminPage.Html);
         Assert.Matches(@"<button[^>]*type=""submit""[^>]*>Request export</button>", adminPage.Html);
         Assert.Matches(@"<p[^>]*id=""export-status""[^>]*role=""status""", adminPage.Html);
         Assert.Matches(@"id=""exports"" aria-busy=""true""", adminPage.Html);                // the loading state is on the page from the first paint
@@ -175,6 +179,31 @@ public sealed class StaffBusinessExportPagesTests(PorticoFixture fx)
         Assert.Equal(HttpStatusCode.OK, reviewerPage.Status);
         Assert.DoesNotContain("Request export", reviewerPage.Html);
         Assert.Contains("Only an administrator can request or download", reviewerPage.Html);
+    }
+
+    [Fact]
+    public async Task The_page_and_its_script_say_what_is_downloaded_a_ZIP_of_two_CSV_files_and_count_records_not_rows()
+    {
+        // W3.3a (W9 surface-export 3.1, E1, E2): the download is ONE ZIP (decision 8), the row says so, the link says so, the count is
+        // "N records" (decision 9: the total of both files; a record is a business or an application, never a "row"), and the lede no longer
+        // promises "a spreadsheet file" or that requesting is "always available" (three a day is the limit).
+        using var client = Client(true, out var factory);
+        await using var _ = factory;
+        var admin = await StaffLogin.SignInAsync(client, await NewStaffAsync("staff_admin"));
+
+        var page = await Get(client, "/staff/exports", admin);
+        var script = await client.GetStringAsync(Regex.Match(page.Html, @"<script src=""(/assets/staff-exports\.js\?v=[0-9a-f]+)""").Groups[1].Value);
+
+        Assert.Matches(@"A full copy of this organisation(?:'|&#x27;)s records, as spreadsheet files \(CSV\) in one ZIP download\. It is yours to keep\.", page.Html);
+        Assert.DoesNotContain("always available", page.Html);
+        Assert.DoesNotContain("a spreadsheet file", page.Html);
+        Assert.Contains("'Full export (ZIP of two CSV files)'", script);
+        Assert.Contains("'Download export (ZIP)'", script);
+        Assert.Contains("' records'", script);
+        Assert.DoesNotContain("Full export (CSV)", script);
+        Assert.DoesNotContain("Download CSV", script);
+        Assert.DoesNotContain("' rows'", script);
+        Assert.DoesNotContain("'export.csv'", script);            // the saved name falls back to a ZIP's, not a CSV's
     }
 
     [Fact]
