@@ -20,6 +20,9 @@ on:
         type: boolean
         default: false
 
+# Every job runs on the self-hosted runner on the build Mac (label portico-mac; docs/SELF-HOSTED-RUNNER.md): owner directive, zero GitHub Actions minutes on a private
+# repository. `self-hosted` is in every runs-on, so no job can fall back to a billed hosted runner. One runner runs one job at a time, so the jobs queue.
+
 concurrency:
   group: portico-tests-${{ github.ref }}
   # Back-to-back pushes to main must each get their own gate result, so only a superseded pull_request run is cancelled.
@@ -35,7 +38,7 @@ defaults:
 jobs:
   harness:
     name: Harness, contrast, axe gate, seed (PGlite)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, portico-mac]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -59,7 +62,7 @@ jobs:
 
   dotnet:
     name: API unit and integration tests (.NET, Testcontainers)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, portico-mac]
     timeout-minutes: 20
     defaults:
       run:
@@ -79,20 +82,9 @@ jobs:
 
   postgres16:
     name: Migrations, synthetic seed and isolation on PostgreSQL 16
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, portico-mac]
     timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      PGHOST: localhost
-      PGUSER: postgres
-      PGPASSWORD: postgres
       PSQL: psql -v ON_ERROR_STOP=1 -q
     steps:
       - uses: actions/checkout@v7
@@ -102,10 +94,11 @@ jobs:
           cache: npm
           cache-dependency-path: tests/package-lock.json
       - run: npm ci
-      # This job's postgres service was created for this run: mark it a throwaway (bin/throwaway-guard.sh). The suites below create and drop their own databases on it.
-      - name: Mark this job's postgres service as a throwaway
+      # No service container on the self-hosted runner: a NEW Postgres 16 cluster for this job, on its own 127.0.0.1 port, marked throwaway by its creator
+      # (bin/pg16-throwaway.sh; docs/SELF-HOSTED-RUNNER.md). It sets PGHOST/PGPORT/PGUSER/PGPASSWORD for the steps below and is deleted by the last step.
+      - name: Postgres 16 for this job (a new cluster, marked throwaway)
         working-directory: .
-        run: bin/mark-throwaway-cluster.sh
+        run: bin/pg16-throwaway.sh start "$RUNNER_TEMP/pg16"
       - name: Registration guard (every db suite, Playwright spec and .NET test project is wired into CI)
         run: ../bin/check-registration.sh
       - name: DB suites, each on its own database built from migrations (fails the job on any FAIL or count mismatch)
@@ -165,6 +158,15 @@ jobs:
           test "$(count "select count(distinct date_trunc('month', created_at)) from business")" -ge 24
           test "$(count "select count(distinct status) from submission")" -eq 5
           echo "8000 businesses, 300 with attachments, 24+ months, all 5 submission statuses: OK"
+      # A long-lived server does not reset itself between runs the way a container did: bin/dev-up.sh reusing the Postgres already on PGPORT, twice back to back,
+      # must give the same 9 suite counts and leave the server in the same state (databases, roles, schema, row counts). Last, because setup.sh recreates portico.
+      - name: Repeatability on one server (dev-up.sh twice, no docker compose, identical counts and state)
+        working-directory: .
+        run: db/tests/repeatability_check.sh "$RUNNER_TEMP/repeat"
+      - name: Stop and delete this job's Postgres
+        if: always()
+        working-directory: .
+        run: bin/pg16-throwaway.sh stop "$RUNNER_TEMP/pg16"
 
   app:
     name: Demo flows (axe-gated) and role x endpoint matrix
@@ -172,25 +174,15 @@ jobs:
     # repository variable to forget and no job-level condition, so the job always runs and always serves. The expected-skip ledger
     # (tests/expected-skips.json, ruling 5) replaces the old strict-mode clause: the skipped set must equal the ledger exactly.
     needs: harness
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, portico-mac]
     timeout-minutes: 30
     env:
-      # Where the app is served and what it is served against. PGHOST/PGUSER/PGPASSWORD are the superuser the serve script uses to
-      # build the database; the app itself connects as portico_app. DATABASE_URL is the same database, read-only use by the specs.
-      PGHOST: localhost
-      PGUSER: postgres
-      PGPASSWORD: postgres
+      # Where the app is served and what it is served against. PG* (from the Postgres step below) is the superuser the serve script uses to build
+      # the database; the app itself connects as portico_app. DATABASE_URL (set in that step's follow-up) is the same database, read-only use by the specs.
+      # 7643, not 7443: bin/ci-local.sh serves on 7443 by default, and a local reproduction on the same Mac must not answer this job's ready probe.
       APPDB: portico_ci_app
-      PORTICO_PORT: '7443'
-      PORTICO_BASE_URL: https://lakeforest.localhost:7443
+      PORTICO_PORT: '7643'
+      PORTICO_BASE_URL: https://lakeforest.localhost:7643
       # The certificate is self-signed. The switch only works against a loopback base URL (tests/lib/paths.ts refuses anything else).
       PORTICO_IGNORE_HTTPS_ERRORS: '1'
       # tests/e2e/request-limits.spec.ts (W2.2) drips a body at the app's deadline, so CI runs the app with a short one. bin/serve-app.sh turns this
@@ -200,7 +192,6 @@ jobs:
       # no-op before). Three logins, three different passwords; these are throwaway values for a database that lives for one job.
       PORTICO_AUTH_PASSWORD: ci_auth_throwaway_pw
       PORTICO_SCANNER_PASSWORD: ci_scanner_throwaway_pw
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/portico_ci_app
       # Ledger mode by default (surfaces that are not built yet skip, and the skipped set must equal the ledger). A manual run with
       # strict=true turns every skip into a failure instead and does not check the ledger.
       PORTICO_STRICT_SURFACES: ${{ inputs.strict && '1' || '' }}
@@ -216,16 +207,25 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-      # Node resolves names with the system resolver, which does not know *.localhost on a runner; Chromium does. Tenant is the first
-      # DNS label of the host, so the two tenants the served database holds (lakeforest from db/seed/001_lakeforest.sql, othercity from
-      # tests/fixtures/serve-othercity.sql, both loaded by bin/serve-app.sh) get their names here.
-      - name: Tenant hosts
-        run: echo "127.0.0.1 lakeforest.localhost othercity.localhost" | sudo tee -a /etc/hosts
-      # bin/serve-app.sh creates a database and sets role passwords, and refuses a server that was not marked as a throwaway by whoever created it (bin/throwaway-guard.sh). This
-      # job created this service container for this run, so this step is where it is marked. PGHOST is localhost (the job env above); the helper refuses anything else.
-      - name: Mark this job's postgres service as a throwaway
+      # Tenant is the first DNS label of the host, so the two tenants the served database holds (lakeforest from db/seed/001_lakeforest.sql, othercity from
+      # tests/fixtures/serve-othercity.sql, both loaded by bin/serve-app.sh) must resolve to this machine for Node as well as Chromium. macOS resolves *.localhost
+      # itself, so nothing is written to /etc/hosts (there is no non-interactive sudo on the runner); this checks it instead of assuming it.
+      - name: Tenant hosts resolve to this machine
+        run: |
+          node -e "const d=require('dns');let bad=0;Promise.all(['lakeforest.localhost','othercity.localhost'].map(h=>d.promises.lookup(h,{all:true}).then(a=>{const ok=a.length>0&&a.every(x=>x.address==='127.0.0.1'||x.address==='::1');console.log(h,JSON.stringify(a),ok?'ok':'NOT LOOPBACK');if(!ok)bad=1}).catch(e=>{console.log(h,e.code);bad=1}))).then(()=>process.exit(bad))"
+      # No service container on the self-hosted runner: a NEW Postgres 16 cluster for this job, on its own 127.0.0.1 port, marked throwaway by its creator
+      # (bin/pg16-throwaway.sh; docs/SELF-HOSTED-RUNNER.md). It sets PGHOST/PGPORT/PGUSER/PGPASSWORD for the steps below and is deleted by the last step.
+      - name: Postgres 16 for this job (a new cluster, marked throwaway)
         working-directory: .
-        run: bin/mark-throwaway-cluster.sh
+        run: bin/pg16-throwaway.sh start "$RUNNER_TEMP/pg16"
+      - name: DATABASE_URL for the specs (this job's cluster)
+        run: echo "DATABASE_URL=postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$APPDB" >> "$GITHUB_ENV"
+      # The ready probe below accepts any 2xx-403 answer, so a server that is already on the app port (another checkout's app) would pass it and the specs would test
+      # the wrong build. The port must be free before this job serves on it.
+      - name: The app port is free
+        run: |
+          if lsof -nP -iTCP:"$PORTICO_PORT" -sTCP:LISTEN; then echo "::error::something already listens on port $PORTICO_PORT (above); this job would test it instead of this checkout"; exit 1; fi
+          echo "port $PORTICO_PORT is free"
       # Built here, so a compile error fails THIS step with its own message instead of showing up as a start-up timeout below.
       - name: Build the app
         working-directory: .
@@ -268,7 +268,7 @@ jobs:
       - name: Provision test accounts
         working-directory: .
         run: |
-          PORTICO_E2E_DB="Host=$PGHOST;Port=5432;Database=$APPDB;Username=$PGUSER;Password=$PGPASSWORD" \
+          PORTICO_E2E_DB="Host=$PGHOST;Port=$PGPORT;Database=$APPDB;Username=$PGUSER;Password=$PGPASSWORD" \
             dotnet run --project tests/E2eProvision -- --keys "$RUNNER_TEMP/app/keys" --port "$PORTICO_PORT" --out "$RUNNER_TEMP/accounts.json"
           echo "PORTICO_TEST_ACCOUNTS=$RUNNER_TEMP/accounts.json" >> "$GITHUB_ENV"
       - name: Authz matrix and demo flows (ledger mode; strict when run manually with strict=true)
@@ -296,6 +296,10 @@ jobs:
           name: app-log
           path: ${{ runner.temp }}/app.log
           retention-days: 3
+      - name: Stop and delete this job's Postgres
+        if: always()
+        working-directory: .
+        run: bin/pg16-throwaway.sh stop "$RUNNER_TEMP/pg16"
 
   # Every RLS policy, security-definer function and RLS table is neutered one at a time on its own database, and every registered
   # suite must notice (docs/NOTES.md, section on the mutation gate). --require-full: a filtered run cannot stand in for this one.
@@ -303,29 +307,19 @@ jobs:
   # survivor fails, a listed one that is now killed fails, so the list only shrinks. An inert mutant exits 1, infra 3, a red control 2.
   mutation:
     name: Mutation gate (full run, --require-full)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, portico-mac]
     timeout-minutes: 30
     defaults:
       run:
         working-directory: .
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      PGHOST: localhost
-      PGUSER: postgres
-      PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v7
-      # The gate builds a template database and one clone per suite and mutant, and drops them: it refuses a server that is not a marked throwaway (bin/throwaway-guard.sh). This job's
-      # postgres service was created for this run, so this step is where it is marked.
-      - name: Mark this job's postgres service as a throwaway
-        run: bin/mark-throwaway-cluster.sh
+      # The gate builds a template database and one clone per suite and mutant, and drops them: it refuses a server that is not a marked throwaway (bin/throwaway-guard.sh).
+      # No service container on the self-hosted runner: a NEW Postgres 16 cluster for this job, on its own 127.0.0.1 port, marked throwaway by its creator
+      # (bin/pg16-throwaway.sh; docs/SELF-HOSTED-RUNNER.md). It sets PGHOST/PGPORT/PGUSER/PGPASSWORD for the steps below and is deleted by the last step.
+      - name: Postgres 16 for this job (a new cluster, marked throwaway)
+        run: bin/pg16-throwaway.sh start "$RUNNER_TEMP/pg16"
       # The kill confirmation compares assertion lines after norm_line: a uuid-only difference confirms, a digit difference does not.
       - name: Gate self-test (norm_line)
         run: db/tests/mutation_gate_selftest.sh
@@ -337,6 +331,9 @@ jobs:
           name: mutation-gate
           path: ${{ runner.temp }}/mutation
           retention-days: 3
+      - name: Stop and delete this job's Postgres
+        if: always()
+        run: bin/pg16-throwaway.sh stop "$RUNNER_TEMP/pg16"
 
   # NOT part of the required gate, on purpose, and not in the gate job's `needs`. The ledger red proof runs the full mutation gate nine times against doctored
   # ledgers and trees (a missing survivor, a killed one, bad JSON, an inert mutant, an infra failure, ...) and checks each exit code and message. That is too slow
@@ -347,27 +344,18 @@ jobs:
   ledger-red:
     name: Ledger red proof (manual or nightly, not a required check)
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.ledger_red)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, portico-mac]
     timeout-minutes: 60
     defaults:
       run:
         working-directory: .
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      PGHOST: localhost
-      PGUSER: postgres
-      PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v7
-      - name: Mark this job's postgres service as a throwaway
-        run: bin/mark-throwaway-cluster.sh
+      # No service container on the self-hosted runner: a NEW Postgres 16 cluster for this job, on its own 127.0.0.1 port, marked throwaway by its creator
+      # (bin/pg16-throwaway.sh; docs/SELF-HOSTED-RUNNER.md). It sets PGHOST/PGPORT/PGUSER/PGPASSWORD for the steps below and is deleted by the last step.
+      - name: Postgres 16 for this job (a new cluster, marked throwaway)
+        run: bin/pg16-throwaway.sh start "$RUNNER_TEMP/pg16"
       - name: Ledger red proof (nine cases, each with its own exit code and message)
         run: db/tests/mutation-ledger-red.sh "$RUNNER_TEMP/ledger-red"
       - if: always()
@@ -376,6 +364,9 @@ jobs:
           name: ledger-red
           path: ${{ runner.temp }}/ledger-red
           retention-days: 3
+      - name: Stop and delete this job's Postgres
+        if: always()
+        run: bin/pg16-throwaway.sh stop "$RUNNER_TEMP/pg16"
 
   # The single required check (owner ruling 4). Required status checks are per job and the workflow name cannot be
   # required, so this job aggregates. `if: always()` with an explicit result check is deliberate: without it a skipped
@@ -384,7 +375,7 @@ jobs:
     name: gate
     if: always()
     needs: [harness, dotnet, postgres16, app, mutation]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, portico-mac]
     defaults:
       run:
         working-directory: .

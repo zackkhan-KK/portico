@@ -59,13 +59,14 @@ rm -f "$dir/pwfile"
 sysid="$("$PGBIN/pg_controldata" -D "$dir/data" | sed -n 's/^Database system identifier:[[:space:]]*//p')"
 [[ -n "$sysid" ]] || die "could not read the system identifier of $dir/data"
 
-# TCP on 127.0.0.1 only, no unix socket (nothing can reach it by a socket default). A port that is taken fails the bind, and with one listen address postgres exits, so
+# TCP on 127.0.0.1 only, no unix socket (nothing can reach it by a socket default). max_connections and shared_buffers are the postgres:16 image's defaults, set
+# explicitly because initdb sizes them from the host (the mutation gate runs copies in parallel). fsync is off: the cluster is deleted after the job. A port that is taken fails the bind, and with one listen address postgres exits, so
 # the next port is tried.
 if [[ -n "${PORTICO_PG16_PORT:-}" ]]; then ports=("$PORTICO_PG16_PORT"); else ports=(); for _ in $(seq 1 20); do ports+=($((20000 + RANDOM % 10000))); done; fi
 port=""
 for p in "${ports[@]}"; do
   if "$PGBIN/pg_ctl" -D "$dir/data" -l "$dir/server.log" -w -t 30 \
-       -o "-p $p -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c full_page_writes=off -c synchronous_commit=off" start >/dev/null 2>&1; then
+       -o "-p $p -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=100 -c shared_buffers=128MB -c fsync=off -c full_page_writes=off -c synchronous_commit=off" start >/dev/null 2>&1; then
     port="$p"; break
   fi
 done
