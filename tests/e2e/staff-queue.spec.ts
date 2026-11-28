@@ -964,6 +964,25 @@ test.describe(`${FLOWS.F3.id} UI: split-view staff queue`, () => {
     await expect(detail.getByLabel('Note (optional)')).toHaveCount(0);
   });
 
+  // W8 cycle 1 (sdet-decision-hidden). staff.js openDecision sets `actions.hidden = true` on .decision-actions, but staff.css gives that
+  // element `display: flex`, which beats the user-agent `[hidden] { display: none }`, so the three buttons stay on screen beside the open form.
+  // A second click then re-enters openDecision with an empty note and throws away what the reviewer typed, silently.
+  // (Fix belongs to the owning workstream: a `.decision-actions[hidden] { display: none; }` rule, as staff.css already has for `.filters .toolbar[hidden]`.)
+  test('opening a decision hides the decision buttons, so a second click cannot silently discard the typed note', async ({ page, context, as }) => {
+    await sessionFor(context, as, 'staff_reviewer');
+    const fx = createSubmission({ tenant: 'lakeforest', businessName: named('Hidden actions'), minutesAhead: 94 });
+    await page.goto(ROUTES.staffSubmission(fx.id));
+    const detail = detailPane(page);
+
+    await detail.getByRole('button', { name: 'Accept' }).click();
+    await expect(detail.getByLabel('Note (optional)')).toBeVisible();                       // the form is open
+    await detail.getByLabel('Note (optional)').fill('Typed words.');
+    for (const name of ['Accept', 'Decline', 'Request more information']) {
+      await expect(detail.getByRole('button', { name }), `"${name}" is offered again beside the open decision form`).toBeHidden();
+    }
+    await expect(detail.getByLabel('Note (optional)')).toHaveValue('Typed words.');
+  });
+
   // ---- announcements, focus on repeated failures, sign-out failure --------------------------------
 
   test('announcements sit outside the panes, and a pane that was left behind is not left busy', async ({ page, context, as }) => {
