@@ -1,0 +1,30 @@
+dc28672604830dbc9644ae0611256823628dc3ac
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~UploadPrecheckServerTests|FullyQualifiedName~BodyDrainTests|FullyQualifiedName~Round2AccessibilityTests|FullyQualifiedName~Round3AccessibilityTests|FullyQualifiedName~PublicAttachmentTests"
+mutant: W2.10: the drain bound is the limit, not twice it
+files: src/Portico.Api/Web/RequestTooLargeGuard.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Web/RequestTooLargeGuard.cs b/src/Portico.Api/Web/RequestTooLargeGuard.cs
+index 9b17f95a..441124c3 100644
+--- a/src/Portico.Api/Web/RequestTooLargeGuard.cs
++++ b/src/Portico.Api/Web/RequestTooLargeGuard.cs
+@@ -28,7 +28,7 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute,
+     public const long NonMultipartLimit = 256 * 1024;
+ 
+     /// <summary>How much of a refused body the server will read and throw away so its 413 can arrive (BodyDrain): twice the limit this guard enforces.</summary>
+-    public static long DrainBoundFor(long limit) => 2 * limit;
++    public static long DrainBoundFor(long limit) => limit;
+ 
+     public int Order => 950;
+     public long LimitBytes { get; } = limitBytes;
+
+--- result ---
+  Failed Portico.Api.Tests.BodyDrainTests.The_drain_bound_for_a_request_is_twice_the_limit_the_guard_enforces [1 ms]
+Failed!  - Failed:     1, Passed:    73, Skipped:     0, Total:    74, Duration: 16 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.BodyDrainTests.The_drain_bound_for_a_request_is_twice_the_limit_the_guard_enforces [1 ms]
+
+verdict: KILLED
+tree after the restore: clean

@@ -1,0 +1,44 @@
+dc28672604830dbc9644ae0611256823628dc3ac
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~UploadPrecheckServerTests|FullyQualifiedName~BodyDrainTests|FullyQualifiedName~Round2AccessibilityTests|FullyQualifiedName~Round3AccessibilityTests|FullyQualifiedName~PublicAttachmentTests"
+mutant: W2.10: MB sizes over their limit round to the nearest
+files: src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
+index 49b48edc..24a33c80 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
+@@ -67,7 +67,7 @@ public sealed record AttachmentRules(int MaxFiles, long MaxBytes, IReadOnlyList<
+         const long Mb = 1_048_576;
+         var kb = Math.Max(1, roundUp ? (bytes + 1023) / 1024 : (bytes + 512) / 1024);
+         if (bytes < Mb && kb < 1024) return $"{kb} KB";
+-        var tenths = roundUp ? (bytes * 10 + Mb - 1) / Mb : (bytes * 10 + Mb / 2) / Mb;      // tenths of a megabyte, in integers
++        var tenths = (bytes * 10 + Mb / 2) / Mb;      // tenths of a megabyte, in integers
+         if (tenths < 10) tenths = 10;                                                         // just under 1 MB that rounded to 1024 KB reads "1 MB"
+         return tenths % 10 == 0 ? $"{tenths / 10} MB" : $"{tenths / 10}.{tenths % 10} MB";
+     }
+
+--- result ---
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 13002343, limit: 10485760, expected: "12.5 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 1048577, limit: 1048576, expected: "1.1 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 10485761, limit: 10485760, expected: "10.1 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 11534337, limit: 10485760, expected: "11.1 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 58720257, limit: 58720256, expected: "56.1 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 10527704, limit: 10485760, expected: "10.1 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.The_servers_sentence_for_a_file_that_is_too_large_is_the_one_the_pre_check_shows_name_size_limit_and_what_to_do [< 1 ms]
+  Failed Portico.Api.Tests.PublicAttachmentTests.A_file_over_ten_megabytes_is_refused_and_nothing_is_stored [66 ms]
+Failed!  - Failed:     8, Passed:    66, Skipped:     0, Total:    74, Duration: 15 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 8
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 13002343, limit: 10485760, expected: "12.5 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 1048577, limit: 1048576, expected: "1.1 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 10485761, limit: 10485760, expected: "10.1 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 11534337, limit: 10485760, expected: "11.1 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 58720257, limit: 58720256, expected: "56.1 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 10527704, limit: 10485760, expected: "10.1 MB") [< 1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.The_servers_sentence_for_a_file_that_is_too_large_is_the_one_the_pre_check_shows_name_size_limit_and_what_to_do [< 1 ms]
+  Failed Portico.Api.Tests.PublicAttachmentTests.A_file_over_ten_megabytes_is_refused_and_nothing_is_stored [66 ms]
+
+verdict: KILLED
+tree after the restore: clean

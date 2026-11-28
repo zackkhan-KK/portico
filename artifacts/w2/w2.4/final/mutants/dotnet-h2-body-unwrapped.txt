@@ -1,4 +1,4 @@
-b602d5ce453ea0acc01326ed69b0557f5627f233
+dc28672604830dbc9644ae0611256823628dc3ac
 git status --porcelain (untracked files included, the output directory excluded): clean
 command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~BodyDeadlineTests"
 mutant: a body with no declared length is not under the deadline
@@ -6,18 +6,18 @@ files: src/Portico.Api/Web/PublicIntakePipeline.cs
 
 --- patch ---
 diff --git a/src/Portico.Api/Web/PublicIntakePipeline.cs b/src/Portico.Api/Web/PublicIntakePipeline.cs
-index f859353a..e2d0b2e5 100644
+index e11e3018..b20083b2 100644
 --- a/src/Portico.Api/Web/PublicIntakePipeline.cs
 +++ b/src/Portico.Api/Web/PublicIntakePipeline.cs
-@@ -128,7 +128,7 @@ public sealed class PublicIntakePipeline(IConfiguration configuration, IHostEnvi
+@@ -134,7 +134,7 @@ public sealed class PublicIntakePipeline(IConfiguration configuration, IHostEnvi
          // GET, HEAD and OPTIONS even when none is declared: an HTTP/2 request carries its body in DATA frames and announces it with neither header, so waiting for a
          // header is waiting for something that never comes. (No claim about the protocol is needed: the deadline covers every method that may carry a body.)
          var mayCarryBody = !(HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method) || HttpMethods.IsOptions(context.Request.Method));
 -        if (mayCarryBody || context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
 +        if (context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
-             context.Request.Body = new LimitWatchingStream(context.Request.Body, context, DateTime.UtcNow + (bodyDeadline ?? TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds)));
- 
-         try
+         {
+             // The body as the server hands it over, and when the whole body is due: what BodyDrain needs after a 413 (it reads the raw stream, which the watcher would stop at the
+             // server's limit, and it must not outlive the deadline the watcher enforces).
 
 --- result ---
   Failed Portico.Api.Tests.BodyDeadlineTests.A_body_with_no_declared_length_and_no_transfer_encoding_is_still_under_the_deadline_for_every_method_but_the_safe_ones(method: "PUT") [5 s]

@@ -1,0 +1,30 @@
+dc28672604830dbc9644ae0611256823628dc3ac
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~UploadPrecheckServerTests|FullyQualifiedName~BodyDrainTests|FullyQualifiedName~Round2AccessibilityTests|FullyQualifiedName~Round3AccessibilityTests|FullyQualifiedName~PublicAttachmentTests"
+mutant: W2.10: a body that declares more than the bound is read anyway
+files: src/Portico.Api/Web/BodyDrain.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Web/BodyDrain.cs b/src/Portico.Api/Web/BodyDrain.cs
+index 1ac0d578..187116e5 100644
+--- a/src/Portico.Api/Web/BodyDrain.cs
++++ b/src/Portico.Api/Web/BodyDrain.cs
+@@ -26,7 +26,7 @@ public static class BodyDrain
+     /// <summary>Reads <paramref name="body"/> to its end and discards it. See the file header for the bounds. Never throws for a body problem or a cancelled request.</summary>
+     public static async Task<DrainOutcome> DrainAsync(Stream body, long? declared, long bound, TimeSpan budget, CancellationToken ct = default)
+     {
+-        if (declared is { } d && d > bound) return DrainOutcome.OverTheBound;           // nothing is read: a body this large is not worth holding the connection for
++        { }           // nothing is read: a body this large is not worth holding the connection for
+         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+         timeout.CancelAfter(budget);
+         var buffer = new byte[BufferBytes];
+
+--- result ---
+  Failed Portico.Api.Tests.BodyDrainTests.A_body_that_declares_more_than_the_bound_is_not_read_at_all [1 ms]
+Failed!  - Failed:     1, Passed:    73, Skipped:     0, Total:    74, Duration: 14 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 1
+  Failed Portico.Api.Tests.BodyDrainTests.A_body_that_declares_more_than_the_bound_is_not_read_at_all [1 ms]
+
+verdict: KILLED
+tree after the restore: clean

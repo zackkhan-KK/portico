@@ -1,0 +1,32 @@
+dc28672604830dbc9644ae0611256823628dc3ac
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~UploadPrecheckServerTests|FullyQualifiedName~BodyDrainTests|FullyQualifiedName~Round2AccessibilityTests|FullyQualifiedName~Round3AccessibilityTests|FullyQualifiedName~PublicAttachmentTests"
+mutant: W2.10: KB sizes over their limit round to the nearest
+files: src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
+index 49b48edc..da69dd9a 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
+@@ -65,7 +65,7 @@ public sealed record AttachmentRules(int MaxFiles, long MaxBytes, IReadOnlyList<
+     private static string Format(long bytes, bool roundUp)
+     {
+         const long Mb = 1_048_576;
+-        var kb = Math.Max(1, roundUp ? (bytes + 1023) / 1024 : (bytes + 512) / 1024);
++        var kb = Math.Max(1, (bytes + 512) / 1024);
+         if (bytes < Mb && kb < 1024) return $"{kb} KB";
+         var tenths = roundUp ? (bytes * 10 + Mb - 1) / Mb : (bytes * 10 + Mb / 2) / Mb;      // tenths of a megabyte, in integers
+         if (tenths < 10) tenths = 10;                                                         // just under 1 MB that rounded to 1024 KB reads "1 MB"
+
+--- result ---
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 512001, limit: 512000, expected: "501 KB") [1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 1025, limit: 1024, expected: "2 KB") [< 1 ms]
+Failed!  - Failed:     2, Passed:    72, Skipped:     0, Total:    74, Duration: 17 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 2
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 512001, limit: 512000, expected: "501 KB") [1 ms]
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(bytes: 1025, limit: 1024, expected: "2 KB") [< 1 ms]
+
+verdict: KILLED
+tree after the restore: clean

@@ -1,0 +1,32 @@
+dc28672604830dbc9644ae0611256823628dc3ac
+git status --porcelain (untracked files included, the output directory excluded): clean
+command: dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~UploadPrecheckServerTests|FullyQualifiedName~BodyDrainTests|FullyQualifiedName~Round2AccessibilityTests|FullyQualifiedName~Round3AccessibilityTests|FullyQualifiedName~PublicAttachmentTests"
+mutant: W2.10: the per-file sentence rounds a size over its limit to the nearest (10.04 MB reads 10 MB)
+files: src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
+
+--- patch ---
+diff --git a/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs b/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
+index 49b48edc..652608b2 100644
+--- a/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
++++ b/src/Portico.Api/Features/Public/Attachments/AttachmentChecker.cs
+@@ -108,7 +108,7 @@ public static class AttachmentChecker
+             }
+             if (file.Length > rules.MaxBytes)
+             {
+-                errors.Add(new FieldError(field.Key, $"{name} is {AttachmentRules.FormatSizeAgainst(file.Length, rules.MaxBytes)}. Each file can be up to {AttachmentRules.FormatSize(rules.MaxBytes)}. Choose a smaller file."));
++                errors.Add(new FieldError(field.Key, $"{name} is {AttachmentRules.FormatSize(file.Length)}. Each file can be up to {AttachmentRules.FormatSize(rules.MaxBytes)}. Choose a smaller file."));
+                 continue;
+             }
+ 
+
+--- result ---
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.The_servers_sentence_for_a_file_that_is_too_large_is_the_one_the_pre_check_shows_name_size_limit_and_what_to_do [2 ms]
+  Failed Portico.Api.Tests.PublicAttachmentTests.A_file_over_ten_megabytes_is_refused_and_nothing_is_stored [61 ms]
+Failed!  - Failed:     2, Passed:    72, Skipped:     0, Total:    74, Duration: 16 s - Portico.Api.Tests.dll (net10.0)
+
+failing tests named: 2
+  Failed Portico.Api.Tests.UploadPrecheckServerTests.The_servers_sentence_for_a_file_that_is_too_large_is_the_one_the_pre_check_shows_name_size_limit_and_what_to_do [2 ms]
+  Failed Portico.Api.Tests.PublicAttachmentTests.A_file_over_ten_megabytes_is_refused_and_nothing_is_stored [61 ms]
+
+verdict: KILLED
+tree after the restore: clean
