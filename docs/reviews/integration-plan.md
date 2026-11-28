@@ -122,3 +122,15 @@ Earlier STATUS blocks called every branch below "approved". That was false. A br
 - At step 1, main's `ClassOrder` throws when `PORTICO_TEST_ORDER` is set.
 - W1's and W5's scripts switch to `PORTICO_TEST_CLASS_ORDER` plus `PORTICO_TEST_CLASS_ORDER_LOG`.
 - Evidence asserts the logged order.
+
+**Step 8 (after integration): W3.3, UI deltas against W9's reconciled specs** (on main since 83affa16). W3.2 stays approved as it is. These are deltas to the specs, not defects in approved code.
+- **Export page** (`surface-export.md`, as built on w3.2):
+  - remove the two single-option selects;
+  - change the words: "Full export (ZIP of two CSV files)", "Download export (ZIP)", "N records";
+  - key the failure words on the real error codes (not `object_missing` or `timeout`);
+  - add a contents card;
+  - give a viewer a reason instead of "Ready to download" with no link.
+- **Claim pages** (`surface-claim-invite.md`): add a success notice after a claim, and use the new state-4 wording.
+- **Invitation message text:** the spec replaces W1.1c's mailer text ("the City", ISO expiry).
+- **f6 e2e on w5.2:** it still selects the two labels and expects a single CSV, and must follow decision 8 (one ZIP of businesses, submissions and manifest).
+- **Owner:** W3 (or whoever is free) after integration step 6; W9 reviews against the spec.
