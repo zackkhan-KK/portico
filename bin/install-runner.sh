@@ -73,7 +73,8 @@ else
   ./config.sh --unattended --url "https://github.com/$REPO" --token "$tok" --name "$NAME" --labels "$LABEL" --work _work --replace
   unset tok
   # Nothing secret goes in .env: every job makes its own Postgres with a random password (bin/pg16-throwaway.sh). PG* here would point jobs at a shared server.
-  printf 'DOTNET_CLI_TELEMETRY_OPTOUT=1\nDOTNET_NOLOGO=1\n' > .env
+  # LANG/LC_ALL: launchd gives the service no locale, and postgres on macOS refuses to start without one.
+  printf 'LANG=en_US.UTF-8\nLC_ALL=en_US.UTF-8\nDOTNET_CLI_TELEMETRY_OPTOUT=1\nDOTNET_NOLOGO=1\n' > .env
 fi
 ./svc.sh install || true      # "already installed" is not an error here
 ./svc.sh start

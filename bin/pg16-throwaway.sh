@@ -49,6 +49,10 @@ ver="$("$PGBIN/postgres" --version)"
 [[ "$ver" =~ \(PostgreSQL\)\ 16\. ]] || die "$PGBIN/postgres is '$ver', not 16. The project is verified against 16 only."
 [[ ! -e "$dir" ]] || die "$dir already exists: start makes a NEW cluster, so the directory must not exist (stop it first)"
 
+# A locale for the server itself. Under launchd (the runner's LaunchAgent) there is no LANG or LC_ALL, and postgres on macOS then dies at start with
+# "postmaster became multithreaded during startup" (the first run on the runner, 28 Nov). The same locale initdb is given below.
+export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
+
 mkdir -p "$dir"
 touch "$dir/.pg16-throwaway"
 pw="$(openssl rand -hex 24)"
@@ -65,10 +69,13 @@ sysid="$("$PGBIN/pg_controldata" -D "$dir/data" | sed -n 's/^Database system ide
 if [[ -n "${PORTICO_PG16_PORT:-}" ]]; then ports=("$PORTICO_PG16_PORT"); else ports=(); for _ in $(seq 1 20); do ports+=($((20000 + RANDOM % 10000))); done; fi
 port=""
 for p in "${ports[@]}"; do
+  rm -f "$dir/server.log"
   if "$PGBIN/pg_ctl" -D "$dir/data" -l "$dir/server.log" -w -t 30 \
        -o "-p $p -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=100 -c shared_buffers=128MB -c fsync=off -c full_page_writes=off -c synchronous_commit=off" start >/dev/null 2>&1; then
     port="$p"; break
   fi
+  # Only a taken port is worth another try. Any other start failure is the same on every port: stop now, with the server's reason.
+  grep -qE 'could not bind|Address already in use' "$dir/server.log" 2>/dev/null || { tail -8 "$dir/server.log" >&2 2>/dev/null || true; die "postgres did not start on 127.0.0.1:$p (reason above)"; }
 done
 [[ -n "$port" ]] || { tail -20 "$dir/server.log" >&2 || true; die "could not start on any of: ${ports[*]}"; }
 
