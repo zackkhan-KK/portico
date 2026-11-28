@@ -36,18 +36,9 @@ public sealed class DemoProfileTests(PorticoFixture fx)
 
     private async Task<Provisioned> ProvisionTwiceAsync()
     {
-        var root = RepoRoot();
-        await using (var admin = await fx.OpenPrivilegedAsync())
-        {
-            await admin.ExecuteAsync($"drop database if exists {DatabaseName} with (force)");
-            await admin.ExecuteAsync($"create database {DatabaseName}");
-        }
-        var cs = new NpgsqlConnectionStringBuilder(fx.PrivilegedConnectionString) { Database = DatabaseName }.ConnectionString;
+        var cs = await DemoDb.CreateAsync(fx, DatabaseName);
         await using var conn = new NpgsqlConnection(cs);
         await conn.OpenAsync();
-        foreach (var file in Directory.GetFiles(Path.Combine(root, "db", "migrations"), "*.sql").Order())
-            await conn.ExecuteAsync(await File.ReadAllTextAsync(file));
-        await conn.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(root, "db", "seed", "001_lakeforest.sql")));
 
         var keys = Directory.CreateTempSubdirectory("portico-demo-keys-");
         var protection = DataProtectionProvider.Create(keys, o => o.SetApplicationName("portico"));
@@ -297,10 +288,41 @@ public sealed class DemoProfileTests(PorticoFixture fx)
         Assert.Equal(4, p.AfterSecond.Forms); // two in lakeforest, two copies
     }
 
-    private static string RepoRoot()
+    [Fact]
+    public async Task Every_seeded_audit_row_is_marked_as_demo_data_and_nothing_else_is_in_the_tenants_audit_log()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Portico.slnx"))) dir = dir.Parent;
-        return dir?.FullName ?? throw new InvalidOperationException("Portico.slnx not found above test output");
+        var p = await Run();
+        await using var c = await OpenAsync(p);
+
+        var marked = await c.ExecuteScalarAsync<int>(
+            "select count(*) from audit_event where tenant_id = @id and after->>'seeded' = 'demo'", new { id = p.First.TenantId });
+        var all = await c.ExecuteScalarAsync<int>("select count(*) from audit_event where tenant_id = @id", new { id = p.First.TenantId });
+        Assert.Equal(11, marked); // seven creations and four decisions
+        Assert.Equal(marked, all);
+        // The marker is an extra key: the staff history reads status and note_id and is not disturbed by it.
+        Assert.Equal(4, await c.ExecuteScalarAsync<int>(
+            "select count(*) from audit_event where tenant_id = @id and action = 'submission.decided' and after->>'seeded' = 'demo' and after->>'status' is not null", new { id = p.First.TenantId }));
+    }
+
+    [Fact]
+    public async Task The_summary_prints_exactly_three_totp_secrets_and_four_passwords_each_once()
+    {
+        var p = await Run();
+        var lines = DemoProfile.Describe(p.First, "localhost", "7443").ToList();
+
+        var totp = lines.Where(l => l.TrimStart().StartsWith("TOTP ", StringComparison.Ordinal)).ToList();
+        var passwords = lines.Where(l => l.TrimStart().StartsWith("password ", StringComparison.Ordinal)).ToList();
+        Assert.Equal(3, totp.Count);
+        Assert.Equal(4, passwords.Count); // three staff and the business owner
+        foreach (var cred in p.First.Staff)
+        {
+            Assert.Single(totp, l => l.EndsWith(cred.TotpSecret, StringComparison.Ordinal));
+            Assert.Single(passwords, l => l.EndsWith(cred.Password, StringComparison.Ordinal));
+        }
+        Assert.Single(passwords, l => l.EndsWith(p.First.BusinessOwner.Password, StringComparison.Ordinal));
+        // No secret appears anywhere else in the text (a second mention would be a second place it is shown).
+        var text = string.Join('\n', lines);
+        foreach (var secret in p.First.Staff.SelectMany(s => new[] { s.Password, s.TotpSecret }).Append(p.First.BusinessOwner.Password))
+            Assert.Equal(1, text.Split(secret).Length - 1);
     }
 }
