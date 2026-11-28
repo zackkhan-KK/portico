@@ -19,4 +19,6 @@ cd "$ROOT" || exit 2
 unset SERVE_APP COUNT_PROBE
 SPEC_ARGS=("$@")
 [ "${#SPEC_ARGS[@]}" -eq 0 ] && SPEC_ARGS=(request-limits.spec.ts)
-artifacts/w2/w2.2/round3/scripts/run.sh "${SPEC_ARGS[@]}" --repeat-each="$REPEATS" --workers="${WORKERS:-1}"
+# TEST_TIMEOUT_MS: the per-test timeout (Playwright's default is 30 s). With CPU burners running, the SHARED `surfaces` fixture (it launches and closes a Chromium for every test) is what
+# takes 10 to 30 s, not the post: measured, the server's 413 arrives in about 30 ms in those same runs. A loaded loop gives the harness room (TEST_TIMEOUT_MS=120000) so that what fails is the product.
+artifacts/w2/w2.2/round3/scripts/run.sh "${SPEC_ARGS[@]}" --repeat-each="$REPEATS" --workers="${WORKERS:-1}" --timeout="${TEST_TIMEOUT_MS:-30000}"
