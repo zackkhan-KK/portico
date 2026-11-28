@@ -244,9 +244,20 @@ public sealed class StaffAuthEndpoints : IEndpointModule
             return InvalidCode();
         }
 
-        if (!TotpService.Verify(totp.UnprotectSecret(user!.MfaSecret!), body.Code?.Trim() ?? "", DateTimeOffset.UtcNow))
+        if (!TotpService.TryVerify(totp.UnprotectSecret(user!.MfaSecret!), body.Code?.Trim() ?? "", DateTimeOffset.UtcNow, out var step))
         {
             await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.MfaFailed, "wrong_code", ct);
+            return InvalidCode();
+        }
+
+        // A code is one-time. The step it matched is spent by consume_staff_mfa_step (015: a definer function that
+        // takes the staff row's lock, refuses a step at or below the last accepted one, and stores it); a refusal is a
+        // replay of the same code, or of an older one, and is answered exactly like a wrong code: same 401, same
+        // headers, no cookie, counted towards the lockout. It is part of verification, so it comes BEFORE the attempt is
+        // recorded as a success, before the request becomes the staff actor, and before any session is issued.
+        if (!await db.TryConsumeMfaStepAsync(session.TenantId, user.Id, step, ct))
+        {
+            await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.MfaFailed, "replayed_code", ct);
             return InvalidCode();
         }
 
