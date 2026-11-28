@@ -58,6 +58,7 @@ SUITES=(
   "sessions_010|sessions_010_test.sql|184|"
   "control_coverage|control_coverage_test.sql|187|"
   "write_split_009|write_split_009_test.sql|77|"
+  "staff_mfa_step_015|staff_mfa_step_015_test.sql|23|"
 )
 
 # Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new
@@ -196,6 +197,24 @@ else
   summary+=("$(printf '  %-16s %s' rollback_010 'FAILED')")
   echo "---- rollback_010: output (database $rdb10 kept for inspection) ----" >&2
   echo "$rollback10_out" >&2
+fi
+
+# The rollback of 015 (with 990) is part of the tool: 990 is proved to be 990_before_015 plus one pin line, the chain is migrated to 014 and
+# snapshotted, 015 and 990 are applied TWICE (suite green), 990_down, 015_down and 990_before_015 are run twice each, the snapshot must be IDENTICAL
+# and the stored TOTP steps must survive, then the chain re-applies green. Own database, fresh.
+rdb15="${DB}_t_rollback_015"
+recreate "$rdb15"
+set +e
+rollback15_out="$(db/tests/rollback_015_check.sh "$rdb15" 2>&1)"
+rollback15_status=$?
+set -e
+if [[ $rollback15_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' rollback_015 'restores the pre-015 state exactly; chain applies twice')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' rollback_015 'FAILED')")
+  echo "---- rollback_015: output (database $rdb15 kept for inspection) ----" >&2
+  echo "$rollback15_out" >&2
 fi
 
 # 990 with portico_scanner PRESENT (db/tests/grants_990_scanner_check.sh): the whole chain and 990 three times, on a cluster where a later

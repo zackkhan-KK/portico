@@ -67,6 +67,7 @@ declare
     ['portico_auth', 'begin_business_login(uuid,citext)'],
     ['portico_auth', 'begin_staff_login(uuid,citext)'],
     ['portico_auth', 'claim_business(uuid,text)'],
+    ['portico_auth', 'consume_staff_mfa_step(uuid,uuid,bigint)'],
     ['portico_auth', 'record_auth_event(uuid,text,citext,inet,jsonb)'],
     ['portico_auth', 'record_business_login_failure(uuid,uuid)'],
     ['portico_auth', 'record_login_attempt(uuid,text,citext,boolean,inet)'],

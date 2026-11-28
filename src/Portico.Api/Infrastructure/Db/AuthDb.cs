@@ -51,6 +51,14 @@ public class AuthDb : RequestDb
         await BeginAsync(_source, ct);
         await SessionContextMiddleware.EstablishAsync(ctx, this, _session.TenantId, ct);
     }
+
+    /// <summary>
+    /// Spends a TOTP step for a staff member (consume_staff_mfa_step, 015; see MfaStepGuard). False is a replayed code.
+    /// Only here, on the sign-in connection: portico_app may not execute the function. Needs no promoted actor, so call it
+    /// BEFORE PromoteToVerifiedStaffAsync and before the sign-in is recorded as a success.
+    /// </summary>
+    internal Task<bool> TryConsumeMfaStepAsync(Guid tenantId, Guid staffId, long step, CancellationToken ct = default) =>
+        Auth.MfaStepGuard.TryConsumeAsync(Tx, tenantId, staffId, step, ct);
 }
 
 public static class DataSourceRegistrationAuth

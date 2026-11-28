@@ -38,7 +38,7 @@ public class RequestDb : IAsyncDisposable
     /// <summary>True only on the portico_auth connection (AuthDb). The audit writer uses it to pick the full or the narrow audit function.</summary>
     internal virtual bool IsSignInConnection => false;
 
-    private NpgsqlTransaction Tx => IsOpen
+    protected NpgsqlTransaction Tx => IsOpen
         ? _transaction!
         : throw new InvalidOperationException(
             "No request transaction. Data access is only possible inside the session-context middleware.");
@@ -122,13 +122,6 @@ public class RequestDb : IAsyncDisposable
         await SetPromotedAsync("app.actor_type", "business", ct);
         await SetPromotedAsync("app.account_id", verifiedAccountId.ToString(), ct);
     }
-
-    /// <summary>
-    /// Spends a TOTP step for a staff member (see MfaStepGuard). CALL ONLY AFTER PromoteToVerifiedStaffAsync,
-    /// and before the sign-in is recorded as a success: a false return is a replayed code.
-    /// </summary>
-    internal Task<bool> TryConsumeMfaStepAsync(Guid tenantId, Guid staffId, long step, CancellationToken ct = default) =>
-        Auth.MfaStepGuard.TryConsumeAsync(Tx, tenantId, staffId, step, ct);
 
     public async Task CommitAsync(CancellationToken ct = default)
     {

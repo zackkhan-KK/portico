@@ -124,6 +124,7 @@ jobs:
           run_suite sessions_010   sessions_010_test.sql   184
           run_suite control_coverage control_coverage_test.sql 187
           run_suite write_split_009 write_split_009_test.sql 77
+          run_suite staff_mfa_step_015 staff_mfa_step_015_test.sql 23
           exit "$failed"
       - name: Rollback of 008 is executable and tested (down file, then the suite must fail on ownership)
         run: |
@@ -142,6 +143,13 @@ jobs:
         run: |
           psql -q -c "create database portico_t_rollback_010" postgres
           ../db/tests/rollback_010_check.sh portico_t_rollback_010
+      - name: The 015 rollback check goes red against deficient inputs (a down file that keeps the column grant, a stale 990_before_015)
+        run: |
+          ../db/tests/rollback_015_deficient_check.sh portico_t_rb015_def
+      - name: Rollback of 015 and 990 restores the pre-015 state exactly, keeps the stored TOTP steps, and the chain applies twice
+        run: |
+          psql -q -c "create database portico_t_rollback_015" postgres
+          ../db/tests/rollback_015_check.sh portico_t_rollback_015
       - name: 990 applies three times with portico_scanner present
         run: |
           psql -q -c "create database portico_t_grants_990" postgres

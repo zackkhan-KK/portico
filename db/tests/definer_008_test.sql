@@ -87,7 +87,8 @@ with expected(fn) as (
     'token_issue(uuid,text,text,uuid,citext)',
     'token_consume(uuid,text,text,boolean)',
     'register_business_account(uuid,text,text)',
-    'record_app_auth_event(uuid,text,citext,inet,jsonb)'])
+    'record_app_auth_event(uuid,text,citext,inet,jsonb)',
+    'consume_staff_mfa_step(uuid,uuid,bigint)'])
 ), actual(fn) as (
   select p.oid::regprocedure::text
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -100,7 +101,7 @@ from (
   select fn, 'is expected but not security definer' from expected where fn not in (select fn from actual)
 ) x \gset
 select pg_temp.s008_assert_true(:'s1_diff' = 'none',
-  '[S1a] the security definer functions are exactly the twenty-four expected (thirteen from 008, eleven from 010); differences: ' || :'s1_diff');
+  '[S1a] the security definer functions are exactly the twenty-five expected (thirteen from 008, eleven from 010, one from 015); differences: ' || :'s1_diff');
 
 -- [S1c] The three-argument claim_business, which let the caller choose whose account is
 -- bound (004), no longer exists in any form.
@@ -234,7 +235,7 @@ from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on
 where n.nspname = 'public' and c.relkind = 'r' and a.attnum > 0 and not a.attisdropped
   and has_column_privilege('portico_definer', c.oid, a.attnum, 'update') \gset s5c_
 select pg_temp.s008_assert_true(
-  :'s5c_s5_upd' = 'app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.status, claim_token.consumed_at, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, upload_intent.consumed_at',
+  :'s5c_s5_upd' = 'app_session.last_seen_at, app_session.revoked_at, auth_token.consumed_at, business.account_id, business_account.email_verified_at, business_account.failed_logins, business_account.last_login_at, business_account.locked_until, business_account.status, claim_token.consumed_at, staff_user.failed_logins, staff_user.last_login_at, staff_user.locked_until, staff_user.mfa_last_used_step, upload_intent.consumed_at',
   '[S5] column-level UPDATE is exactly the fourteen columns listed in the check above (five from 008, nine from 010); got: ' || :'s5c_s5_upd');
 
 -- SELECT on tenant is column level: id, slug, name, branding and nothing else.

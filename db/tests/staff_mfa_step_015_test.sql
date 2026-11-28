@@ -8,7 +8,8 @@
 --
 -- NO CLEANUP. This suite relies on its own per-suite database: setup.sh (and CI) create a fresh database for every suite and
 -- drop it afterwards, so the tenants, staff rows and the s015_ helper this file creates go with that database. Run it
--- only in a database made for it.
+-- only in a database made for it. It IS safe to run twice in the same database (rollback_015_check.sh does): the tenant slug is
+-- random per run and every fixture email carries it, so a second run finds only its own rows.
 \set ON_ERROR_STOP on
 
 create or replace function s015_assert_true(cond boolean, label text)
@@ -23,15 +24,15 @@ select 's015-' || substr(md5(random()::text), 1, 10) as slug \gset
 insert into tenant (slug, name) values (:'slug' || '-a', 'S015 A'), (:'slug' || '-b', 'S015 B');
 insert into staff_user (tenant_id, email, password_hash, display_name, role)
 select t.id, u.email, 'HASH', 'S', 'staff_viewer'
-from tenant t join (values ('one@s015.test'), ('two@s015.test')) as u(email) on t.slug = :'slug' || '-a';
+from tenant t join (values (:'slug' || '-one@s015.test'), (:'slug' || '-two@s015.test')) as u(email) on t.slug = :'slug' || '-a';
 insert into staff_user (tenant_id, email, password_hash, display_name, role)
-select id, 'victim@s015.test', 'HASH', 'S', 'staff_viewer' from tenant where slug = :'slug' || '-b';
+select id, :'slug' || '-victim@s015.test', 'HASH', 'S', 'staff_viewer' from tenant where slug = :'slug' || '-b';
 
 select (select id::text from tenant where slug = :'slug' || '-a') as ta,
        (select id::text from tenant where slug = :'slug' || '-b') as tb,
-       (select id::text from staff_user where email = 'one@s015.test')    as one_id,
-       (select id::text from staff_user where email = 'two@s015.test')    as two_id,
-       (select id::text from staff_user where email = 'victim@s015.test') as victim_id
+       (select id::text from staff_user where email = :'slug' || '-one@s015.test')    as one_id,
+       (select id::text from staff_user where email = :'slug' || '-two@s015.test')    as two_id,
+       (select id::text from staff_user where email = :'slug' || '-victim@s015.test') as victim_id
 \gset
 
 -- psql variables are not interpolated inside DO blocks; hand the ids over as settings.

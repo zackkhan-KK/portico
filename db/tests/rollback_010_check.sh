@@ -9,7 +9,7 @@
 #      who can execute it, portico_app's table and column privileges on the six tables 010 revokes, the two audit
 #      policies' expressions, and that no role_execute_pin table exists;
 #   2. apply the REST of the chain (010, 990), twice, and run sessions_010 green (control, and "migrate twice stays green");
-#   3. run 990_down then 010_down, each twice (idempotent);
+#   3. run 990_down, 015_down (newest first: 015 sits on top of 010), then 010_down, each twice (idempotent);
 #   4. the snapshot taken again must be IDENTICAL (so resolve_session is executable by portico_app again, the write
 #      grants are back, the audit policies are 005/008's, every 010 function is gone), and portico_auth must hold nothing;
 #   5. re-apply the chain from 010 and sessions_010 is green again with the same pass count.
@@ -87,7 +87,8 @@ cmp -s "$SNAP/before.txt" "$SNAP/during.txt" && fail "the snapshot did not chang
 
 # 3. down, newest first, each twice
 # ROLLBACK_FILE_010 overrides 010_down.sql; it exists only to prove this check goes red against a deficient rollback.
-for down in db/rollback/990_down.sql "${ROLLBACK_FILE_010:-db/rollback/010_down.sql}"; do
+# 015 is applied on top of 010 and depends on its roles, so it comes down first (newest first): 990_down, 015_down, then 010_down.
+for down in db/rollback/990_down.sql db/rollback/015_down.sql "${ROLLBACK_FILE_010:-db/rollback/010_down.sql}"; do
   quiet -f "$down" || fail "$down failed"
   quiet -f "$down" || fail "$down is not idempotent"
 done
