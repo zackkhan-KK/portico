@@ -80,6 +80,15 @@ done
 offending="$({ grep -vEf "$HERE/restore-globals.allow" "$stage/globals.sql" || true; } | head -3)"   # nothing outside the list is exit 1 from grep: not an error
 [[ -z "$offending" ]] || { echo "restore: globals.sql holds a line outside the allow-list (first: $(printf '%s' "$offending" | head -1 | cut -c1-120)): refused whole. Nothing was changed." >&2; exit 1; }
 
+echo "==> attachments: every file in attachments.tgz against the manifest, BEFORE any volume is written"
+# The manifest lists the sha256 of EVERY file in the archive, a zero-byte file and the exports-root marker (exports/.portico-exports-root, W5.4) included: nothing is skipped. The archive is unpacked
+# into the stage directory (no owner, no mode taken from it) and hashed there, and the two lists must be identical. A changed byte, a changed or MISSING marker, an extra file all say DIFFER and stop here.
+mkdir "$stage/att" && tar -xzf "$stage/attachments.tgz" -C "$stage/att" --no-same-owner --no-same-permissions
+( cd "$stage/att" && find . -type f | sort | while read -r f; do sha256 "$f"; done ) | sort > "$stage/att.arch"
+sed -n '/^## attachments/,$p' "$stage/manifest.txt" | sed '1d' | sort > "$stage/att.manifest"
+if diff -q "$stage/att.manifest" "$stage/att.arch" > /dev/null; then echo "attachments in the archive: $(wc -l < "$stage/att.arch" | tr -d ' ') files (zero-byte ones and the exports-root marker included), every sha256 equal to the manifest"
+else echo "attachments DIFFER between the manifest and the archive (manifest < | > archive):"; diff "$stage/att.manifest" "$stage/att.arch" | grep '^[<>]' | cut -c1-140 | head -6; echo "RESTORE FAILED VERIFICATION: attachments.tgz does not match the manifest; nothing was changed" >&2; exit 1; fi
+
 echo "==> database service"
 dc up -d --wait db
 [[ -z "$(psql_ -c "select 1 from pg_database where datname = '$DB'")" ]] \

@@ -45,9 +45,9 @@ Monitor: `select count(*), min(created_at) from submission_document where scan_s
 rows whose file you have confirmed is intact), as the database superuser: `update submission_document set scan_status = 'pending' where scan_status = 'skipped';` and let the scanner pick them up; check the
 audit rows for each. Do not set a row to `clean` by hand: only the scanner's verdict does that.
 
-`up --wait` returns only when `db` and `clamd` are healthy, `migrate` has exited 0 and `app` is healthy. **The first start takes minutes**: clamd starts from the signature database baked
-into the image (weeks old) and the health check calls a database older than its limit unhealthy, so the app is not healthy until freshclam has fetched the current one and clamd has
-loaded it (`SelfCheck 60`). Always `--build` before a manual `docker compose run migrate`: a stale `migrate` image is an old script.
+`up --wait` returns only when `db` and `clamd` are healthy, `migrate` has exited 0 and `app` is healthy. **The first start after a fresh signature download is SLOW, and the operator should expect it** (measured: more than four minutes on a laptop, so the scanner's `start_period` is 900 s and `up --wait` / `restore.sh`
+wait up to 1200 s): clamd starts from the signature database baked into the image (weeks old) and the health check calls a database older than its limit unhealthy, so the scanner (and with it the app, which waits for
+it) is not healthy until freshclam has fetched the current database and clamd has loaded it (`SelfCheck 60`). During that window `docker compose ps` shows `starting`, not a failure. Always `--build` before a manual `docker compose run migrate`: a stale `migrate` image is an old script.
 
 ## The proxy hop (TLS, forwarded headers, trusted proxies)
 
@@ -211,6 +211,9 @@ Staging for the plaintext is `/dev/shm` when it has room. `deploy/proof/prove.sh
 grant and a symlink refused by the allow-list and the member check, plus the three `backup.sh` refusals (shared recipient, a private key in a recipient file, an existing output directory: each exit 64
 and named).
 
+`restore.sh` first checks, before any volume or database is written, that **every file in `attachments.tgz` hashes to its line in the manifest: zero-byte files and the exports-root marker included, nothing skipped**. A changed
+document hash, a changed marker hash and a DELETED marker each say `attachments DIFFER` and stop (`prove.sh backup-restore` shows all three; the red record of the round before this check, where a forged document
+hash was not refused, is `artifacts/w6/deploy-1/round1/t1-backup-restore-att-red-b76a2cf8.txt`).
 `restore.sh` decrypts first and refuses, before it changes anything: a file that does not decrypt, unexpected members, a checksum mismatch, a database with tables (it never drops), a target
 volume that is not empty (it names the volume and the flag). It then restores, and **compares the schema md5 and every row count straight after `pg_restore`, BEFORE the migration job runs**
 (a migration must not be able to repair a wrong restore unseen): on `DIFFER` it stops there with the app not started. After migrate and the app it verifies again, plus the attachment

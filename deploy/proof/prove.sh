@@ -395,7 +395,12 @@ case "$step" in
       case "$mode" in
         rows) awk '/^## row counts/{f=1;print;next} /^## attachments/{f=0} f&&!done&&NF==2{$2=$2+1;done=1} {print}' "$d/manifest.txt" > "$d/m" ;;
         md5)  awk '/^schema md5: /{print "schema md5: 00000000000000000000000000000000";next} {print}' "$d/manifest.txt" > "$d/m" ;;
-        att)  awk '/^## attachments/{f=1;print;next} f&&!done&&NF>=2{$1="0" substr($1,2);done=1} {print}' "$d/manifest.txt" > "$d/m" ;;
+        # att: the hash of a real DOCUMENT row (the first attachment row whose path is not under exports/) is changed in the manifest
+        att)  awk '/^## attachments/{f=1;print;next} f&&!done&&NF>=2&&$2!~/\/exports\//{$1="0" substr($1,2);done=1} {print}' "$d/manifest.txt" > "$d/m" ;;
+        # marker: the hash of the zero-byte exports-root marker is changed in the manifest (a changed marker)
+        marker) awk '/\/exports\/\.portico-exports-root$/{$1="0" substr($1,2)} {print}' "$d/manifest.txt" > "$d/m" ;;
+        # markerdrop: the marker is DELETED from attachments.tgz while the manifest still lists it (a missing marker)
+        markerdrop) cp "$d/manifest.txt" "$d/m"; mkdir "$d/md" && tar -xzf "$d/attachments.tgz" -C "$d/md" && rm -f "$d/md/exports/.portico-exports-root" && tar -czf "$d/attachments.tgz" -C "$d/md" . ;;
         globals) cp "$d/manifest.txt" "$d/m"; printf '%s\n' '\! touch /tmp/portico-pwned' >> "$d/globals.sql" ;;                    # a psql metacommand in the superuser role script
         superuser) cp "$d/manifest.txt" "$d/m"; printf '%s\n' 'ALTER ROLE portico_app WITH SUPERUSER;' >> "$d/globals.sql" ;;     # a well-formed statement that grants superuser
         symlink) cp "$d/manifest.txt" "$d/m"; mkdir "$d/sl" && ln -s /etc/passwd "$d/sl/evil" && tar -xzf "$d/attachments.tgz" -C "$d/sl" && tar -czf "$d/attachments.tgz" -C "$d/sl" . ;;   # a link out of the volume
@@ -449,15 +454,17 @@ case "$step" in
       echo; echo "### RED: three doctored backups (the manifest says something else, SHA256SUMS made to match, re-encrypted). Each is restored into a FRESH stack and must be refused with DIFFER"
       reds=0
       echo "(for these three the forger is assumed to control the operator's record too, so the record is made from the doctored files: they get past the pinned hashes and must be caught by the verification itself)"
-      for mode in rows md5 att; do
+      for mode in rows md5 att marker markerdrop; do
         dst="$DIR/doctored-$mode"; rm -rf "$dst"; doctor "$mode" "$bk" "$dst"; record_of "$dst" > "$DIR/doctored-$mode.sha256"
         echo; echo "-- doctored: $mode"; dc --profile '*' down -v --remove-orphans > /dev/null 2>&1
         out="$(REC="$DIR/doctored-$mode.sha256" restore "$dst")"; rc=$?
-        echo "$out" | grep -E "DIFFER|RESTORE (VERIFIED|FAILED)|straight after|stopped before" | cut -c1-200 | head -6; echo "restore exit code: $rc"
-        if [[ $rc -ne 0 ]] && grep -q "DIFFER" <<< "$out"; then echo "refused, with DIFFER"; else echo "NOT REFUSED"; reds=$((reds + 1)); fi
+        # EVERY line that says DIFFER or why it stopped (no head cut: the reason must be the one the case is about)
+        echo "$out" | grep -E "DIFFER|RESTORE (VERIFIED|FAILED)|straight after|stopped before|^[<>] " | cut -c1-200; echo "restore exit code: $rc"
+        want="DIFFER"; case "$mode" in att|marker|markerdrop) want="attachments DIFFER" ;; esac
+        if [[ $rc -ne 0 ]] && grep -q "$want" <<< "$out" && ! grep -q "==> database service" <<< "$out" || { [[ $rc -ne 0 ]] && [[ "$mode" == rows || "$mode" == md5 ]] && grep -q "DIFFER" <<< "$out"; }; then echo "refused, with '$want'$([[ "$mode" == att || "$mode" == marker* ]] && echo ', before any database or volume was touched')"; else echo "NOT REFUSED (wanted exit non-zero and '$want')"; reds=$((reds + 1)); fi
         rm -rf "$dst"
       done
-      echo; [[ $reds -eq 0 ]] && echo "RESTORE RED: PASS (all three doctored backups exit non-zero and say DIFFER; the rows and schema ones stop before the migration job)" || echo "RESTORE RED: FAIL ($reds doctored backup(s) were not refused)"
+      echo; [[ $reds -eq 0 ]] && echo "RESTORE RED: PASS (five doctored backups exit non-zero and say DIFFER: changed row count and schema md5 stop before the migration job; a changed DOCUMENT attachment hash, a changed zero-byte exports-root marker and a DELETED marker stop before any database or volume is written)" || echo "RESTORE RED: FAIL ($reds doctored backup(s) were not refused)"
 
       echo; echo "### RED: a CONSISTENT FORGERY (payload altered, SHA256SUMS regenerated, re-encrypted to the real recipient) with the OPERATOR'S REAL RECORD: refused before anything is decrypted"
       forg=0
