@@ -76,15 +76,51 @@ public sealed class MfaStepGuardTests(PorticoFixture fx)
             """, new { t = tenantId ?? fx.LakeForestId, email = $"stepguard{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}@lakeforest.test" });
     }
 
-    /// <summary>A connection as portico_app inside a transaction that is the verified staff actor of the tenant: what the endpoint has when it calls the guard.</summary>
+    /// <summary>
+    /// A connection as portico_auth, which holds NO table privilege, inside a transaction with the session tenant set and no
+    /// actor: exactly what the sign-in endpoint has when it spends a step (015). The guard can only work through the function.
+    /// </summary>
     private async Task<(NpgsqlConnection Conn, NpgsqlTransaction Tx)> OpenStaffTxAsync(Guid tenantId)
     {
-        var conn = new NpgsqlConnection(fx.AppConnectionString);
+        var conn = new NpgsqlConnection(fx.AuthConnectionString);
         await conn.OpenAsync();
         var tx = await conn.BeginTransactionAsync();
-        await conn.ExecuteAsync("select set_config('app.tenant_id', @t, true), set_config('app.actor_type', 'staff', true)",
+        await conn.ExecuteAsync("select set_config('app.tenant_id', @t, true), set_config('app.actor_type', 'none', true)",
             new { t = tenantId.ToString() }, tx);
         return (conn, tx);
+    }
+
+    [Fact]
+    public async Task The_sign_in_login_holds_no_table_privilege_on_staff_user_and_cannot_write_the_step_directly()
+    {
+        var id = await NewAccountAsync();
+        var (conn, tx) = await OpenStaffTxAsync(fx.LakeForestId);
+        await using var _c = conn; await using var _t = tx;
+
+        var read = await Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteScalarAsync<long?>(
+            "select mfa_last_used_step from staff_user where id = @id", new { id }, tx));
+        Assert.Equal("42501", read.SqlState);
+        await tx.RollbackAsync();
+
+        var (conn2, tx2) = await OpenStaffTxAsync(fx.LakeForestId);
+        await using var _c2 = conn2; await using var _t2 = tx2;
+        var write = await Assert.ThrowsAsync<PostgresException>(() => conn2.ExecuteAsync(
+            "update staff_user set mfa_last_used_step = 1 where id = @id", new { id }, tx2));
+        Assert.Equal("42501", write.SqlState);
+        Assert.Null(await StoredAsync(id));
+    }
+
+    [Fact]
+    public async Task A_tenant_that_is_not_the_sessions_is_refused_with_42501_and_writes_nothing()
+    {
+        var id = await NewAccountAsync();
+        var (conn, tx) = await OpenStaffTxAsync(fx.LakeForestId);
+        await using var _c = conn; await using var _t = tx;
+
+        var ex = await Assert.ThrowsAsync<PostgresException>(() => MfaStepGuard.TryConsumeAsync(tx, fx.OtherCityId, id, 5_000));
+
+        Assert.Equal("42501", ex.SqlState);
+        Assert.Null(await StoredAsync(id));
     }
 
     /// <summary>Consumes one step in its own committed transaction.</summary>
