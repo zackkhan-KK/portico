@@ -15,7 +15,13 @@ export const BLOCKING_IMPACTS: ReadonlySet<string> = new Set(['serious', 'critic
  * This is the ONLY place axe is configured. Specs must not disable rules or
  * exclude regions; harness/a11y-gate.spec.ts enforces that.
  */
+export const SETTLE_TIMEOUT_MS = 5000;
+
+/** STUB (red proof): does nothing yet. The real wait lands in the next commit. */
+export async function settleAnimations(_page: Page, _timeoutMs: number = SETTLE_TIMEOUT_MS): Promise<void> {}
+
 export async function assertNoBlockingViolations(page: Page, label: string): Promise<void> {
+  await settleAnimations(page);
   // Rules run under the WCAG tags plus best-practice ones (heading-order, region, ...)
   // so advisory findings are visible. Only impact decides what blocks.
   const results = await new AxeBuilder({ page }).withTags([...WCAG_TAGS, 'best-practice']).analyze();
