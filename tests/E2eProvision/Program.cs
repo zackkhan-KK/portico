@@ -25,8 +25,13 @@ using Dapper;
 using Microsoft.AspNetCore.DataProtection;
 using Npgsql;
 using Portico.Api.Infrastructure.Auth;
+using Portico.E2eProvision;
 
+// PROFILES. The default, "e2e", is everything below and is what the Playwright specs get. "--profile demo" provisions the fictional
+// demo city instead (DemoProfile.cs, README.md): same guard, same hasher and TOTP service, none of the e2e rows, and nothing written to a file.
 var arguments = ParseArgs(args);
+var profile = arguments.GetValueOrDefault("profile", "e2e");
+if (profile is not ("e2e" or "demo")) throw new ArgumentException($"--profile must be 'e2e' or 'demo', not '{profile}'.");
 string Need(string name) => arguments.TryGetValue(name, out var v) ? v : throw new ArgumentException($"--{name} is required.");
 
 var db = Environment.GetEnvironmentVariable("PORTICO_E2E_DB")
@@ -35,7 +40,7 @@ await GuardAsync(db);
 var keys = Need("keys");
 var port = arguments.GetValueOrDefault("port", "7443");
 var domain = arguments.GetValueOrDefault("domain", "localhost");
-var outPath = Need("out");
+var outPath = profile == "demo" ? "" : Need("out"); // the demo profile writes no file: its passwords go to stdout once
 
 const string StaffPassword = "E2e-staff-passw0rd-1!";
 const string BusinessPassword = "E2e-business-passw0rd-1!";
@@ -46,6 +51,12 @@ var totp = new TotpService(protection);
 
 await using var conn = new NpgsqlConnection(db);
 await conn.OpenAsync();
+
+if (profile == "demo")
+{
+    foreach (var line in DemoProfile.Describe(await DemoProfile.RunAsync(conn, hasher, totp), domain, port)) Console.WriteLine(line);
+    return;
+}
 
 var lake = await conn.ExecuteScalarAsync<Guid?>("select id from tenant where slug = 'lakeforest'")
     ?? throw new InvalidOperationException("Tenant 'lakeforest' is missing: run setup.sh (it loads db/seed/001_lakeforest.sql) first.");

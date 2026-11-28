@@ -20,6 +20,35 @@ Synthetic data only (supervisor decision 4). Nothing below uses a real person or
 | Rehearsal limits | **Do not request more than two exports on the database you will demo on.** The database allows 3 new exports per tenant per 24 hours, **failed ones included** (`012_export.sql`), and the page then says "try again in about N hours" | A third rehearsal export locks the administrator out of flow 5 on the day. Re-provision the database instead |
 | A fresh submission | `E2eProvision` creates one `submitted` application per run (`E2E Owned Coffee LLC`). A decided one is not re-offered | Re-run the provisioner (it also resets lockouts) before the demo, not during |
 
+### Demo data (a presentable seed instead of the e2e names)
+
+`tests/E2eProvision` has a second profile, `demo`, which provisions a fictional city in place of the e2e rows. The e2e profile is the default and is unchanged (`bin/demo-seed-proof.sh` runs the baseline and the current build side by side and requires identical rows). Same guard as the e2e profile: it refuses unless the server is on this machine and the database carries the `portico:e2e-throwaway` marker (so `bin/serve-app.sh`'s database, or `setup.sh` with `DB=portico_e2e`).
+
+```
+PORTICO_E2E_DB="Host=127.0.0.1;Port=<port>;Database=<the database serve-app.sh printed>;Username=<superuser>;Password=<its password>" \
+  dotnet run --project tests/E2eProvision -- --profile demo --keys <serve work dir>/keys --port <app port>
+```
+
+Passwords and TOTP secrets are generated when you run it and **printed once to stdout**: copy them into the authenticator and your notes then, nothing else holds them (no file, nothing committed). Running it again is safe, adds no rows and issues new passwords and secrets. Open `https://larkmoor.localhost:<port>`.
+
+| Account | Role | Sign in |
+| --- | --- | --- |
+| Larkmoor Administrator | `staff_admin` | `admin@larkmoor.example.org` |
+| Larkmoor Reviewer | `staff_reviewer` | `reviewer@larkmoor.example.org` |
+| Larkmoor Viewer | `staff_viewer` | `viewer@larkmoor.example.org` |
+| Pennywhistle Lane Café LLC (owner) | business account | `owner@pennywhistle-cafe.example.com` |
+
+The city is a copy of Lake Forest's configuration and its two forms, renamed "City of Larkmoor". Eight invented businesses and seven applications, all on `example.com` / `example.org` and 555-01xx numbers:
+
+| Flow | What the data gives it |
+| --- | --- |
+| F3 | `Pennywhistle Lane Café LLC`, a `submitted` application at the top of the queue (the owner's account holds the business); two more `submitted` (`Larkmoor Cycle Cooperative`, and a home-occupancy one, `Hollowbrook Candle Works`) so a rehearsal does not use up the demo. Also one each `in_review` (`Quillfeather Print Shop`), `needs_info` (`Tidewater Tutoring Collective`, with a note) and `declined` (`Copperline Heating Services`), each with its history |
+| F2 | `Juniper & Thread Studio`: source "migration", **no account**, contact email `hello@juniper-thread.example.com`, and an **accepted** application (Registered). Nobody holds that mailbox, so the claim page creates the account. `Foxglove Flower Stall` is a second unclaimed migrated record with an email and no application |
+| F1, F4, F6 | The two active forms, in the city's own name ("The City of Larkmoor does not issue business licenses.") |
+| F5 | Eight businesses and seven applications for the export to count |
+
+The command prints the record ids and references. Section 3 item 3 is closed by this, once the demo is provisioned on the database you present from; the e2e provisioner is still what the Playwright suites use.
+
 **Suggested running order** (it tells one story; the flows are numbered as the charter numbers them): **F1** a resident registers with a file ->
 **F3** staff review that application and decide it -> **F2** staff invite the owner, the owner claims and edits -> **F4** the second form type -> **F5** a full export -> **F6**
 the form again under a screen reader. F6 goes last because it is the one that needs the room to be quiet.
