@@ -1,0 +1,21 @@
+# LEGACY OVERLAY, NOT FOR PRODUCTION. For a source tree OLDER than W2.4 (no `--role scanner`: main, W2.2, W1.1c, W1.1e before the scanner slice), where scanning happens INSIDE the web process.
+# It puts back what compose.yaml deliberately takes away: the scanner connection string and clamd's address on the web app, and the app on `scannet`. The scanner service is switched off (a profile
+# nobody enables). deploy/proof/check-config.sh fails any combination that includes this file unless it is named a legacy one, and fails every production combination in which the app holds them,
+# so using this file for a deployment is a build failure, not a quiet choice. It exists so the older trees can still be proved (deploy/proof/run-tier.sh t0 to t3).
+services:
+  scanner:
+    profiles: ["legacy-off"]
+  app:
+    depends_on: !override
+      migrate: { condition: service_completed_successfully }
+      clamd: { condition: service_healthy }
+    environment:
+      ConnectionStrings__Scanner: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_scanner;Password=${PORTICO_SCANNER_PASSWORD};Maximum Pool Size=${PORTICO_SCANNER_POOL:-4}"
+      Scanner__Clamd__Endpoint: tcp://clamd:3310
+      PORTICO_REQUIRE_SCANNER: "1"
+      PORTICO_SIGNATURE_MAX_AGE_HOURS: ${PORTICO_SIGNATURE_MAX_AGE_HOURS:-72}
+      PORTICO_SIGNATURE_STALE: ${PORTICO_SIGNATURE_STALE:-fail}
+    healthcheck:
+      start_period: 240s      # a new clamd starts from the image's signature database (weeks old); the health check reports it until freshclam's fetch is loaded
+    networks:
+      scannet: {}

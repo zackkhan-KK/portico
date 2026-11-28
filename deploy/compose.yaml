@@ -1,18 +1,18 @@
-# Portico on one Linux VM: Docker Compose, four services and named volumes (owner ruling 1, PILOT-READINESS gap 9).
+# Portico on one Linux VM: Docker Compose, five services and named volumes (owner ruling 1, PILOT-READINESS gap 9).
 #   cp deploy/.env.example deploy/.env      # fill in the secrets (git-ignored)
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build --wait
 #
 #   db       Postgres 16. Self-managed, so migrations can run as the real `postgres` superuser. On an internal network: nothing outside the stack reaches it.
 #   migrate  One-shot. The ordered chain (db/migrations/*.sql, 990_role_grants.sql last once it exists), then one password per role.
-#   clamd    ClamAV sidecar. Malware scanning FAILS CLOSED: the app is unhealthy until clamd answers, and a file is never served unscanned.
-#   app      The Portico web app and API. Non-root, read-only root filesystem; writes only /tmp (noexec) and the three mounted volumes.
-# The dedicated scanner process (W2.4 gap 21c: `--role scanner`, the only holder of the scanner login) is deploy/compose.scanner.yaml, added when that slice is in the build.
+#   clamd    ClamAV sidecar. Malware scanning FAILS CLOSED: a file is never served unscanned, and the scanner is unhealthy until clamd answers.
+#   scanner  The scan worker, `--role scanner` (W2.4 gap 21c): the only holder of the scanner login, a container of its own. THE DEFAULT. Older builds: compose.legacy-inprocess-scanner.yaml.
+#   app      The Portico web app and API. Non-root, read-only root filesystem; writes only /tmp (noexec) and the three mounted volumes. It holds no scanner credential and has no route to clamd.
 # ONE app instance: the invitation throttle is in memory, so N instances multiply its limits (gap 9a), and the three pools (30 + 10 + 4 = 44) stay inside
 # Postgres' max_connections=100 minus a reserve of 20 (gap 22; deploy/README.md has the arithmetic).
 #
 # NETWORKS (deploy/README.md, "Segmentation"). Three, so a compromise of one service reaches only what that service needs:
-#   dbnet    internal: no route out, no published port. app, db, migrate. Postgres is reachable from nothing else.
-#   scannet  app and clamd. NOT internal: clamd must reach the signature mirrors (freshclam). Nothing else is on it.
+#   dbnet    internal: no route out, no published port. app, scanner, db, migrate. Postgres is reachable from nothing else.
+#   scannet  scanner and clamd. NOT internal: clamd must reach the signature mirrors (freshclam). Nothing else is on it (the web app is not).
 #   edge     app only, with a PINNED subnet (172.28.0.0/24, gateway .1). The app's port is published on 127.0.0.1; a TLS proxy on the VM forwards to it, so the app sees
 #            the proxy as the bridge gateway, 172.28.0.1. Http__TrustedProxies__0 names exactly that address and nothing wider: X-Forwarded-For is believed from it and from
 #            nothing else, so a client cannot choose its own address. Change the subnet and the setting together (PORTICO_EDGE_SUBNET, PORTICO_TRUSTED_PROXY).
@@ -109,6 +109,49 @@ services:
       start_period: 120s      # the first start downloads the signature database
     networks: [scannet]
 
+  # THE SCAN WORKER IS A SERVICE OF ITS OWN (W2.4 gap 21c), and this is the default: portico_scanner is the only login that may mark a file `clean`, so the web process holds neither that
+  # connection string nor clamd's address (it refuses to start with the scanner credential), and the two run as SEPARATE CONTAINERS (separate PID namespaces and users: a compromise of the web
+  # process cannot read /proc/<scanner>/environ). It serves no HTTP and takes `--role scanner` as its only argument (a credential on argv is visible to every process on the machine).
+  # It waits for a HEALTHY clamd, is restarted by Compose, and at start-up refuses (exit 1) unless clamd calls a generated password-protected PDF encrypted (W2.8's canary). Alert on silence: it
+  # logs `Scan pass N finished` every Scanner:Worker:IntervalSeconds. A build WITHOUT `--role scanner` (older than W2.4) cannot run this file: use deploy/compose.legacy-inprocess-scanner.yaml.
+  scanner:
+    <<: [*restart, *logging]
+    image: portico-app:${PORTICO_TAG:-local}
+    command: ["--role", "scanner"]
+    user: "10001:10001"
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${SCANNER_MEM_LIMIT:-512m}
+    memswap_limit: ${SCANNER_MEM_LIMIT:-512m}
+    pids_limit: 256
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      clamd: { condition: service_healthy }
+    volumes:
+      # READ-WRITE: the build's start-up check of the attachments root writes a probe file there ("Read-only file system: /data/attachments/.probe-..." killed the scanner when this was :ro, measured).
+      - attachments:/data/attachments
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__Scanner: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_scanner;Password=${PORTICO_SCANNER_PASSWORD};Keepalive=30;Maximum Pool Size=${PORTICO_SCANNER_POOL:-4}"
+      Scanner__Clamd__Endpoint: tcp://clamd:3310
+      Attachments__RootPath: /data/attachments
+      # The scanner serves no HTTP, so its health is clamd's: it answers PING and its signatures are fresh (healthcheck.sh with the app part switched off).
+      PORTICO_HEALTH_APP: "0"
+      PORTICO_REQUIRE_SCANNER: "1"
+      PORTICO_SIGNATURE_MAX_AGE_HOURS: ${PORTICO_SIGNATURE_MAX_AGE_HOURS:-72}
+      PORTICO_SIGNATURE_STALE: ${PORTICO_SIGNATURE_STALE:-fail}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 240s
+    networks: [dbnet, scannet]
+
   app:
     <<: [*restart, *logging]
     image: portico-app:${PORTICO_TAG:-local}
@@ -116,12 +159,14 @@ services:
       context: ${PORTICO_SRC:-..}
       dockerfile: deploy/Dockerfile
       target: app
+      args:
+        ARCHIVE_SHA: ${PORTICO_ARCHIVE_SHA:-unlabelled}
     mem_limit: ${APP_MEM_LIMIT:-1g}
     memswap_limit: ${APP_MEM_LIMIT:-1g}
     pids_limit: 512
     depends_on:
       migrate: { condition: service_completed_successfully }
-      clamd: { condition: service_healthy }
+      scanner: { condition: service_healthy }
     user: "10001:10001"
     # A process that is PID 1 ignores signals it has no handler for, so when the app refuses to start (an unhandled exception, then abort()) dotnet as PID 1 never
     # dies: it spins at 100% CPU and the container stays "running" while serving nothing (found by deploy/proof/prove.sh refuse, deploy/README.md). With an init
@@ -144,34 +189,29 @@ services:
       # One password per role (never the superuser), and the pool sizes of gap 9a/9b in the connection strings.
       ConnectionStrings__App: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_app;Password=${PORTICO_APP_PASSWORD};Maximum Pool Size=${PORTICO_APP_POOL:-30}"
       ConnectionStrings__Auth: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_auth;Password=${PORTICO_AUTH_PASSWORD};Maximum Pool Size=${PORTICO_AUTH_POOL:-10}"
-      ConnectionStrings__Scanner: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=portico_scanner;Password=${PORTICO_SCANNER_PASSWORD};Maximum Pool Size=${PORTICO_SCANNER_POOL:-4}"
+      # NO ConnectionStrings__Scanner and NO Scanner__Clamd__Endpoint here: those belong to the scanner service (check-config.sh fails any production combination in which the app holds them).
       DataProtection__KeysPath: /data/keys
       Public__BaseUrlTemplate: "https://{tenant}.${PORTICO_BASE_DOMAIN:?set PORTICO_BASE_DOMAIN in deploy/.env}"
       Mail__OutboxPath: /data/outbox
       Attachments__RootPath: /data/attachments
       Attachments__IpHashKey: ${ATTACHMENTS_IP_HASH_KEY:?set ATTACHMENTS_IP_HASH_KEY in deploy/.env}
-      Scanner__Clamd__Endpoint: tcp://clamd:3310
       Intake__BodyDeadlineSeconds: ${INTAKE_BODY_DEADLINE_SECONDS:?set INTAKE_BODY_DEADLINE_SECONDS in deploy/.env}
       # The one proxy whose X-Forwarded-For the app believes: the bridge gateway of `edge`, which is what the app sees when the VM's TLS proxy connects to the published port.
       # Never empty in a proxied deployment (deploy/proof/check-config.sh fails the build when it is), never a wildcard (the app refuses one).
       Http__TrustedProxies__0: ${PORTICO_TRUSTED_PROXY:?set PORTICO_TRUSTED_PROXY in deploy/.env (the edge network's gateway, 172.28.0.1)}
       # Read by the container health check only.
       PORTICO_HEALTH_HOST: ${PORTICO_HEALTH_HOST:?set PORTICO_HEALTH_HOST in deploy/.env}
-      PORTICO_REQUIRE_SCANNER: "1"
-      # Signature freshness (deploy/healthcheck.sh): the app is unhealthy when clamd's newest signature database is older than this many hours. The owner sets the number
-      # and whether a stale database FAILS CLOSED (fail, the default) or only reports (warn).
-      PORTICO_SIGNATURE_MAX_AGE_HOURS: ${PORTICO_SIGNATURE_MAX_AGE_HOURS:-72}
-      PORTICO_SIGNATURE_STALE: ${PORTICO_SIGNATURE_STALE:-fail}
+      # The web process does not talk to clamd: scanning (and the clamd and signature checks) is the scanner service's. Its own health check is the app answering for a tenant Host.
+      PORTICO_REQUIRE_SCANNER: "0"
     healthcheck:
       test: ["CMD", "/usr/local/bin/healthcheck.sh"]
       interval: 15s
       timeout: 8s
       retries: 3
-      start_period: 240s      # a new clamd starts from the image's signature database (weeks old) and fetches the current one in its first minutes; the app is not unhealthy for that
+      start_period: 60s
     networks:
       edge: { priority: 100 }     # the default route and the published port go through the pinned network
       dbnet: {}
-      scannet: {}
 
 volumes:
   pgdata:

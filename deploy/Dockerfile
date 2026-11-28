@@ -23,6 +23,10 @@ RUN dotnet publish src/Portico.Api/Portico.Api.csproj -c Release -o /out --nolog
 
 # ------------------------------------------------------------------------------------------------------------------ app
 FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET}@sha256:aac50ceef10391e78a899e3d2ccd00bbafa2dcb56ccf4586cbccf00edb84fc21 AS app
+# The image says which source it was built from: the sha256 of the `git archive` the proof tree was extracted from (deploy/proof/make-tree.sh). deploy/proof/prove.sh `up` reads this label
+# back from the running image and refuses to go on when it is not the tree under test (a stale image under a reused tag is how an old build gets "proved").
+ARG ARCHIVE_SHA=unlabelled
+LABEL org.portico.archive-sha="${ARCHIVE_SHA}"
 # curl for the HEALTHCHECK. Nothing else is added.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \

@@ -14,11 +14,11 @@
 # Exit 0 when every rule holds for the combination, 1 otherwise. Prints one line per rule.
 set -uo pipefail
 env="${1:?env file}"; label="${2:?label}"; shift 2
-args=(); has_proof=0
-for f in "$@"; do args+=(-f "$f"); [[ "$f" == *compose.proof.yaml ]] && has_proof=1; done
+args=(); has_proof=0; has_legacy=0
+for f in "$@"; do args+=(-f "$f"); [[ "$f" == *compose.proof.yaml ]] && has_proof=1; [[ "$f" == *compose.legacy-inprocess-scanner.yaml ]] && has_legacy=1; done
 json="$(PORTICO_SRC="${PORTICO_SRC:-.}" docker compose "${args[@]}" --env-file "$env" config --format json 2>&1)" || { echo "compose config failed for $label:"; echo "$json" | head -5; exit 1; }
 node -e '
-const c = JSON.parse(process.argv[1]); const label = process.argv[2]; const proof = process.argv[3] === "1";
+const c = JSON.parse(process.argv[1]); const label = process.argv[2]; const proof = process.argv[3] === "1"; const legacy = process.argv[4] === "1";
 const S = c.services; let bad = 0;
 const out = (rule, ok, why) => { console.log(`${ok ? "pass" : "FAIL"}  ${label}: ${rule}${ok ? "" : " - " + why}`); if (!ok) bad++; };
 const env = (s) => s.environment || {};
@@ -28,8 +28,33 @@ out("no-testing-env", testing.length === 0, "ASPNETCORE_ENVIRONMENT=Testing on "
 // trusted-proxies
 const proxied = Object.values(S).some((s) => (s.ports || []).length > 0 && s !== S.db) || "proxy" in S;
 const tp = Object.entries(env(S.app || {})).filter(([k]) => k.startsWith("Http__TrustedProxies__"));
-const tpBad = tp.filter(([, v]) => !String(v).trim() || /^\*$|\/0$|^0\.0\.0\.0$|^::$/.test(String(v).trim()));
-out("trusted-proxies", !proxied || (tp.length > 0 && tpBad.length === 0), tp.length === 0 ? "the app is reachable through a proxy and Http__TrustedProxies__0 is not set" : "entries empty or too wide: " + JSON.stringify(tpBad));
+// an entry is one address or a CIDR no wider than /32 (IPv4) or /128 (IPv6): any wider range trusts addresses that are not the proxy
+const wide = (v) => { v = String(v).trim(); if (!v || v === "*" || /^(0\.0\.0\.0|::)$/.test(v)) return true; const m = v.match(/\/(\d+)$/); return m ? Number(m[1]) < (v.includes(":") ? 128 : 32) : false; };
+const tpBad = tp.filter(([, v]) => wide(v));
+out("trusted-proxies", !proxied || (tp.length > 0 && tpBad.length === 0), tp.length === 0 ? "the app is reachable through a proxy and Http__TrustedProxies__0 is not set" : "entries empty or wider than one address: " + JSON.stringify(tpBad));
+// scanner-separated: in every PRODUCTION combination the web app holds no scanner login and no clamd address and is not on scannet; the scanner service holds them, waits for a healthy clamd, restarts
+if (!legacy) {
+  const a = S.app || {}, sc = S.scanner || {}; const why = [];
+  if ("ConnectionStrings__Scanner" in env(a)) why.push("app has ConnectionStrings__Scanner");
+  if ("Scanner__Clamd__Endpoint" in env(a)) why.push("app has Scanner__Clamd__Endpoint");
+  if ("scannet" in (a.networks || {})) why.push("app is on scannet");
+  if (!S.scanner) why.push("no scanner service");
+  else {
+    if (!(env(sc).ConnectionStrings__Scanner || "").includes("portico_scanner")) why.push("scanner has no scanner connection string");
+    if (((sc.depends_on || {}).clamd || {}).condition !== "service_healthy") why.push("scanner does not wait for a healthy clamd");
+    if (!/unless-stopped|always/.test(sc.restart || "")) why.push("scanner has no restart policy");
+    if (JSON.stringify(sc.command) !== JSON.stringify(["--role", "scanner"])) why.push("scanner command is not exactly --role scanner");
+    if ("ConnectionStrings__App" in env(sc) || "ConnectionStrings__Auth" in env(sc)) why.push("scanner holds the request or sign-in login");
+  }
+  out("scanner-separated", why.length === 0, why.join("; "));
+} else out("scanner-separated", false, "this is the LEGACY in-process scanner overlay: never a production combination (it exists to prove older trees)");
+// app-bound-loopback: every published port of the app is bound to 127.0.0.1 only; nothing is published for db, clamd, scanner or migrate in a production combination
+const pub = [];
+for (const [n, s] of Object.entries(S)) for (const p of s.ports || []) {
+  if (n === "app" || n === "proxy") { if ((p.host_ip || "") !== "127.0.0.1") pub.push(`${n}:${p.published} on ${p.host_ip || "all interfaces"}`); }
+  else if (!(proof && n === "db" && p.host_ip === "127.0.0.1")) pub.push(`${n} publishes ${p.published}`);
+}
+out("loopback-only", pub.length === 0, pub.join("; "));
 // no-seed-in-prod
 const seeded = Object.entries(S).filter(([, s]) => env(s).PORTICO_SEED_FILES).map(([n]) => n);
 out("no-seed-in-prod", proof || seeded.length === 0, "PORTICO_SEED_FILES set on " + seeded.join(", ") + " without the proof overlay");
@@ -52,6 +77,9 @@ const seg = []; const nets = (n) => Object.keys((S[n] || {}).networks || {}).sor
 if (!(c.networks.dbnet || {}).internal) seg.push("dbnet is not internal");
 if (nets("db") !== "dbnet" && !(proof && nets("db") === "dbnet,proofdb")) seg.push("db is on " + nets("db")); if (nets("migrate") !== "dbnet") seg.push("migrate is on " + nets("migrate"));
 if (nets("clamd") !== "scannet") seg.push("clamd is on " + nets("clamd"));
+if (!legacy && S.scanner && nets("scanner") !== "dbnet,scannet") seg.push("scanner is on " + nets("scanner"));
+const edgeMembers = Object.entries(S).filter(([, s]) => "edge" in (s.networks || {})).map(([n]) => n).sort().join(",");
+if (edgeMembers !== "app" && !(proof && edgeMembers === "app,proxy")) seg.push("edge holds " + edgeMembers + " (only the app, plus the proof proxy)");
 out("segmentation", seg.length === 0, seg.join("; "));
 // pins
 const unpinned = Object.entries(S).filter(([, s]) => !s.build && !/^portico-(app|migrate):/.test(s.image || "") && !/@sha256:[0-9a-f]{64}$/.test(s.image || "")).map(([n, s]) => n + " (" + s.image + ")");
@@ -60,4 +88,4 @@ out("pins", unpinned.length === 0, unpinned.join(", "));
 const oom = (n) => (S[n] || {}).oom_score_adj;
 out("oom", oom("clamd") > (oom("app") || 0) && oom("db") < (oom("app") || 0), `clamd ${oom("clamd")}, app ${oom("app") || 0}, db ${oom("db")}`);
 process.exit(bad ? 1 : 0);
-' "$json" "$label" "$has_proof"
+' "$json" "$label" "$has_proof" "$has_legacy"

@@ -28,7 +28,8 @@ LOG="$OUT/${PROOF_LOG:-$step}.txt"
 export PATH="$ROOT/deploy/proof/bin:$PATH"
 
 compose_files() {
-  printf -- '-f %s ' "$ROOT/deploy/compose.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] && printf -- '-f %s ' "$ROOT/deploy/compose.scanner.yaml"; printf -- '-f %s' "$ROOT/deploy/compose.proof.yaml"
+  # The separated scanner is IN compose.yaml. PROOF_SCANNER=1 says the tree has it (`--role scanner`); a tree without it (t0 to t3) needs the LEGACY overlay, which puts scanning back in the web process.
+  printf -- '-f %s ' "$ROOT/deploy/compose.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] || printf -- '-f %s ' "$ROOT/deploy/compose.legacy-inprocess-scanner.yaml"; printf -- '-f %s' "$ROOT/deploy/compose.proof.yaml"
   [[ -n "${PROOF_DIRECT_TLS:-}" ]] && printf -- ' -f %s' "$ROOT/deploy/compose.proof-direct-tls.yaml"   # trees that cannot sit behind a TLS proxy yet (gap 24)
   return 0
 }
@@ -94,19 +95,26 @@ case "$step" in
     ensure_env
     {
       header
-      c="$ROOT/deploy/compose.yaml"; s="$ROOT/deploy/compose.scanner.yaml"; p="$ROOT/deploy/compose.proof.yaml"; bad=0
-      echo "### the real combinations must pass every rule"
+      c="$ROOT/deploy/compose.yaml"; l="$ROOT/deploy/compose.legacy-inprocess-scanner.yaml"; p="$ROOT/deploy/compose.proof.yaml"; bad=0
+      echo "### the real PRODUCTION combinations must pass every rule (the scanner is separated in compose.yaml itself)"
       d="$ROOT/deploy/compose.proof-direct-tls.yaml"
-      for combo in "base:$c" "scanner:$c:$s" "proof:$c:$p" "scanner+proof:$c:$s:$p" "proof+direct-tls:$c:$p:$d"; do
+      for combo in "base:$c" "proof:$c:$p" "proof+direct-tls:$c:$p:$d"; do
         label="${combo%%:*}"; IFS=: read -ra fs <<< "${combo#*:}"
         PORTICO_SRC="$SRC" "$ROOT/deploy/proof/check-config.sh" "$DIR/env" "$label" "${fs[@]}" || bad=$((bad + 1))
       done
+      echo; echo "### the LEGACY in-process scanner overlay (older trees only) must be REFUSED as a production combination, with the scanner-separated rule named"
+      lo="$(PORTICO_SRC="$SRC" "$ROOT/deploy/proof/check-config.sh" "$DIR/env" "legacy" "$c" "$l" 2>&1)"; lrc=$?
+      echo "$lo" | grep -E 'FAIL|scanner-separated'
+      if [[ $lrc -eq 1 ]] && grep -q 'FAIL  legacy: scanner-separated' <<< "$lo"; then echo "legacy overlay refused as production: yes"; else echo "legacy overlay NOT refused"; bad=$((bad + 1)); fi
       echo; echo "### the mutants: each rule-breaking overlay on the base file must FAIL the check (exit 1) and name its rule"
       caught=0; total=0
       for m in "$ROOT"/deploy/proof/mutants/*.yaml; do
-        total=$((total + 1)); out="$(PORTICO_SRC="$SRC" "$ROOT/deploy/proof/check-config.sh" "$DIR/env" "mutant-$(basename "$m" .yaml)" "$c" "$m" 2>&1)"; rc=$?
+        # The rule a mutant must break is named in its first line ("rule: <name>"). It must fail THAT rule, and no other rule may be the only thing that failed.
+        total=$((total + 1)); want="$(grep -m1 -oE 'rules?: [a-z-]+' "$m" | sed 's/^rules\{0,1\}: //')"
+        out="$(PORTICO_SRC="$SRC" "$ROOT/deploy/proof/check-config.sh" "$DIR/env" "mutant-$(basename "$m" .yaml)" "$c" "$m" 2>&1)"; rc=$?
         echo "$out" | grep '^FAIL' | head -2
-        if [[ $rc -eq 1 ]] && grep -q '^FAIL' <<< "$out"; then caught=$((caught + 1)); else echo "mutant $(basename "$m") NOT CAUGHT (exit $rc)"; fi
+        if [[ $rc -eq 1 ]] && grep -q "^FAIL  mutant-$(basename "$m" .yaml): $want" <<< "$out"; then caught=$((caught + 1)); echo "   -> caught by the rule it names ($want)"
+        else echo "mutant $(basename "$m") NOT CAUGHT by its rule '$want' (exit $rc)"; fi
       done
       echo "mutants caught: $caught of $total"
       echo; [[ $bad -eq 0 && $caught -eq $total ]] && echo "CONFIG: PASS (every combination passes; $caught of $total mutants fail the check)" || echo "CONFIG: FAIL ($bad combination(s) failed; $caught of $total mutants caught)"
@@ -344,7 +352,7 @@ case "$step" in
     for k in data keyring wrong; do [[ -f "$kd/$k.key" ]] || { age-keygen > "$kd/$k.key" 2> /dev/null; chmod 600 "$kd/$k.key"; age-keygen -y "$kd/$k.key" > "$kd/$k.pub"; }; done
     bk="${PROOF_BACKUP_DIR:-$DIR/backup-$(date -u +%Y%m%dT%H%M%S)}"; echo "$bk" > "$DIR/last-backup"
     export PORTICO_ENV_FILE="$DIR/env" PORTICO_PROJECT="$PROJECT" PORTICO_SRC="$SRC" PORTICO_TAG="$TAG"
-    extra="-f $ROOT/deploy/compose.proof.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] && extra="-f $ROOT/deploy/compose.scanner.yaml $extra"
+    extra="-f $ROOT/deploy/compose.proof.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] || extra="-f $ROOT/deploy/compose.legacy-inprocess-scanner.yaml $extra"
     [[ -n "${PROOF_DIRECT_TLS:-}" ]] && extra="$extra -f $ROOT/deploy/compose.proof-direct-tls.yaml"   # the restored stack has the topology of the stack that was backed up
     export PORTICO_COMPOSE_EXTRA="$extra"
     export PORTICO_BACKUP_RECIPIENTS="$kd/data.pub" PORTICO_KEYRING_RECIPIENTS="$kd/keyring.pub"
@@ -416,7 +424,7 @@ case "$step" in
     ensure_env
     kd="$DIR/backup-keys"; bk="$(cat "$DIR/last-backup")"
     export PORTICO_ENV_FILE="$DIR/env" PORTICO_PROJECT="$PROJECT" PORTICO_SRC="$SRC" PORTICO_TAG="$TAG"
-    export PORTICO_COMPOSE_EXTRA="-f $ROOT/deploy/compose.proof.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] && export PORTICO_COMPOSE_EXTRA="-f $ROOT/deploy/compose.scanner.yaml $PORTICO_COMPOSE_EXTRA"
+    export PORTICO_COMPOSE_EXTRA="-f $ROOT/deploy/compose.proof.yaml"; [[ -n "${PROOF_SCANNER:-}" ]] || export PORTICO_COMPOSE_EXTRA="-f $ROOT/deploy/compose.legacy-inprocess-scanner.yaml $PORTICO_COMPOSE_EXTRA"
     [[ -n "${PROOF_DIRECT_TLS:-}" ]] && export PORTICO_COMPOSE_EXTRA="$PORTICO_COMPOSE_EXTRA -f $ROOT/deploy/compose.proof-direct-tls.yaml"
     {
       header
