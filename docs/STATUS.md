@@ -710,3 +710,33 @@ Blocked:        W1.1b merge (owner) · W1 and W9 agent worktrees (owner: uncommi
 Pushed:         yes, origin/main = this commit (CI did not run: billing)
 Demo flows:     2 of 6 on main (3, 4); flows 1, 2, 5 and 6 approved on branches behind the W1.1b merge.
 ```
+
+```
+Cycle:          27-28 Nov, cycle 29
+Merged:         98fa4bf5 w9/shell-3: button rule order (R1). Supervisor trial 150bec28: gate 73/79 (0 inert); dotnet 612/612;
+                harness 201/300/0; served clean twice (181/119/0, flaky 0).
+                83affa16 w9/specs-2r (reconciled export and claim-invite specs) · a34827fe w9/specs-reset-2 ·
+                cde825e9 w9/specs-3 (one wording across followups and portal) · f98a5354 w9/specs-4 (gap 27 pre-check
+                and 413 page) · 5ae64c7d w9/demo-1 (the 8 Dec demo walkthrough).
+Demo decisions: of W9's ten built-vs-spec contradictions:
+                1. the export page's dead dropdowns and "Download CSV" label: FIX before 8 Dec (W3.3a, W5, off
+                   w3.2 bab2a6a);
+                2 and 4. the false "letter issued" and "confirmation email" seed text: fixed by w2.4-scanner's seed at
+                   integration;
+                3. E2E test names on screen: FIX before 8 Dec with a demo profile (W10, new, demo/seed-1);
+                5-10: wait, or use the walkthrough's workarounds.
+                Demo environment risks: the scanner process also runs the export worker; exports are capped at 3
+                per tenant per 24 h, so rehearse at most twice.
+Gate:           deploy-1.3 PARTIAL at 21d2bb25:
+                - proven: pinned-hash backups with forgery reds before decryption; the globals allow-list; the
+                  separated scanner as default (14/14 per-rule config mutants); NOT MEASURED instead of a vacuous
+                  pass; privacy scrub of deploy-1 logs;
+                - not yet run: run-all.sh end to end, the long clamd-down gate, the host-network proxy, and most
+                  logs still stamped round 1. W6 is finishing at one tip.
+Privacy:        1,086 committed artifact files on main hold the local home path (logs print absolute paths).
+                Fixed forward (the scrub in the evidence scripts); the history is the OWNER's call.
+In progress:    W2.9 · W6 deploy-1.3 · W5 W3.3a, then W1.3 · W10 demo seed · W9 idle, waiting for the next spec.
+Blocked:        W1.1b merge (owner) · W1 and W9 agent worktrees (owner) · W4.3's commit (owner ruling).
+Pushed:         yes, origin/main = this commit (CI did not run: billing)
+Demo flows:     2 of 6 on main (3, 4); flows 1, 2, 5 and 6 approved on branches behind the W1.1b merge.
+```
