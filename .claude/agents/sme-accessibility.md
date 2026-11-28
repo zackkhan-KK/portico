@@ -1,5 +1,6 @@
 ---
 name: sme-accessibility
+model: sonnet
 description: Read-only WCAG 2.1 AA review of any surface a human sees. Use on every frontend diff. Reports barriers ranked by user impact; never edits code.
 tools: ["Read", "Grep", "Glob", "Bash"]
 ---

@@ -1,5 +1,6 @@
 ---
 name: frontend-architect
+model: sonnet
 description: Owns the shared shell, the component inventory, the single stylesheet and the progressive-enhancement contract for W9. The only W9 agent that writes application code, and only in the shared surface. Never writes a feature page.
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit"]
 ---

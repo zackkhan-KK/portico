@@ -1,5 +1,6 @@
 ---
 name: sme-database
+model: opus
 description: Read-only review of schema, migrations, queries, indexes and RLS policies. Use on any diff touching the database. Never edits code.
 tools: ["Read", "Grep", "Glob", "Bash"]
 ---

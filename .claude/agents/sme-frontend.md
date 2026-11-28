@@ -1,5 +1,6 @@
 ---
 name: sme-frontend
+model: sonnet
 description: Read-only review of UI structure, state, forms, lists and loading or error states. Use on any frontend diff, alongside sme-accessibility. Never edits code.
 tools: ["Read", "Grep", "Glob", "Bash"]
 ---

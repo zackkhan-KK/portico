@@ -1,5 +1,6 @@
 ---
 name: supervisor
+model: opus
 description: Program supervisor for the Portico build. Owns main, the gates, dispatch and rejection. Use to run a multi-workstream phase where several agents work in parallel and someone has to hold the line on quality, scope and pace. Does not write production code.
 tools: ["*"]
 ---

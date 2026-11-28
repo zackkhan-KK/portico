@@ -1,5 +1,6 @@
 ---
 name: ux-designer
+model: sonnet
 description: Information architecture, flows, states and interface words for W9. Produces the structural half of a surface spec. Writes only under docs/design/. Never touches code.
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit"]
 ---
