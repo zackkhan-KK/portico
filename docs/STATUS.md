@@ -740,3 +740,9 @@ Blocked:        W1.1b merge (owner) · W1 and W9 agent worktrees (owner) · W4.3
 Pushed:         yes, origin/main = this commit (CI did not run: billing)
 Demo flows:     2 of 6 on main (3, 4); flows 1, 2, 5 and 6 approved on branches behind the W1.1b merge.
 ```
+
+## Cycle 30 (28 Nov): resume after the usage limit and a reboot
+Reboot:         /private/tmp was wiped. Every worktree there is gone (12 prunable), but no branch head was lost: w1.3-reset 76b42248, w1.1b 212465d2, w1.1e.2 e3a7b8e2, w3.3a e86781ee and demo/seed-1 449e3995 are all intact. Uncommitted work in /private/tmp/w1.3-reset is lost. New worktrees go under .claude/worktrees/.
+Dispatched:     W2 (commit 147-path WIP; finish W2.10 / gap 27; then W2.9), W5 (re-create its worktree; finish the W1.3 round-2 list, items 1-8), W6 (commit 33-path WIP; deploy-1.3; then serve-guard.3.1), W8 (read-only audit of the claims in cycles 25-29).
+Blocked:        push to the owner's new remote kk: 403, kodekinetics79 has no write access.
+Owner:          the W1.1b merge's old path is gone. It is now `git worktree prune; git worktree add .claude/worktrees/w1.1b-run3 w1.1b; git -C .claude/worktrees/w1.1b-run3 merge main`.
