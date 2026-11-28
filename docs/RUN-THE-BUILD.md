@@ -132,6 +132,12 @@ A password-protected PDF can never be released: nothing can look inside it. Two 
      clamd connection failure (a restart shows as one, and so does a recovery). Until they pass again scanning is **paused**: documents are not sent to clamd, they stay pending, the audit
      row is `scan_failed` with `scan_paused: <why>` (one a minute per document), and the scanner logs `Scanning is PAUSED ... <why>` at Warning. When clamd answers correctly again
      scanning resumes by itself. Alert on that log line, and on the absence of `Scan pass N finished`.
+   - **A clean answer waits for a canary after its batch (W2.9.1).** The canaries passing at the start of a pass says the daemon THAT answered them is configured right, not that the
+     daemon that answers the batch is the same one. So a tenant's batch of clean answers is held, not recorded, until the canaries pass again after the batch; if they do not, none of the
+     batch is clean, the documents stay pending (`scan_failed`, `scan_paused: ... that answer is not trusted`) and scanning is paused as above. (An infected answer is recorded at once.)
+     This is a second line, not a licence: **`Scanner__Clamd__Endpoint` must name a single clamd instance**, never a load balancer or a name that resolves to several daemons, and never
+     a deployment that restarts clamd one replica at a time behind one address. Two daemons configured differently behind one address can answer the canary and the file differently
+     from call to call; the check after the batch narrows that window, it does not close it.
    - **An outage strands nothing, however long.** What is the document's own fault (a checksum that does not match its file, a size clamd refuses, a missing file, a file that times
      out while others scan fine) spends attempts, waits longer each time and can end in `skipped`. What is the infrastructure's fault (clamd unreachable, reset or silent, a timeout when
      nothing else got through, the canaries failing) spends NOTHING: the document stays `pending`, is looked at again after a flat minute, and at once when clamd passes the canaries again

@@ -102,13 +102,11 @@ public sealed class Round4SecurityTests
     public void An_ordinary_single_disk_zip_with_no_locator_is_still_accepted()
     {
         using var ms = new MemoryStream();
-        ms.Write(Header());
-        var eocd = new byte[22];
-        BinaryPrimitives.WriteUInt32LittleEndian(eocd, 0x06054B50);
-        BinaryPrimitives.WriteUInt16LittleEndian(eocd.AsSpan(8), 1);
-        BinaryPrimitives.WriteUInt16LittleEndian(eocd.AsSpan(10), 1);
-        BinaryPrimitives.WriteUInt32LittleEndian(eocd.AsSpan(12), 46);
-        ms.Write(eocd);
+        using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))      // a real zip, with the local header W2.9.1 follows each entry to
+        {
+            using var w = zip.CreateEntry("a.txt", System.IO.Compression.CompressionLevel.NoCompression).Open();
+            w.Write("x"u8);
+        }
 
         Assert.True(ZipCentralDirectory.TryReadEntryCount(new MemoryStream(ms.ToArray()), out var count));
         Assert.Equal(1, count);

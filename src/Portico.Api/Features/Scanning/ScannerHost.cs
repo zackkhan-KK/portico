@@ -25,7 +25,9 @@ public static class ScannerHost
         var services = builder.Services;
         services.AddPorticoAttachmentStore();
         services.AddPorticoScannerDataSource();
-        // Started in this order: the configuration the process cannot do anything without, then the database role, then the worker and the listener.
+        // Started in this order: the configuration the process cannot do anything without, then the database role, then the worker and the listener. The order only means anything if each
+        // service has finished starting before the next begins, so that is pinned here and not left to the host's default or to DOTNET_SERVICESSTARTCONCURRENTLY (a test sets it and checks).
+        services.Configure<HostOptions>(options => options.ServicesStartConcurrently = false);
         services.AddHostedService<ScannerStartupCheck>();
         services.AddHostedService<ScannerRoleGuard>();
         services.AddPorticoScanner();

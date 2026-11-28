@@ -214,6 +214,11 @@ public static class FileSniffer
             // A second layer, by NAME: a macro project, an embedded object or an ActiveX control has no business in a plain registration document, referenced or not.
             if (names.Any(n => n.EndsWith("vbaProject.bin", StringComparison.OrdinalIgnoreCase))) return false;
             if (names.Any(IsEmbeddedObjectPath)) return false;
+            // W2.9.1: no part is itself a zip. The scanner's archive limits and this application's walk look at the OUTER file, so a zip carried inside one (a part called x.png that starts
+            // PK\x03\x04, an encrypted archive among them) would be opened by no one before it is released. This breaks no legitimate Word document: the one place Word keeps a zip,
+            // word/embeddings/, is refused just above, so every nested archive was already refused, and now is wherever it sits and whatever it is called.
+            foreach (var entry in zip.Entries)
+                if (StartsWithLocalHeaderSignature(entry)) return false;
 
             // What Word would LOAD or RUN is refused by relationship TYPE below, so renaming a part does not hide it.
             // A DDE field (DDE or DDEAUTO) makes Word run a command when the document is opened: refused wherever the text of the document lives.
@@ -239,6 +244,22 @@ public static class FileSniffer
         {
             return false;
         }
+    }
+
+    /// <summary>True when the part's first four bytes are PK\x03\x04, the signature of a zip's local header. Reads four bytes at most.</summary>
+    private static bool StartsWithLocalHeaderSignature(ZipArchiveEntry entry)
+    {
+        if (entry.Length < 4) return false;
+        using var part = entry.Open();
+        Span<byte> head = stackalloc byte[4];
+        var read = 0;
+        while (read < head.Length)
+        {
+            var n = part.Read(head[read..]);
+            if (n == 0) return false;
+            read += n;
+        }
+        return head.SequenceEqual(new byte[] { 0x50, 0x4B, 0x03, 0x04 });
     }
 
     /// <summary>The bytes of a part, or null if it is longer than the bound (never reads past it).</summary>

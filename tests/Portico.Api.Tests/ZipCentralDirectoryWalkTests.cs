@@ -3,6 +3,7 @@
 // over a hundred thousand headers cannot get a ZipArchive opened on it. And it takes the end record NEAREST the end of the file, the one the
 // framework's reader also takes, and never skips a candidate to find a friendlier one.
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Text;
 using Portico.Api.Features.Public.Attachments;
 
@@ -43,11 +44,26 @@ public sealed class ZipCentralDirectoryWalkTests
 
     private static bool Read(byte[] bytes, out int count) => ZipCentralDirectory.TryReadEntryCount(new MemoryStream(bytes), out count);
 
+    /// <summary>A real zip written by the framework: every entry has its local header, which is what an honest zip is (W2.9.1 follows each entry to it).</summary>
+    private static byte[] RealZip(params string[] names)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            foreach (var name in names) { using var w = zip.CreateEntry(name, CompressionLevel.NoCompression).Open(); w.Write("x"u8); }
+        return ms.ToArray();
+    }
+
     [Fact]
     public void An_honest_directory_is_accepted_and_the_count_is_the_one_that_was_walked()
     {
-        Assert.True(Read(Zip(3, 3, "a.txt"), out var count));
+        Assert.True(Read(RealZip("a.txt", "b.txt", "c.txt"), out var count));
         Assert.Equal(3, count);
+    }
+
+    [Fact]
+    public void A_directory_whose_entries_have_no_local_headers_is_not_vouched_for_even_when_its_count_is_right()
+    {
+        Assert.False(Read(Zip(3, 3, "a.txt"), out _));       // W2.9.1: a directory with nothing behind it is not a zip any reader can open, and not one this walk accepts
     }
 
     [Fact]

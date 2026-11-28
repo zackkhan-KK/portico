@@ -10,6 +10,9 @@
 //   3. The directory may not be larger than 2000 entries of 1 KB each, so no walk is long.
 //   4. Each header must carry the signature 0x02014B50 and advance by 46 + name + extra + comment; the walk stops one past the limit.
 //   5. Walked == declared, and the headers must exactly fill the directory.
+//   6. (W2.9.1) Each entry is followed to its LOCAL header, which must be there (signature 0x04034B50, before the directory) and whose encrypted flag must be the central one's. The
+//      central directory is not the only place a zip says a part is encrypted, and a reader that goes by the local header (a scanner's, an extractor's) must not be able to read a part
+//      as plain that this walk read as plain. A mismatch is reported as encrypted; a local header that is not there is a zip not vouched for.
 // zip64 is never accepted by this application, and a file that could be READ as zip64 is not vouched for either: the framework's reader switches
 // to a zip64 record when any of the end record's disk or count fields is 0xFFFF, or when a zip64 LOCATOR (0x07064B50) sits in the 20 bytes before
 // the end record, and then takes the entry count from THAT record, not from the one walked here. So the end record must say one disk (this disk
@@ -29,6 +32,8 @@ public static class ZipCentralDirectory
     private const int HeaderFixedSize = 46;
     private const uint EocdSignature = 0x06054B50;
     private const uint HeaderSignature = 0x02014B50;
+    private const uint LocalSignature = 0x04034B50;
+    private const int LocalFixedSize = 30;
     private const uint Zip64LocatorSignature = 0x07064B50;
     private const int LocatorSize = 20;
     private const int MaxComment = 65535;
@@ -98,11 +103,14 @@ public static class ZipCentralDirectory
             // Rules 4 and 5.
             var p = 0;
             var walked = 0;
+            var locals = new List<(uint At, bool Encrypted)>();
             while (p < directory.Length && walked <= MaxEntries)
             {
                 if (directory.Length - p < HeaderFixedSize) return false;
                 if (BinaryPrimitives.ReadUInt32LittleEndian(directory.AsSpan(p)) != HeaderSignature) return false;
-                if ((BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 8)) & 1) != 0) anyEncrypted = true;       // general-purpose flag, bit 0: the entry is encrypted
+                var centralBit = (BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 8)) & 1) != 0;                // general-purpose flag, bit 0: the entry is encrypted
+                if (centralBit) anyEncrypted = true;
+                locals.Add((BinaryPrimitives.ReadUInt32LittleEndian(directory.AsSpan(p + 42)), centralBit));
                 var n = BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 28));
                 var m = BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 30));
                 var k = BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(p + 32));
@@ -120,6 +128,18 @@ public static class ZipCentralDirectory
                 return true;
             }
             if (p != directory.Length || walked != declared) return false;
+
+            // Rule 6: every entry's local header is where the directory says, and agrees about encryption. At most MaxEntries reads of 30 bytes.
+            var local = new byte[LocalFixedSize];
+            foreach (var (at, centralBit) in locals)
+            {
+                if (at == uint.MaxValue || (long)at + LocalFixedSize > offset) return false;      // zip64's marker, or not before the directory
+                s.Position = at;
+                if (!ReadFully(s, local)) return false;
+                if (BinaryPrimitives.ReadUInt32LittleEndian(local) != LocalSignature) return false;
+                var localBit = (BinaryPrimitives.ReadUInt16LittleEndian(local.AsSpan(6)) & 1) != 0;
+                if (localBit != centralBit) anyEncrypted = true;                                  // the two disagree: read as encrypted, whichever says so
+            }
             count = walked;
             return true;
         }

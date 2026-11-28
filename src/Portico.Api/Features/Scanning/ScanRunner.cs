@@ -6,6 +6,10 @@
 //   * FAIL CLOSED. Only "clamd said OK AND the SHA-256 of the bytes it was sent equals the checksum stored at upload" is clean. A clamd that
 //     is down, slow, cut off or confused, a file that is missing, and a file that is not the file that was uploaded are all NO verdict:
 //     the document stays pending (audited as scan_failed, with the reason) and is never released.
+//   * A clean answer is only as good as the daemon that gave it (W2.9.1). The canaries passed at the start of the pass, but the daemon that answers the batch may be another one
+//     (behind a load balancer, during a rolling restart). So a tenant's batch of CLEAN answers is HELD, not recorded, until the canaries pass again AFTER the batch; if they do
+//     not, none of the batch is clean: its documents stay pending (scan_failed, scan_paused, spending nothing of the document's patience) and scanning is paused. An INFECTED
+//     answer is recorded at once: a refusal is safe from any daemon. Behind a load balancer the endpoint must still be a single clamd instance (docs/RUN-THE-BUILD.md).
 //   * Bounded. At most BatchPerTenant documents per tenant and MaxPerPass in all, per pass; a pass that left work behind says so
 //     (MoreWaiting) and the worker comes straight back for it. Tenants take TURNS (each pass starts one tenant later), so the first never uses up every pass, and each
 //     document has a time budget of its own (Scanner:Worker:DocumentSeconds, 60 s) on top of clamd's.
@@ -70,6 +74,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 continue;
             }
             if (eligible.Count > take) more = true;
+            var held = _gate is { Enabled: true } ? new List<(PendingDocument Doc, string Detail)>() : null;      // no gate, no canary: a clean answer is recorded as it always was
             foreach (var doc in eligible.Take(take))
             {
                 ct.ThrowIfCancellationRequested();
@@ -78,8 +83,9 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                 {
                     // May this document be sent to clamd at all? Not while clamd fails the canaries: it would answer OK to a file it cannot read (ScanCanaryGate).
                     var allowed = _gate is null || await _gate.AllowsScanningAsync(atPassStart: false, ct);       // asked again here only if a clamd failure came since, or the answer is old
-                    switch (await ScanOneAsync(tenant, doc, timedOut, allowed, ct))
+                    switch (await ScanOneAsync(tenant, doc, timedOut, allowed, held, ct))
                     {
+                        case Outcome.Held: break;                                  // counted when the canary after the batch lets it through
                         case Outcome.Clean: clean++; break;
                         case Outcome.Infected: infected++; break;
                         case Outcome.Failed: failed++; break;
@@ -95,6 +101,11 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
                     ledger.RecordFailure(doc.Id, deterministic: false);            // the verdict could not be recorded (the database): infrastructure, it spends nothing
                     log.LogError(e, "Could not scan or record the verdict for document {Document}; it stays pending", doc.Id);
                 }
+            }
+            if (held is { Count: > 0 })
+            {
+                var released = await ReleaseHeldAsync(tenant, held, ct);
+                clean += released.Clean; failed += released.Failed; lost += released.Lost;
             }
         }
 
@@ -119,9 +130,9 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         detail.StartsWith("checksum_mismatch", StringComparison.Ordinal) || detail.StartsWith("size_exceeded", StringComparison.Ordinal)
         || detail.StartsWith("storage_key_invalid", StringComparison.Ordinal);
 
-    private enum Outcome { Clean, Infected, Failed, Skipped, LostRace }
+    private enum Outcome { Clean, Infected, Failed, Skipped, LostRace, Held }
 
-    private async Task<Outcome> ScanOneAsync(Guid tenant, PendingDocument doc, List<(PendingDocument, Guid, FailureCounts, string)> timedOut, bool allowed, CancellationToken ct)
+    private async Task<Outcome> ScanOneAsync(Guid tenant, PendingDocument doc, List<(PendingDocument, Guid, FailureCounts, string)> timedOut, bool allowed, List<(PendingDocument Doc, string Detail)>? held, CancellationToken ct)
     {
         // Paused: the file is not read and not sent. It stays pending (scan_failed is an audit row, never a verdict), once a minute like any failure, with the reason.
         var result = allowed ? await ScanFileAsync(tenant, doc, ct) : new ScanResult(ScanVerdict.Failed, $"scan_paused: {_gate!.Reason}");
@@ -129,6 +140,7 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         switch (result.Verdict)
         {
             case ScanVerdict.Clean:
+                if (held is not null) { held.Add((doc, result.Detail)); return Outcome.Held; }          // not yet: see ReleaseHeldAsync
                 return await RecordAsync(tenant, doc, "clean", result.Detail, Outcome.Clean, ct);
             case ScanVerdict.Infected:
                 return await RecordAsync(tenant, doc, "infected", result.Detail, Outcome.Infected, ct);
@@ -200,6 +212,41 @@ public sealed class ScanRunner(ScannerDbFactory db, IAttachmentStore store, Clam
         var outcome = await SetAsync(tenant, doc.Id, status, detail, ct);
         if (outcome == "applied") { ledger.Forget(doc.Id); return applied; }
         return Settle(doc, outcome);
+    }
+
+    /// <summary>
+    /// The canaries are asked again NOW, after the batch, whatever the age of the last answer (the daemon that answered the batch may not be the one that passed them at the start). Passing: every
+    /// held clean answer is recorded. Failing: none is, and each document is left pending with a scan_failed row that says why (an outage spends nothing of the document's patience, W2.9).
+    /// </summary>
+    private async Task<(int Clean, int Failed, int Lost)> ReleaseHeldAsync(Guid tenant, List<(PendingDocument Doc, string Detail)> held, CancellationToken ct)
+    {
+        var trusted = await _gate!.AllowsScanningAsync(atPassStart: true, ct);
+        int clean = 0, failed = 0, lost = 0;
+        foreach (var (doc, detail) in held)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (trusted)
+                {
+                    if (await RecordAsync(tenant, doc, "clean", detail, Outcome.Clean, ct) == Outcome.Clean) clean++; else lost++;
+                    continue;
+                }
+                var why = $"scan_paused: {_gate.Reason} (clamd said OK to this document, but it no longer passes the canaries, so that answer is not trusted)";
+                var asked = await SetAsync(tenant, doc.Id, "scan_failed", why, ct);
+                if (asked != "scan_failed") { Settle(doc, asked); lost++; continue; }                // somebody else decided it meanwhile
+                ledger.Record(doc.Id, FailureKind.Infrastructure);
+                log.LogWarning("Document {Document} was answered OK by a clamd that no longer passes the canaries; the answer is not recorded and the document stays pending", doc.Id);
+                failed++;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                failed++;
+                ledger.RecordFailure(doc.Id, deterministic: false);
+                log.LogError(e, "Could not record the verdict for document {Document}; it stays pending", doc.Id);
+            }
+        }
+        return (clean, failed, lost);
     }
 
     /// <summary>The database refused the verdict: another worker got there first (terminal), or the document is gone. Neither is an error.</summary>
