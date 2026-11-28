@@ -777,3 +777,10 @@ w5.3 b2051007..7ee78c0a:  database APPROVE, security APPROVE narrow. Gap 26 is c
 w3.3a 09c7491..e86781ee:  security APPROVE, frontend APPROVE narrow. W3.3b is queued for W3: the expired label for every role, the JavaScript-off card, and the f5 test reading the ZIP. F5 has no real proof until W3.3b is done.
 W6:              the Edit-tool fix to guard-proof-31.sh reset_dbs was DENIED by the auto-mode classifier ([Undermining Oversight]). W6 stopped. This is now an owner decision. The serve-guard.3.1 red and green proofs wait on it.
 Detail:          docs/reviews/closure-28nov.md.
+
+## Cycle 34 (28 Nov)
+Reviewed:       w4/totp-replay 98bd305a (TOTP replay, F3). security APPROVE; QA APPROVE narrow (totp-replay.1, 8 items); database APPROVE narrow with one HIGH for integration: on 010, portico_auth holds no table privilege, so the guard returns 42501. W4 is building totp-replay.2 (definer function, migration 015) on w4/totp-replay-on-010, from e3a7b8e2. Red 1 reproduces the 42501 (14 of 25).
+Trial 9fa0678d (98bd305a with main 63207fda, using the newly committed artifacts/supervisor/scripts): setup x2 exit 0; gate 73/79; dotnet 650/650; harness 201/300/0; served-2 181/119/0, flaky 0. served-1 was FLAKY 1 (f3 "a password alone...": axe color-contrast 2.05 on a button mid-transition, portico.css:217, which is already on main and not caused by the change). The merge is HELD until W9 fixes the axe gate (w9/axe-settle).
+w3/w8-reds:     the decision buttons fix 9dd33181 is confirmed by W8. W8 WITHDREW the shell-fixture red c8714d34 (its design was wrong, and ed75540a is the guard); W3 is deleting it with W8's words quoted. New condition for W4.3: the account name is asserted on the live page.
+Rulings:        W4 writes the 015 SQL suite without cleanup deletes (each suite gets its own database, setup.sh:41-43,114). W3's F5 proof comes first at integration step 8. W6 removes only compose project portico-w6proof (labels checked).
+GitHub:         all 78 branches are on origin (kodekinetics79/Portico, private), and every head was checked against local.
