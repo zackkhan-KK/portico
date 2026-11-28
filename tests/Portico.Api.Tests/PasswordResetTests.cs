@@ -43,10 +43,22 @@ public sealed class PasswordResetTests(PorticoFixture fx)
         return System.Web.HttpUtility.ParseQueryString(new Uri(link).Query)["token"]!;
     }
 
+    /// <summary>
+    /// These tests create about forty Lake Forest businesses. Other classes read the first page of the tenant's list (newest first, 50 rows) and expect the
+    /// fixture's own businesses on it (StaffBusinessesTests: "Alpha Coffee LLC"), so a class that runs earlier must not crowd them off it: every business made
+    /// here is back-dated, and sorts behind everything else. (Found by the reverse-order run: this class ran first and pushed the fixture to page two.)
+    /// </summary>
+    private async Task BackdateAsync(params Guid?[] businessIds)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        await db.ExecuteAsync("update business set created_at = timestamptz '2000-01-01 00:00:00+00' where id = any(@ids)", new { ids = businessIds.Where(i => i is not null).Select(i => i!.Value).ToArray() });
+    }
+
     /// <summary>An owner with a verified account and a business, the sign-in address different from the contact address.</summary>
     private async Task<BusinessSeed> OwnerAsync(string legalName)
     {
         var account = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("owner"), legalName: legalName);
+        await BackdateAsync(account.BusinessId);
         await using var db = await fx.OpenPrivilegedAsync();
         await db.ExecuteAsync("select set_config('app.tenant_id', @t, false)", new { t = fx.LakeForestId.ToString() });   // the email-change trigger needs it
         await db.ExecuteAsync("update business set contact_email = @c where id = @id", new { c = BusinessLogin.NewEmail("contact-only"), id = account.BusinessId });
@@ -167,6 +179,7 @@ public sealed class PasswordResetTests(PorticoFixture fx)
         var unclaimed = await fx.SeedBusinessAsync(fx.LakeForestId, "Unclaimed Reset Co", BusinessLogin.NewEmail("unclaimed"));
         var pending = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("pending"), status: "pending", verified: false, legalName: "Pending Reset Co");
         var suspended = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("suspended"), status: "suspended", legalName: "Suspended Reset Co");
+        await BackdateAsync(unclaimed, pending.BusinessId, suspended.BusinessId);
 
         var bodies = new List<string>();
         foreach (var path in new[] { StaffPath(unclaimed), StaffPath(pending.BusinessId!.Value), StaffPath(suspended.BusinessId!.Value), StaffPath(Guid.NewGuid()), "/api/staff/businesses/not-a-guid/password-resets" })
@@ -489,6 +502,7 @@ public sealed class PasswordResetTests(PorticoFixture fx)
         var client = Client(host);
         var owner = await OwnerAsync("Sessions End Co");
         var bystander = await fx.SeedBusinessAccountAsync(fx.LakeForestId, BusinessLogin.NewEmail("bystander"), legalName: "Bystander Co");
+        await BackdateAsync(bystander.BusinessId);
         var laptop = await BusinessLogin.SignInAsync(client, owner);
         var phone = await BusinessLogin.SignInAsync(client, owner);
         var bystanderCookie = await BusinessLogin.SignInAsync(client, bystander);
