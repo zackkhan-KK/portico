@@ -1,5 +1,12 @@
 # Surface spec: the business portal (sign-in, account, record, applications)
 
+> **Reconciled** with `surface-business-followups.md` (27 Nov, `w9/specs-3`), which now holds the **one wording** for the contact line under
+> "needs more information" and "declined", the date word and sign-in. Where this file differs, that file decides, and these rows are marked:
+> **D3** (words now in followups section 1: the tenant needs something more, plus the reference, through `_ContactLine`, as `p.meta`),
+> **D8** (the forgotten-password line has interim and final words, followups 3.3), **G4** (closed by gap 25, the staff-assisted reset) and
+> **G5** (done, `w9 shell-1`: `ViewData["FooterLeadIn"]`). D6 (`Submitted on {date}`), D9 (staff's mismatch sentence, kept as the one wording) and
+> everything else here stand unchanged.
+
 Structural half (ux-designer), then the visual half (ui-designer), merged by design-lead, 27 Nov.
 Status: READY for dispatch. No code written. Visual delta ids carry a `V-` prefix; `R` ids are requests to frontend-architect.
 
@@ -74,7 +81,7 @@ sets `Referrer-Policy: no-referrer` because `?next=` can carry a claim link (`Pa
 | Lede | "Use the email address and password for your business account. If you have been sent an invitation, open the link in that email instead: it sets your password." | BUILT `:18`. **DELTA D10** below |
 | Fields | **Email** (`type=email`, `autocomplete="username"`), **Password** (`autocomplete="current-password"`), both required | BUILT `:22-29` |
 | Button | **Sign in**; busy "Signing in…" | BUILT `:30` |
-| Forgotten password | Paragraph under the button: "Forgot your password? This site can't reset it. Contact {Tenant name} at {support email} or {support phone} and say which business you own." With neither set: "Contact {Tenant name} and say which business you own." | **DELTA D8** |
+| Forgotten password (interim; final words in followups 3.3) | Paragraph under the button: "Forgot your password? This site can't reset it. Contact {Tenant name} at {support email} or {support phone} and say which business you own." With neither set: "Contact {Tenant name} and say which business you own." | **DELTA D8** |
 
 ### 3.2 States
 
@@ -94,13 +101,13 @@ sets `Referrer-Policy: no-referrer` because `?next=` can carry a claim link (`Pa
 
 | ID | Kind | Change | Answers |
 | --- | --- | --- | --- |
-| D8 | DELTA | The forgotten-password paragraph. There is **no reset endpoint**, so the words say only that the site cannot do it and who can be asked. No link to a reset page, no "we will email you". The support email and phone come from `TenantView.SupportEmail` and `SupportPhone` (`Web/TenantView.cs:19`); the phone is a `tel:` link when it parses (`SupportPhoneHref`). | W8 ux 9 |
+| D8 | DELTA, **words in followups 3.3** | The forgotten-password paragraph. There is **no reset endpoint**, so the words say only that the site cannot do it and who can be asked. No link to a reset page, no "we will email you". The support email and phone come from `TenantView.SupportEmail` and `SupportPhone` (`Web/TenantView.cs:19`); the phone is a `tel:` link when it parses (`SupportPhoneHref`). | W8 ux 9 |
 | D9 | DELTA | Sign-in errors as specific as staff's: empty-field messages naming the field, the "don't match" sentence, and "You are not signed in" on the 429 and the fault. Staff's wording is `Assets/staff.js:235-261`. The mismatch stays ONE sentence for unknown email, wrong password, locked and suspended; the existing test `f2-claim-and-update.spec.ts:132-141` that compares the two texts must still pass. `business-portal.spec.ts:29` asserts the old sentence and changes with this. | W8 ux 9 |
 | D10 | DELTA | Lede: "...open the invitation link you were given instead: it sets your password." The mailer may be the outbox, so "in that email" is not always true (same reason as W8 ux 2). Same change in `Index.cshtml:20`. | W8 ux 2 follow-through |
 | D11 | DELTA | `Web/RequestTooLargeGuard.cs:63` says "remove or shrink the largest files". The portal takes no files. The guard takes a flag for forms with no uploads: "Nothing was saved. The most we can accept in one go is 16 KB, and what you sent was bigger. Go back, shorten what you typed, and send it again." | Found here |
 | D12 | DELTA | `ToSignIn` for a **post** (`Web/BusinessUi.cs:149`) adds `reason=unsaved`; sign-out redirects with `reason=signed-out`. The sign-in page shows the notice above. A plain signed-out visit shows nothing (it would be untrue to say a session ended). A POST that loses its session today drops what the owner typed with no word. | Found here |
-| G4 | **GAP** | The forgotten-password route ends at a person who has no tool. Staff can send an invitation only to an **unclaimed** business (`Pages/Staff/Business.cshtml.cs:72`: "This business has already claimed its record."), and nothing else resets a password. D8 is honest, but the tenant's answer to "I forgot" is manual until a decision is made. The supervisor should name who does what for the demo. No reset flow is specced (out of bounds). |
-| G5 | **GAP** | The public footer reads "Questions about this form?" (`_Layout.cshtml:115`) on the sign-in and claim pages, where it is not a form. A request to the shell owner: the lead-in comes from the page (`ViewData["FooterLead"]`), default unchanged. |
+| G4 | **GAP, closed by gap 25** (`surface-password-reset.md`) | The forgotten-password route ends at a person who has no tool. Staff can send an invitation only to an **unclaimed** business (`Pages/Staff/Business.cshtml.cs:72`: "This business has already claimed its record."), and nothing else resets a password. D8 is honest, but the tenant's answer to "I forgot" is manual until a decision is made. The supervisor should name who does what for the demo. No reset flow is specced (out of bounds). |
+| G5 | **GAP, done** (`w9 shell-1`, `ViewData["FooterLeadIn"]`) | The public footer reads "Questions about this form?" (`_Layout.cshtml:115`) on the sign-in and claim pages, where it is not a form. A request to the shell owner: the lead-in comes from the page (`ViewData["FooterLead"]`), default unchanged. |
 
 ### 3.3 Keyboard and screen reader
 
@@ -190,7 +197,7 @@ Each row (`Pages/Account/_ApplicationList.cshtml`, an ordered list):
 
 | ID | Kind | Change | Answers |
 | --- | --- | --- | --- |
-| D3 | DELTA | The contact line. Needs more information: "{Tenant name} needs something more from you. Contact them to find out what: {email}, {phone}." Declined: "If you have questions about the decision, contact {Tenant name}: {email}, {phone}." Email is `mailto:`, phone is `tel:`; each link's name is the address or number itself. No contact set: "Contact {Tenant name} to find out more." The staff note is internal and is never shown here (W3 contract endpoint 3). The line is part of the row's text so a screen reader reads it with its application. | W8 ux 3 (dependency met: the tenant setting exists, `db/seed/001_lakeforest.sql:8`) |
+| D3 | DELTA, **words in followups section 1** | The contact line. Needs more information: "{Tenant name} needs something more from you. Contact them to find out what: {email}, {phone}." Declined: "If you have questions about the decision, contact {Tenant name}: {email}, {phone}." Email is `mailto:`, phone is `tel:`; each link's name is the address or number itself. No contact set: "Contact {Tenant name} to find out more." The staff note is internal and is never shown here (W3 contract endpoint 3). The line is part of the row's text so a screen reader reads it with its application. | W8 ux 3 (dependency met: the tenant setting exists, `db/seed/001_lakeforest.sql:8`) |
 | D15 | DELTA | The status in a row is announced with its meaning: `<span class="status"><span class="visually-hidden">Status: </span>{word}</span>`. Today it is read as a bare word at the end of the row (`:13`). |
 
 | State | Page shows | Built |
