@@ -37,7 +37,9 @@ run_variant 1 ROLLBACK_FILE_015 "$WORK/down_keeps_the_grant.sql" "is not the dat
 DROP_LINE="drop function if exists consume_staff_mfa_step(uuid, uuid, bigint);"
 grep -vF "$DROP_LINE" db/rollback/015_down.sql > "$WORK/down_leaves_the_function.sql"
 cmp -s db/rollback/015_down.sql "$WORK/down_leaves_the_function.sql" && fail "the drop statement is not in 015_down.sql as written here ($DROP_LINE): the variant would prove nothing"
-run_variant 2 ROLLBACK_FILE_015 "$WORK/down_leaves_the_function.sql" "is not the database before 015" "015_down that leaves the function behind"
+# Caught even earlier than the snapshot diff: with the function left behind, 990_before_015 (the old 990) refuses to apply, because 990 raises on a
+# security-definer function that is neither pinned nor on its executable-by-nobody list.
+run_variant 2 ROLLBACK_FILE_015 "$WORK/down_leaves_the_function.sql" "990_before_015.sql failed" "015_down that leaves the function behind"
 
 # 3. the stored steps are wiped
 sed 's/^commit;$/update staff_user set mfa_last_used_step = null;\ncommit;/' db/rollback/015_down.sql > "$WORK/down_wipes_the_steps.sql"
