@@ -1,5 +1,6 @@
 ---
 name: sme-qa
+model: sonnet
 description: Read-only review of test coverage and quality on any diff. Runs on everything. Judges whether the tests actually prove the change works. Never edits code.
 tools: ["Read", "Grep", "Glob", "Bash"]
 ---
