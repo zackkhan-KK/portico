@@ -167,7 +167,7 @@ test.describe('public form: the file control', () => {
     expect(await page.title()).toMatch(/^Error: /);
     await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('What you sent is too large');
-    await expect(page.getByText(/Nothing was saved\. The most we can accept in one go is 56 MB/)).toBeVisible();
+    await expect(page.getByText(/Nothing was saved\. The most we can accept in one go is \d+ (KB|MB), and what you sent was bigger\./)).toBeVisible();      // 256 KB for this form-less body, 56 MB for one with files
     await expect(page.getByText(/browser's Back button/)).toBeVisible();
     await expect(page.getByRole('link', { name: 'Or start a new blank form' })).toHaveAttribute('href', ROUTES.publicForm(FORM));
     expect(res.text).not.toContain('10 MB');                                     // a form may allow less per file: the page says only what it knows
@@ -238,7 +238,7 @@ test.describe('public form: the file control', () => {
     await expect(input).toHaveAttribute('aria-invalid', 'true');                 // required and now empty: still not satisfied
     // ... and it says WHY, on the input itself (an invalid field with nothing read out about it is worse than none)
     await expect(page.locator('#field-documents-status')).toHaveText('This field needs a file. Choose one.');
-    expect(await input.getAttribute('aria-describedby')).toContain('field-documents-status');
+    expect(await input.getAttribute('aria-describedby')).toContain('field-documents-error');       // the reason is in the error container the input's description points at (W2.10)
 
     await input.evaluate((el) => el.removeAttribute('aria-required'));
     await input.setInputFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: mb(11) });

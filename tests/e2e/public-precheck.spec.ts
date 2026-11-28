@@ -139,7 +139,7 @@ test.describe('public form: the file size pre-check (script on)', () => {
     // The seeded form cannot be made to exceed 56 MB (5 files of 10 MB), so the cap the SERVER wrote on the form is lowered here: the script reads it from the form, never from itself.
     expect(await page.locator('form').getAttribute('data-max-total')).toBe(String(56 * MB));
     expect(await page.locator('form').getAttribute('data-total-headroom')).toBe(String(256 * 1024));
-    await page.locator('form').evaluate((f) => { (f as HTMLElement).dataset.maxTotal = String(3 * MB); });
+    await page.locator('form').evaluate((f, mb) => { (f as HTMLElement).dataset.maxTotal = String(3 * mb); }, MB);
 
     await page.locator(FIELD).setInputFiles([bytes(2 * MB, 'a.pdf'), bytes(2 * MB, 'b.pdf')]);
 
@@ -153,7 +153,7 @@ test.describe('public form: the file size pre-check (script on)', () => {
   });
 
   test('the headroom is silent: a total just under the cap but over cap minus 256 KB is refused, one just under that is accepted (check 6)', async ({ page }) => {
-    await page.locator('form').evaluate((f) => { (f as HTMLElement).dataset.maxTotal = String(3 * MB); });
+    await page.locator('form').evaluate((f, mb) => { (f as HTMLElement).dataset.maxTotal = String(3 * mb); }, MB);
 
     // cap 3 MB = 3 145 728 B; the pre-check stops at the cap less 256 KB (262 144 B) = 2 883 584 B
     await page.locator(FIELD).setInputFiles([bytes(MB + 400_000, 'a.pdf'), bytes(MB + 400_000, 'b.pdf')]);       // 2 897 152 B: under the cap, over cap minus headroom
@@ -164,13 +164,13 @@ test.describe('public form: the file size pre-check (script on)', () => {
   });
 
   test('two file fields that together exceed the cap are both marked and the summary lists the total once (check 6)', async ({ page }) => {
-    await page.locator('form').evaluate((form) => {
+    await page.locator('form').evaluate((form, mb) => {
       const wrap = document.querySelector('#field-documents')!.closest('.field')!;
       const copy = wrap.cloneNode(true) as HTMLElement;
       copy.innerHTML = copy.innerHTML.replaceAll('field-documents', 'field-extra').replaceAll('f.documents', 'f.extra');
       wrap.after(copy);
-      (form as HTMLElement).dataset.maxTotal = String(3 * MB);
-    });
+      (form as HTMLElement).dataset.maxTotal = String(3 * mb);
+    }, MB);
 
     await page.locator(FIELD).setInputFiles(bytes(2 * MB, 'a.pdf'));
     await page.locator('#field-extra').setInputFiles(bytes(2 * MB, 'b.pdf'));
@@ -253,7 +253,7 @@ test.describe('public form: the file size pre-check (script on)', () => {
     await page.locator(FIELD).setInputFiles(Array.from({ length: 6 }, (_, i) => tinyPdf(`f${i}.pdf`)));
     await a11y('state 5: too many');
 
-    await page.locator('form').evaluate((f) => { (f as HTMLElement).dataset.maxTotal = String(3 * MB); });
+    await page.locator('form').evaluate((f, mb) => { (f as HTMLElement).dataset.maxTotal = String(3 * mb); }, MB);
     await page.locator(FIELD).setInputFiles([bytes(2 * MB, 'a.pdf'), bytes(2 * MB, 'b.pdf')]);
     await a11y('state 6: the total');
   });

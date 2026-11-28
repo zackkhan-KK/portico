@@ -3,8 +3,10 @@
 // Why a filter and not just the limit: the framework's request-size limit is enforced while the BODY is read,
 // and the first thing to read it is the antiforgery check, which fails and answers 400 with no content. A
 // visitor who attached files that were too big then sees a blank page and no reason. This runs BEFORE
-// antiforgery (order 950, antiforgery is 1000) and looks only at the declared Content-Length, so it never reads
-// the body: it costs nothing and nobody can make it expensive.
+// antiforgery (order 950, antiforgery is 1000) and looks only at the declared Content-Length, so it never USES
+// the body. It does read and throw away the rest of it AFTER the 413 has been sent, within a bound (BodyDrain: at most twice
+// the limit, and never past the body deadline), because closing a connection with the body unread makes the operating system
+// reset it, and the reset can arrive before the 413 does (PILOT-READINESS gap 27).
 //
 // Limits of this guard, stated plainly: it sees the declared length. A body sent with no length (chunked) that
 // grows past the limit is still stopped by the server's own limit, and gets the framework's answer. A browser
@@ -25,8 +27,8 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
     /// <summary>A form with no files never needs more than this. Only multipart (files) may be larger.</summary>
     public const long NonMultipartLimit = 256 * 1024;
 
-    /// <summary>W2.10 red stub.</summary>
-    public static long DrainBoundFor(long limit) => limit;
+    /// <summary>How much of a refused body the server will read and throw away so its 413 can arrive (BodyDrain): twice the limit this guard enforces.</summary>
+    public static long DrainBoundFor(long limit) => 2 * limit;
 
     public int Order => 950;
     public long LimitBytes { get; } = limitBytes;
@@ -44,12 +46,27 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
 
         var assets = context.HttpContext.RequestServices.GetRequiredService<SiteAssets>();
         context.HttpContext.Response.Headers.CacheControl = "no-store";
-        context.Result = new ContentResult
+        var (raw, deadline) = PublicIntakePipeline.DrainSource(context.HttpContext);
+        context.Result = new TooLargeResult(Page(assets.CssUrl, Describe(limit), BackHref(context.HttpContext.Request)), declared, DrainBoundFor(LimitBytes), raw, deadline);
+    }
+
+    /// <summary>
+    /// The 413 page, SENT AND FINISHED, and then the rest of the body read and thrown away within a bound (BodyDrain): the answer reaches the registrant first, and the connection
+    /// closes with nothing unread, so no reset follows it (PILOT-READINESS gap 27).
+    /// </summary>
+    private sealed class TooLargeResult(string html, long declared, long drainBound, Stream? rawBody, DateTime? deadlineUtc) : IActionResult
+    {
+        public async Task ExecuteResultAsync(ActionContext context)
         {
-            StatusCode = StatusCodes.Status413PayloadTooLarge,
-            ContentType = "text/html; charset=utf-8",
-            Content = Page(assets.CssUrl, Describe(limit), BackHref(context.HttpContext.Request)),
-        };
+            var http = context.HttpContext;
+            var bytes = System.Text.Encoding.UTF8.GetBytes(html);
+            http.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            http.Response.ContentType = "text/html; charset=utf-8";
+            http.Response.ContentLength = bytes.Length;
+            await http.Response.Body.WriteAsync(bytes);
+            await http.Response.CompleteAsync();                                      // the registrant has the whole answer now
+            await BodyDrain.AfterAnswerAsync(http, declared, drainBound, rawBody, deadlineUtc);
+        }
     }
 
     /// <summary>"56 MB", "256 KB": what a person reads, rounded the way the field hints round.</summary>
@@ -96,9 +113,10 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
         <body>
         <main id="main" class="wrap" tabindex="-1">
         <h1>What you sent is too large</h1>
-        <p>Nothing was saved. The most we can accept in one go is {limit}, and what you sent was bigger.</p>
-        <p>Each file can be up to {Portico.Api.Features.Public.Attachments.AttachmentRules.FormatSize(Portico.Api.Features.Public.Attachments.AttachmentRules.HardMaxBytes)}, and you can attach up to {Portico.Api.Features.Public.Attachments.AttachmentRules.Plural(Portico.Api.Features.Public.Attachments.AttachmentRules.DefaultMaxFiles, "file")}. To fit, remove or shrink the largest files, then send the form again.</p>
-        {(backHref is null ? "" : $"<p><a href=\"{WebUtility.HtmlEncode(backHref)}\">Back to the form</a> (it starts a blank form: you will need to enter your answers and choose your files again)</p>")}
+        <p>Nothing was saved. The most we can accept in one go is {WebUtility.HtmlEncode(limit)}, and what you sent was bigger.</p>
+        <p>The size limit for each file is shown under its file box on the form. Remove or shrink the largest files, then send the form again.</p>
+        <p>To keep your answers, use your browser's Back button. Most browsers keep what you typed, but you will need to choose your files again.</p>
+        {(backHref is null ? "" : $"<p><a href=\"{WebUtility.HtmlEncode(backHref)}\">Or start a new blank form</a></p>")}
         </main>
         </body>
         </html>

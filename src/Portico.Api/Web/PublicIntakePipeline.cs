@@ -70,6 +70,12 @@ public sealed class PublicIntakePipeline(IConfiguration configuration, IHostEnvi
         request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) == true;
 
     private const string TrippedKey = "Portico.RequestBodyLimitTripped";
+    private const string RawBodyKey = "Portico.RequestBodyRaw";
+    private const string DeadlineKey = "Portico.RequestBodyDeadlineUtc";
+
+    /// <summary>The body stream exactly as the server gave it (before the limit watcher), and when the body's deadline falls: what BodyDrain needs.</summary>
+    public static (Stream? Raw, DateTime? DeadlineUtc) DrainSource(HttpContext context) =>
+        (context.Items.TryGetValue(RawBodyKey, out var raw) ? raw as Stream : null, context.Items.TryGetValue(DeadlineKey, out var due) ? due as DateTime? : null);
 
     /// <summary>
     /// Passes reads through and notes, on the request, that the server's size limit was hit while the body was being read.
@@ -129,7 +135,14 @@ public sealed class PublicIntakePipeline(IConfiguration configuration, IHostEnvi
         // header is waiting for something that never comes. (No claim about the protocol is needed: the deadline covers every method that may carry a body.)
         var mayCarryBody = !(HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method) || HttpMethods.IsOptions(context.Request.Method));
         if (mayCarryBody || context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
-            context.Request.Body = new LimitWatchingStream(context.Request.Body, context, DateTime.UtcNow + (bodyDeadline ?? TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds)));
+        {
+            // The body as the server hands it over, and when the whole body is due: what BodyDrain needs after a 413 (it reads the raw stream, which the watcher would stop at the
+            // server's limit, and it must not outlive the deadline the watcher enforces).
+            var deadline = DateTime.UtcNow + (bodyDeadline ?? TimeSpan.FromSeconds(DefaultBodyDeadlineSeconds));
+            context.Items[RawBodyKey] = context.Request.Body;
+            context.Items[DeadlineKey] = deadline;
+            context.Request.Body = new LimitWatchingStream(context.Request.Body, context, deadline);
+        }
 
         try
         {

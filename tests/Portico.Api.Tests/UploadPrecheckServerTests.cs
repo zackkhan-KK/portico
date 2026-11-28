@@ -28,7 +28,7 @@ public sealed class UploadPrecheckServerTests(PorticoFixture fx)
     [InlineData(58_720_257L, 58_720_256L, "56.1 MB")]          // one byte over the 56 MB cap
     [InlineData(512_001L, 512_000L, "501 KB")]                 // under 1 MB: KB, rounded up (500 KB is the limit)
     [InlineData(1_048_577L, 1_048_576L, "1.1 MB")]
-    [InlineData(1L, 0L, "1 KB")]                               // never "0 KB"
+    [InlineData(1_025L, 1_024L, "2 KB")]                       // a kilobyte and a byte against 1 KB: "2 KB", never "1 KB"
     public void A_size_over_its_limit_is_rounded_up_so_it_never_reads_equal_to_the_limit(long bytes, long limit, string expected)
     {
         var said = AttachmentRules.FormatSizeAgainst(bytes, limit);

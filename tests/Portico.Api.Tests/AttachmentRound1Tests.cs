@@ -180,7 +180,7 @@ public sealed class AttachmentRound1Tests : IDisposable
 
         new RequestTooLargeGuardAttribute(FormModelLimit).OnAuthorization(context);
 
-        Assert.Equal(StatusCodes.Status413PayloadTooLarge, Assert.IsType<ContentResult>(context.Result).StatusCode);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, Status(context));
     }
 
     [Fact]
@@ -200,7 +200,16 @@ public sealed class AttachmentRound1Tests : IDisposable
 
         new RequestTooLargeGuardAttribute(FormModelLimit).OnAuthorization(context);
 
-        Assert.Equal(StatusCodes.Status413PayloadTooLarge, Assert.IsType<ContentResult>(context.Result).StatusCode);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, Status(context));
+    }
+
+    /// <summary>The status the guard's result sends (the result is the page, sent and finished, then the drain: W2.10).</summary>
+    private static int Status(AuthorizationFilterContext context)
+    {
+        Assert.NotNull(context.Result);
+        context.HttpContext.Response.Body = new MemoryStream();
+        context.Result!.ExecuteResultAsync(context).GetAwaiter().GetResult();
+        return context.HttpContext.Response.StatusCode;
     }
 
     private static long FormModelLimit => Portico.Api.Pages.Register.FormModel.PostLimitBytes;

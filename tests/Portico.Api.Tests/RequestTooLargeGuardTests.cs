@@ -27,11 +27,18 @@ public sealed class RequestTooLargeGuardTests
         return new AuthorizationFilterContext(new ActionContext(http, new RouteData(), new ActionDescriptor()), []);
     }
 
-    private static string Body(AuthorizationFilterContext c)
+    /// <summary>Runs the guard's result as the pipeline would (the page is written and the response completed, then the drain is attempted: with no raw body there is none) and returns what went out.</summary>
+    private static (int Status, string? ContentType, string Html) Sent(AuthorizationFilterContext c)
     {
-        var result = Assert.IsType<ContentResult>(c.Result);
-        return result.Content!;
+        Assert.NotNull(c.Result);
+        using var body = new MemoryStream();
+        c.HttpContext.Response.Body = body;
+        c.Result!.ExecuteResultAsync(c).GetAwaiter().GetResult();
+        body.Position = 0;
+        return (c.HttpContext.Response.StatusCode, c.HttpContext.Response.ContentType, new StreamReader(body).ReadToEnd());
     }
+
+    private static string Body(AuthorizationFilterContext c) => Sent(c).Html;
 
     [Fact]
     public void A_body_over_the_limit_is_a_413_page_in_plain_words()
@@ -40,14 +47,13 @@ public sealed class RequestTooLargeGuardTests
 
         new RequestTooLargeGuardAttribute(Limit).OnAuthorization(context);
 
-        var result = Assert.IsType<ContentResult>(context.Result);
-        Assert.Equal(StatusCodes.Status413PayloadTooLarge, result.StatusCode);
-        Assert.StartsWith("text/html", result.ContentType);
-        var html = Body(context);
+        var (status, contentType, html) = Sent(context);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, status);
+        Assert.StartsWith("text/html", contentType);
         Assert.Contains("too large", html);
         Assert.Contains("Nothing was saved", html);
         Assert.Contains("256 KB", html);                    // says the limit, in words a person reads
-        Assert.Contains("remove or shrink", html);          // and what to do
+        Assert.Contains("Remove or shrink", html);          // and what to do
     }
 
     [Fact]

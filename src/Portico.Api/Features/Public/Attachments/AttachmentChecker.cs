@@ -49,14 +49,28 @@ public sealed record AttachmentRules(int MaxFiles, long MaxBytes, IReadOnlyList<
     public string Describe() =>
         $"{TypeList()} files. Up to {Plural(MaxFiles, "file")}, {FormatSize(MaxBytes)} each.";
 
-    public static string FormatSize(long bytes)
-    {
-        var mb = bytes / 1_048_576.0;
-        return mb >= 1 ? $"{(mb % 1 == 0 ? mb.ToString("0") : mb.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))} MB" : $"{Math.Max(1, bytes / 1024)} KB";
-    }
+    /// <summary>
+    /// What a person reads for a size. ONE rule, and portico.js's size() is its twin (the pre-check and the server must say the same words for the same file): under 1 MB in KB,
+    /// from 1 MB in MB with one decimal and no trailing ".0"; whole numbers only, no floating point (so the two always round alike); never "0 KB".
+    /// This one rounds to the NEAREST (a limit, a cap, a size within its limit).
+    /// </summary>
+    public static string FormatSize(long bytes) => Format(bytes, roundUp: false);
 
-    /// <summary>W2.10 red stub.</summary>
-    public static string FormatSizeAgainst(long bytes, long limit) => FormatSize(bytes);
+    /// <summary>
+    /// A file's size read against its limit: the same, but a size OVER the limit is rounded UP, so it can never read equal to the limit (10.04 MB is "10.1 MB" against "10 MB", never
+    /// "10 MB is too large for 10 MB").
+    /// </summary>
+    public static string FormatSizeAgainst(long bytes, long limit) => Format(bytes, roundUp: bytes > limit);
+
+    private static string Format(long bytes, bool roundUp)
+    {
+        const long Mb = 1_048_576;
+        var kb = Math.Max(1, roundUp ? (bytes + 1023) / 1024 : (bytes + 512) / 1024);
+        if (bytes < Mb && kb < 1024) return $"{kb} KB";
+        var tenths = roundUp ? (bytes * 10 + Mb - 1) / Mb : (bytes * 10 + Mb / 2) / Mb;      // tenths of a megabyte, in integers
+        if (tenths < 10) tenths = 10;                                                         // just under 1 MB that rounded to 1024 KB reads "1 MB"
+        return tenths % 10 == 0 ? $"{tenths / 10} MB" : $"{tenths / 10}.{tenths % 10} MB";
+    }
 
     public static string Plural(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
 
@@ -94,7 +108,7 @@ public static class AttachmentChecker
             }
             if (file.Length > rules.MaxBytes)
             {
-                errors.Add(new FieldError(field.Key, $"{name} is larger than {AttachmentRules.FormatSize(rules.MaxBytes)}. Choose a smaller file."));
+                errors.Add(new FieldError(field.Key, $"{name} is {AttachmentRules.FormatSizeAgainst(file.Length, rules.MaxBytes)}. Each file can be up to {AttachmentRules.FormatSize(rules.MaxBytes)}. Choose a smaller file."));
                 continue;
             }
 

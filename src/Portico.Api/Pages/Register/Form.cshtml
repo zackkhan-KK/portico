@@ -90,7 +90,11 @@
             <p class="lede">@form.Schema.Description</p>
         }
         <p>All fields are required unless marked optional.</p>
-        <form method="post" novalidate enctype="@(form.Schema.Fields.Any(f => f.IsFile) ? "multipart/form-data" : null)">
+        @* A form with files tells the script what the server will accept in ONE post (W9's spec P2): the cap the guard enforces and the room the answers and the form's own fields take, both
+           from the guard's own constants and never retyped in script. The pre-check stops at the cap less the headroom, so a pre-check pass never becomes a server 413. *@
+        var hasFiles = form.Schema.Fields.Any(f => f.IsFile);
+        <form method="post" novalidate enctype="@(hasFiles ? "multipart/form-data" : null)"
+              data-max-total="@(hasFiles ? FormModel.PostLimitBytes : null)" data-total-headroom="@(hasFiles ? Portico.Api.Web.RequestTooLargeGuardAttribute.NonMultipartLimit : null)">
             @Html.AntiForgeryToken()
             <input type="hidden" name="idempotency_key" value="@Model.IdempotencyKey">
             <input type="hidden" name="form_version" value="@form.Version">
