@@ -771,3 +771,9 @@ Corrections (these replace what cycles 25-29 said):
  9. The format gap: the supervisor's logs carry the sha only in head.txt, and dotnet.log:1 names a path. From now on, the repro scripts write `git rev-parse HEAD` as the first line of every log.
 10. Plan drift: the merge inputs in integration-plan.md (w2.4-scanner 2a18decf, w5.1 895b78e) get refreshed when those branches hand back their evidence heads.
 11. Found by the supervisor: its own repro scripts, run-c6.sh and served-ledger.sh, lived only in the old TMPDIR and were never committed, and the reboot has removed them. That breaks the rule that evidence comes only from committed scripts, for every supervisor trial so far. The logs that are already committed stand, because they match the workstreams' own logs. Before the next reproduction, the scripts are rewritten and committed under artifacts/supervisor/scripts/, with `git rev-parse HEAD` as the first line of every log.
+
+## Cycle 33 (28 Nov): closure reviews
+w5.3 b2051007..7ee78c0a:  database APPROVE, security APPROVE narrow. Gap 26 is closed on the branch. W5.5 (failed-job ZIP grace, Warning log, part sweep, comment) is queued for W5 and must land before integration step 6.
+w3.3a 09c7491..e86781ee:  security APPROVE, frontend APPROVE narrow. W3.3b is queued for W3: the expired label for every role, the JavaScript-off card, and the f5 test reading the ZIP. F5 has no real proof until W3.3b is done.
+W6:              the Edit-tool fix to guard-proof-31.sh reset_dbs was DENIED by the auto-mode classifier ([Undermining Oversight]). W6 stopped. This is now an owner decision. The serve-guard.3.1 red and green proofs wait on it.
+Detail:          docs/reviews/closure-28nov.md.
