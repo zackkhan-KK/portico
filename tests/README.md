@@ -57,6 +57,12 @@ by hand and defeat it, by design, and nothing here can tell a throwaway from a u
 `PGHOST=127.0.0.1 PGPORT=... PGUSER=postgres PGPASSWORD=... bin/mark-throwaway-cluster.sh` (re-running it on a marked cluster is harmless). CI marks each job's own postgres service in its own step.
 `setup.sh` therefore no longer runs on a developer's own Postgres that has other databases: use a throwaway container. `bin/dev-up.sh` never marks (see its header for the one command on its fresh volume).
 
+**The database comment is a second, smaller control, with the same model.** Every database these scripts create carries a database comment (`portico:rig-database`, or `portico:e2e-throwaway` from the provisioner), and a script drops
+or writes to only a database that carries one. A database whose name fits (`portico`, `portico_foo`) but has no such comment is somebody's, and counts as a database the rig did not make: the drop-capable scripts refuse beside it.
+CI creates its databases with `bin/create-rig-database.sh`, never a raw `create database`. **This also guards against mistakes, not against a person:** the database owner can set the comment on any database, so anyone who owns one
+can make it droppable. The drop reads existence and comment in one query, refuses on any failure or unexpected answer, and runs as one `psql` session that carries the comment condition itself; a window of a few milliseconds is left
+inside that session, and a created database is briefly uncommented between its two statements. Both are stated in the header of `bin/throwaway-guard.sh`.
+
 A marked cluster is checked again when a script is about to DROP databases: `setup.sh`, `db/tests/mutation_gate.sh` and `bin/status.sh` refuse (status.sh skips its database sections) when the cluster holds a database this rig did not
 make, that is, one that is not `postgres`, a template, or named `portico`, `portico_*`, `mg_<10-digit epoch>_<pid>_<name>` (the gate's own) or `guard_<name>_<digits>` (the guard proofs'). `bin/serve-app.sh` only creates and
 alters, so it prints a warning instead. That check is repeated immediately before EVERY drop in `setup.sh` (its `recreate()` calls `throwaway_drop_database`), not only once at the start.

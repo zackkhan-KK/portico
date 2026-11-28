@@ -8,6 +8,15 @@
 # plpgsql, a role other than the bootstrap superuser). It is a guard against MISTAKES, not against a person: anyone with superuser rights can run `comment on database postgres is '...'` by hand and
 # defeat it, by design (a script cannot tell a throwaway from a server somebody has used if the person who runs it lies). Do not mark a server that is not a throwaway.
 #
+# THE DATABASE COMMENT LAYER (a second, smaller control, with the same model). Every database a script of this rig creates carries a database comment (THROWAWAY_DB_COMMENT, or the provisioner's
+# THROWAWAY_E2E_COMMENT), and a script of this rig drops only a database that carries one. It guards against MISTAKES, not against people: the database owner can set the comment on any database
+# (`comment on database x is '...'`), so anyone who owns a database can make it droppable, and no script can tell that from the rig having made it. What it does stop is the accident: a developer's
+# own database that happens to be named like a rig one (portico, portico_foo) is not dropped, and is reported as a database this rig did not make.
+# THE WINDOW THAT REMAINS. throwaway_drop_database reads the comment, then drops in ONE psql session whose statement holds the comment condition itself, so the check and the drop are one
+# command. A window of a few milliseconds is left inside that session, between the server evaluating the condition and the drop running, and a creation is two statements (create, then comment: a
+# database cannot be created inside a transaction block), so a database made by a script that is still running is briefly uncommented. Neither can be closed from a client; both are tiny, and
+# the drop is verified afterwards (a database that is still there after a drop is reported, never assumed gone).
+#
 #   1. throwaway_refuse_unless_loopback   the connection is to THIS machine as far as the environment says: PGHOST is SET and is a loopback address, localhost or ONE unix socket directory (/...),
 #                                         with no comma in PGHOST or PGHOSTADDR (a host list "/nonexistent,db.example.com" makes libpq try the socket and then connect to the remote host over TCP),
 #                                         no PGHOSTADDR that is not loopback, no PGSERVICE or PGSERVICEFILE (a service file names any host). PGHOST must be set so that psql and the app cannot reach different
@@ -70,8 +79,11 @@ Whoever created this server for throwing away marks it:  bin/mark-throwaway-clus
 THROWAWAY_EXPECTED_DB_RE='^(portico|portico_[a-z0-9_]*|mg_[0-9]{10}_[0-9]+_[a-z0-9_]+|guard_[a-z0-9_]+_[0-9]+)$'
 THROWAWAY_DB_COMMENT='portico:rig-database'
 THROWAWAY_E2E_COMMENT='portico:e2e-throwaway'
+# UNEXPECTED means: a name that does not fit the pattern above, OR a name that fits but whose comment is neither of the rig's. A name alone proves nothing (a developer's own `portico_foo` fits), so a
+# fitting name with no comment is somebody's database and is reported like any other. Everything a script of this rig creates is commented, through throwaway_create_database, bin/create-rig-database.sh
+# (CI) or the provisioner; the one exception is the instant between a create and its comment (see THE WINDOW above).
 throwaway_unexpected_databases() {
-  psql -X -At -d postgres -c "select coalesce(string_agg(datname, ', ' order by datname), '') from pg_database where datname not in ('postgres', 'template0', 'template1') and datname !~ '$THROWAWAY_EXPECTED_DB_RE'" 2>&1
+  psql -X -At -d postgres -c "select coalesce(string_agg(datname, ', ' order by datname), '') from pg_database where datname not in ('postgres', 'template0', 'template1') and (datname !~ '$THROWAWAY_EXPECTED_DB_RE' or coalesce(shobj_description(oid, 'pg_database'), '') not in ('$THROWAWAY_DB_COMMENT', '$THROWAWAY_E2E_COMMENT'))" 2>&1
 }
 # The drop-capable scripts (setup.sh, db/tests/mutation_gate.sh, bin/status.sh) REFUSE a marked cluster that holds a database this rig did not make.
 throwaway_refuse_if_unexpected_databases() {
@@ -93,17 +105,28 @@ throwaway_refuse_unless_rig_database() {
   [[ "$c" == "$THROWAWAY_DB_COMMENT" || "$c" == "$THROWAWAY_E2E_COMMENT" ]] \
     || throwaway_refuse "database '$1' is not marked as made by this rig (comment '$THROWAWAY_DB_COMMENT'): this script writes to it. setup.sh and bin/serve-app.sh create such databases; mark one by hand only if you made it for this."
 }
-# Drop a database, immediately after (1) a fresh look at the cluster for databases this rig did not make and (2) a look at the database's own comment: one that exists WITHOUT the rig's
-# comment is somebody's, and is never dropped by a script of this repository. A database that does not exist is nothing to drop.
+# Drop a database, immediately after (1) a fresh look at the cluster for databases this rig did not make and (2) ONE query that answers both "is it there" and "what is its comment": a database
+# that exists WITHOUT the rig's comment is somebody's, and is never dropped by a script of this repository. A database that does not exist is nothing to drop.
+# FAIL CLOSED: if that query fails, or answers anything but `absent` or `present:<comment>`, the script refuses; there is no second probe whose failure could skip the comment check.
+# The drop is one psql session whose statement carries the comment condition itself (\gexec runs the DROP only for a row that still has the rig's comment), and is verified afterwards.
 throwaway_drop_database() {
   throwaway_refuse_unless_db_name "$1"
   throwaway_refuse_if_unexpected_databases
-  local c; c="$(psql -X -At -d postgres -c "select coalesce(shobj_description(oid, 'pg_database'), '') from pg_database where datname = '$1'" 2>&1)" || throwaway_refuse "cannot read database $1 (${c%%$'\n'*})."
-  if psql -X -At -d postgres -c "select 1 from pg_database where datname = '$1'" 2>/dev/null | grep -q 1; then
-    [[ "$c" == "$THROWAWAY_DB_COMMENT" || "$c" == "$THROWAWAY_E2E_COMMENT" ]] \
-      || throwaway_refuse "database '$1' exists and is not marked as made by this rig (comment '$THROWAWAY_DB_COMMENT'), so this script will not drop it. If it is disposable, drop it yourself or comment it:  psql -d postgres -c \"comment on database \\\"$1\\\" is '$THROWAWAY_DB_COMMENT'\""
-  fi
-  PGOPTIONS='-c client_min_messages=warning' psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "drop database if exists \"$1\""
+  local st; st="$(psql -X -At -d postgres -c "select case when count(*) = 0 then 'absent' else 'present:' || coalesce(max(shobj_description(oid, 'pg_database')), '') end from pg_database where datname = '$1'" 2>&1)" \
+    || throwaway_refuse "cannot read database $1 (${st%%$'\n'*}): not dropping it."
+  case "$st" in
+    absent) return 0 ;;
+    "present:$THROWAWAY_DB_COMMENT"|"present:$THROWAWAY_E2E_COMMENT") ;;
+    present:*) throwaway_refuse "database '$1' exists and is not marked as made by this rig (comment '$THROWAWAY_DB_COMMENT'), so this script will not drop it. If it is disposable, drop it yourself or comment it:  psql -d postgres -c \"comment on database \\\"$1\\\" is '$THROWAWAY_DB_COMMENT'\"" ;;
+    *) throwaway_refuse "reading database $1 gave an answer that is neither 'absent' nor 'present:<comment>' ('${st%%$'\n'*}'): not dropping it." ;;
+  esac
+  PGOPTIONS='-c client_min_messages=warning' psql -X -q -v ON_ERROR_STOP=1 -d postgres -v n="$1" -v c1="$THROWAWAY_DB_COMMENT" -v c2="$THROWAWAY_E2E_COMMENT" > /dev/null <<'SQL' \
+    || throwaway_refuse "dropping database $1 failed."
+select format('drop database %I', datname) from pg_database where datname = :'n' and shobj_description(oid, 'pg_database') in (:'c1', :'c2')
+\gexec
+SQL
+  local left; left="$(psql -X -At -d postgres -c "select count(*) from pg_database where datname = '$1'" 2>&1)" || throwaway_refuse "cannot confirm that database $1 is gone (${left%%$'\n'*})."
+  [[ "$left" == 0 ]] || throwaway_refuse "database '$1' is still there after the drop: its comment changed between the check and the drop, so it is not the rig's to drop. Nothing was removed."
 }
 # bin/serve-app.sh only creates and alters, so it WARNS instead.
 throwaway_warn_if_unexpected_databases() {
@@ -132,8 +155,8 @@ throwaway_freshness_problem() {
   # What a used server has beyond those: user types (enum, domain, range, composite), event triggers, and anything in template1 (every new database would inherit it).
   r="$(q "select count(*) from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and (t.typtype in ('e', 'd', 'r', 'm') or (t.typtype = 'c' and t.typrelid in (select oid from pg_class where relkind = 'c')))")"
   [[ "$r" == 0 ]] || { echo "its postgres database has $r user type(s)"; return; }
-  r="$(psql -X -At -d template1 -c "select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p', 'v', 'm', 'S', 'f', 'c') and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')) + (select count(*) from pg_namespace where nspname not in ('public', 'information_schema') and nspname !~ '^pg_') + (select count(*) from pg_extension where extname <> 'plpgsql') + (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema'))" 2>&1)" || { echo "cannot read template1 (${r%%$'\n'*})"; return; }
-  [[ "$r" == 0 ]] || { echo "template1 holds $r user object(s) (schemas, tables, functions or extensions): every new database would inherit them"; return; }
+  r="$(psql -X -At -d template1 -c "select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p', 'v', 'm', 'S', 'f', 'c') and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')) + (select count(*) from pg_namespace where nspname not in ('public', 'information_schema') and nspname !~ '^pg_') + (select count(*) from pg_extension where extname <> 'plpgsql') + (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema')) + (select count(*) from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and (t.typtype in ('e', 'd', 'r', 'm') or (t.typtype = 'c' and t.typrelid in (select oid from pg_class where relkind = 'c'))))" 2>&1)" || { echo "cannot read template1 (${r%%$'\n'*})"; return; }
+  [[ "$r" == 0 ]] || { echo "template1 holds $r user object(s) (schemas, tables, functions, extensions or types): every new database would inherit them"; return; }
 }
 
 # For scripts that should SKIP a part rather than stop (bin/status.sh): 0 when both parts pass, 1 otherwise, nothing printed, nothing exited.

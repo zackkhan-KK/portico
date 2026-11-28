@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# ARCHIVED FIXTURE. DO NOT RUN. A frozen copy of setup.sh from before the throwaway guard (bin/throwaway-guard.sh): it has no marker check and no loopback check, and it creates and removes databases on
+# whatever PG* points at. It exists only as an input to the mutation gate's proofs (artifacts/mutation/proofs/run-all.sh). To set up a database, run ./setup.sh from the repository root.
 # Portico — create the database, apply migrations, seed Lake Forest, run the db test suites.
 # Usage:  ./setup.sh            (uses local postgres, database "portico")
 #         DB=mydb ./setup.sh

@@ -100,9 +100,22 @@ q() { PGOPTIONS='-c client_min_messages=warning' psql -X -q -At -v ON_ERROR_STOP
 # Every database this gate creates carries the comment 'portico:rig-database' (bin/throwaway-guard.sh, THROWAWAY_DB_COMMENT) and is dropped only with it, or, if the comment is missing
 # (a create that was cut short), only when its name starts with THIS run's own prefix. A database of another name or with another comment is never dropped here.
 RIG_COMMENT='portico:rig-database'
+# A database name this gate will put in SQL: the guard's rule (bin/throwaway-guard.sh, throwaway_refuse_unless_db_name). Anything else is refused on stderr before any SQL. It returns instead of
+# exiting: drop_db runs inside the cleanup trap, where an `exit` would cancel the rest of the cleanup.
+valid_db_name() { [[ "$1" =~ ^[a-z_][a-z0-9_]{0,62}$ ]]; }
+# Existence and comment come back in ONE query (`absent`, or `present:<comment>`), so there is no second probe whose failure could skip the comment check. What drop_db does not drop, it says on stderr:
+# a silent return reads like a cleanup that worked. A database that is not there is nothing to drop, and says nothing.
 drop_db() {
-  local c; c="$(q -d "$ADMIN_DB" -c "select coalesce(shobj_description(oid, 'pg_database'), '') from pg_database where datname = '$1'" 2>/dev/null)"
-  [[ "$c" == "$RIG_COMMENT" || ( -z "$c" && "$1" == "${PREFIX}_"* ) ]] || return 0
+  valid_db_name "$1" || { echo "drop_db: refusing the invalid database name '$1'" >&2; return 1; }
+  local st; st="$(q -d "$ADMIN_DB" -c "select case when count(*) = 0 then 'absent' else 'present:' || coalesce(max(shobj_description(oid, 'pg_database')), '') end from pg_database where datname = '$1'" 2>/dev/null)" \
+    || { echo "drop_db: cannot read database $1: not dropping it" >&2; return 1; }
+  case "$st" in
+    absent) return 0 ;;
+    "present:$RIG_COMMENT") ;;
+    present:) [[ "$1" == "${PREFIX}_"* ]] || { echo "drop_db: refusing to drop $1: it has no comment and is not named after this run (${PREFIX}_)" >&2; return 0; } ;;   # a create cut short before its comment
+    present:*) echo "drop_db: refusing to drop $1: its comment is '${st#present:}', not '$RIG_COMMENT'" >&2; return 0 ;;
+    *) echo "drop_db: reading $1 gave '$st', not 'absent' or 'present:<comment>': not dropping it" >&2; return 1 ;;
+  esac
   q -d "$ADMIN_DB" -c "drop database if exists \"$1\" with (force)" >/dev/null 2>&1
 }
 
@@ -113,6 +126,7 @@ reapply_dbgrants() {   # <db>: re-apply database-level grants/revokes the migrat
 
 clone_db() {           # <source-db> <new-db>
   local i
+  valid_db_name "$1" && valid_db_name "$2" || { echo "clone_db: refusing the invalid database name '$1' or '$2'" >&2; return 1; }
   for i in 1 2 3 4 5; do
     if q -d "$ADMIN_DB" -c "create database \"$2\" template \"$1\"" -c "comment on database \"$2\" is '$RIG_COMMENT'" >/dev/null 2>&1; then
       reapply_dbgrants "$2"; return $?

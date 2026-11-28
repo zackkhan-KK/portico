@@ -117,7 +117,7 @@ jobs:
           failed=0
           run_suite() { # name file expected [extra seed]
             local name="$1" file="$2" expected="$3" extra="${4:-}" db="portico_t_$1" rc=0 passes
-            psql -q -c "create database $db" postgres
+            ../bin/create-rig-database.sh "$db"
             for f in ../db/migrations/*.sql; do $PSQL -d "$db" -f "$f"; done
             if [ -n "$extra" ]; then $PSQL -d "$db" -f "$extra"; fi
             psql -v ON_ERROR_STOP=1 -d "$db" -f "../db/tests/$file" 2>&1 | tee "$RUNNER_TEMP/$name.log" || rc=$?
@@ -142,15 +142,15 @@ jobs:
           exit "$failed"
       - name: Rollback of 008 is executable and tested (down file, then the suite must fail on ownership)
         run: |
-          psql -q -c "create database portico_t_rollback_008" postgres
+          ../bin/create-rig-database.sh portico_t_rollback_008
           ../db/tests/rollback_008_check.sh portico_t_rollback_008
       - name: Rollback of 009 is executable and tested (down file, then the suite must fail on [B1])
         run: |
-          psql -q -c "create database portico_t_rollback_009" postgres
+          ../bin/create-rig-database.sh portico_t_rollback_009
           ../db/tests/rollback_009_check.sh portico_t_rollback_009
       - name: Migrations and Lake Forest seed
         run: |
-          psql -q -c "create database portico" postgres
+          ../bin/create-rig-database.sh portico
           for f in ../db/migrations/*.sql; do $PSQL -d portico -f "$f"; done
           $PSQL -d portico -f ../db/seed/001_lakeforest.sql
       - name: Generate the synthetic dataset
