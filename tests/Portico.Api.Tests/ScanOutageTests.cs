@@ -98,6 +98,22 @@ public sealed class ScanLedgerInfrastructureTests
     }
 
     [Fact]
+    public void Clearing_the_pause_frees_a_document_whose_own_wait_has_ended_even_if_an_outage_set_a_later_pause_on_top()
+    {
+        var (ledger, _, advance) = NewLedger();
+        var doc = Guid.NewGuid();
+        ledger.Record(doc, FailureKind.Deterministic);                            // its own wait: until +60 s
+        advance(TimeSpan.FromSeconds(50));
+        ledger.Record(doc, FailureKind.Infrastructure);                           // an outage pause on top: until +110 s
+        advance(TimeSpan.FromSeconds(20));                                        // now +70 s: the file's own wait is over, the outage pause is not
+        Assert.False(ledger.MayAttempt(doc));
+
+        ledger.ClearInfrastructurePauses();                                       // clamd is back
+
+        Assert.True(ledger.MayAttempt(doc));
+    }
+
+    [Fact]
     public void A_per_file_failure_still_spends_attempts_and_still_doubles_the_wait()
     {
         var (ledger, _, advance) = NewLedger();

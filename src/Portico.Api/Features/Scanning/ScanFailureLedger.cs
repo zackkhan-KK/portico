@@ -78,8 +78,7 @@ public sealed class ScanFailureLedger
         foreach (var (id, entry) in _failures)
         {
             if (entry.InfrastructureUntil == default) continue;
-            if (entry.Counts.Attempts == 0) _failures.TryRemove(new KeyValuePair<Guid, Entry>(id, entry));
-            else _failures.TryUpdate(id, entry with { InfrastructureUntil = default }, entry);
+            _failures.TryUpdate(id, entry with { InfrastructureUntil = default }, entry);      // an entry with no attempt of its own is then free (MayAttempt: no attempts, no pause); Forget removes it with the verdict
         }
     }
 
