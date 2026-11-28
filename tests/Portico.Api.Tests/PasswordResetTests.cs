@@ -14,6 +14,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Dapper;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Portico.Api.Features.Staff;
 using Portico.Api.Infrastructure.Auth;
 using Portico.Api.Tests.Infrastructure;
 
@@ -460,6 +463,76 @@ public sealed class PasswordResetTests(PorticoFixture fx)
             Assert.DoesNotContain(token, line);
             Assert.DoesNotContain(NewPassword, line);
         });
+    }
+
+    [Fact]
+    public async Task The_reset_audit_rows_carry_the_owners_address_and_browser_and_the_request_row_is_written_as_the_admin()
+    {
+        using var host = Host();
+        var client = Client(host);
+        var owner = await OwnerAsync("Forensics Co");
+        var token = await IssueAsync(host, client, owner);
+        await BusinessLogin.SignInAsync(client, owner);                                     // a live session, so the session_revoked row exists too
+        using var request = new HttpRequestMessage(HttpMethod.Post, CompletePath) { Content = JsonContent.Create(new { token, password = NewPassword }) };
+        request.Headers.Add("X-Test-Remote-Ip", "198.51.100.7");
+        request.Headers.TryAddWithoutValidation("User-Agent", "ForensicsBrowser/2.0 (test)");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.SendAsync(request)).StatusCode);
+
+        await using var db = await fx.OpenPrivilegedAsync();
+        var rows = (await db.QueryAsync<(string Action, string? Ip, string? UserAgent)>("""
+            select action, host(ip), user_agent from audit_event
+            where tenant_id = @t and ((action = 'auth.password_reset' and entity_id = @account)
+                                   or (action = 'auth.session_revoked' and after->>'reason' = 'password_reset' and after->>'account_id' = @accountText))
+            """, new { t = fx.LakeForestId, account = owner.Id, accountText = owner.Id.ToString() })).ToList();
+        Assert.Equal(["auth.password_reset", "auth.session_revoked"], rows.Select(r => r.Action).Order().ToArray());
+        Assert.All(rows, r =>
+        {
+            Assert.Equal("198.51.100.7", r.Ip);
+            Assert.Equal("ForensicsBrowser/2.0 (test)", r.UserAgent);
+        });
+        var requested = await db.QuerySingleAsync<(string ActorType, Guid? ActorId)>(
+            "select actor_type, actor_id from audit_event where tenant_id = @t and action = 'auth.password_reset_requested' and entity_id = @account", new { t = fx.LakeForestId, account = owner.Id });
+        Assert.Equal(("staff", (Guid?)fx.LakeAdmin.Id), requested);                          // who made the link is the actor column's answer, not only the payload's
+    }
+
+    /// <summary>Counts how often the route reaches the throttle: a refusal at the gate must never get this far.</summary>
+    private sealed class CountingThrottle(IConfiguration config, TimeProvider clock) : PasswordResetThrottle(config, clock)
+    {
+        public int Acquisitions;
+        public override Acquisition TryAcquire(Guid tenant, Guid staff, Guid business)
+        {
+            Interlocked.Increment(ref Acquisitions);
+            return base.TryAcquire(tenant, staff, business);
+        }
+    }
+
+    [Fact]
+    public async Task A_reviewer_is_refused_by_the_route_itself_before_the_throttle_is_asked_and_an_admin_is_not()
+    {
+        // The database refuses a reviewer too (insufficient_role), so the status code alone cannot tell the route's own gate from the function's. What only the gate
+        // does is refuse BEFORE a portico_auth connection and a throttle slot are spent; this counts the throttle.
+        CountingThrottle? throttle = null;
+        using var host = new PorticoApiFactory(fx.AppConnectionString)
+        {
+            ExtraServices = services =>
+            {
+                foreach (var d in services.Where(d => d.ServiceType == typeof(PasswordResetThrottle)).ToList()) services.Remove(d);
+                services.AddSingleton<PasswordResetThrottle>(sp => throttle = new CountingThrottle(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<TimeProvider>()));
+            },
+        };
+        var client = Client(host);
+        var owner = await OwnerAsync("Gate Count Co");
+        var reviewer = await StaffLogin.SignInAsync(client, fx.LakeReviewer);
+        var viewer = await StaffLogin.SignInAsync(client, fx.LakeViewer);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await BusinessLogin.PostAsync(client, StaffPath(owner.BusinessId!.Value), null, reviewer)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await BusinessLogin.PostAsync(client, StaffPath(owner.BusinessId!.Value), null, viewer)).StatusCode);
+        Assert.Equal(0, throttle?.Acquisitions ?? 0);
+
+        var admin = await StaffLogin.SignInAsync(client, fx.LakeAdmin);                          // the control: an admin does reach it, so the counter is not vacuous
+        Assert.Equal(HttpStatusCode.Accepted, (await BusinessLogin.PostAsync(client, StaffPath(owner.BusinessId!.Value), null, admin)).StatusCode);
+        Assert.Equal(1, throttle!.Acquisitions);
     }
 
     // ------------------------------------------------------------------------------------------------------------ owner: the page's look-up

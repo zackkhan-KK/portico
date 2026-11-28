@@ -210,7 +210,7 @@ select pg_temp.s010_true(
       'begin_business_login(uuid,citext)', 'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)',
       'record_auth_event(uuid,text,citext,inet,jsonb)', 'record_business_login_failure(uuid,uuid)',
       'record_login_attempt(uuid,text,citext,boolean,inet)', 'record_staff_login_failure(uuid,uuid)',
-      'register_business_account(uuid,text,text)', 'reset_business_password(uuid,text,text)',
+      'register_business_account(uuid,text,text)', 'reset_business_password(uuid,text,text,inet,text)',
       'resolve_business_login(uuid,citext)', 'resolve_staff_login(uuid,citext)',
       'session_create(uuid,text,inet,text,text)', 'session_validate(uuid,text)', 'token_consume(uuid,text,text,boolean)',
       'token_issue(uuid,text,text,uuid,citext)']))

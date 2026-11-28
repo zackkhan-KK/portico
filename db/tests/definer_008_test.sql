@@ -89,7 +89,7 @@ with expected(fn) as (
     'register_business_account(uuid,text,text)',
     'record_app_auth_event(uuid,text,citext,inet,jsonb)',
     -- 014 (exercised in db/tests/password_reset_014_test.sql)
-    'reset_business_password(uuid,text,text)'])
+    'reset_business_password(uuid,text,text,inet,text)'])
 ), actual(fn) as (
   select p.oid::regprocedure::text
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace

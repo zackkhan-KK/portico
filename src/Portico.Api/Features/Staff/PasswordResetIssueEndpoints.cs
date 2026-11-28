@@ -37,7 +37,7 @@ namespace Portico.Api.Features.Staff;
 /// settings (PasswordResets:PerBusinessCooldownSeconds, default 600; PasswordResets:PerStaffPerHour, default 30). One instance, in memory:
 /// the deployment requirement of InvitationThrottle applies (one API instance until a shared store exists, PILOT-READINESS gap 9).
 /// </summary>
-public sealed class PasswordResetThrottle(IConfiguration config, TimeProvider clock) : InvitationThrottle(config, clock, "PasswordResets");
+public class PasswordResetThrottle(IConfiguration config, TimeProvider clock) : InvitationThrottle(config, clock, "PasswordResets");   // not sealed: a test counts how often the route reaches it
 
 public sealed class PasswordResetIssueEndpoints : IEndpointModule
 {

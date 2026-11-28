@@ -249,12 +249,12 @@ select pg_temp.p014_true(
   '[T4] the link lives exactly one hour, and the expiry returned is the one stored');
 select pg_temp.p014_true(
   (select count(*) from audit_event where tenant_id = :'ta'::uuid and action = 'auth.password_reset_requested'
-     and entity_type = 'business_account' and entity_id = :'ac_owner'::uuid and actor_type = 'system') = 1
+     and entity_type = 'business_account' and entity_id = :'ac_owner'::uuid and actor_type = 'staff' and actor_id = :'st_admin'::uuid) = 1
   and (select array_agg(k order by k) from audit_event e, jsonb_object_keys(e.after) k
         where e.tenant_id = :'ta'::uuid and e.action = 'auth.password_reset_requested') = array['business_id', 'expires_at', 'staff_id', 'via']
   and (select e.after->>'staff_id' from audit_event e where e.tenant_id = :'ta'::uuid and e.action = 'auth.password_reset_requested') = :'st_admin'
   and (select e.after->>'via' from audit_event e where e.tenant_id = :'ta'::uuid and e.action = 'auth.password_reset_requested') = 'staff',
-  '[T5] one auth.password_reset_requested row, naming the admin and the business, with exactly via, staff_id, business_id and expires_at');
+  '[T5] one auth.password_reset_requested row, written AS the admin (actor_type staff, actor_id), naming the admin and the business, with exactly via, staff_id, business_id and expires_at');
 select pg_temp.p014_true(
   not exists (select 1 from audit_event e where e.tenant_id = :'ta'::uuid and e.action = 'auth.password_reset_requested'
               and (e.after::text like '%' || :'h1' || '%' or e.after::text ilike '%@p014.test%' or e.before is not null)),
@@ -340,16 +340,16 @@ declare ta uuid := current_setting('t014.ta')::uuid; msg text; st text; seen tex
 begin
   for i in 1 .. 4 loop
     msg := null; st := null;
-    begin perform reset_business_password(ta, current_setting('t014.h2'), bad[i]);
+    begin perform reset_business_password(ta, current_setting('t014.h2'), bad[i], null, null);
     exception when others then msg := sqlerrm; st := sqlstate; end;
     seen := seen || coalesce(st, '') || ':' || coalesce(msg, '') || ';';
   end loop;
   msg := null; st := null;
-  begin perform reset_business_password(ta, current_setting('t014.h2'), null);
+  begin perform reset_business_password(ta, current_setting('t014.h2'), null, null, null);
   exception when others then msg := sqlerrm; st := sqlstate; end;
   seen := seen || coalesce(st, '') || ':' || coalesce(msg, '') || ';';
   msg := null; st := null;
-  begin perform reset_business_password(ta, 'not-a-hash', '$argon2id$new');
+  begin perform reset_business_password(ta, 'not-a-hash', '$argon2id$new', null, null);
   exception when others then msg := sqlerrm; st := sqlstate; end;
   seen := seen || coalesce(st, '') || ':' || coalesce(msg, '') || ';';
   perform set_config('t014.refused_hashes', seen, false);
@@ -367,7 +367,11 @@ set role portico_auth;
 do $t$
 declare r uuid;
 begin
-  r := reset_business_password(current_setting('t014.ta')::uuid, current_setting('t014.h2'), '$argon2id$v=19$new-owner');
+  -- the owner's own request: its address and browser go in and come out on both audit rows [C13]. The password_changed_at it sets must be the moment of the
+  -- change, not the start of this transaction: t0 is taken, time passes, then the reset runs [C14].
+  perform set_config('t014.t0', now()::text, false);
+  perform pg_sleep(0.05);
+  r := reset_business_password(current_setting('t014.ta')::uuid, current_setting('t014.h2'), '$argon2id$v=19$new-owner', '203.0.113.9'::inet, 'ResetBrowser/1.0 (test)');
   perform set_config('t014.reset_account', r::text, false);
 end $t$;
 reset role;
@@ -410,12 +414,25 @@ select pg_temp.p014_true(
                    or e.after::text like '%argon2%' or e.after::text ilike '%new-owner%')),
   '[C10] no audit row holds a token hash, an address or a password hash');
 
+-- Forensics: the owner's address and browser are on BOTH rows the reset writes.
+select pg_temp.p014_true(
+  (select count(*) from audit_event e
+   where e.tenant_id = :'ta'::uuid and e.action = 'auth.password_reset' and e.entity_id = :'ac_owner'::uuid
+     and e.ip = '203.0.113.9'::inet and e.user_agent = 'ResetBrowser/1.0 (test)') = 1
+  and (select count(*) from audit_event e
+   where e.tenant_id = :'ta'::uuid and e.action = 'auth.session_revoked' and e.after->>'reason' = 'password_reset' and e.after->>'account_id' = :'ac_owner'
+     and e.ip = '203.0.113.9'::inet and e.user_agent = 'ResetBrowser/1.0 (test)') = 1,
+  '[C13] both audit rows the reset wrote (auth.password_reset and auth.session_revoked) carry the owner''s address and browser');
+select pg_temp.p014_true(
+  (select a.password_changed_at > current_setting('t014.t0')::timestamptz from business_account a where a.id = :'ac_owner'::uuid),
+  '[C14] password_changed_at is the moment of the change (clock_timestamp), not the start of the transaction: a session issued after the transaction began is still older than it');
+
 -- Once only.
 set role portico_auth;
 do $t$
 declare msg text; st text;
 begin
-  begin perform reset_business_password(current_setting('t014.ta')::uuid, current_setting('t014.h2'), '$argon2id$second-use');
+  begin perform reset_business_password(current_setting('t014.ta')::uuid, current_setting('t014.h2'), '$argon2id$second-use', null, null);
   exception when others then msg := sqlerrm; st := sqlstate; end;
   if st is distinct from '22023' or msg is distinct from 'token_invalid' then
     raise exception 'FAIL [C11] a used link worked again: % %', st, coalesce(msg, '(accepted)'); end if;
@@ -461,7 +478,7 @@ begin
     exception when others then msg := sqlerrm; st := sqlstate; end;
     seen_l := seen_l || coalesce(st, '') || ':' || coalesce(msg, '(accepted)') || ';';
     msg := null; st := null;
-    begin perform reset_business_password(ta, hs[i], '$argon2id$attempt');
+    begin perform reset_business_password(ta, hs[i], '$argon2id$attempt', null, null);
     exception when others then msg := sqlerrm; st := sqlstate; end;
     seen_r := seen_r || coalesce(st, '') || ':' || coalesce(msg, '(accepted)') || ';';
   end loop;
@@ -491,7 +508,7 @@ set role portico_auth;
 do $t$
 declare msg text; st text;
 begin
-  begin perform reset_business_password(current_setting('t014.tb')::uuid, current_setting('t014.h7'), '$argon2id$cross-tenant');
+  begin perform reset_business_password(current_setting('t014.tb')::uuid, current_setting('t014.h7'), '$argon2id$cross-tenant', null, null);
   exception when others then msg := sqlerrm; st := sqlstate; end;
   if st is distinct from '22023' or msg is distinct from 'token_invalid' then
     raise exception 'FAIL [D5] tenant B used tenant A''s live link: % %', st, coalesce(msg, '(accepted)'); end if;
@@ -501,7 +518,7 @@ begin
   if st is distinct from '22023' or msg is distinct from 'token_invalid' then
     raise exception 'FAIL [D5] tenant B looked up tenant A''s live link: % %', st, coalesce(msg, '(accepted)'); end if;
   msg := null; st := null;
-  begin perform reset_business_password(current_setting('t014.ta')::uuid, current_setting('t014.h7'), '$argon2id$cross-tenant');   -- naming A while the context is B
+  begin perform reset_business_password(current_setting('t014.ta')::uuid, current_setting('t014.h7'), '$argon2id$cross-tenant', null, null);   -- naming A while the context is B
   exception when others then msg := sqlerrm; st := sqlstate; end;
   if st is distinct from '42501' or msg is distinct from 'tenant_mismatch' then
     raise exception 'FAIL [D5] a call naming tenant A under tenant B''s context was not tenant_mismatch: % %', st, coalesce(msg, '(accepted)'); end if;
@@ -523,7 +540,7 @@ set role portico_app;
 do $t$
 declare msg text; st text;
 begin
-  begin perform reset_business_password(current_setting('t014.ta')::uuid, current_setting('t014.hy'), '$argon2id$app');
+  begin perform reset_business_password(current_setting('t014.ta')::uuid, current_setting('t014.hy'), '$argon2id$app', null, null);
   exception when others then msg := sqlerrm; st := sqlstate; end;
   if st is distinct from '42501' or msg not like 'permission denied for function reset_business_password%' then
     raise exception 'FAIL [P1] portico_app called reset_business_password: % %', st, coalesce(msg, '(accepted)'); end if;
@@ -536,15 +553,16 @@ begin
 end $t$;
 reset role;
 select pg_temp.p014_true(
-  not has_function_privilege('portico_app', 'reset_business_password(uuid,text,text)', 'execute')
-  and has_function_privilege('portico_auth', 'reset_business_password(uuid,text,text)', 'execute')
-  and not has_function_privilege('public', 'reset_business_password(uuid,text,text)', 'execute')
-  and exists (select 1 from role_execute_pin where role_name = 'portico_auth' and signature = 'reset_business_password(uuid,text,text)')
-  and not exists (select 1 from role_execute_pin where role_name = 'portico_app' and signature = 'reset_business_password(uuid,text,text)'),
-  '[P2] reset_business_password is pinned to portico_auth alone (and executable by no one else)');
+  not has_function_privilege('portico_app', 'reset_business_password(uuid,text,text,inet,text)', 'execute')
+  and has_function_privilege('portico_auth', 'reset_business_password(uuid,text,text,inet,text)', 'execute')
+  and not has_function_privilege('public', 'reset_business_password(uuid,text,text,inet,text)', 'execute')
+  and exists (select 1 from role_execute_pin where role_name = 'portico_auth' and signature = 'reset_business_password(uuid,text,text,inet,text)')
+  and not exists (select 1 from role_execute_pin where role_name = 'portico_app' and signature = 'reset_business_password(uuid,text,text,inet,text)')
+  and to_regprocedure('reset_business_password(uuid,text,text)') is null,                  -- no older overload is left behind
+  '[P2] reset_business_password is pinned to portico_auth alone (and executable by no one else), and exists in one signature only');
 select pg_temp.p014_true(
   (select pg_get_userbyid(p.proowner) = 'portico_definer' and p.prosecdef and 'search_path=pg_catalog, public, pg_temp' = any (p.proconfig)
-   from pg_proc p where p.oid = 'reset_business_password(uuid,text,text)'::regprocedure),
+   from pg_proc p where p.oid = 'reset_business_password(uuid,text,text,inet,text)'::regprocedure),
   '[P3] reset_business_password is a security definer owned by portico_definer with the pinned search_path');
 select pg_temp.p014_true(
   has_column_privilege('portico_definer', 'business_account', 'password_hash', 'update')
@@ -591,6 +609,16 @@ select pg_temp.p014_true(
   (select count(*) from claim_token where token_hash = :'hz' and recipient_email = 'claim-regression@p014.test') = 1
   and exists (select 1 from audit_event where tenant_id = :'ta'::uuid and action = 'claim.invited' and after->>'invited_by_staff_id' = :'st_review'),
   '[O4] the claim invitation wrote its claim_token and its claim.invited row as before');
+
+-- The index the status read leans on, and the constraint's validation (the pre-check that names the offending rows runs in rollback_014_check.sh, where a
+-- database can be made to fail the file: psql cannot read the error of a file that aborts its own transaction).
+select pg_temp.p014_true(
+  exists (select 1 from pg_indexes where schemaname = 'public' and tablename = 'auth_token' and indexname = 'auth_token_account_purpose_created_idx'
+            and indexdef like '%(account_id, purpose, created_at DESC)%'),
+  '[X1] the status read''s index exists: auth_token (account_id, purpose, created_at desc)');
+select pg_temp.p014_true(
+  (select convalidated from pg_constraint where conname = 'auth_token_reset_expiry_max_1h' and conrelid = 'public.auth_token'::regclass),
+  '[X2] the one-hour constraint is VALIDATED (it was added NOT VALID and validated behind a count of the offending rows)');
 
 -- 014 is re-runnable: applying it again changes no function body and no ACL.
 select md5(string_agg(p.oid::regprocedure::text || ':' || coalesce(p.proacl::text, '') || ':' || md5(p.prosrc), ',' order by p.oid::regprocedure::text)) as ap_before
