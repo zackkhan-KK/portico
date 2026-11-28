@@ -25,6 +25,9 @@ public sealed class RequestTooLargeGuardAttribute(long limitBytes) : Attribute, 
     /// <summary>A form with no files never needs more than this. Only multipart (files) may be larger.</summary>
     public const long NonMultipartLimit = 256 * 1024;
 
+    /// <summary>W2.10 red stub.</summary>
+    public static long DrainBoundFor(long limit) => limit;
+
     public int Order => 950;
     public long LimitBytes { get; } = limitBytes;
 
