@@ -8,7 +8,7 @@
 # step (which is derived from those lines) and prints one summary line per step. EXPECTED-FAIL GATES: the long clamd outage (`PROOF_DOWN_PROBES=30`, an outage of about 150 s) is known to FAIL
 # until W2.9 (an infrastructure failure must not spend a scan attempt): it is run as a gate that must FAIL until PROOF_W29 is set to the W2.9 sha, and must then PASS. A gate that does the
 # wrong thing fails the run.
-# Every log is scanned for the local account and host names before the run says it is done (deploy/proof/privacy-scan.sh).
+# Every log it wrote is scanned for the local account and host names before the run says it is done (deploy/proof/privacy-scan.sh over artifacts/w6/deploy-1).
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 LOGF=""; [[ "${1:-}" == --log ]] && LOGF="${2:?--log needs a file}"
@@ -26,7 +26,15 @@ step() {   # step <expect: pass|fail> <label> <command...>: run it; an expected-
   if [[ "$expect" == pass ]]; then [[ $rc -eq 0 ]] && say "ok            $label" || { say "FAILED        $label (exit $rc)"; tail -3 /tmp/claude-run-all.step | sed 's/^/                /'; fails=$((fails + 1)); }
   else [[ $rc -ne 0 ]] && say "ok (red)     $label: failed as expected" || { say "GATE WRONG    $label: expected to FAIL (W2.9 is not in this tree) and it passed"; fails=$((fails + 1)); }; fi
 }
+stepnm() {   # stepnm <log file> <label> <command...>: a step whose honest answer may be NOT MEASURED (the host cannot show it). PASS if it passes; "ok (NOT MEASURED)" if its log says NOT MEASURED and no FAIL; anything else is wrong.
+  local lf="$1" label="$2"; shift 2
+  "$@" > /tmp/claude-run-all.step 2>&1; local rc=$?
+  if [[ $rc -eq 0 ]]; then say "ok            $label"
+  elif grep -q 'NOT MEASURED' "$lf" 2>/dev/null && ! grep -qE '^[A-Z][A-Z0-9 -]*: FAIL' "$lf"; then say "NOT MEASURED  $label ($(grep -m1 'NOT MEASURED' "$lf" | cut -c1-150))"
+  else say "FAILED        $label (exit $rc)"; fails=$((fails + 1)); fi
+}
 T=deploy/proof/run-tier.sh
+OUTD=artifacts/w6/deploy-1
 step pass "t0 config (static rules, 14 mutants, the legacy overlay refused)"        "$T" t0 config
 step pass "t0 up migrate-twice migrate-checks seed-once pool-budget"                  "$T" t0 up migrate-twice migrate-checks seed-once pool-budget
 step pass "t0 refuse and the no-init red"                                              "$T" t0 refuse refuse-no-init
@@ -40,7 +48,9 @@ if [[ -n "${PROOF_W29:-}" ]]; then
 else
   step fail "t1 clamd-down LONG (outage ~150 s): EXPECTED-FAIL GATE until W2.9"        env PROOF_LOG_SUFFIX=-long PROOF_DOWN_PROBES=30 "$T" t1 up provision clamd-down
 fi
-step pass "t3 up proxy-form proxy (w1.1e; form pages measured or NOT MEASURED)"       "$T" t3 up proxy-form proxy
+step pass "t3 up proxy (w1.1e: the per-client key follows X-Forwarded-For through the proxy; TLS, headers, 408)"  "$T" t3 up proxy
+stepnm "$OUTD/t3-proxy-form.txt" "t3 proxy-form (w1.1e: a form page behind the proxy: measured or NOT MEASURED)"   "$T" t3 proxy-form
+stepnm "$OUTD/t3-proxy-host.txt" "t3 proxy-host (host-network Caddy, the production path; NOT MEASURED where the host cannot show it)" "$T" t3 proxy-host
 step pass "t4 up provision scanner-separation scanner-canary clamd-down"              "$T" t4 up provision scanner-separation scanner-canary clamd-down
 if [[ -n "${PROOF_W29:-}" ]]; then
   PROOF_REF_T4="$PROOF_W29"; export PROOF_REF_T4
@@ -49,6 +59,6 @@ else
   step fail "t4 clamd-down LONG: EXPECTED-FAIL GATE until W2.9"                        env PROOF_LOG_SUFFIX=-long PROOF_DOWN_PROBES=30 "$T" t4 up provision clamd-down
 fi
 deploy/proof/prove.sh down > /dev/null 2>&1
-step pass "privacy scan of every committed log"                                       deploy/proof/privacy-scan.sh artifacts/w6
+step pass "privacy scan of every log this driver wrote (artifacts/w6/deploy-1; other slices' logs are not this driver's to scan or touch)" deploy/proof/privacy-scan.sh "$OUTD"
 say; [[ $fails -eq 0 ]] && say "RUN ALL: PASS ($fails step(s) wrong)" || say "RUN ALL: FAIL ($fails step(s) wrong)"
 [[ $fails -eq 0 ]]

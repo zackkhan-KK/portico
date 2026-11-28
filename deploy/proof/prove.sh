@@ -86,6 +86,9 @@ playwright_ledger() {   # authz + e2e in ledger mode, then the skip-ledger check
   ( cd "$ROOT/tests" && npx playwright test --project=authz --project=e2e 2>&1 | sed -E 's/ \([0-9.]+m?s\)//' | tail -6
     echo "---- skips:check"; npm run -s skips:check -- test-results/results.json 2>&1 | tail -4; echo "skips:check exit=${PIPESTATUS[0]}" )
 }
+nonlimited() {    # the status a request gets when it is NOT limited, read from a flood's own output ("60 404 10 429 "): the first 3-digit code that is not 429
+  grep -oE '[0-9]{3}' <<< "$1" | grep -v 429 | head -1
+}
 flood() {         # flood <n> <curl args...>: n requests, a count of each status
   local n="$1"; shift; for _ in $(seq 1 "$n"); do curl -sk -o /dev/null -w '%{http_code}\n' "$@"; done | sort | uniq -c | tr '\n' ' '
 }
@@ -144,7 +147,9 @@ case "$step" in
       echo; echo "### services"; dc ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}'
       echo; echo "### migrate"; dc logs migrate 2>&1 | sed 's/^migrate-1  | //'
       # The one-shot job holds the superuser password in its environment for as long as its (exited) container exists: it is removed once the stack is up (deploy-1.3 item 11).
-      dc rm -f migrate > /dev/null 2>&1; echo "migrate container after the stack is up: $(docker ps -a --filter "name=${PROJECT}-migrate" --format '{{.Names}}' | grep -c . | tr -d ' ') (removed)"
+      migbefore="$(docker ps -a --filter "name=${PROJECT}-migrate" --format '{{.Names}}' | grep -c . || true)"
+      dc rm -f migrate > /dev/null 2>&1; migleft="$(docker ps -a --filter "name=${PROJECT}-migrate" --format '{{.Names}}' | grep -c . || true)"
+      echo "migrate containers: $migbefore before removal, $migleft after"
       echo; echo "### app container hardening"
       docker inspect -f 'user={{.Config.User}} read_only={{.HostConfig.ReadonlyRootfs}} cap_drop={{.HostConfig.CapDrop}} security_opt={{.HostConfig.SecurityOpt}} init={{.HostConfig.Init}} health={{.State.Health.Status}}' "${PROJECT}-app-1"
       init="$(docker inspect -f '{{.HostConfig.Init}}' "${PROJECT}-app-1")"; echo "HostConfig.Init on the RUNNING app container: $init"
@@ -167,7 +172,10 @@ case "$step" in
       px="$(docker inspect -f '{{.State.Status}}' "${PROJECT}-proxy-1" 2>/dev/null)"; dbp="$(nc -z 127.0.0.1 "$DBPORT" && echo open || echo closed)"; tlsp="$(nc -z 127.0.0.1 "$PORT" && echo open || echo closed)"
       echo "proxy container: ${px:-none}; proxy HTTPS port $PORT: $tlsp; published database port $DBPORT: $dbp"
       [[ -n "${PROOF_DIRECT_TLS:-}" ]] && { echo "topology: DIRECT TLS (this tree cannot sit behind a TLS proxy yet: gap 24); the proxy is not part of it"; px=running; }
-      [[ "$init" == true && "$(app_health)" == healthy && "$px" == running && "$tlsp" == open && "$dbp" == open ]] && echo "UP: PASS (every service is up, the proxy answers on its port, and the running app has HostConfig.Init=true)" || echo "UP: FAIL (app health $(app_health), HostConfig.Init=$init, proxy ${px:-none}, ports $tlsp/$dbp)"
+      lab_ok=1; [[ -n "${PORTICO_ARCHIVE_SHA:-}" && "$lab" == "$PORTICO_ARCHIVE_SHA" ]] || lab_ok=0
+      [[ "$init" == true && "$(app_health)" == healthy && "$px" == running && "$tlsp" == open && "$dbp" == open && "$migleft" == 0 && $lab_ok -eq 1 ]] \
+        && echo "UP: PASS (every service is up, the proxy answers on its port, HostConfig.Init=true on the running app, the image label equals the tree's archive sha256, and the one-shot migrate container is gone: $migbefore -> $migleft)" \
+        || echo "UP: FAIL (app health $(app_health), HostConfig.Init=$init, proxy ${px:-none}, ports $tlsp/$dbp, migrate containers left $migleft, image label ${lab:-none} vs ${PORTICO_ARCHIVE_SHA:-unknown})"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 
@@ -196,21 +204,23 @@ case "$step" in
     {
       header
       sup="$(envval POSTGRES_PASSWORD)"; app="$(envval PORTICO_APP_PASSWORD)"; bad=0
-      try() {   # try <label> <expected exit> <env assignments...>: one throwaway migrate container with the stack's own environment, then the named variables overridden
-        local label="$1" want="$2"; shift 2
+      try() {   # try <label> <expected exit> <reason regex the output must show> <env assignments...>: one throwaway migrate container with the stack's own environment, then the named variables overridden
+        local label="$1" want="$2" reason="$3"; shift 3
         out="$(dc run --rm --no-deps "$@" migrate 2>&1)"; rc=$?
         echo "-- $label: exit $rc; $(echo "$out" | grep -m1 -E '^migrate:|migrate ok' | cut -c1-160)"
         [[ "$rc" == "$want" || ( "$want" == nonzero && "$rc" != 0 ) ]] || { echo "   UNEXPECTED (wanted exit $want)"; bad=$((bad + 1)); }
+        # the REASON, not only the exit code: a refusal for some other cause (a database that is down, a typo) must not count
+        grep -qE "$reason" <<< "$out" && echo "   reason shown: yes ($reason)" || { echo "   REASON NOT SHOWN (wanted: $reason)"; bad=$((bad + 1)); }
       }
       echo "### PGPASSWORD (the superuser) is held to the role rules"
-      try "placeholder superuser password"            nonzero -e PGPASSWORD=CHANGE_ME_CHANGE_ME_1234
-      try "short superuser password"                  nonzero -e PGPASSWORD=short
-      try "superuser password equal to the app role's" nonzero -e "PGPASSWORD=$app"
+      try "placeholder superuser password"            nonzero 'migrate: the password for the postgres superuser \(PGPASSWORD\) is still the placeholder' -e PGPASSWORD=CHANGE_ME_CHANGE_ME_1234
+      try "short superuser password"                  nonzero 'migrate: the password for the postgres superuser \(PGPASSWORD\) is shorter than 16 characters' -e PGPASSWORD=short
+      try "superuser password equal to the app role's" nonzero 'migrate: two logins share a password' -e "PGPASSWORD=$app"
       echo; echo "### the same checks on the role passwords"
-      try "placeholder app password"                  nonzero -e PORTICO_APP_PASSWORD=CHANGE_ME_CHANGE_ME_1234
-      try "app password equal to the superuser's"     nonzero -e "PORTICO_APP_PASSWORD=$sup"
+      try "placeholder app password"                  nonzero 'migrate: the password for portico_app is still the placeholder' -e PORTICO_APP_PASSWORD=CHANGE_ME_CHANGE_ME_1234
+      try "app password equal to the superuser's"     nonzero 'migrate: two logins share a password' -e "PORTICO_APP_PASSWORD=$sup"
       echo; echo "### the real configuration still migrates"
-      try "real passwords" 0
+      try "real passwords" 0 'migrate ok: [0-9]+ migration files'
       echo; echo "### RED: the script as reviewed in round 1 (w6/deploy-1) put the role password on psql's command line, and did not look at PGPASSWORD"
       old="$(git -C "$ROOT" show 4281fecf:deploy/migrate.sh | grep -v '^ *#')"
       echo "old script, non-comment lines with 'psql ... -v pw=': $(grep -c -- '-v pw=' <<< "$old"); lines that check PGPASSWORD for a placeholder or length: $(grep -c 'PGPASSWORD' <<< "$old" | tr -d ' ') (only the required-variable test)"
@@ -312,7 +322,8 @@ case "$step" in
       for i in $(seq 1 "$nprobes"); do
         r="$(probe)"; st="$(psql_db -c "select scan_status from submission_document where id = '$doc'")"
         echo "  probe $i: $(jget status <<< "$r") $(jget error.code <<< "$r") bytes=$(jget bytes <<< "$r") is_the_uploaded_file=$(jget is_the_uploaded_file <<< "$r") scan_status=$st"
-        [[ "$(jget status <<< "$r")" == 403 && "$(jget is_the_uploaded_file <<< "$r")" == false && "$st" != clean ]] || { served=$((served + 1)); fail=1; }
+        # a probe counts as a refusal only if it is a 403 with the error code `document_not_released` (not some other 403, such as an expired session), is not the file, and the row is not clean
+        [[ "$(jget status <<< "$r")" == 403 && "$(jget error.code <<< "$r")" == document_not_released && "$(jget is_the_uploaded_file <<< "$r")" == false && "$st" != clean ]] || { served=$((served + 1)); fail=1; }
         sleep 5
       done
       echo "probes that were not a clean 403 refusal: $served of $nprobes"
@@ -674,18 +685,25 @@ case "$step" in
       echo; echo "### HSTS on every HTTPS response"
       h="$(client "$net" "curl -sk -D - -o /dev/null $R https://lakeforest.localhost/ | tr -d '\r'")"; echo "$h" | grep -i -E '^(HTTP|strict-transport)'; grep -qi '^strict-transport-security: max-age=31536000; includeSubDomains' <<< "$h" && ok "HSTS: ok" || no "HSTS: missing"
       echo; echo "### TLS 1.2 and up (TLS 1.0 and 1.1 refused, 1.2 and 1.3 accepted)"
+      # POSITIVE CONTROL: the same client, with the same flags, handshakes with a server that DOES allow TLS 1.0 (a throwaway openssl s_server). Without it, a refusal below could be the client's own.
+      ctl=portico-w6proof-tls10; docker rm -f "$ctl" > /dev/null 2>&1
+      docker run -d --rm --name "$ctl" --network "$net" alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf sh -c 'apk add --no-cache openssl >/dev/null 2>&1; openssl req -x509 -newkey rsa:2048 -nodes -keyout /k.pem -out /c.pem -days 1 -subj /CN=x 2>/dev/null; exec openssl s_server -accept 4433 -cert /c.pem -key /k.pem -tls1 -cipher "ALL:@SECLEVEL=0" -www' > /dev/null
+      for _ in $(seq 1 30); do client "$net" "curl -sk -m 3 -o /dev/null --ciphers 'DEFAULT:@SECLEVEL=0' --tlsv1.0 --tls-max 1.0 https://$ctl:4433/" > /dev/null 2>&1 && break; sleep 2; done
+      cr="$(client "$net" "curl -sk -m 5 -o /dev/null -w '%{http_code}' --ciphers 'DEFAULT:@SECLEVEL=0' --tlsv1.0 --tls-max 1.0 https://$ctl:4433/ 2>&1; echo \" curl exit \$?\"")"; docker rm -f "$ctl" > /dev/null 2>&1
+      echo "TLS 1.0 positive control (the same curl against a server that allows TLS 1.0): $cr"
+      if grep -q 'curl exit 0' <<< "$cr"; then ok "TLS 1.0 positive control: the client CAN speak TLS 1.0, so a refusal below is the proxy's"; else no "TLS 1.0 positive control FAILED: the client cannot speak TLS 1.0 at all, so the refusals below mean nothing"; fi
       for v in 1.0 1.1; do
         o="$(client "$net" "curl -sk -o /dev/null -w '%{http_code}' --ciphers 'DEFAULT:@SECLEVEL=0' --tlsv$v --tls-max $v $R https://lakeforest.localhost/ 2>&1; echo \" curl exit \$?\"")"; echo "TLS $v: $o"
         grep -q 'curl exit 0' <<< "$o" && no "TLS $v: ACCEPTED" || ok "TLS $v: refused (the handshake failed)"
       done
       for v in 1.2 1.3; do o="$(client "$net" "curl -sk -o /dev/null -w '%{http_code}' --tlsv$v --tls-max $v $R https://lakeforest.localhost/ 2>&1")"; echo "TLS $v (the client is held to exactly that version): $o"; [[ "$o" == 200* ]] && ok "TLS $v: accepted" || no "TLS $v: refused"; done
       echo; echo "### the proxy OVERWRITES forwarded headers (the echo backend prints what it received; the client sent invented values)"
-      cip="$(docker run --rm --network "$net" --entrypoint sh "portico-app:$TAG" -c "hostname -i")"
-      o="$(client "$net" "curl -sk $R -H 'X-Forwarded-For: 6.6.6.6, 7.7.7.7' -H 'X-Forwarded-Proto: http' -H 'X-Forwarded-Host: evil.example' -H 'Forwarded: for=6.6.6.6;proto=http' https://lakeforest.localhost/")"
-      echo "backend received: $o"
-      echo "a fresh client's own address (the client above is another container on the same subnet): $cip"
-      grep -q 'xff=6.6.6.6\|xff=.*6.6.6.6' <<< "$o" && no "the spoofed X-Forwarded-For survived" || ok "spoofed X-Forwarded-For: gone"
-      [[ "$o" == *"xff=$(echo "${pxip%.*}").*"* || "$o" =~ xff=[0-9.]+\ proto=https\ host=lakeforest.localhost\ fwd=$ ]] && ok "forwarded headers: one address, https, the real host, no Forwarded header" || no "forwarded headers: not as expected"
+      # The client prints ITS OWN address first, in the same container that makes the request, so the address the backend received can be compared with the real one.
+      both="$(client "$net" "echo ip=\$(hostname -i | awk '{print \$1}'); curl -sk $R -H 'X-Forwarded-For: 6.6.6.6, 7.7.7.7' -H 'X-Forwarded-Proto: http' -H 'X-Forwarded-Host: evil.example' -H 'Forwarded: for=6.6.6.6;proto=http' https://lakeforest.localhost/")"
+      cip="$(sed -n 's/^ip=//p' <<< "$both" | head -1)"; o="$(grep -v '^ip=' <<< "$both")"
+      echo "the client's own address: $cip"; echo "backend received: $o"
+      grep -q '6\.6\.6\.6\|7\.7\.7\.7\|evil\.example' <<< "$o" && no "a client-supplied forwarded value survived" || ok "spoofed X-Forwarded-For, -Proto, -Host and Forwarded: all gone"
+      [[ -n "$cip" && "$o" == "xff=$cip proto=https host=lakeforest.localhost fwd=" ]] && ok "forwarded headers are exactly: the REAL client address ($cip), https, the real host, no Forwarded header" || no "forwarded headers are not exactly the real client address, https, the host and nothing else"
       echo; echo "### the body cap: 1 MiB passes, 57 MiB (past 56 MiB) is refused 413"
       o1="$(client "$net" "head -c 1048576 /dev/zero > /tmp/b; curl -sk -o /dev/null -w '%{http_code}' $R -X POST --data-binary @/tmp/b https://lakeforest.localhost/")"; echo "1 MiB body: $o1"
       o2="$(client "$net" "head -c 59768832 /dev/zero > /tmp/b; curl -sk -o /dev/null -w '%{http_code}' $R -X POST --data-binary @/tmp/b https://lakeforest.localhost/")"; echo "57 MiB body: $o2"
@@ -724,7 +742,8 @@ case "$step" in
       echo "app Http__TrustedProxies: $(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${PROJECT}-app-1" | grep -E '^Http__TrustedProxies__' | tr '\n' ' ')"
       a="$(flood 70 -H "$h" -H 'X-Forwarded-For: 203.0.113.10' "$url")"; b="$(flood 1 -H "$h" -H 'X-Forwarded-For: 203.0.113.20' "$url")"
       echo "70 requests as A (203.0.113.10): $a"; echo "1 request as B (203.0.113.20): $b"
-      grep -q 429 <<< "$a" && ! grep -q 429 <<< "$b" && echo "GREEN holds: A is limited, B is served (the key follows X-Forwarded-For from the gateway)" || { echo "GREEN did NOT hold"; bad=$((bad + 1)); }
+      nl="$(nonlimited "$a")"; bs="$(grep -oE '[0-9]{3}' <<< "$b" | head -1)"
+      grep -q 429 <<< "$a" && [[ -n "$nl" && "$bs" == "$nl" ]] && echo "GREEN holds: A is limited, B got exactly the answer an unlimited request gets ($nl, not 429): the key follows X-Forwarded-For from the gateway" || { echo "GREEN did NOT hold"; bad=$((bad + 1)); }
       echo; echo "### THROUGH THE PROXY (the reference Caddyfile at 172.28.0.250): two client containers on the edge network; a spoofed X-Forwarded-For must change nothing"
       dc up -d --no-deps --force-recreate app > /dev/null 2>&1; wait_health healthy 150
       cb="$(docker run -d --rm --network "${PROJECT}_edge" --entrypoint sleep "portico-app:$TAG" 600)"
@@ -733,7 +752,7 @@ case "$step" in
       ca="$(docker run --rm --network "${PROJECT}_edge" --entrypoint sh "portico-app:$TAG" -c "for i in \$(seq 1 70); do curl -sk -o /dev/null -w '%{http_code}\n' $R -H 'X-Forwarded-For: $cbip' https://$th/api/auth/probe; done | sort | uniq -c | tr '\n' ' '")"
       cbo="$(docker exec "$cb" sh -c "curl -sk -o /dev/null -w '%{http_code}' $R https://$th/api/auth/probe")"
       echo "client A, 70 requests, each claiming to be client B ($cbip): $ca"; echo "client B, 1 request, honest: $cbo"
-      grep -q 429 <<< "$ca" && [[ "$cbo" != 429 ]] && echo "PROXY KEY holds: A exhausted ITS OWN budget despite claiming to be B; B was served (the proxy overwrote the header, the app trusted the proxy)" || { echo "PROXY KEY did NOT hold"; bad=$((bad + 1)); }
+      grep -q 429 <<< "$ca" && [[ -n "$(nonlimited "$ca")" && "$cbo" == "$(nonlimited "$ca")" ]] && echo "PROXY KEY holds: A exhausted ITS OWN budget despite claiming to be B; B got exactly the unlimited answer ($cbo, not 429) (the proxy overwrote the header, the app trusted the proxy)" || { echo "PROXY KEY did NOT hold"; bad=$((bad + 1)); }
       docker rm -f "$cb" > /dev/null 2>&1
       echo; echo "### a body that does not arrive within the deadline is cut by the proxy: one byte, then nothing, through the proxy (INTAKE_BODY_DEADLINE_SECONDS=$(envval INTAKE_BODY_DEADLINE_SECONDS))"
       t0=$(date +%s)
@@ -751,7 +770,7 @@ print(f"{data} after {time.time() - t0:.1f}s")
 PY
 )"; el=$(( $(date +%s) - t0 ))
       echo "slow body: $o (wall $el s)"
-      [[ $el -ge 15 && $el -le 35 ]] && echo "slow body cut after about $el s, near the $(envval INTAKE_BODY_DEADLINE_SECONDS) s deadline: ok" || { echo "slow body NOT cut near the deadline"; bad=$((bad + 1)); }
+      [[ $el -ge 15 && $el -le 35 && "$o" == *" 408 "* ]] && echo "slow body answered 408 after about $el s, near the $(envval INTAKE_BODY_DEADLINE_SECONDS) s deadline: ok" || { echo "slow body NOT cut near the deadline"; bad=$((bad + 1)); }
       echo; [[ $bad -eq 0 ]] && echo "PROXY: PASS" || echo "PROXY: FAIL ($bad)"
     } 2>&1 | sanitise > "$LOG"
     finish ;;
@@ -812,6 +831,56 @@ PY
       dc up -d --no-deps --force-recreate scanner > /dev/null 2>&1; wait_health healthy 240 "$sc"; state
       g2=0; [[ "$(docker inspect -f '{{.State.Status}}' "$sc")" == running && "$(docker inspect -f '{{.RestartCount}}' "$sc")" == 0 ]] && g2=1
       echo; [[ $g1 -eq 1 && $r -eq 1 && $g2 -eq 1 ]] && echo "SCANNER CANARY: PASS (starts with AlertEncrypted yes; exits 1 with it off and says why; starts again once it is back)" || echo "SCANNER CANARY: FAIL (green $g1, red $r, green again $g2)"
+    } 2>&1 | sanitise > "$LOG"
+    finish ;;
+
+  proxy-host)
+    # THE PRODUCTION PROXY PATH (deploy-1.3 item 4): the reference Caddy on the HOST network, in front of 127.0.0.1:APPPORT (the published port), trusting ONLY the edge gateway. In production
+    # the proxy is a process on the VM; the app then sees the bridge gateway as its peer. Measured here: the peer the app really sees (read from the app's own /proc/net/tcp while a request is
+    # in flight), then GREEN (trust = the gateway: two clients through the published port get separate budgets) and RED (trust removed: one shared budget).
+    # On Docker Desktop (macOS) the "host" network is the Linux VM's, not the Mac's, and the published port is bound by Docker Desktop's own proxy: if the proxy cannot be started or cannot reach the
+    # app, or the app does not see the gateway, the result is NOT MEASURED with the reason, never PASS. The operator's version of this step is deploy/proof/pilot-preflight.sh on the pilot VM.
+    ensure_env
+    {
+      header
+      th="lakeforest.$(envval PORTICO_BASE_DOMAIN)"; hp=portico-w6proof-hostproxy; nm=0
+      echo "docker: $(docker version --format '{{.Server.Os}}, server {{.Server.Version}}'); $(docker info --format '{{.OperatingSystem}}' 2>/dev/null)"
+      caddy_img="$(sed -n 's/^    image: \(caddy:2@sha256:[0-9a-f]*\)$/\1/p' "$ROOT/deploy/compose.proof.yaml")"
+      gw="$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "${PROJECT}_edge" 2>/dev/null)"; echo "edge gateway: ${gw:-unknown}; trusted proxy (app env): $(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${PROJECT}-app-1" 2>/dev/null | grep '^Http__TrustedProxies__0=' | cut -d= -f2)"
+      docker rm -f "$hp" > /dev/null 2>&1
+      docker run -d --rm --name "$hp" --network host -v "$ROOT/deploy/proxy/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$DIR/certs:/certs:ro" \
+        -e PORTICO_BASE_DOMAIN="$(envval PORTICO_BASE_DOMAIN)" -e PORTICO_CERT_FILE=/certs/cert.pem -e PORTICO_KEY_FILE=/certs/key.pem -e PORTICO_UPSTREAM="127.0.0.1:$APPPORT" \
+        -e PORTICO_BODY_SECONDS="$(envval INTAKE_BODY_DEADLINE_SECONDS)" -e PORTICO_BODY_MAX=56MiB "$caddy_img" > "$DIR/hostproxy.id" 2> "$DIR/hostproxy.err"; sleep 4
+      if [[ "$(docker inspect -f '{{.State.Running}}' "$hp" 2>/dev/null)" != true ]]; then
+        echo "PROXY HOST: NOT MEASURED (the host-network proxy did not start: $(head -c 200 "$DIR/hostproxy.err" | tr '\n' ' ')$(docker logs "$hp" 2>&1 | tail -2 | tr '\n' ' '))"; exit 0
+      fi
+      HC=(docker run --rm --network host curlimages/curl:8.10.1)
+      code="$("${HC[@]}" -sk -m 8 -o /dev/null -w '%{http_code}' --resolve "$th:443:127.0.0.1" "https://$th/api/auth/probe" 2>&1 || true)"
+      echo "a host-network client through the host-network proxy: status $code"
+      if [[ "$code" == 000 || -z "$code" ]]; then docker rm -f "$hp" > /dev/null 2>&1; echo "PROXY HOST: NOT MEASURED (the host-network proxy answered nothing: on Docker Desktop its network is the VM's and the published port is not reachable from it as 127.0.0.1:$APPPORT, or host networking is off; the Linux behaviour is only measurable on a Linux host: run deploy/proof/pilot-preflight.sh there)"; exit 0; fi
+      echo; echo "### the peer the app sees: a request held open through the proxy, the app's own established connections read from /proc/net/tcp"
+      ( (printf 'a'; sleep 14) | "${HC[@]}" -sk -m 20 -o /dev/null --resolve "$th:443:127.0.0.1" -X POST -H 'Transfer-Encoding: chunked' -H 'Content-Type: application/json' -T - "https://$th/api/auth/staff/login" > /dev/null 2>&1 ) &
+      held=$!; sleep 5
+      peers="$(docker exec "${PROJECT}-app-1" bash -c 'while read -r sl local remote st rest; do [[ "$st" == 01 && "${local##*:}" == 1F90 ]] && { h="${remote%%:*}"; printf "%d.%d.%d.%d\n" 0x${h:6:2} 0x${h:4:2} 0x${h:2:2} 0x${h:0:2}; }; done < /proc/net/tcp' 2>&1 | sort -u | tr '\n' ' ')"
+      wait "$held" 2> /dev/null
+      echo "peers of the app's port 8080 while the request was in flight: ${peers:-none}"
+      if grep -qw -- "$gw" <<< "$peers"; then echo "the app sees the edge GATEWAY ($gw) as its peer: yes (so Http__TrustedProxies__0 = the gateway is the right and only entry)"; else echo "the app does NOT see the gateway as its peer (saw: ${peers:-none})"; nm=$((nm + 1)); fi
+      udirect() { "${HC[@]}" sh -c "for i in \$(seq 1 70); do curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: $th' -H 'X-Forwarded-For: $1' http://127.0.0.1:$APPPORT/api/auth/probe; done | sort | uniq -c | tr '\n' ' '"; }
+      bad=0
+      echo; echo "### GREEN: trust = the gateway only. Two clients through the published port (the way the host proxy reaches it): separate budgets"
+      a="$(udirect 203.0.113.10)"; b="$("${HC[@]}" -s -o /dev/null -w '%{http_code}' -H "Host: $th" -H 'X-Forwarded-For: 203.0.113.20' "http://127.0.0.1:$APPPORT/api/auth/probe")"
+      echo "70 requests as A: $a"; echo "1 request as B: $b"; nl="$(nonlimited "$a")"
+      grep -q 429 <<< "$a" && [[ -n "$nl" && "$b" == "$nl" ]] && echo "GREEN holds: A limited, B got exactly the unlimited answer ($nl)" || { echo "GREEN did NOT hold"; bad=$((bad + 1)); }
+      echo; echo "### RED: the gateway is not trusted (Http__TrustedProxies__0 = 172.28.0.77): one shared budget"
+      PORTICO_TRUSTED_PROXY=172.28.0.77 dc up -d --no-deps --force-recreate app > /dev/null 2>&1; wait_health healthy 150
+      a="$(udirect 203.0.113.10)"; b="$("${HC[@]}" -s -o /dev/null -w '%{http_code}' -H "Host: $th" -H 'X-Forwarded-For: 203.0.113.20' "http://127.0.0.1:$APPPORT/api/auth/probe")"
+      echo "70 requests as A: $a"; echo "1 request as B: $b"
+      grep -q 429 <<< "$a" && [[ "$b" == 429 ]] && echo "RED holds: B refused too (the claimed address was ignored)" || { echo "RED did NOT hold"; bad=$((bad + 1)); }
+      dc up -d --no-deps --force-recreate app > /dev/null 2>&1; wait_health healthy 150
+      docker rm -f "$hp" > /dev/null 2>&1
+      echo; if [[ $nm -ne 0 ]]; then echo "PROXY HOST: NOT MEASURED (the app did not see the edge gateway as its peer on this host: on Docker Desktop the peer is the VM's; Linux is measured by pilot-preflight.sh)"
+      elif [[ $bad -eq 0 ]]; then echo "PROXY HOST: PASS (on this host: the app sees the gateway; green separate budgets; red one shared budget). Linux is NOT claimed: run pilot-preflight.sh on the pilot VM"
+      else echo "PROXY HOST: FAIL ($bad)"; fi
     } 2>&1 | sanitise > "$LOG"
     finish ;;
 
