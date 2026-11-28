@@ -42,7 +42,7 @@ public sealed class PasswordResetThrottle(IConfiguration config, TimeProvider cl
 public sealed class PasswordResetIssueEndpoints : IEndpointModule
 {
     private sealed record Issued(Guid TokenId, DateTime ExpiresAt, string Email, string LegalName);
-    private sealed record Status(DateTime? ResetLastSentAt);
+    private sealed record Status(DateTime? ResetLastSentAt, string Address);
 
     public void Map(IEndpointRouteBuilder app)
     {
@@ -57,14 +57,23 @@ public sealed class PasswordResetIssueEndpoints : IEndpointModule
     private static async Task<IResult> StatusAsync(string id, RequestDb db, CancellationToken ct)
     {
         if (!Guid.TryParse(id, out var businessId)) return NotFound();
-        // No tenant filter: row-level security scopes both reads to this tenant, so another tenant's business is simply not there.
+        // No tenant filter: row-level security scopes the reads to this tenant, so another tenant's business is simply not there.
+        // The SAME "can a link be sent?" rule as token_issue (an account that is active and has verified its address), so this answers 404 exactly where
+        // the send does and a business that cannot be sent to never has an address read out. The address is the account's SIGN-IN address (the one the
+        // mail goes to, and the one the staff confirmation names before sending), never the business contact address. Admin only (RequireStaff).
         var status = await db.QuerySingleOrDefaultAsync<Status>("""
-            select (select max(t.created_at) from auth_token t where t.account_id = b.account_id and t.purpose = 'password_reset') as reset_last_sent_at
+            select (select max(t.created_at) from auth_token t where t.account_id = a.id and t.purpose = 'password_reset') as reset_last_sent_at,
+                   a.email::text as address
             from business b
-            where b.id = @businessId and b.account_id is not null
+            join business_account a on a.id = b.account_id
+            where b.id = @businessId and a.status = 'active' and a.email_verified_at is not null
             """, new { businessId }, ct);
         if (status is null) return NotFound();
-        return Results.Ok(new { reset_last_sent_at = status.ResetLastSentAt is { } at ? (DateTime?)DateTime.SpecifyKind(at, DateTimeKind.Utc) : null });
+        return Results.Ok(new
+        {
+            reset_last_sent_at = status.ResetLastSentAt is { } at ? (DateTime?)DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
+            address = status.Address,
+        });
     }
 
     private static async Task<IResult> CreateAsync(

@@ -491,7 +491,10 @@ paths:
       security: [{ staffSession: [] }]
       description: >
         Min role staff_admin. `reset_last_sent_at` is null when no link was ever made, so the page can show the 10 minute cooldown at load
-        without a failed click. 404 not_found when the business is not in this tenant or has no account.
+        without a failed click. `address` is the account's SIGN-IN address, the one a link would be mailed to (never the business contact
+        address), so the confirmation can name it before anything is sent; only an administrator receives it. 404 not_found, the same single
+        answer as the POST, when no link could be sent: an unknown id, another tenant's business, no account yet, an account that is not
+        active and verified. No address is ever returned for those.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200":
@@ -659,9 +662,10 @@ components:
         expires_at: { type: string, format: date-time, description: When the invitation (or reset link) stops working. }
     PasswordResetStatus:
       type: object
-      required: [reset_last_sent_at]
+      required: [reset_last_sent_at, address]
       properties:
         reset_last_sent_at: { type: [string, "null"], format: date-time, description: When the most recent reset link for this owner was made; null when none was. }
+        address: { type: string, format: email, description: The owner account's sign-in address, which a reset link is mailed to. Administrators only. }
     PasswordResetVerified:
       type: object
       required: [valid]
