@@ -14,7 +14,7 @@ random loopback port, marked with `bin/mark-throwaway-cluster.sh`; dotnet uses T
   `green-1-decision-hidden-served.log` is the same run before the pin: it shows the ledger refusing an unpinned pass.
 - Mutant `mutants/decision-actions-not-hidden.patch`: `mutant-decision-actions-not-hidden.log`. The target test is the only failure (181 passed).
 
-## 2. sdet-shell-fixture: DISPROVED (the test is wrong; not edited)
+## 2. sdet-shell-fixture: DISPROVED, then WITHDRAWN by W8 and deleted (5832d543)
 
 - Its committed red log was a Docker-unreachable run: no assertion ever executed. The real run is `red-2-shell-fixture-dotnet.log`. All 3 tests fail,
   and only on these differences: the rail is `/register` + `Reports` against `/staff/submissions`; there is no `role="search"` (1 against 0); the command bar has no search and no account.
@@ -26,13 +26,15 @@ random loopback port, marked with `bin/mark-throwaway-cluster.sh`; dotnet uses T
   directly by `tests/e2e/staff-queue.spec.ts` (`a11y('queue populated…')`, `detail populated`, `decision form open`).
 - The differences are tracked work, not a fixture defect. Staff search is post-v1 debt (`docs/NOTES.md` §7). The account name is W4.3 ux 7
   (`docs/coordination/w9-to-w4-staff-account-name.md`).
-- Nothing in the shell or the fixture needs to change. `ConsoleShellFixtureParityTests` is the only red in `full-dotnet.log` (625 of 628). Removing it is the supervisor's decision.
+- Nothing in the shell or the fixture needs to change. `ConsoleShellFixtureParityTests` was the only red in `full-dotnet.log` (625 of 628).
+- W8 withdrew it (the quote is in the message of 5832d543), and 5832d543 deletes it and its Docker-only `red.log`. After that commit the whole suite is 625 of 625 (`full-dotnet-after-withdrawal.log`).
 
 ## Suites at the head
 
 | Run | Result | Log |
 | --- | --- | --- |
-| dotnet, whole suite | 625 passed, 3 failed (the 3 disproved parity tests) | `full-dotnet.log` |
+| dotnet, whole suite, before the withdrawal | 625 passed, 3 failed (the 3 disproved parity tests) | `full-dotnet.log` |
+| dotnet, whole suite, after 5832d543 | 625 of 625 passed, 0 failed | `full-dotnet-after-withdrawal.log` |
 | served CI app job (authz + e2e, ledger) | 182 passed, 119 skipped, 0 failed, skips:check exit 0 | `final-served.log` |
 | harness project | 194 passed | `harness.log` |
 
