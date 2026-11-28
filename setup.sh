@@ -58,6 +58,7 @@ SUITES=(
   "sessions_010|sessions_010_test.sql|184|"
   "control_coverage|control_coverage_test.sql|187|"
   "write_split_009|write_split_009_test.sql|77|"
+  "password_reset_014|password_reset_014_test.sql|50|"
 )
 
 # Registration guard: every *_test.sql in the suite directory must be in SUITES, so a new
@@ -196,6 +197,24 @@ else
   summary+=("$(printf '  %-16s %s' rollback_010 'FAILED')")
   echo "---- rollback_010: output (database $rdb10 kept for inspection) ----" >&2
   echo "$rollback10_out" >&2
+fi
+
+# The rollback of 014 (with 990) is part of the tool: everything before 014 and the 990 as it was, snapshot, apply 014 and 990 TWICE (suite green),
+# run 990_down, 014_down and 990_before_014 (each down twice), require the snapshot to be IDENTICAL (function bodies, EXECUTE pins, grants,
+# constraints), then re-apply and require the suite green with the same count. Own database, fresh.
+rdb14="${DB}_t_rollback_014"
+recreate "$rdb14"
+set +e
+rollback14_out="$(bash db/tests/rollback_014_check.sh "$rdb14" 2>&1)"
+rollback14_status=$?
+set -e
+if [[ $rollback14_status -eq 0 ]]; then
+  summary+=("$(printf '  %-16s %s' rollback_014 'restores the pre-014 state exactly; chain applies twice')")
+else
+  failed=1
+  summary+=("$(printf '  %-16s %s' rollback_014 'FAILED')")
+  echo "---- rollback_014: output (database $rdb14 kept for inspection) ----" >&2
+  echo "$rollback14_out" >&2
 fi
 
 # 990 with portico_scanner PRESENT (db/tests/grants_990_scanner_check.sh): the whole chain and 990 three times, on a cluster where a later

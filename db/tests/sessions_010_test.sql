@@ -206,11 +206,12 @@ select pg_temp.s010_true(
       = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_app'),
   '[E2] portico_app may execute exactly its pinned definer functions (nine)');
 select pg_temp.s010_true(
-  (select count(*) = 14 and bool_and(signature = any (array[
+  (select count(*) = 15 and bool_and(signature = any (array[
       'begin_business_login(uuid,citext)', 'begin_staff_login(uuid,citext)', 'claim_business(uuid,text)',
       'record_auth_event(uuid,text,citext,inet,jsonb)', 'record_business_login_failure(uuid,uuid)',
       'record_login_attempt(uuid,text,citext,boolean,inet)', 'record_staff_login_failure(uuid,uuid)',
-      'register_business_account(uuid,text,text)', 'resolve_business_login(uuid,citext)', 'resolve_staff_login(uuid,citext)',
+      'register_business_account(uuid,text,text)', 'reset_business_password(uuid,text,text)',
+      'resolve_business_login(uuid,citext)', 'resolve_staff_login(uuid,citext)',
       'session_create(uuid,text,inet,text,text)', 'session_validate(uuid,text)', 'token_consume(uuid,text,text,boolean)',
       'token_issue(uuid,text,text,uuid,citext)']))
    from role_execute_pin where role_name = 'portico_auth')
@@ -218,7 +219,7 @@ select pg_temp.s010_true(
        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.prosecdef and has_function_privilege('portico_auth', p.oid, 'execute'))
       = (select array_agg(signature order by signature) from role_execute_pin where role_name = 'portico_auth'),
-  '[E3] portico_auth may execute exactly its pinned definer functions (fourteen)');
+  '[E3] portico_auth may execute exactly its pinned definer functions (fifteen)');
 select pg_temp.s010_true(
   not exists (select 1 from role_execute_pin where role_name = 'portico_app' and signature in
                 ('session_create(uuid,text,inet,text,text)', 'token_issue(uuid,text,text,uuid,citext)', 'register_business_account(uuid,text,text)',

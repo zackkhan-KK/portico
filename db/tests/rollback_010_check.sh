@@ -87,7 +87,8 @@ cmp -s "$SNAP/before.txt" "$SNAP/during.txt" && fail "the snapshot did not chang
 
 # 3. down, newest first, each twice
 # ROLLBACK_FILE_010 overrides 010_down.sql; it exists only to prove this check goes red against a deficient rollback.
-for down in db/rollback/990_down.sql "${ROLLBACK_FILE_010:-db/rollback/010_down.sql}"; do
+# Newest first: 014 (gap 25) replaced two of 010's functions and added one, so it goes before 010 does.
+for down in db/rollback/990_down.sql db/rollback/014_down.sql "${ROLLBACK_FILE_010:-db/rollback/010_down.sql}"; do
   quiet -f "$down" || fail "$down failed"
   quiet -f "$down" || fail "$down is not idempotent"
 done

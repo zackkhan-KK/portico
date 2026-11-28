@@ -64,7 +64,8 @@ public sealed partial class ArchitectureTests
     // mint sessions and claim links. The type and its data source, the route group that opens it, the sign-in endpoints, and
     // the startup guard that checks the connection is what it claims to be, and the staff claim-invitation endpoint (W1.1c).
     private static readonly string[] MayNameAuthDb =
-        ["AuthDb.cs", "ApiRouting.cs", "StaffAuthEndpoints.cs", "BusinessAuthEndpoints.cs", "ClaimInvitationEndpoints.cs", "DbRoleGuard.cs"];
+        ["AuthDb.cs", "ApiRouting.cs", "StaffAuthEndpoints.cs", "BusinessAuthEndpoints.cs", "ClaimInvitationEndpoints.cs", "DbRoleGuard.cs",
+         "BusinessPasswordResetEndpoints.cs", "PasswordResetIssueEndpoints.cs"];   // gap 25: the owner's look-up and reset, and the admin's issue
 
     [GeneratedRegex(@"\b(AuthDb|AuthDataSource)\b|FromKeyedServices\s*\(\s*""auth""|GetRequiredKeyedService<[^>]*>\s*\(\s*""auth""")]
     private static partial Regex NamesTheAuthConnection();
