@@ -20,6 +20,7 @@ pre docker "Docker >= 20.10"; pre node "node (tests/ and the proof helpers)"; pr
 HEAD="$(git rev-parse HEAD)"; : > "${LOGF:-/dev/null}" 2>/dev/null
 say "$HEAD"; say "run-all at $(git rev-parse --short HEAD), $(date -u +%Y-%m-%dT%H:%M:%SZ); tiers: $(grep -vE '^#|^$' deploy/proof/tiers.pin | tr '\n' ' ')"
 fails=0
+PROOF_PROJECT="${PROOF_PROJECT:-portico-w6proof}"; export PROOF_PROJECT   # the tiers (run-tier.sh) and the teardown below must name the same project
 step() {   # step <expect: pass|fail> <label> <command...>: run it; an expected-FAIL gate is right when it fails
   local expect="$1" label="$2"; shift 2
   "$@" > /tmp/claude-run-all.step 2>&1; local rc=$?
@@ -58,7 +59,7 @@ if [[ -n "${PROOF_W29:-}" ]]; then
 else
   step fail "t4 clamd-down LONG: EXPECTED-FAIL GATE until W2.9"                        env PROOF_LOG_SUFFIX=-long PROOF_DOWN_PROBES=30 "$T" t4 up provision clamd-down
 fi
-deploy/proof/prove.sh down > /dev/null 2>&1
+step pass "teardown of $PROOF_PROJECT (project-scoped; no container, network or volume may carry its label afterwards)" deploy/proof/teardown.sh "$PROOF_PROJECT"
 step pass "privacy scan of every log this driver wrote (artifacts/w6/deploy-1; other slices' logs are not this driver's to scan or touch)" deploy/proof/privacy-scan.sh "$OUTD"
 say; [[ $fails -eq 0 ]] && say "RUN ALL: PASS ($fails step(s) wrong)" || say "RUN ALL: FAIL ($fails step(s) wrong)"
 [[ $fails -eq 0 ]]
