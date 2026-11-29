@@ -169,7 +169,8 @@ M = [
      sub("values (p_tenant, 'staff', app_staff(), 'auth.password_reset_requested'", "values (p_tenant, 'system', null, 'auth.password_reset_requested'"),
      'FAIL [T5]'),
     ('sql-one-hour-ceiling-removed', 'sql', M014,
-     sub("check (purpose <> 'password_reset' or expires_at <= created_at + interval '1 hour') not valid;", "check (true) not valid;"),
+     sub("auth_token_reset_expiry_max_1h\n      check (purpose <> 'password_reset' or expires_at <= created_at + interval '1 hour') not valid;",
+         "auth_token_reset_expiry_max_1h\n      check (true) not valid;"),   # anchored on the constraint's own line: the operator note in the comment above quotes the same check
      'FAIL [T8]'),
     ('sql-one-hour-ceiling-never-validated', 'sql', M014,
      sub("    alter table auth_token validate constraint auth_token_reset_expiry_max_1h;\n", "    -- MUTANT: never validated\n"),
@@ -255,14 +256,36 @@ M = [
     ('app-complete-drops-the-owners-browser', 'dotnet', OWNER,
      sub("userAgent = ctx.Request.Headers.UserAgent.ToString(),", "userAgent = (string?)null,"),
      'The_reset_audit_rows_carry_the_owners_address_and_browser_and_the_request_row_is_written_as_the_admin'),
+    # ---- W1.3.1: the lock_timeout of reset_business_password and the errors that are the one Gone answer ----
+    ('sql-reset-has-no-lock-timeout', 'sql', M014,
+     sub(" set lock_timeout = '3s' as $fn$", " as $fn$"),
+     'FAIL [L1]'),
+    ('sql-reset-lock-timeout-is-thirty-seconds', 'dotnet', M014,
+     sub(" set lock_timeout = '3s' as $fn$", " set lock_timeout = '30s' as $fn$"),
+     'The_reset_function_gives_up_on_a_held_sign_in_lock_after_three_seconds_with_55P03_and_changes_nothing'),
+    ('app-complete-lock-timeout-is-a-500', 'dotnet', OWNER,
+     sub("is PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.LockNotAvailable or PostgresErrorCodes.QueryCanceled;",
+         "is PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.QueryCanceled;"),
+     'A_reset_that_cannot_get_the_sign_in_lock_is_the_one_410_answer_not_a_500_and_the_link_still_works_afterwards'),
+    ('app-complete-statement-timeout-is-a-500', 'dotnet', OWNER,
+     sub("is PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.LockNotAvailable or PostgresErrorCodes.QueryCanceled;",
+         "is PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.LockNotAvailable;"),
+     'A_database_error_gets_the_one_Gone_answer_only_when_the_link_cannot_be_used_now'),
+    ('app-complete-every-database-error-is-gone', 'dotnet', OWNER,
+     sub("        || ex.SqlState is PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.LockNotAvailable or PostgresErrorCodes.QueryCanceled;",
+         "        || true;"),
+     'A_database_error_gets_the_one_Gone_answer_only_when_the_link_cannot_be_used_now'),
 ]
 
 rows = []
 for i, (name, kind, path, change, killer) in enumerate(M, 1):
     original = open(path).read()
-    open(path, 'w').write(change(original))
-    diff = subprocess.run(['git', 'diff', '--', path], capture_output=True, text=True, check=True).stdout
-    open(path, 'w').write(original)
+    mutated = change(original)           # computed BEFORE the file is opened for writing: a change that does not apply must never leave the file empty
+    try:
+        open(path, 'w').write(mutated)
+        diff = subprocess.run(['git', 'diff', '--', path], capture_output=True, text=True, check=True).stdout
+    finally:
+        open(path, 'w').write(original)  # the file is put back whatever happened
     assert diff.strip(), name
     patch = '%02d-%s.patch' % (i, name)
     open(os.path.join(HERE, patch), 'w').write(diff)
