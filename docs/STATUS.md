@@ -799,3 +799,11 @@ Accepted:       W1.3.1 (w1.3-reset dd8e0290); database closure 5 of 5 MET; 68/68
 ## Cycle 37 (29 Nov)
 Rule:           only ONE heavy run at a time: `mkdir /private/tmp/portico-heavy.lock` plus an owner file. Start only when the 5-minute load is under 40, and release on exit. Load reached 630 (the Docker VM, a second VM, and other projects' tests), and runs were timing out. W2 final.sh holds the lock (started before the rule). Queued: W3 (W3.3b), W4 (totp-replay.1, both chains), W5 (W5.5), W6 (serve-guard.3.1, after its run-all).
 Owner items:    the W5 retention-suite edit (the cleanup line tripped the guard; the classifier refused the supervisor's ruling); W6's denied commit; the W1.1b merge; W4's old worktree; the GitHub invite; disk clean-up.
+
+## Cycle 38 (29 Nov)
+Hang:           W2 final.sh held the heavy lock for 22h20m. A W2.10 mutant left BodyDrainTests waiting forever, and neither the test nor mutate.py had a timeout. Fixed on w2.4-scanner: e0e86880 adds a 10 s test timeout, a per-mutant kill (INFRA) and per-step ceilings (RUN INVALID).
+Merged:         8e7d79a8 (trial fb7010f7, run at e1d6f0b9). totp-replay.1 (w4/totp-replay 4e82e31c; sme-qa APPROVE, 8 of 8 MET) and the route-enumeration authz test (w8 6dc06fdd; sme-qa APPROVE, route-enum.1 5 of 5 MET). Gate 73/79; dotnet 661/661; harness 207/303/0; served 184/119/0 twice, flaky 0. The ledger pinned the two new F3 passes with skips:write from served-1 (+2) and was checked against served-2.
+Approved:       W3.3b (w3.3a af55a9b8; frontend APPROVE). Expired downloads are refused on the server (012:353-363, the 410 tests); the page fails closed when expires_at is missing. w4/totp-replay-on-010 83b4f8ea (totp-replay.2.1 and .1 evidence) is the integration input.
+Explained:      W2 ScannerRoleTests "OK where Forbidden" was a test premise error (a backlog was scanned early) and not a bypass: a deterministic red and green, 20/20. The skip is safe because the test collection is serial.
+Queued:         route-enum.2 (w8 6cc022d7, light reproduction); totp-replay.1.1 (2 low mutants, after integration). Lock order: W6 run-all, then W2 final.
+Remote:         origin is now zackkhan-KK/portico, with all 80 branches pushed and verified; old-origin is kodekinetics79/Portico.
