@@ -449,8 +449,8 @@ update export_job set lease_until = now() - interval '1 second' where id = :'jy'
 select count(*) as y4 from export_claim(:'ta'::uuid, 10) \gset
 :to_priv
 select ew_true(:'y1'::int = 1 and :'y2'::int = 1 and :'y3'::int = 1 and :'y4'::int = 0, '[C12] a job is claimed three times (a crashed worker is retried twice) and the fourth claim gives nothing');
-select ew_true((select j.status = 'failed' and j.failure_code = 'attempts_exhausted' and j.attempts = 3 and j.lease_until is null from export_job j where j.id = :'jy'::uuid),
-  '[C13] and the job is failed / attempts_exhausted after three attempts');
+select ew_true((select j.status = 'failed' and j.failure_code = 'attempts_exhausted' and j.attempts = 3 and j.lease_until is not null and j.lease_until <= now() from export_job j where j.id = :'jy'::uuid),
+  '[C13] and the job is failed / attempts_exhausted after three attempts, and it KEEPS the end of its last lease (W5.5: the retention grace of the failed arm counts from it)');
 select ew_eq((select count(*) from audit_event where entity_id = :'jy'::uuid and action = 'export.failed' and (after->>'failure_code') = 'attempts_exhausted'), 1, '[C14] audited once');
 select ew_eq((select count(*) from audit_event where entity_id = :'jy'::uuid and action = 'export.started'), 3, '[C15] with three export.started rows before it');
 
