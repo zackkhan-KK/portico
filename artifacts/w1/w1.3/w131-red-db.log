@@ -1,0 +1,98 @@
+dd9be7d6ef8891265d98d76b18da188a685068df
+# command: DB=w13_w131_red_db_13586 ./setup.sh   (PGHOST=127.0.0.1 PGPORT=28893 PGUSER=postgres)
+WARNING: PORTICO_AUTH_PASSWORD is not set. portico_auth stays NOLOGIN, so sign-in cannot work: the API refuses to start without ConnectionStrings:Auth.
+registration ok: every db suite, Playwright spec and .NET test project is wired into what CI runs
+==> creating database w13_w131_red_db_13586
+==> migrations
+    db/migrations/001_schema.sql
+    db/migrations/002_rls.sql
+    db/migrations/003_fixes.sql
+    db/migrations/004_public_functions.sql
+    db/migrations/005_hardening.sql
+    db/migrations/006_auth_audit.sql
+    db/migrations/007_staff_login_result.sql
+    db/migrations/008_definer_hardening.sql
+    db/migrations/009_business_write_split.sql
+    db/migrations/010_sessions_tokens.sql
+    db/migrations/014_password_reset.sql
+    db/migrations/990_role_grants.sql
+==> seed
+    Lake Forest tenant and both form definitions loaded
+==> test suites (one database per suite, from migrations)
+---- password_reset_014: output (database w13_w131_red_db_13586_t_password_reset_014 kept for inspection) ----
+psql:db/tests/password_reset_014_test.sql:188: NOTICE:  pass  [I1] a staff_reviewer cannot issue a reset link (insufficient_role, 42501)
+psql:db/tests/password_reset_014_test.sql:188: NOTICE:  pass  [I2] a staff_viewer cannot issue a reset link (insufficient_role, 42501)
+psql:db/tests/password_reset_014_test.sql:188: NOTICE:  pass  [I3] a suspended staff_admin cannot issue a reset link (not_authenticated, 42501)
+psql:db/tests/password_reset_014_test.sql:188: NOTICE:  pass  [I4] a staff_admin of another tenant cannot issue a reset link here (not_authenticated, 42501)
+psql:db/tests/password_reset_014_test.sql:188: NOTICE:  pass  [I5] a business actor (the owner itself) cannot issue a reset link (not_authenticated, 42501)
+psql:db/tests/password_reset_014_test.sql:188: NOTICE:  pass  [I6] an anonymous caller cannot issue a reset link (not_authenticated, 42501)
+psql:db/tests/password_reset_014_test.sql:192: NOTICE:  pass  [I7] none of those attempts wrote a token or an audit row
+psql:db/tests/password_reset_014_test.sql:215: NOTICE:  pass  [R1] an unknown id, another tenant's business, an unclaimed business, an unverified and a suspended account are the same refusal (reset_not_available, 22023)
+psql:db/tests/password_reset_014_test.sql:218: NOTICE:  pass  [R2] and the five refusals carry identical text and SQLSTATE (the caller learns nothing about which case it was)
+psql:db/tests/password_reset_014_test.sql:220: NOTICE:  pass  [R3] no token was written by any of the refusals
+psql:db/tests/password_reset_014_test.sql:245: NOTICE:  pass  [R4] with row-level security bypassed, another tenant's business is still refused by the explicit tenant filters (reset_not_available, 22023) and nothing is written
+psql:db/tests/password_reset_014_test.sql:264: NOTICE:  pass  [T1] the address returned is the account's SIGN-IN address, not the business contact address
+psql:db/tests/password_reset_014_test.sql:265: NOTICE:  pass  [T2] the legal name returned is the business's
+psql:db/tests/password_reset_014_test.sql:271: NOTICE:  pass  [T3] the token is stored as its hash, bound to the account and its sign-in address, open, in this tenant
+psql:db/tests/password_reset_014_test.sql:275: NOTICE:  pass  [T4] the link lives exactly one hour, and the expiry returned is the one stored
+psql:db/tests/password_reset_014_test.sql:283: NOTICE:  pass  [T5] one auth.password_reset_requested row, written AS the admin (actor_type staff, actor_id), naming the admin and the business, with exactly via, staff_id, business_id and expires_at
+psql:db/tests/password_reset_014_test.sql:287: NOTICE:  pass  [T6] the audit row holds neither the token hash nor any address
+psql:db/tests/password_reset_014_test.sql:300: NOTICE:  pass  [T7] a new link retires the old one: exactly one open reset token per account
+psql:db/tests/password_reset_014_test.sql:313: NOTICE:  pass  [T8] the table refuses a reset token that lives longer than an hour (23514)
+psql:db/tests/password_reset_014_test.sql:316: NOTICE:  pass  [T9] the ceiling is the named constraint auth_token_reset_expiry_max_1h
+psql:db/tests/password_reset_014_test.sql:349: NOTICE:  pass  [L1] the look-up of a good link answers, and names no business
+psql:db/tests/password_reset_014_test.sql:349: NOTICE:  pass  [L2] token_consume refuses to consume a reset token (only reset_business_password burns one)
+psql:db/tests/password_reset_014_test.sql:354: NOTICE:  pass  [L3] a replaced link and an unknown link are the same error (token_invalid, 22023); naming another tenant than the session's is refused (tenant_mismatch)
+psql:db/tests/password_reset_014_test.sql:356: NOTICE:  pass  [L4] looking a link up consumed nothing
+psql:db/tests/password_reset_014_test.sql:385: NOTICE:  pass  [C1] a password hash that is not Argon2id (empty, plain, null, another scheme) is refused, and a malformed token hash is just an invalid link
+psql:db/tests/password_reset_014_test.sql:389: NOTICE:  pass  [C2] and those refusals left the link open and the password as it was
+psql:db/tests/password_reset_014_test.sql:404: NOTICE:  pass  [C3] the reset returns the id of the account the link was bound to
+psql:db/tests/password_reset_014_test.sql:409: NOTICE:  pass  [C4] the password is the new one, its change time is set, and the failure count and the lock are cleared
+psql:db/tests/password_reset_014_test.sql:413: NOTICE:  pass  [C5] the link is burned
+psql:db/tests/password_reset_014_test.sql:419: NOTICE:  pass  [C6] every live session of the account ended; the other account's session and the already-revoked one were not touched
+psql:db/tests/password_reset_014_test.sql:423: NOTICE:  pass  [C7] no other account's password changed
+psql:db/tests/password_reset_014_test.sql:432: NOTICE:  pass  [C8] one auth.password_reset row, with exactly via, token_id and the number of sessions ended (2)
+psql:db/tests/password_reset_014_test.sql:436: NOTICE:  pass  [C9] one auth.session_revoked row records the two sessions the reset ended
+psql:db/tests/password_reset_014_test.sql:441: NOTICE:  pass  [C10] no audit row holds a token hash, an address or a password hash
+psql:db/tests/password_reset_014_test.sql:451: NOTICE:  pass  [C13] both audit rows the reset wrote (auth.password_reset and auth.session_revoked) carry the owner's address and browser
+psql:db/tests/password_reset_014_test.sql:454: NOTICE:  pass  [C14] password_changed_at is the moment of the change (clock_timestamp), not the start of the transaction: a session issued after the transaction began is still older than it
+psql:db/tests/password_reset_014_test.sql:466: NOTICE:  pass  [C11] a used link is refused (token_invalid, 22023)
+psql:db/tests/password_reset_014_test.sql:469: NOTICE:  pass  [C12] and the second use changed nothing
+psql:db/tests/password_reset_014_test.sql:516: NOTICE:  pass  [D1] the look-up refuses a link whose account's password changed, whose address changed, who was suspended, and one that expired: all token_invalid
+psql:db/tests/password_reset_014_test.sql:518: NOTICE:  pass  [D2] and the reset refuses the same four, with the same error
+psql:db/tests/password_reset_014_test.sql:522: NOTICE:  pass  [D3] none of those attempts changed a password
+psql:db/tests/password_reset_014_test.sql:525: NOTICE:  pass  [D4] and none of them burned the dead link either (nothing was written)
+psql:db/tests/password_reset_014_test.sql:552: NOTICE:  pass  [D5] a LIVE link of tenant A cannot be used in tenant B's context (token_invalid), nor by naming tenant A from tenant B's (tenant_mismatch)
+psql:db/tests/password_reset_014_test.sql:558: NOTICE:  pass  [D6] and tenant A's account is unchanged and its link was neither used nor burned
+psql:db/tests/password_reset_014_test.sql:579: NOTICE:  pass  [P1] portico_app, even with an admin identity it set itself, can call neither reset_business_password nor token_issue (42501)
+psql:db/tests/password_reset_014_test.sql:588: NOTICE:  pass  [P2] reset_business_password is pinned to portico_auth alone (and executable by no one else), and exists in one signature only
+psql:db/tests/password_reset_014_test.sql:592: NOTICE:  pass  [P3] reset_business_password is a security definer owned by portico_definer with the pinned search_path
+psql:db/tests/password_reset_014_test.sql:599: NOTICE:  pass  [P4] the definer may update the password and its change time and not the address or the tenant; the request path may update neither
+psql:db/tests/password_reset_014_test.sql:632: NOTICE:  pass  [O1] a reviewer can still issue a claim invitation (24 hours, bound to the contact address)
+psql:db/tests/password_reset_014_test.sql:632: NOTICE:  pass  [O2] an anonymous verification resend for an unknown address still returns nothing
+psql:db/tests/password_reset_014_test.sql:632: NOTICE:  pass  [O3] a purpose neither function knows is token_purpose_invalid in both
+psql:db/tests/password_reset_014_test.sql:637: NOTICE:  pass  [O4] the claim invitation wrote its claim_token and its claim.invited row as before
+psql:db/tests/password_reset_014_test.sql:644: NOTICE:  pass  [X1] the status read's index exists: auth_token (account_id, purpose, created_at desc)
+psql:db/tests/password_reset_014_test.sql:647: NOTICE:  pass  [X2] the one-hour constraint is VALIDATED (it was added NOT VALID and validated behind a count of the offending rows)
+psql:db/tests/password_reset_014_test.sql:653: ERROR:  FAIL [L1] reset_business_password has lock_timeout=3s : condition was f
+---- rollback_014: output (database w13_w131_red_db_13586_t_rollback_014 kept for inspection) ----
+ROLLBACK 014 CHECK FAILED: after applying 014 and 990 twice: the suite is not green: psql:db/tests/password_reset_014_test.sql:653: ERROR:  FAIL [L1] reset_business_password has lock_timeout=3s : condition was f
+
+  isolation        10/10  ok
+  security_003     20/20  ok
+  hardening_005    12/12  ok
+  auth_audit_006   7/7  ok
+  staff_login_007  21/21  ok
+  definer_008      105/105  ok
+  sessions_010     184/184  ok
+  control_coverage 187/187  ok
+  write_split_009  77/77  ok
+  password_reset_014 54/56  FAILED (psql exit 3)
+  rollback_008     down file ok, suite fails on ownership
+  rollback_009     down file ok, suite fails on [B1]
+  rollback_010     restores the pre-010 state exactly; chain applies twice
+  rollback_014     FAILED
+  grants_990       applies three times with portico_scanner present
+
+TESTS FAILED: at least one suite did not pass with its exact expected count.
+# exit: 1
