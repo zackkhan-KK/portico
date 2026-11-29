@@ -795,3 +795,7 @@ In review:      totp-replay.2 (w4/totp-replay-on-010 26fbc12c, migration 015): s
 Fixed:          served-ledger.sh no longer logs the throwaway password (8f6bbe21).
 Reviewed:       totp-replay.2: database APPROVE narrow. Integration conditions T1-T3 (the rollback chains and pin counts with 014 and 011-013) are in integration-plan.md. totp-replay.2.1 (5 low items) goes to W4, then totp-replay.1.
 Accepted:       W1.3.1 (w1.3-reset dd8e0290); database closure 5 of 5 MET; 68/68 mutants; dotnet 749 forward and reverse. Merge input dd8e0290. The 410 wording on a lock timeout is carried to W1.3b.
+
+## Cycle 37 (29 Nov)
+Rule:           only ONE heavy run at a time: `mkdir /private/tmp/portico-heavy.lock` plus an owner file. Start only when the 5-minute load is under 40, and release on exit. Load reached 630 (the Docker VM, a second VM, and other projects' tests), and runs were timing out. W2 final.sh holds the lock (started before the rule). Queued: W3 (W3.3b), W4 (totp-replay.1, both chains), W5 (W5.5), W6 (serve-guard.3.1, after its run-all).
+Owner items:    the W5 retention-suite edit (the cleanup line tripped the guard; the classifier refused the supervisor's ruling); W6's denied commit; the W1.1b merge; W4's old worktree; the GitHub invite; disk clean-up.
