@@ -122,7 +122,7 @@ public static class DemoProfile
                 values (@tenant, @email, @hash, @name, @role, @mfa, now())
                 on conflict (tenant_id, email) do update set
                     password_hash = excluded.password_hash, display_name = excluded.display_name, role = excluded.role,
-                    mfa_secret = excluded.mfa_secret, mfa_enrolled_at = now(), status = 'active',
+                    mfa_secret = excluded.mfa_secret, mfa_enrolled_at = now(), mfa_last_used_step = null, status = 'active',
                     failed_logins = 0, locked_until = null
                 returning id
                 """, new { tenant, email = s.Email, hash = hasher.Hash(password), name = s.DisplayName, role = s.Role, mfa = totp.ProtectSecret(secret) }, tx);
