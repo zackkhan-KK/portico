@@ -85,8 +85,21 @@ Verified against a live database with a rolled-back probe, not inferred:
 - **No session store or security stamp.** Staff sessions are data-protected
   cookies. Suspension and role changes apply immediately (the middleware re-reads
   `staff_user` every request), but a password reset cannot revoke an existing
-  session, and TOTP codes can be replayed within their 90-second window because
-  there is nowhere to record the last used step.
+  session.
+- **A TOTP code is one-time (closed on `w4/totp-replay`; this was listed here as accepted
+  debt, with the reason "nowhere to record the last used step", which had been false
+  since `staff_user.mfa_last_used_step` arrived in 008).** `TotpService.TryVerify` reports
+  the 30 s step a code matched; `MfaStepGuard` reads the staff row `FOR UPDATE`, refuses
+  any step at or below `mfa_last_used_step`, and otherwise stores it, in the request
+  transaction and before the success is recorded or a cookie is issued. A replay is the
+  same 401 `invalid_code` as a wrong code, audited `auth.mfa_failed` with reason
+  `replayed_code`, and counted towards the lockout. No schema change. Consequences worth
+  knowing: a second sign-in inside the same 30 s needs the next code; a code from the
+  step AFTER the current one (accepted by the +/-1 skew) spends that step, so the code
+  for the current step is refused until the clock reaches it; the stored step is not
+  cleared when a secret is re-enrolled (the first code under the new secret may wait
+  up to 30 s). Proof: `StaffMfaReplayTests`, `StaffMfaStepTests`, and four mutants in
+  `artifacts/w4/totp-replay/mutants/`.
 - **Lockout window.** "10 failures in 15 minutes" needs failure timestamps;
   the schema has only `failed_logins` and `locked_until`. The window is counted
   from the account's `auth.staff.*_failed` audit rows, which only holds if audit

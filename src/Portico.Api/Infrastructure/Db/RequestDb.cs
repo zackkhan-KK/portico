@@ -62,6 +62,13 @@ public sealed class RequestDb : IAsyncDisposable
         return ExecuteAsync("select set_config('app.actor_type', 'staff', true)", null, ct);
     }
 
+    /// <summary>
+    /// Spends a TOTP step for a staff member (see MfaStepGuard). CALL ONLY AFTER PromoteToVerifiedStaffAsync,
+    /// and before the sign-in is recorded as a success: a false return is a replayed code.
+    /// </summary>
+    internal Task<bool> TryConsumeMfaStepAsync(Guid tenantId, Guid staffId, long step, CancellationToken ct = default) =>
+        Auth.MfaStepGuard.TryConsumeAsync(Tx, tenantId, staffId, step, ct);
+
     public async Task CommitAsync(CancellationToken ct = default)
     {
         if (!IsOpen) return;
