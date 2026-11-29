@@ -86,20 +86,33 @@ Verified against a live database with a rolled-back probe, not inferred:
   cookies. Suspension and role changes apply immediately (the middleware re-reads
   `staff_user` every request), but a password reset cannot revoke an existing
   session.
-- **A TOTP code is one-time (closed on `w4/totp-replay`; this was listed here as accepted
-  debt, with the reason "nowhere to record the last used step", which had been false
-  since `staff_user.mfa_last_used_step` arrived in 008).** `TotpService.TryVerify` reports
-  the 30 s step a code matched; `MfaStepGuard` reads the staff row `FOR UPDATE`, refuses
-  any step at or below `mfa_last_used_step`, and otherwise stores it, in the request
-  transaction and before the success is recorded or a cookie is issued. A replay is the
-  same 401 `invalid_code` as a wrong code, audited `auth.mfa_failed` with reason
-  `replayed_code`, and counted towards the lockout. No schema change. Consequences worth
-  knowing: a second sign-in inside the same 30 s needs the next code; a code from the
-  step AFTER the current one (accepted by the +/-1 skew) spends that step, so the code
-  for the current step is refused until the clock reaches it; the stored step is not
-  cleared when a secret is re-enrolled (the first code under the new secret may wait
-  up to 30 s). Proof: `StaffMfaReplayTests`, `StaffMfaStepTests`, and four mutants in
-  `artifacts/w4/totp-replay/mutants/`.
+- **A TOTP code is one-time (closed; this was listed here as accepted debt, with the reason
+  "nowhere to record the last used step", which had been false since
+  `staff_user.mfa_last_used_step` arrived in 008).** `TotpService.TryVerify` reports the 30 s
+  step a code matched. Sign-in runs on `portico_auth`, which holds no table privilege (010), so
+  the step is spent by ONE definer function, `consume_staff_mfa_step` (migration 015, owned by
+  `portico_definer`, pinned for `portico_auth` only): it asserts the session tenant, takes the
+  staff row `FOR UPDATE` (3 s `lock_timeout`), refuses any step at or below
+  `mfa_last_used_step`, and otherwise stores it. `StaffAuthEndpoints.VerifyAsync` spends the
+  step after the code verifies and BEFORE the success is recorded, the request becomes the staff
+  actor, or `session_create` runs; the outcome switch is exhaustive (`UnreachableException`
+  otherwise). A replay is the same 401 `invalid_code` as a wrong code, audited `auth.mfa_failed`
+  with reason `replayed_code`, and counted towards the lockout. A contended row (55P03) is the
+  same 401, rolled back so the code is NOT spent, audited with reason `lock_timeout`.
+  Consequences worth knowing: a second sign-in inside the same 30 s needs the next code; a code
+  from the step AFTER the current one (accepted by the +/-1 skew) spends that step, so the code
+  for the current step is refused until the clock reaches it; a genuine double-submit of one code
+  counts as one failed login; the stored step is not cleared when a secret is re-enrolled (the
+  first code under the new secret may wait up to 30 s).
+  **Accepted: a timing oracle on the lock timeout.** A request that waits out the 3 s
+  `lock_timeout` takes at least 3 s, against milliseconds for any other answer. That tells a
+  caller that the staff row was locked at that moment, and nothing more: it needs a valid
+  password (the pending credential) and a code that already verifies, so it only confirms a code
+  the attacker already holds. It does not reveal whether a code is right, spent or wrong, and the
+  response body and headers are identical. Accepted by the security review of totp-replay.2.
+  Proof: `StaffMfaReplayTests`, `StaffMfaStepTests`, `db/tests/staff_mfa_step_015_test.sql`, and the
+  mutants in `artifacts/w4/totp-replay/final/mutants/` (the first, direct-table form) and
+  `artifacts/w4/totp-replay-on-010/final/mutants/` (the function form).
 - **Lockout window.** "10 failures in 15 minutes" needs failure timestamps;
   the schema has only `failed_logins` and `locked_until`. The window is counted
   from the account's `auth.staff.*_failed` audit rows, which only holds if audit

@@ -1,4 +1,4 @@
--- 990 role-grants file BEFORE 015 (this branch's db/migrations/990_role_grants.sql at e3a7b8e2, W1.1e.3), kept so that rolling 015 back restores the
+-- 990 role-grants file BEFORE 015 (this branch's db/migrations/990_role_grants.sql at e3a7b8e2, W1.1e.2), kept so that rolling 015 back restores the
 -- previous per-role EXECUTE lists exactly. db/tests/rollback_015_check.sh applies it after 015_down.sql; an operator rolling 015 back does the same:
 -- apply 990_down.sql, then 015_down.sql, then this file.
 -- NOTHING BELOW THE LAST LINE OF THIS HEADER IS EDITED: it is the previous 990, byte for byte, and rollback_015_check.sh proves mechanically that it is

@@ -25,6 +25,7 @@
 // pending-MFA credential separate from the session). Changed: KynexOne's lockout is
 // a fixed counter reset only on success; Portico's is a true 15-minute window. The
 // pending credential is a separate data-protected cookie scheme, not a dotted token.
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
@@ -279,13 +280,18 @@ public sealed class StaffAuthEndpoints : IEndpointModule
         // replay of the same code, or of an older one, and is answered exactly like a wrong code: same 401, same
         // headers, no cookie, counted towards the lockout. It is part of verification, so it comes BEFORE the attempt is
         // recorded as a success, before the request becomes the staff actor, and before any session is issued.
+        // EXHAUSTIVE on purpose: a new StepOutcome that is not handled here must fail loudly (a 500), never fall through to a sign-in.
         switch (await TrySpendStepAsync(db, session.TenantId, email, user.Id, step, ct))
         {
+            case StepOutcome.Spent:
+                break;
             case StepOutcome.Replayed:
                 await RecordFailureAsync(ctx, db, audit, session.TenantId, email, user.Id, AuthAuditAction.MfaFailed, "replayed_code", ct);
                 return InvalidCode();
             case StepOutcome.TimedOut:
                 return InvalidCode();   // already rolled back and audited (lock_timeout): the code was not spent, and counts toward nothing
+            default:
+                throw new UnreachableException();
         }
 
         // Password and TOTP are both verified. Only now does this request become the staff actor, which is

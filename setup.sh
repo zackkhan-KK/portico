@@ -217,6 +217,9 @@ else
   echo "$rollback15_out" >&2
 fi
 
+# db/tests/rollback_015_deficient_check.sh (the check of this check: four deficient rollback inputs, each of which must turn it red for the right reason) runs in CI
+# only, as rollback_010_deficient_check.sh does: it builds four more databases and proves the CHECK, not the schema, so setup.sh does not repeat it.
+
 # 990 with portico_scanner PRESENT (db/tests/grants_990_scanner_check.sh): the whole chain and 990 three times, on a cluster where a later
 # migration has already created the role. Own database; the role is cluster-wide, so this is a shell check run sequentially, not a suite.
 gdb="${DB}_t_grants_990"

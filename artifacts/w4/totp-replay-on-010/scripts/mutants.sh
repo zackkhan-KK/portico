@@ -109,5 +109,11 @@ mutate m10-endpoint-does-not-handle-the-lock-timeout "$ENDPOINT" \
   'catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.LockNotAvailable    // 55P03: lock_timeout (015)' 'catch (PostgresException ex) when (false && ex.SqlState is PostgresErrorCodes.LockNotAvailable    // 55P03: lock_timeout (015)' \
   '' 'A_contended_staff_row_answers_like_a_wrong_code_and_does_not_spend_the_code'
 
+mutate m11-the-spent-case-is-missing-from-the-switch "$ENDPOINT" \
+  '            case StepOutcome.Spent:
+                break;
+' '' \
+  '' 'The_next_code_is_accepted_after_one_was_spent,The_stored_step_is_the_step_of_the_code_that_was_used'
+
 echo "survivors: $survivors" | tee -a "$SUMMARY"
 [ "$survivors" -eq 0 ]
