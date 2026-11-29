@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Applies ONE mutant (artifacts/w3/w3.3b/mutants/<name>.patch) to an export of HEAD and runs what must catch it there. This checkout is not touched.
 #
-#   artifacts/w3/w3.3b/run-mutant.sh <name> served <port>                          the served ledger run (artifacts/w3/w3.2/scripts/ledger-run.sh,
+#   artifacts/w3/w3.3b/run-mutant.sh <name> served <port> "<target test title>"    the served ledger run (artifacts/w3/w3.2/scripts/ledger-run.sh,
 #                                                                                  its own docker --rm Postgres) on the mutated export
 #   artifacts/w3/w3.3b/run-mutant.sh <name> dotnet "<dotnet test --filter expr>"  the dotnet suite (Testcontainers) on the mutated export
 #
 # Log: artifacts/w3/w3.3b/mutant-<name>.log. First line `git rev-parse HEAD` of this checkout; then the patch's sha256 and text; then the result.
-# A mutant is caught when the named test fails. REFUSES when src/, tests/ or db/ differ from HEAD. Run outside a restrictive sandbox.
+# served: CAUGHT only when the target test fails and NOTHING else does; any other failure (an environment fault, e.g. a database timeout)
+# makes the run NOT CLEAN, which is not evidence either way. dotnet: caught when the filtered run fails. REFUSES when src/, tests/ or db/ differ from HEAD. Run outside a restrictive sandbox.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 REPO="$PWD"
@@ -34,7 +35,11 @@ if [ "$kind" = served ]; then
     grep -E "^\s+[0-9]+ (passed|failed|skipped|flaky|did not run)" "$X/mutant-out/run.log"
     echo; echo "### failed tests and their first lines"
     awk '/^  [0-9]+\) \[/ { n = 14 } n > 0 { print; n-- }' "$X/mutant-out/run.log"; } | scrub >> "$out"
-  grep -qE "^\s+[0-9]+ failed" "$X/mutant-out/run.log"; caught=$?
+  target="${4:?served needs the target test title}"
+  others=$(grep -E "^  [0-9]+\) \[" "$X/mutant-out/run.log" | grep -vF "$target" | wc -l | tr -d ' ')
+  if ! grep -E "^  [0-9]+\) \[" "$X/mutant-out/run.log" | grep -qF "$target"; then caught=1
+  elif [ "$others" -gt 0 ]; then echo "RUN NOT CLEAN: $others other test(s) failed; this run is not evidence" >> "$out"; caught=2
+  else caught=0; fi
 elif [ "$kind" = dotnet ]; then
   { echo "# command: dotnet test tests/Portico.Api.Tests --filter \"$arg\""
     ( cd "$X" && dotnet test tests/Portico.Api.Tests --filter "$arg" --logger "console;verbosity=normal" 2>&1 ) | grep -vE '^\s+Passed ' | scrub
@@ -43,7 +48,7 @@ elif [ "$kind" = dotnet ]; then
 else
   echo "kind must be served or dotnet" >&2; exit 64
 fi
-[ "$caught" -eq 0 ] && echo "CAUGHT" >> "$out" || echo "NOT CAUGHT" >> "$out"
+case "$caught" in 0) echo "CAUGHT" >> "$out" ;; 1) echo "NOT CAUGHT" >> "$out" ;; *) echo "NOT EVIDENCE" >> "$out" ;; esac
 echo "the mutant export is left at $X (under \$TMPDIR) for inspection" >&2
 tail -12 "$out"
 [ "$caught" -eq 0 ]
