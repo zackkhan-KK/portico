@@ -597,7 +597,9 @@ public sealed class ExportRetentionTests(PorticoFixture fx)
         if (OperatingSystem.IsWindows()) return;
         var missing = NewRoot();
         Directory.CreateDirectory(missing);
-        Assert.NotEqual(0, RunMarkerScript(missing).Exit);                        // no exports/: nothing here is a volume that was ever written to, and the script does not make one up
+        // The script's own exit codes, not just "not zero": a script that is not there exits 127 and must not pass this test. 2 = refused, 64 = usage.
+        var (missingExit, missingOutput) = RunMarkerScript(missing);
+        Assert.True(missingExit == 2, $"exit {missingExit}: {missingOutput}");    // no exports/: nothing here is a volume that was ever written to, and the script does not make one up
         Assert.False(Directory.Exists(Path.Combine(missing, "exports")));
 
         var linked = NewRoot();
@@ -605,9 +607,11 @@ public sealed class ExportRetentionTests(PorticoFixture fx)
         Directory.CreateDirectory(linked);
         Directory.CreateDirectory(elsewhere);
         Directory.CreateSymbolicLink(Path.Combine(linked, "exports"), elsewhere);
-        Assert.NotEqual(0, RunMarkerScript(linked).Exit);                         // a link is refused, as the store refuses it
+        var (linkedExit, linkedOutput) = RunMarkerScript(linked);
+        Assert.True(linkedExit == 2, $"exit {linkedExit}: {linkedOutput}");       // a link is refused, as the store refuses it
         Assert.False(File.Exists(Path.Combine(elsewhere, RootMarker)), "nothing is written through the link");
 
-        Assert.NotEqual(0, RunMarkerScript().Exit);                               // no argument: usage, not a guess
+        var (usageExit, usageOutput) = RunMarkerScript();
+        Assert.True(usageExit == 64, $"exit {usageExit}: {usageOutput}");         // no argument: usage, not a guess
     }
 }
