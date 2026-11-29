@@ -36,6 +36,19 @@ public sealed class StaffMfaStepReviewTests(PorticoFixture fx)
         return await db.ExecuteScalarAsync<long?>("select mfa_last_used_step from staff_user where id = @id", new { id = staff.Id });
     }
 
+    /// <summary>
+    /// The auth.locked rows for this account. Written by the endpoint (keyed by the email hash) before 010, and by record_staff_login_failure itself (keyed by
+    /// the staff id, entity_id) from 010 on; this counts either, so the same test holds on both schemas.
+    /// </summary>
+    private async Task<long> LockEventsAsync(StaffSeed staff)
+    {
+        await using var db = await fx.OpenPrivilegedAsync();
+        return await db.ExecuteScalarAsync<long>("""
+            select count(*) from audit_event
+            where tenant_id = @t and action = 'auth.locked' and (after->>'email_hash' = @hash or entity_id = @id)
+            """, new { t = fx.LakeForestId, hash = AuthAuditQueries.EmailHash(staff.Email), id = staff.Id });
+    }
+
     private async Task<HttpResponseMessage> VerifyOnFreshPasswordStepAsync(HttpClient client, StaffSeed staff, string code)
     {
         var (step1, pending) = await StaffLogin.PasswordStepAsync(client, staff.Email, PorticoFixture.StaffPassword);
@@ -71,7 +84,7 @@ public sealed class StaffMfaStepReviewTests(PorticoFixture fx)
         Assert.NotNull(locked);
         Assert.True(locked > DateTime.UtcNow.AddMinutes(14), $"locked_until {locked:O} is not about 15 minutes ahead");
         Assert.Equal(LockThreshold, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", staff.Email, "replayed_code"));
-        Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.locked", staff.Email));
+        Assert.Equal(1, await LockEventsAsync(staff));
 
         // The next attempt carries a GOOD code that has not been spent (the next step's, inside the skew window). It must still get the
         // lock response: the same 401 invalid_code and headers as a wrong code, no cookie, audited as 'locked', and the step is not spent.
@@ -85,7 +98,7 @@ public sealed class StaffMfaStepReviewTests(PorticoFixture fx)
         Assert.Null(StaffLogin.CookieHeader(lockedAttempt));
         Assert.Equal(2, await AuthAuditQueries.CountAsync(fx, "auth.mfa_failed", staff.Email, "locked"));   // the good code and the wrong one
         Assert.Equal(spent, await StoredAsync(staff));                                   // the lock came before the step was spent
-        Assert.Equal(1, await AuthAuditQueries.CountAsync(fx, "auth.locked", staff.Email));   // being locked is not a second lock
+        Assert.Equal(1, await LockEventsAsync(staff));                                      // being locked is not a second lock
     }
 
     // ---- 3. the +/-1 skew over HTTP -------------------------------------------------------------------------------------------------
@@ -188,7 +201,7 @@ public sealed class StaffMfaStepReviewTests(PorticoFixture fx)
         Assert.Null(locked);
         await using (var db = await fx.OpenPrivilegedAsync())
             Assert.Equal(0, await db.ExecuteScalarAsync<long>(                           // and no tenant's audit trail holds a row about this address
-                "select count(*) from audit_event where after->>'email_hash' = @hash and created_at >= @since and action <> 'auth.login_failed'",
+                "select count(*) from audit_event where after->>'email_hash' = @hash and created_at >= @since",
                 new { hash = AuthAuditQueries.EmailHash(staff.Email), since }));
 
         var legit = await StaffLogin.VerifyStepAsync(lake, pending!, code);              // the same code still signs in at its own city
@@ -216,6 +229,5 @@ public sealed class StaffMfaStepReviewTests(PorticoFixture fx)
         var client = fx.ClientFor("lakeforest");
 
         for (var i = 0; i < 3; i++) _ = await StaffLogin.SignInAsync(client, staff);     // three sign-ins in one step: each asks CurrentCode again
-        await Task.CompletedTask;
     }
 }
