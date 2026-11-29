@@ -60,11 +60,15 @@ M = [
     ('marker-script-world-readable', SCRIPT,
      both(sub('( umask 077; set -o noclobber', '( umask 022; set -o noclobber'), sub('chmod 600 "$marker"\n', '')),
      'The_marker_script_writes_the_marker_into_an_existing_exports_directory_and_the_sweep_then_accepts_the_volume'),
-    # item 1 (the failed arm's grace). The grace in export_purge_mark and export_purge_tenants has no effect a dotnet test can see (the sweep never asks mark about a job candidates
-    # did not name, and a tenant without a candidate is not listed anyway): those two are killed by the retention SUITE (db/tests/export_013_mutants.sh).
-    ('retention-failed-arm-without-the-grace-in-candidates', MIGRATION,
-     first_after('create or replace function export_purge_candidates(',
-                 " and coalesce(j.lease_until, j.created_at) < now() - c_grace)", ")"),
+    # item 1 (the failed arm's grace). The grace is written in export_purge_candidates AND in export_purge_mark: with only the candidates copy removed the sweep is named the job, asks
+    # mark, and mark's own copy refuses it, so nothing a dotnet test can see changes (a first attempt at this mutant survived for exactly that reason). Both copies go. The grace in
+    # export_purge_tenants has no effect a dotnet test can see either (a tenant without a candidate is not listed): it, and each single copy, are killed by the retention SUITE
+    # (db/tests/export_013_mutants.sh) once its [W] assertions exist.
+    ('retention-failed-arm-without-the-grace-in-candidates-and-mark', MIGRATION,
+     both(first_after('create or replace function export_purge_candidates(',
+                      " and coalesce(j.lease_until, j.created_at) < now() - c_grace)", ")"),
+          first_after('create or replace function export_purge_mark(',
+                      " and coalesce(j.lease_until, j.created_at) < now() - c_grace)", ")")),
      'A_job_failed_as_attempts_exhausted_is_purged_only_after_the_grace_so_a_late_rename_does_not_outlive_its_purge'),
 ]
 
