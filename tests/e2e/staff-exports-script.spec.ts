@@ -133,6 +133,28 @@ test.describe('export page script', () => {
     }
   });
 
+  test('a complete export with no expiry time, or one that cannot be read, is treated as expired: no link and nothing that says it is ready', async ({ page }) => {
+    // Deliberate, fail closed. The API always sends expires_at for a complete export (StaffExportsEndpoints StatusColumns: completed_at + 1 hour,
+    // and export_job_complete_has_key_check makes completed_at required when complete), so a complete row without a readable one is a broken
+    // answer, and the page offers no link it cannot vouch for. The download endpoint refuses past the hour on its own (410 export_expired).
+    await page.route('**/api/staff/exports', (route) => json(route, 200, { items: [
+      { id: 'n1', status: 'complete', row_count: 5, created_at: new Date().toISOString() },
+      { id: 'n2', status: 'complete', row_count: 5, expires_at: null, created_at: new Date().toISOString() },
+      { id: 'n3', status: 'complete', row_count: 5, expires_at: 'not a time', created_at: new Date().toISOString() },
+    ] }));
+    const rows = page.locator('#exports li');
+
+    for (const [admin, words] of [[true, 'Expired. Request a new one.'], [false, 'Expired. An administrator can request a new one.']] as const) {
+      await open(page, admin);
+      await expect(rows).toHaveCount(3);
+      for (const row of await rows.all()) {
+        await expect(row, admin ? 'administrator' : 'viewer or reviewer').toContainText(words);
+        await expect(row).not.toContainText(/ready/i);
+        await expect(row).not.toContainText('available until');
+        await expect(row.getByRole('link')).toHaveCount(0);
+      }
+    }
+  });
 
   for (const status of [403, 404, 410]) {
     test(`polling an export stops for good on a ${status}`, async ({ page }) => {
