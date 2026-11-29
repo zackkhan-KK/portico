@@ -55,8 +55,20 @@ public static class StaffLogin
     /// the passage of time between sign-ins and nothing else: a test that wants a REPLAY calls this once and
     /// presents the one code twice, so the server's own rule is what rejects the second use.
     /// </summary>
+    // Replay accounts and how many codes each has been handed. CurrentCode clears the account's spent step, so a test that asks for a
+    // SECOND code for a replay assertion erases the very step it means to replay, and the "replay" is then accepted or the assertion
+    // quietly tests nothing. Such an account may ask once; asking again throws, loudly, naming the account.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> ReplayAccounts = new();
+
+    /// <summary>Marks an account as a replay account: it may ask CurrentCode for ONE code, and a second request throws.</summary>
+    public static void MarkReplayAccount(StaffSeed staff) => ReplayAccounts[staff.Id] = 0;
+
     public static string CurrentCode(StaffSeed staff)
     {
+        if (ReplayAccounts.ContainsKey(staff.Id) && ReplayAccounts.AddOrUpdate(staff.Id, 1, (_, asked) => asked + 1) > 1)
+            throw new InvalidOperationException(
+                $"CurrentCode was asked a second time for the replay account {staff.Email}. It clears the account's spent TOTP step, which would defeat a replay " +
+                "assertion: ask for the code ONCE and present that one code twice.");
         ForgetSpentSteps(staff);
         return TotpService.ComputeCode(staff.TotpSecret, DateTimeOffset.UtcNow);
     }

@@ -76,7 +76,7 @@ async Task<object> Staff(Guid tenant, string email, string role)
         values (@tenant, @email, @hash, @name, @role, @mfa, now())
         on conflict (tenant_id, email) do update set
             password_hash = excluded.password_hash, display_name = excluded.display_name, role = excluded.role,
-            mfa_secret = excluded.mfa_secret, mfa_enrolled_at = now(), status = 'active',
+            mfa_secret = excluded.mfa_secret, mfa_enrolled_at = now(), mfa_last_used_step = null, status = 'active',
             failed_logins = 0, locked_until = null
         """, new { tenant, email, hash = hasher.Hash(StaffPassword), name = DisplayName(email), role, mfa = totp.ProtectSecret(secret) });
     return new { email, password = StaffPassword, totpSecret = secret };
