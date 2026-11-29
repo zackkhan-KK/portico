@@ -98,8 +98,13 @@ Verified against a live database with a rolled-back probe, not inferred:
   step AFTER the current one (accepted by the +/-1 skew) spends that step, so the code
   for the current step is refused until the clock reaches it; the stored step is not
   cleared when a secret is re-enrolled (the first code under the new secret may wait
-  up to 30 s). Proof: `StaffMfaReplayTests`, `StaffMfaStepTests`, and four mutants in
-  `artifacts/w4/totp-replay/mutants/`.
+  up to 30 s). Proof: `StaffMfaReplayTests`, `StaffMfaStepTests`,
+  `StaffMfaStepReviewTests` (lockout through replays, the +/-1 skew, the replay's audit row,
+  cross-tenant refusal, the `CurrentCode` guard) and the e2e specs in
+  `tests/e2e/flows/f3-staff-review.spec.ts`; the mutants are in
+  `artifacts/w4/totp-replay/final/mutants/` (the guard itself) and
+  `artifacts/w4/totp-replay.1/final/mutants/` (the review's tests). What was regenerated or
+  discarded along the way is disclosed in `artifacts/w4/totp-replay/README.md`.
 - **Lockout window.** "10 failures in 15 minutes" needs failure timestamps;
   the schema has only `failed_logins` and `locked_until`. The window is counted
   from the account's `auth.staff.*_failed` audit rows, which only holds if audit
