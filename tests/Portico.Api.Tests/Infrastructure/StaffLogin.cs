@@ -55,6 +55,9 @@ public static class StaffLogin
     /// the passage of time between sign-ins and nothing else: a test that wants a REPLAY calls this once and
     /// presents the one code twice, so the server's own rule is what rejects the second use.
     /// </summary>
+    /// <summary>STUB (red first): will mark an account as a replay account, which may ask CurrentCode for ONE code only.</summary>
+    public static void MarkReplayAccount(StaffSeed staff) { }
+
     public static string CurrentCode(StaffSeed staff)
     {
         ForgetSpentSteps(staff);

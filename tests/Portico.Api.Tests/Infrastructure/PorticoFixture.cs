@@ -122,6 +122,8 @@ public sealed class PorticoFixture : IAsyncLifetime
         LakeLockedVerify = await SeedStaffAsync(hasher, totp, LakeForestId, "lockedverify@lakeforest.test", "staff_viewer");
         LakeMfaReplaySameCookie = await SeedStaffAsync(hasher, totp, LakeForestId, "mfareplay1@lakeforest.test", "staff_reviewer");
         LakeMfaReplayFreshLogin = await SeedStaffAsync(hasher, totp, LakeForestId, "mfareplay2@lakeforest.test", "staff_reviewer");
+        StaffLogin.MarkReplayAccount(LakeMfaReplaySameCookie);   // W8's two replay accounts: one CurrentCode each, or the test fails loudly
+        StaffLogin.MarkReplayAccount(LakeMfaReplayFreshLogin);
         await using (var db = await OpenPrivilegedAsync())
         {
             await db.ExecuteAsync("update staff_user set status = 'suspended' where id = @id", new { id = LakeSuspended.Id });
@@ -155,9 +157,13 @@ public sealed class PorticoFixture : IAsyncLifetime
     });
 
     /// <summary>A staff account of its own, for a test that spends or inspects TOTP steps and must not share them.</summary>
-    public Task<StaffSeed> SeedLakeStaffAsync(string localPart, string role) =>
-        SeedStaffAsync(Factory.Services.GetRequiredService<IPasswordHasher>(), Factory.Services.GetRequiredService<TotpService>(),
+    public async Task<StaffSeed> SeedLakeStaffAsync(string localPart, string role, bool replayAccount = false)
+    {
+        var seed = await SeedStaffAsync(Factory.Services.GetRequiredService<IPasswordHasher>(), Factory.Services.GetRequiredService<TotpService>(),
             LakeForestId, $"{localPart}@lakeforest.test", role);
+        if (replayAccount) StaffLogin.MarkReplayAccount(seed);
+        return seed;
+    }
 
     private async Task<StaffSeed> SeedStaffAsync(IPasswordHasher hasher, TotpService totp, Guid tenantId, string email, string role)
     {
