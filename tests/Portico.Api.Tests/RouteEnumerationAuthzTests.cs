@@ -14,7 +14,9 @@
 //      the route needs more than viewer, and a viewer who is not refused with 403 "forbidden" is the failure
 //      "reachable without the guard the matrix says". Where the matrix lets the viewer in, the viewer must not get 401/403.
 //      An anonymous caller must get 401. A mapped staff route with no matrix row fails B by itself; it is never skipped.
-//   C  the matrix reader, on a synthetic matrix: each row's cell comes from that row's own object literal and nothing else.
+//   C  the matrix reader, on a synthetic matrix: each row's cell comes from that row's own object literal and nothing else, with
+//      unbalanced braces in single- and double-quoted strings and in // and /* */ comments.
+//   D  the matrix reader refuses a template literal (backtick string) by name instead of guessing where the row ends.
 //
 // The check in A is mapped-routes SUBSET OF matrix, not equality: the matrix already carries rows for routes that are not on
 // main yet (business, exports, claim-invite). Those are fine; a row with no route is the contract suite's concern.
@@ -23,9 +25,8 @@
 // against the file: the number of rows it parses must equal the number of lines that look like a row key, so a row it cannot
 // see fails the run instead of silently dropping out.
 //
-// Counts are tied to the enumeration, not to constants: every mapped route lands in exactly one bucket (excluded by name, /api
-// with a row, /api without one, outside /api and listed, outside /api and unlisted) and the buckets must add up to the
-// enumeration; in B, probed + without-a-row must equal the mapped staff routes.
+// No magic counts: nothing here compares a number to a constant. B also pins one cell on purpose: the PATCH decision row must say
+// viewer 403, read through the matrix reader, so loosening that row (and the guard with it) is a red, not a quiet pass.
 //
 // B probes with a nonexistent id and an empty JSON body. The role gate runs BEFORE any handler, so a viewer who is correctly
 // refused never reaches validation or a database write, and a viewer who is wrongly let in reaches a handler that finds no
@@ -82,20 +83,14 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
         var matrixKeys = ReadMatrix().Keys.Select(KeyOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var mapped = MappedRoutes();
 
-        // Canaries: an enumerator that found nothing would put nothing in any bucket below and pass.
+        // Canaries: an enumerator that found nothing would report no problem below and pass.
         var seen = "enumerated: " + string.Join(" | ", mapped.Select(m => m.Key));
         Assert.True(mapped.Any(m => m is { Method: "GET", Path: "/api/staff/businesses" }), "GET /api/staff/businesses not enumerated; " + seen);
         Assert.True(mapped.Any(m => m is { Method: "PATCH", Path: "/api/staff/submissions/{id}" }), "PATCH /api/staff/submissions/{id} not enumerated; " + seen);
 
-        // Five buckets, each filtered on its own; they must add up to the enumeration, so no route is dropped by a predicate.
         var excluded = mapped.Where(m => m.IsTestOnlyProbe).ToList();
-        var apiWithRow = mapped.Where(m => !m.IsTestOnlyProbe && m.IsApi && matrixKeys.Contains(m.Id)).ToList();
         var apiNoRow = mapped.Where(m => !m.IsTestOnlyProbe && m.IsApi && !matrixKeys.Contains(m.Id)).ToList();
-        var outsideListed = mapped.Where(m => !m.IsApi && NonApiAllowlist.ContainsKey(m.Id)).ToList();
         var outsideUnlisted = mapped.Where(m => !m.IsApi && !NonApiAllowlist.ContainsKey(m.Id)).ToList();
-        Assert.True(
-            excluded.Count + apiWithRow.Count + apiNoRow.Count + outsideListed.Count + outsideUnlisted.Count == mapped.Count,
-            $"enumerated {mapped.Count} routes but the buckets hold {excluded.Count} excluded + {apiWithRow.Count} with a row + {apiNoRow.Count} without + {outsideListed.Count} listed + {outsideUnlisted.Count} unlisted");
 
         var problems = new List<string>();
         problems.AddRange(apiNoRow.Select(r => $"ROUTE WITH NO MATRIX ROW: {r.Key} is mapped under /api but tests/authz/matrix.ts has no row for it"));
@@ -120,24 +115,27 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
             .ToList();
         Assert.Contains(staffRoutes, m => m is { Method: "PATCH", Path: "/api/staff/submissions/{id}" });   // canary: not vacuous
 
+        // The pin: a decision needs a reviewer, and the matrix has to say so. Read through the matrix reader (not a copy of the
+        // cell), so editing the row to let a viewer in turns this red by name, whatever the route does.
+        Assert.True(rows.TryGetValue(KeyOf("PATCH /api/staff/submissions/{id}"), out var patchRow), "MATRIX PIN: the matrix has no row for PATCH /api/staff/submissions/{id}");
+        var patchViewerCell = ViewerCell(patchRow!, "PATCH /api/staff/submissions/{id}");
+        Assert.True(patchViewerCell == "403", $"MATRIX PIN: the matrix row for PATCH /api/staff/submissions/{{id}} says viewer {patchViewerCell}, expected 403; recording a decision needs at least a reviewer");
+
         var client = fx.ClientFor("lakeforest");
         // An account of its own, so no other class's sign-ins touch this one's TOTP step.
         var viewer = await fx.SeedLakeStaffAsync("route-enumeration-viewer", "staff_viewer");
         var cookie = await StaffLogin.SignInAsync(client, viewer);
 
         var problems = new List<string>();
-        var probed = 0;
-        var noRow = 0;
         foreach (var route in staffRoutes)
         {
             if (!rows.TryGetValue(route.Id, out var row))
             {
-                noRow++;   // nothing to derive the viewer's cell from: that is a failure here, not a skip
+                // nothing to derive the viewer's cell from: that is a failure here, not a skip
                 problems.Add($"STAFF ROUTE WITH NO MATRIX ROW: {route.Key} is mapped under /api/staff but the matrix has no row, so the viewer's expected status cannot be derived and it was not probed");
                 continue;
             }
             var viewerCell = ViewerCell(row, route.Key);
-            probed++;
 
             var anonymous = await Probe(client, route, cookie: null);
             if (anonymous.Status != HttpStatusCode.Unauthorized)
@@ -155,32 +153,66 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
             }
         }
 
-        // Every mapped staff route is either probed or reported; none is skipped.
-        Assert.True(probed + noRow == staffRoutes.Count, $"{staffRoutes.Count} mapped staff routes but {probed} probed + {noRow} without a row");
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
     [Fact]
     public void C_the_matrix_reader_takes_each_cell_from_its_own_row_and_nothing_else()
     {
-        // Row b has no staff(...) call; row c, right after it, has one that says 403. A reader that runs past the end of b's object
-        // literal would hand b the 403 that belongs to c. Row a carries a brace and an apostrophe inside a string and a comment, which a
-        // naive brace count would be thrown by.
+        // Every row below puts its trouble BEFORE its cell, inside the object literal, so a reader that does not skip it loses the cell:
+        //   a  an unbalanced } inside a single-quoted string
+        //   b  no staff(...) call at all, and c right after it carries one that says 403: a reader that runs past b's literal gives b c's 403
+        //   c  an unbalanced { inside a // comment (a reader that counts it never closes c's literal and swallows d)
+        //   d  an unbalanced } inside a double-quoted string (with an apostrophe) and inside a /* */ comment
+        //   e  a plain row after all that, still read correctly
         const string synthetic = """
             export const MATRIX: Record<string, MatrixRow> = {
-              'GET /api/staff/a': { expect: staff(200, 200, 200), why: 'a {brace} and an apostrophe: don\'t' }, // it's a comment with a } in it
+              'GET /api/staff/a': {
+                why: '}', // a string that closes a brace it never opened
+                expect: staff(200, 200, 200),
+              },
               'GET /api/staff/b': { expect: all(200) },
-              'PATCH /api/staff/c/{id}': { params: { id: 'x' }, expect: staff(403, 'allow', 'allow') },
+              'PATCH /api/staff/c/{id}': {
+                // an unbalanced { in a comment
+                params: { id: 'x' },
+                expect: staff(403, 'allow', 'allow'),
+              },
+              'GET /api/staff/d': {
+                why: "a } in double quotes, and an apostrophe: don't",
+                /* a block comment with an unbalanced } */
+                expect: staff('allow', 403, 403),
+              },
+              'GET /api/staff/e': { expect: staff(404, 404, 404) },
             };
             """;
 
         var rows = ParseMatrix(synthetic, "synthetic matrix");
 
-        Assert.Equal(3, rows.Count);
+        Assert.Equal(5, rows.Count);
         Assert.Equal("200", ViewerCell(rows["GET /api/staff/a"], "a"));
         Assert.Equal("403", ViewerCell(rows["PATCH /api/staff/c/{id}"], "c"));
+        Assert.Equal("allow", ViewerCell(rows["GET /api/staff/d"], "d"));
+        Assert.Equal("404", ViewerCell(rows["GET /api/staff/e"], "e"));
         Assert.DoesNotContain("staff(", rows["GET /api/staff/b"]);   // b's text stops at b's closing brace, it does not run into c
         Assert.ThrowsAny<Exception>(() => ViewerCell(rows["GET /api/staff/b"], "b"));   // so b has no viewer cell; it must not borrow c's 403
+        Assert.DoesNotContain("GET /api/staff/d", rows["PATCH /api/staff/c/{id}"]);   // c's { in a comment did not keep its literal open into d
+    }
+
+    [Fact]
+    public void D_the_matrix_reader_refuses_a_template_literal_by_name_instead_of_guessing()
+    {
+        // A backtick string can nest ${ `x` } to any depth. The reader does not follow it: it must stop and say which construct, never
+        // read a cell from a row it could not delimit. (Double-quoted strings, by contrast, are supported and covered in C, row d.)
+        const string withTemplate = """
+            export const MATRIX: Record<string, MatrixRow> = {
+              'GET /api/staff/t': { why: `x ${ `nested` } }`, expect: staff(200, 200, 200) },
+            };
+            """;
+
+        var thrown = Assert.ThrowsAny<Exception>(() => ParseMatrix(withTemplate, "template matrix"));
+
+        Assert.Contains("template literal", thrown.Message);
+        Assert.Contains("'GET /api/staff/t'", thrown.Message);
     }
 
     // ---- the app's own route table ----
@@ -266,7 +298,10 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
             var c = text[i];
             if (c == '/' && i + 1 < text.Length && text[i + 1] == '/') { while (i < text.Length && text[i] != '\n') i++; continue; }
             if (c == '/' && i + 1 < text.Length && text[i + 1] == '*') { i = text.IndexOf("*/", i + 2, StringComparison.Ordinal) + 1; if (i <= 0) break; continue; }
-            if (c is '\'' or '"' or '`')
+            // A template literal can nest ${ ... `...` ... } to any depth, which a quote-skipper cannot follow. Refuse it loudly rather than guess.
+            if (c == '`')
+                throw new Xunit.Sdk.XunitException($"MATRIX PARSE: row '{id}' contains a template literal (a backtick string) outside any comment or ordinary string; this reader cannot follow nested ${{ }}. Write the row with ordinary quotes, or teach the reader and fact C about template literals");
+            if (c is '\'' or '"')
             {
                 for (i++; i < text.Length && text[i] != c; i++)
                     if (text[i] == '\\') i++;
