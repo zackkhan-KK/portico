@@ -270,7 +270,12 @@ public sealed class ScannerRoleTests(PorticoFixture fx)
         var notifiedBefore = web.Notified;
         var id = await NewPendingDocumentAsync();
         var first = await DownloadAsync(id);                                          // the web process: 403, and a wake-up on the channel
-        Assert.Equal(HttpStatusCode.Forbidden, first.StatusCode);
+        if (first.StatusCode != HttpStatusCode.Forbidden)                              // say WHO released it: a pending document must never be served, and a failure here must explain itself
+        {
+            await using var who = await fx.OpenPrivilegedAsync();
+            var trail = string.Join("\n", await who.QueryAsync<string>("select created_at::text || ' ' || action || ' ' || actor_type || ' ' || coalesce(after::text, '') from audit_event where entity_id = @id order by id", new { id }));
+            Assert.Fail($"a PENDING document was served: {(int)first.StatusCode} {first.StatusCode}; status now: {await StatusAsync(id)}\naudit trail:\n{trail}\nscanner output:\n{scanner.Output}");
+        }
         var asked = DateTime.UtcNow.AddSeconds(10);
         while (web.Notified <= notifiedBefore && DateTime.UtcNow < asked) await Task.Delay(50);
         Assert.True(web.Notified > notifiedBefore, "the web process sent no NOTIFY");
