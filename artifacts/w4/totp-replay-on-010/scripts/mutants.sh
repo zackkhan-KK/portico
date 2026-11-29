@@ -79,7 +79,7 @@ mutate m3-drop-the-row-lock "$MIG" \
   '' 'Two_concurrent_requests_with_one_step_cannot_both_be_accepted'
 
 mutate m4-endpoint-ignores-the-guard "$ENDPOINT" \
-  'if (!await db.TryConsumeMfaStepAsync(session.TenantId, user.Id, step, ct))' 'if (await db.TryConsumeMfaStepAsync(session.TenantId, user.Id, step, ct) && false)' \
+  'switch (await TrySpendStepAsync(db, session.TenantId, email, user.Id, step, ct))' 'switch (await TrySpendStepAsync(db, session.TenantId, email, user.Id, step, ct) == StepOutcome.Replayed ? StepOutcome.Spent : StepOutcome.Spent)' \
   '' 'Same_pending_cookie_and_same_code_cannot_be_verified_twice,Fresh_password_step_followed_by_an_already_used_code_is_rejected'
 
 mutate m5-drop-the-column-grant "$MIG" \
