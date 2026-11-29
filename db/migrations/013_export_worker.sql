@@ -59,7 +59,7 @@
 --                                            directory of no other tenant.
 --   export_purge_candidates(tenant, limit, after)  the jobs whose ZIP may go, in id order after the cursor (a keyset page: a candidate the sweep had to refuse cannot hold back the ones
 --                                            after it): complete and completed over an hour ago (the download window, the same hour export_download_open enforces: nothing a user can
---                                            still download is ever a candidate), or failed and created over an hour ago (a worker that was cut off may have left a file); in both
+--                                            still download is ever a candidate), or failed, created over an hour ago AND whose last lease ran out over 15 minutes ago (a worker that was cut off may have left a file, and a stalled one may still rename it into place); in both
 --                                            cases purged_at is null. A RUNNING job is never a candidate, however stalled: its worker may still revive, rename its file into place and
 --                                            complete, and a file deleted and marked before that would then never be purged or audited. export_claim already turns a running job whose
 --                                            attempts are used up into a failed one (attempts_exhausted), and the failed arm covers it from there.
@@ -70,10 +70,15 @@
 --   export_part_purgeable(tenant, names)    which of the <job>.<attempt>.zip.part names the sweep found may be deleted: exactly that shape, a job of THIS tenant, and not the
 --                                            running attempt of a job whose lease is live or ran out less than 15 minutes ago. A name of any other shape, or of a job this tenant
 --                                            does not have, is never returned: the sweep deletes only what the database names.
+-- WHAT THE FAILED ARM'S GRACE DOES NOT CLOSE (W5.5). A worker checks its lease just before it renames <job>.<attempt>.zip.part to <job>.zip, and the job can be failed (attempts_exhausted, by the
+-- next claim) and purged while that worker is stalled between the check and the rename. The grace (15 minutes after the last lease ran out, kept by export_claim for this) narrows that window
+-- to a stall longer than the grace; it does not close it: a worker suspended for longer (a paused VM, a stopped process) can still put its file in place after the job is marked purged, and
+-- nothing visits a purged job again. Closing it would take a database-named check for stray <job>.zip files of failed or purged jobs, which needs every tenant with a purged job visited; it is
+-- not built (recorded for later).
 -- The download of a purged export is the download of an expired one: complete jobs are purged only once they are past the window, so export_download_open already answers
 -- 22023 export_expired (the API's 410) before and after the file is gone; purged_at is the sweep's own bookkeeping and is not read on the request path.
 -- THE CONSTANTS. The 1 hour window (012's export_download_open; here c_window in candidates and mark), the 15 minute grace (012's export_request c_abandon_after; here c_grace in
--- export_part_purgeable) and the attempt limit (c_max_attempts in export_claim ONLY: the retention functions do not restate it) are each written where they are used;
+-- export_part_purgeable and in the failed arm of candidates, mark and tenants) and the attempt limit (c_max_attempts in export_claim ONLY: the retention functions do not restate it) are each written where they are used;
 -- db/tests/export_retention_013_test.sql [K1]-[K3] read them out of the function texts and fail if they drift apart.
 --
 -- THE PAGE INDEXES. On a database that already holds data, create the two indexes below CONCURRENTLY by hand BEFORE applying this file (a plain CREATE INDEX blocks writes to business and
@@ -204,7 +209,9 @@ begin
     if not found then return; end if;
 
     if v_job.attempts >= c_max_attempts then
-      update export_job j set status = 'failed', failure_code = 'attempts_exhausted', lease_until = null where j.id = v_job.id;
+      -- lease_until is KEPT: it is when the last attempt's lease ran out, and the retention grace of the failed arm counts from it (a stalled worker may still rename its file into place
+      -- until then; with it nulled the grace would fall back to created_at and be no grace at all).
+      update export_job j set status = 'failed', failure_code = 'attempts_exhausted' where j.id = v_job.id;
       insert into audit_event (tenant_id, actor_type, action, entity_type, entity_id, after)
       values (p_tenant, 'system', 'export.failed', 'export_job', v_job.id, jsonb_build_object('failure_code', 'attempts_exhausted', 'attempts', v_job.attempts));
       continue;   -- the next claimable job, if any
@@ -375,6 +382,7 @@ language plpgsql stable security definer set search_path = pg_catalog, public, p
 #variable_conflict use_column
 declare
   c_window constant interval := interval '1 hour';   -- the download window (export_download_open's hour): the purge starts where the download ends
+  c_grace  constant interval := interval '15 minutes';   -- a failed job's last lease ended at least this long ago (a stalled worker may still rename its file into place)
 begin
   if not pg_has_role(session_user, 'portico_scanner', 'member') then
     raise exception 'scanner_only' using errcode = '42501';
@@ -386,7 +394,7 @@ begin
     from export_job j
     where j.tenant_id = p_tenant and j.purged_at is null and j.id > p_after
       and ((j.status = 'complete' and j.completed_at < now() - c_window)
-        or (j.status = 'failed'   and j.created_at   < now() - c_window))
+        or (j.status = 'failed'   and j.created_at   < now() - c_window and coalesce(j.lease_until, j.created_at) < now() - c_grace))
     order by j.id
     limit least(greatest(coalesce(p_limit, 200), 1), 1000);
 end $fn$;
@@ -397,6 +405,7 @@ language plpgsql volatile security definer set search_path = pg_catalog, public,
 #variable_conflict use_column
 declare
   c_window constant interval := interval '1 hour';
+  c_grace  constant interval := interval '15 minutes';
   v_job record;
 begin
   if not pg_has_role(session_user, 'portico_scanner', 'member') then
@@ -406,7 +415,7 @@ begin
 
   select j.status, j.purged_at,
          ((j.status = 'complete' and j.completed_at < now() - c_window)
-       or (j.status = 'failed'   and j.created_at   < now() - c_window)) as purgeable
+       or (j.status = 'failed'   and j.created_at   < now() - c_window and coalesce(j.lease_until, j.created_at) < now() - c_grace)) as purgeable
     into v_job
   from export_job j where j.id = p_job and j.tenant_id = p_tenant for update;
   if not found then
@@ -465,6 +474,7 @@ language plpgsql volatile security definer set search_path = pg_catalog, public,
 #variable_conflict use_column
 declare
   c_window constant interval := interval '1 hour';
+  c_grace  constant interval := interval '15 minutes';
   v_prev text := coalesce(current_setting('app.tenant_id', true), '');
   v_ids uuid[];
   v_t uuid;
@@ -479,7 +489,7 @@ begin
     if exists (select 1 from export_job j
                where j.tenant_id = v_t and j.purged_at is null
                  and ((j.status = 'complete' and j.completed_at < now() - c_window)
-                   or (j.status = 'failed'   and j.created_at   < now() - c_window))) then
+                   or (j.status = 'failed'   and j.created_at   < now() - c_window and coalesce(j.lease_until, j.created_at) < now() - c_grace))) then
       tenant_id := v_t;
       return next;
     end if;
