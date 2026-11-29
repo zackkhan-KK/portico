@@ -6,14 +6,14 @@
 # For each row: the patch's sha256 must equal the table's (a patch edited after review is refused); `git apply` it; build; run the export worker and CSV tests
 #   dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~ExportWorkerTests|FullyQualifiedName~ExportCsvTests|FullyQualifiedName~ExportRetentionTests"
 # The mutant is KILLED only if the test NAMED in the table is among the failures; `git apply -R` restores the tree and at the end the tree must equal HEAD again.
-# Refuses to start unless src/, tests/ and db/ equal HEAD. Needs a docker daemon (the tests start their own PostgreSQL). Exit 0 only when every mutant was killed by its named test.
+# Refuses to start unless src/, tests/, db/ and bin/ equal HEAD. Needs a docker daemon (the tests start their own PostgreSQL). Exit 0 only when every mutant was killed by its named test.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 git rev-parse HEAD
 dir=artifacts/w5/w5.2/app-mutants
 want=("$@")
 
-if ! git diff --quiet HEAD -- src tests db || [ -n "$(git ls-files --others --exclude-standard -- src tests db)" ]; then
+if ! git diff --quiet HEAD -- src tests db bin || [ -n "$(git ls-files --others --exclude-standard -- src tests db bin)" ]; then
   echo "REFUSING: src/, tests/ or db/ differ from HEAD." >&2
   exit 3
 fi
@@ -41,6 +41,6 @@ while IFS=$'\t' read -r name patch killer sha; do
   echo "$name | $result | $count failed | $killer"
 done < "$dir/mutants.tsv"
 
-if ! git diff --quiet HEAD -- src tests db; then echo "THE WORKING TREE WAS NOT RESTORED"; status=1; fi
+if ! git diff --quiet HEAD -- src tests db bin; then echo "THE WORKING TREE WAS NOT RESTORED"; status=1; fi
 dotnet build tests/Portico.Api.Tests -v q > /dev/null 2>&1
 exit $status
