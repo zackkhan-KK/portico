@@ -100,6 +100,7 @@ EOF
     ;;
     m6) cat <<EOF
 REQ|Failed $T.C_the_matrix_reader_takes
+REQ|matrix row for a is a /api/staff route but has no 'expect: staff(viewer, reviewer, admin)' call
 REQ|Passed $T.A_every_route
 REQ|Passed $T.B_a_viewer
 REQ|Passed $T.D_the_matrix_reader_refuses
