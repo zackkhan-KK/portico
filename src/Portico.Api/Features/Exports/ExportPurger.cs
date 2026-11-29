@@ -12,7 +12,11 @@
 //
 // IDEMPOTENT AND RESUMABLE. purged_at makes a second pass find nothing; the mark is retried when the database was briefly unavailable, and a crash between a delete and its mark leaves
 // the job a candidate: the next pass (finding no file) marks it with export.purge_file_absent, so the job still has exactly one audit row (of the other kind). Every pass is bounded
-// (Exports:Retention:BatchSize jobs per page, 200 by default, at most 50 pages per tenant). A stale temp file is removed in the pass in which its tenant has a candidate.
+// (Exports:Retention:BatchSize jobs per page, 200 by default, at most 50 pages per tenant). A stale temp file is removed in the pass in which its tenant has a candidate: it is NOT swept on
+// its own (listing the directory of every tenant that merely has a running job would widen a pass over a few tenants into a pass over all of them), so it waits for its tenant's next
+// candidate, at most about an hour after that tenant's last job ended (docs/RUN-THE-BUILD.md, "How long a stale temp file can stay").
+// A REFUSED volume is logged at WARNING (ExportRetentionWorker.LogPass): the only sign that it is not being purged. A volume that held exports before the store wrote its root marker
+// is refused until bin/write-export-root-marker.sh is run once (docs/RUN-THE-BUILD.md, "Upgrading an existing export volume").
 using Portico.Api.Features.Scanning;
 using Portico.Api.Infrastructure.Db;
 using Portico.Api.Infrastructure.Export;
@@ -152,11 +156,21 @@ public sealed class ExportRetentionWorker(ExportPurger purger, IConfiguration co
 
     private TimeSpan Interval => TimeSpan.FromSeconds(Math.Max(5, config.GetValue("Exports:Retention:IntervalSeconds", 300)));
 
-    /// <summary>What one pass says in the log: nothing when it did nothing, one Information line when it deleted or marked.</summary>
+    /// <summary>
+    /// What one pass says in the log: nothing when it did nothing, one Information line when it deleted or marked, and a WARNING when it refused anything. A refusal is the only
+    /// sign that a volume is not being purged (exports/ missing, a link, or without the marker the store writes), and an Information line is not read by anyone: a volume that
+    /// held exports before the marker existed would otherwise never be purged, with nothing to say so.
+    /// </summary>
     internal static void LogPass(ILogger log, PurgePass pass)
     {
-        if (pass.ZipsDeleted + pass.PartsDeleted + pass.Refused > 0)
-            log.LogInformation("Export retention pass: {Zips} ZIPs and {Parts} temp files deleted, {Marked} jobs marked, {Refused} refused", pass.ZipsDeleted, pass.PartsDeleted, pass.Marked, pass.Refused);
+        if (pass.Refused > 0)
+            log.LogWarning(
+                "Export retention pass: {Refused} REFUSED (nothing was deleted or marked for them); {Zips} ZIPs and {Parts} temp files deleted, {Marked} jobs marked. A refusal means exports/ is missing, is a link, or has no {Marker} " +
+                "(an unmounted or empty volume, or a volume that held exports before the store wrote that marker). On an upgrade, check that the volume is the right one and run bin/write-export-root-marker.sh <storage root> once " +
+                "(docs/RUN-THE-BUILD.md, \"Upgrading an existing export volume\").",
+                pass.Refused, pass.ZipsDeleted, pass.PartsDeleted, pass.Marked, ExportFiles.RootMarker);
+        else if (pass.ZipsDeleted + pass.PartsDeleted > 0)
+            log.LogInformation("Export retention pass: {Zips} ZIPs and {Parts} temp files deleted, {Marked} jobs marked", pass.ZipsDeleted, pass.PartsDeleted, pass.Marked);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

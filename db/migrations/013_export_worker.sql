@@ -475,7 +475,7 @@ begin
   select coalesce(array_agg(t.id order by t.id), '{}') into v_ids from tenant t;
   foreach v_t in array v_ids loop
     perform set_config('app.tenant_id', v_t::text, true);
-    -- the same two arms as export_purge_candidates, over the partial index (tenant_id, created_at) where purged_at is null
+    -- the same two arms as export_purge_candidates, over the partial index export_job_unpurged_idx on (tenant_id, id) where purged_at is null
     if exists (select 1 from export_job j
                where j.tenant_id = v_t and j.purged_at is null
                  and ((j.status = 'complete' and j.completed_at < now() - c_window)

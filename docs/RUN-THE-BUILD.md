@@ -96,9 +96,34 @@ The export store (`Export:StoragePath`) holds `exports/.portico-exports-root`, a
 marker the store writes when it creates `exports/`. **Keep it in every backup
 and restore it with the directory.** The retention sweep deletes expired export
 files only while it can see that marker; without it (an unmounted volume, an
-empty volume mounted over `exports/`, a restore that lost it) it refuses, counts
-the refusal in its log and marks nothing, instead of reading the empty directory
-as "no files" and recording every expired export as purged. If `exports/` exists
-without the marker for a legitimate reason (a volume mounted at `exports/` itself
-that the store did not create), create it once by hand as the service user:
-`touch exports/.portico-exports-root && chmod 600 exports/.portico-exports-root`.
+empty volume mounted over `exports/`, a restore that lost it) it refuses, logs
+the refusal at **Warning** ("... REFUSED ...") and marks nothing, instead of
+reading the empty directory as "no files" and recording every expired export as
+purged.
+
+### Upgrading an existing export volume (one time)
+
+A volume that already held `exports/` before the store began writing the marker
+has none, so the sweep refuses it for good, and the Warning above is the only
+sign. Once, as the service user, after checking that the storage root is the
+real volume (mounted, and holding the exports you expect):
+
+    bin/write-export-root-marker.sh <the value of Export:StoragePath>
+
+It writes the marker with mode 0600, exactly as the store does. It never creates
+`exports/`, never follows a link, and never overwrites a marker that is there
+(exit 0 "already present"; exit 2 when `exports/` is missing or a link). The
+same step covers a volume mounted at `exports/` itself that the store did not
+create, and a restore that lost the marker.
+
+### How long a stale temp file can stay
+
+A killed export attempt leaves `<job>.<attempt>.zip.part`. The sweep looks inside
+a tenant's directory only in a pass in which that tenant has a purge candidate,
+so a stale temp file waits for its tenant's next candidate: at the latest one
+hour (the download window) after that tenant's last job finished or failed, plus
+the 15 minute grace for a job that failed with its attempts used up. It is not
+swept on its own, on purpose: listing the directory of every tenant that merely
+has a running job would turn a pass over a few tenants into a pass over all of
+them. If a tenant makes no export, nothing is written for it and there is nothing
+to sweep.
