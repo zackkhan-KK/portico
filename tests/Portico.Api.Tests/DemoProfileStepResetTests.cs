@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Npgsql;
 using Portico.Api.Infrastructure.Auth;
 using Portico.Api.Tests.Infrastructure;
+using Portico.E2eProvision;
 
 namespace Portico.Api.Tests;
 
