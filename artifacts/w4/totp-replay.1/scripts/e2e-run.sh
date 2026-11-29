@@ -16,6 +16,7 @@
 set -uo pipefail
 OUTREL="${1:?out dir}"; PORT="${2:?serve port}"; WORK="${3:?work dir}"; SPEC="${4:?spec file under tests/}"; GREP="${5:?test title or -}"; REPEAT="${6:?repeat-each}"
 cd "$(git rev-parse --show-toplevel)" || exit 2
+ROOT="$PWD"
 OUT="$PWD/$OUTREL"
 mkdir -p "$OUT" "$WORK"
 HEAD=$(git rev-parse HEAD)
@@ -35,7 +36,7 @@ cleanup() {
   [ -n "$APP" ] && kill "$APP" 2>/dev/null
   [ -n "$APP" ] && wait "$APP" 2>/dev/null
   docker stop "$NAME" >/dev/null 2>&1
-  [ -n "$LINKED" ] && rm -f tests/node_modules
+  [ -n "$LINKED" ] && rm -f "$ROOT/tests/node_modules"   # absolute: by exit the script has cd-ed into tests/
 }
 trap cleanup EXIT
 PGPORT=$(docker port "$NAME" 5432/tcp | head -1 | awk -F: '{print $NF}'); export PGPORT
