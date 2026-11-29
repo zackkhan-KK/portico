@@ -129,6 +129,12 @@ Earlier STATUS blocks called every branch below "approved". That was false. A br
 - R3: the reset page sends no-referrer and drops the token from the URL; the proxy scrubs `token=` from its logs.
 - R4: SessionContext is reconciled with TenantView.
 - Then W1.3b builds the four pages on the integrated tree (`artifacts/w1/w1.3/PAGES-TODO.md`).
+- The password_reset_014 count is now 56, after W1.3.1.
+
+**w4/totp-replay-on-010 (migration 015, TOTP step through a definer function)** merges after w1.3-reset. It replaces the guard on main (98bd305a). Conditions T1-T3, from W4-totp-replay-2.md:
+- T1: every older rollback check (011, 012, 013 and 014) runs 015_down first. Each 990_before_N leaves out the consume pin, and every freshness grep leaves out the pins of all later migrations.
+- T2: the pin counts are hand-merged. With 014: [S1a] 26, or 47 on top of w5.3's 46; [S5] 17; [E3] 16. The rollback_010 down chain is 015, 014, 013, 012, 990, 011, 010. Every suite is then re-run.
+- T3: the guard on main, which writes the table directly, is replaced by the function version.
 
 **Step 8 (after integration): W3.3, UI deltas against W9's reconciled specs** (on main since 83affa16). W3.2 stays approved as it is. These are deltas to the specs, not defects in approved code.
 - **Export page** (`surface-export.md`, as built on w3.2):

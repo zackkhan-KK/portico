@@ -793,3 +793,4 @@ Merged:         09b2d2be (trial 170b1b40): TOTP replay closed on main (w4/totp-r
 Flows on main:  F3 now has a one-time MFA code. The F3 caveats still stand: gap 19, and the sign-out revocation skip.
 In review:      totp-replay.2 (w4/totp-replay-on-010 26fbc12c, migration 015): security APPROVE (2 low); database review pending.
 Fixed:          served-ledger.sh no longer logs the throwaway password (8f6bbe21).
+Reviewed:       totp-replay.2: database APPROVE narrow. Integration conditions T1-T3 (the rollback chains and pin counts with 014 and 011-013) are in integration-plan.md. totp-replay.2.1 (5 low items) goes to W4, then totp-replay.1.
