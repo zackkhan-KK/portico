@@ -2,6 +2,8 @@
 // so tests hold a real, server-issued session rather than a forged principal.
 using System.Net;
 using System.Net.Http.Json;
+using Dapper;
+using Npgsql;
 using Portico.Api.Infrastructure.Auth;
 
 namespace Portico.Api.Tests.Infrastructure;
@@ -43,8 +45,30 @@ public static class StaffLogin
         return session!;
     }
 
-    public static string CurrentCode(StaffSeed staff) =>
-        TotpService.ComputeCode(staff.TotpSecret, DateTimeOffset.UtcNow);
+    /// <summary>Set by PorticoFixture: the privileged connection used to forget spent TOTP steps.</summary>
+    internal static string? PrivilegedConnectionString { get; set; }
+
+    /// <summary>
+    /// A code for this account that the server has not seen. A TOTP code is one-time, and a few dozen tests
+    /// sign in as the same few accounts inside one 30 s step, so each request for a code first clears the
+    /// account's recorded step (staff_user.mfa_last_used_step), as if the clock had moved on. This stands in for
+    /// the passage of time between sign-ins and nothing else: a test that wants a REPLAY calls this once and
+    /// presents the one code twice, so the server's own rule is what rejects the second use.
+    /// </summary>
+    public static string CurrentCode(StaffSeed staff)
+    {
+        ForgetSpentSteps(staff);
+        return TotpService.ComputeCode(staff.TotpSecret, DateTimeOffset.UtcNow);
+    }
+
+    private static void ForgetSpentSteps(StaffSeed staff)
+    {
+        var connectionString = PrivilegedConnectionString
+            ?? throw new InvalidOperationException("PorticoFixture has not set StaffLogin.PrivilegedConnectionString.");
+        using var db = new NpgsqlConnection(connectionString);
+        db.Open();
+        db.Execute("update staff_user set mfa_last_used_step = null where id = @id", new { id = staff.Id });
+    }
 
     public static async Task<HttpResponseMessage> GetAsync(HttpClient client, string path, string? cookie)
     {
