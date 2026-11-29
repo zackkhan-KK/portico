@@ -13,12 +13,22 @@ import subprocess
 HERE = 'artifacts/w5/w5.2/app-mutants'
 PURGER = 'src/Portico.Api/Features/Exports/ExportPurger.cs'
 SCRIPT = 'bin/write-export-root-marker.sh'
+MIGRATION = 'db/migrations/013_export_worker.sql'
 
 
 def sub(old, new):
     def f(s):
         assert s.count(old) == 1, 'expected exactly one occurrence of: ' + old[:90]
         return s.replace(old, new)
+    return f
+
+
+def first_after(marker, old, new):
+    """old -> new in the FIRST occurrence after `marker` (the text of one function), where the same text occurs in others too."""
+    def f(s):
+        i = s.index(marker)
+        j = s.index(old, i)
+        return s[:j] + new + s[j + len(old):]
     return f
 
 
@@ -50,6 +60,12 @@ M = [
     ('marker-script-world-readable', SCRIPT,
      both(sub('( umask 077; set -o noclobber', '( umask 022; set -o noclobber'), sub('chmod 600 "$marker"\n', '')),
      'The_marker_script_writes_the_marker_into_an_existing_exports_directory_and_the_sweep_then_accepts_the_volume'),
+    # item 1 (the failed arm's grace). The grace in export_purge_mark and export_purge_tenants has no effect a dotnet test can see (the sweep never asks mark about a job candidates
+    # did not name, and a tenant without a candidate is not listed anyway): those two are killed by the retention SUITE (db/tests/export_013_mutants.sh).
+    ('retention-failed-arm-without-the-grace-in-candidates', MIGRATION,
+     first_after('create or replace function export_purge_candidates(',
+                 " and coalesce(j.lease_until, j.created_at) < now() - c_grace)", ")"),
+     'A_job_failed_as_attempts_exhausted_is_purged_only_after_the_grace_so_a_late_rename_does_not_outlive_its_purge'),
 ]
 
 tsv = os.path.join(HERE, 'mutants.tsv')
@@ -57,7 +73,8 @@ existing = [l.split('\t')[0] for l in open(tsv).read().splitlines() if l and not
 number = len(existing)
 rows = []
 for name, path, change, killer in M:
-    assert name not in existing, name + ' is already in mutants.tsv'
+    if name in existing:
+        continue                       # added by an earlier run: the table and the patch are already committed
     number += 1
     original = open(path).read()
     mutated = change(original)
