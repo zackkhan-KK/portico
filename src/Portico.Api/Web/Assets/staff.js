@@ -280,18 +280,25 @@
       });
     });
 
+    // A code is one-time. The button is disabled while a verification is in flight, which stops a click or Enter, but a form can still be
+    // submitted programmatically (requestSubmit, an assistive technology, an autofill). A second submit must not send a second request: it
+    // would replay the code the first one is spending, and the member would be told their good code failed.
+    var verifying = false;
     codeStep.addEventListener('submit', function (e) {
       e.preventDefault();
+      if (verifying) return;
       clear();
       var digits = code.value.replace(/\s+/g, '');
       if (!digits) return say('Enter the 6-digit code from your authenticator app.', code);
+      verifying = true;
       var done = busy(codeStep.querySelector('button[type="submit"]'), 'Verifying…');
       api('/api/auth/staff/mfa/verify', { method: 'POST', body: { code: digits } }).then(function (r) {
         if (r.status === 204) {
-          leaving = true;
+          leaving = true;            // stays "verifying": nothing more is sent while the page navigates away
           location.assign(next);
           return;
         }
+        verifying = false;
         done();
         if (r.status === 401 && r.code === 'invalid_code') {
           say("That code didn't work. Open your authenticator app, wait for a new code, and try again.", code);
