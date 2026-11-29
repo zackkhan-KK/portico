@@ -22,6 +22,12 @@ export const SETTLE_TIMEOUT_MS = 5000;
  * - It does not wait for an animation that cannot finish: infinite ones (a spinner) and paused ones. Those are audited as they stand.
  * - It is bounded. If something finite is still running at `timeoutMs`, it throws, naming what, so a slow animation is a visible
  *   failure and never a silent pass on a half-drawn frame.
+ *
+ * Not covered (known limits, not oversights):
+ * - Iframes. `document.getAnimations()` sees only this document, while axe also analyses frames, so a transition inside a frame can
+ *   still be sampled halfway. The product has no frames today; add a per-frame wait before one is introduced.
+ * - An infinite animation that changes colour (a pulsing badge). It never ends, so it is not waited for, and axe samples whichever
+ *   frame it lands on. A colour pulse that crosses the contrast line is flaky by construction: fix it in the product, not here.
  */
 export async function settleAnimations(page: Page, timeoutMs: number = SETTLE_TIMEOUT_MS): Promise<void> {
   const stuck = await page.evaluate(async (budget) => {
