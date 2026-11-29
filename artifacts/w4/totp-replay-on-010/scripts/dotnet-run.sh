@@ -14,11 +14,10 @@ status=0
   git rev-parse HEAD
   echo "uncommitted non-artifact changes: $(git status --porcelain | grep -v artifacts/ | wc -l | tr -d ' ')"
   echo "filter: ${FILTER:-<none: whole suite>}"
-  echo "class order: ${PORTICO_TEST_CLASS_ORDER:-default}  (PORTICO_TEST_CLASS_ORDER; order actually used is at the end)"
-  if [ -n "$FILTER" ]; then dotnet test tests/Portico.Api.Tests --filter "$FILTER" --logger "console;verbosity=normal" 2>&1; else dotnet test tests/Portico.Api.Tests 2>&1; fi
+  echo "test order: ${PORTICO_TEST_ORDER:-default}  (PORTICO_TEST_ORDER, tests/Portico.Api.Tests/Infrastructure/ReversibleTestFramework.cs; when it is reverse the framework's own diagnostic line appears in the output below)"
+  if [ -n "$FILTER" ]; then dotnet test tests/Portico.Api.Tests --filter "$FILTER" --logger "console;verbosity=normal" -- xUnit.DiagnosticMessages=true 2>&1; else dotnet test tests/Portico.Api.Tests -- xUnit.DiagnosticMessages=true 2>&1; fi
   status=$?
   echo "exit: $status"
-  if [ -n "${PORTICO_TEST_CLASS_ORDER_LOG:-}" ] && [ -f "$PORTICO_TEST_CLASS_ORDER_LOG" ]; then echo "--- class order actually used:"; cat "$PORTICO_TEST_CLASS_ORDER_LOG"; fi
 } > "$LOG"
 tail -8 "$LOG"
 exit "$status"
