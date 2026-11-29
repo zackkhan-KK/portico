@@ -46,8 +46,13 @@ begin
 end $r$;
 
 -- A reset link lives at most an hour. (auth_token already requires expires_at > created_at.)
--- ADDED NOT VALID, THEN VALIDATED, so that a database that already holds rows does not scan the table under the ADD's lock: ADD ... NOT VALID is a catalogue change, VALIDATE takes only
--- SHARE UPDATE EXCLUSIVE (writes carry on). Before validating, the rows that would fail are COUNTED and the migration refuses with that number, rather than with
+-- ADDED NOT VALID, THEN VALIDATED, so that the ADD itself is a catalogue change that scans nothing. BUT ADD ... NOT VALID takes ACCESS EXCLUSIVE on auth_token and holds it until the
+-- transaction COMMITS, and this block is one transaction: the VALIDATE below (which would take only SHARE UPDATE EXCLUSIVE, letting writes carry on, if it ran in a transaction of its
+-- own) runs while that lock is still held, so on a populated table every write to auth_token waits for the whole scan. On an empty or small table that is nothing; on a populated
+-- database run the two statements BY HAND, each in its own transaction, BEFORE applying this file (it then finds the constraint valid and does nothing):
+--   alter table auth_token add constraint auth_token_reset_expiry_max_1h check (purpose <> 'password_reset' or expires_at <= created_at + interval '1 hour') not valid;
+--   alter table auth_token validate constraint auth_token_reset_expiry_max_1h;
+-- Before validating, the rows that would fail are COUNTED and the migration refuses with that number, rather than with
 -- Postgres's "check constraint is violated by some row", which names nothing. (No password_reset token existed before 014 mints them, so on a database that never ran
 -- a hand-made one the count is zero; the pre-check is for the one that did.) Re-running the file validates a constraint an earlier, failed run left NOT VALID.
 do $r$
@@ -295,7 +300,10 @@ drop function if exists reset_business_password(uuid, text, text);
 -- characters here), recorded on BOTH audit rows this function writes, so "who reset this account, from where" is answerable. They are forensics, not a credential.
 create or replace function reset_business_password(p_tenant uuid, p_token_hash text, p_password_hash text, p_ip inet, p_user_agent text)
 returns uuid
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $fn$
+-- lock_timeout, as begin_business_login (010) and begin_staff_login (008) have it: the advisory lock and the row locks below are waited for at most three seconds, then 55P03.
+-- Without it a sign-in that holds the account's lock and never lets go holds every reset for that account behind it for ever. Inline, not an ALTER FUNCTION: a later
+-- CREATE OR REPLACE that forgot the setting would drop it silently.
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set lock_timeout = '3s' as $fn$
 declare v_tok record; v_acct record; v_ended bigint; v_ua text := left(p_user_agent, 512);
 begin
   perform assert_session_tenant(p_tenant);

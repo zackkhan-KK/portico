@@ -39,11 +39,13 @@ public sealed class BusinessPasswordResetEndpoints : IEndpointModule
 
     /// <summary>
     /// The database errors from reset_business_password that mean "this link cannot be used now" and get the one answer, Gone(): the link died between the
-    /// look-up and the reset (token_invalid), or the reset lost a race with a use of the same account (a deadlock).
+    /// look-up and the reset (token_invalid), the reset lost a race with a use of the same account (a deadlock), or it could not get the account's sign-in lock
+    /// within reset_business_password's lock_timeout (55P03), or was cancelled (57014, statement_timeout if one is ever set). Nothing was changed in any of
+    /// these, so the link is still good and the owner can try it again; the answer is still the one Gone() and never a 500.
     /// </summary>
     internal static bool TheLinkIsGone(PostgresException ex) =>
         (ex.SqlState == PostgresErrorCodes.InvalidParameterValue && ex.MessageText == "token_invalid")
-        || ex.SqlState == PostgresErrorCodes.DeadlockDetected;
+        || ex.SqlState is PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.LockNotAvailable or PostgresErrorCodes.QueryCanceled;
 
     private static IResult Gone() =>
         ApiErrors.Of(StatusCodes.Status410Gone, "reset_token_invalid", "This link has expired or has already been used.");

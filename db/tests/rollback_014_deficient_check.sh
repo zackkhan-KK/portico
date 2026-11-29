@@ -19,6 +19,7 @@ BURN="update auth_token set consumed_at = now() where purpose = 'password_reset'
 grep -vF "$BURN" db/rollback/014_down.sql > "$WORK/down_without_the_burn.sql"
 cmp -s db/rollback/014_down.sql "$WORK/down_without_the_burn.sql" && fail "the burn statement is not in 014_down.sql as written here ($BURN): the variant would prove nothing"
 db="${PREFIX}_d1"
+psql -X -q -c "drop database if exists $db" postgres || fail "could not clear $db (a run that stopped early leaves its databases behind)"
 psql -X -q -c "create database $db" postgres || fail "could not create $db"
 out="$(ROLLBACK_FILE_014="$WORK/down_without_the_burn.sql" bash db/tests/rollback_014_check.sh "$db" 2>&1)"; status=$?
 [[ $status -ne 0 ]] || fail "rollback_014_check.sh PASSED against a 014_down.sql that does not burn the open reset links"
@@ -30,6 +31,7 @@ psql -X -q -c "drop database if exists $db" postgres
 awk '{print} /\[.portico_auth., .token_issue\(uuid,text,text,uuid,citext\).\]/{print "    ['"'"'portico_auth'"'"', '"'"'a_pin_that_990_does_not_have()'"'"'],"}' db/rollback/990_before_014.sql > "$WORK/before_that_is_stale.sql"
 cmp -s db/rollback/990_before_014.sql "$WORK/before_that_is_stale.sql" && fail "the stale variant is identical to 990_before_014.sql (the anchor line moved): it would prove nothing"
 db="${PREFIX}_d2"
+psql -X -q -c "drop database if exists $db" postgres || fail "could not clear $db (a run that stopped early leaves its databases behind)"
 psql -X -q -c "create database $db" postgres || fail "could not create $db"
 out="$(BEFORE_FILE_014="$WORK/before_that_is_stale.sql" bash db/tests/rollback_014_check.sh "$db" 2>&1)"; status=$?
 [[ $status -ne 0 ]] || fail "rollback_014_check.sh PASSED against a stale 990_before_014.sql"

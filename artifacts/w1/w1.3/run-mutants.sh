@@ -13,7 +13,8 @@
 #      kind check:  db/tests/rollback_014_check.sh on a fresh database (the mutant is in 014 or in 014_down);
 #   4. the mutant is KILLED only if the run failed AND its output contains the TEXT named in the table ("FAIL [C6]": that assertion of the suite;
 #      a test name: that HTTP test is among the failures). A run that fails for any other reason does not count as a kill;
-#   5. `git apply -R` restores the tree. At the end the tree must equal HEAD again, or the script says so and fails.
+#   5. `git apply -R` restores the tree. If it fails the script logs "<name> | NOT RESTORED", sets the status to 1 and STOPS (the next mutant would be judged against
+#      the previous one). At the end the tree must equal HEAD again, or the script says so and fails.
 # Refuses to start unless src/, tests/ and db/ equal HEAD. Run it OUTSIDE a restrictive sandbox (a Postgres cluster you own, the Docker socket for
 # Testcontainers). Exit status 0 only when every mutant was killed by its named assertion or test.
 set -u
@@ -88,7 +89,13 @@ while IFS=$'\t' read -r name kind patch killer sha; do
       case "$result" in KILLED*) ;; *) { echo "#   output tail of $name:"; printf '%s\n' "$out" | tail -40 | sed 's/^/#   /'; } >> "$log" ;; esac
     fi
   fi
-  git apply -R "$dir/$patch"
+  # The tree must be back to HEAD before the next mutant: a patch that cannot be reversed leaves the previous mutant in the tree, and every result after it would be
+  # judged against that. Stop at once, say which one, and fail.
+  if ! git apply -R "$dir/$patch"; then
+    echo "$name | NOT RESTORED | $kind" | tee -a "$log"
+    status=1
+    break
+  fi
 done < "$dir/mutants.tsv"
 
 if ! git diff --quiet HEAD -- src tests db; then echo "THE WORKING TREE WAS NOT RESTORED" | tee -a "$log"; status=1; fi
