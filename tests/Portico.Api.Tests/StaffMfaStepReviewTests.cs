@@ -188,7 +188,7 @@ public sealed class StaffMfaStepReviewTests(PorticoFixture fx)
         Assert.Null(locked);
         await using (var db = await fx.OpenPrivilegedAsync())
             Assert.Equal(0, await db.ExecuteScalarAsync<long>(                           // and no tenant's audit trail holds a row about this address
-                "select count(*) from audit_event where after->>'email_hash' = @hash and created_at >= @since and action <> 'auth.login_failed'",
+                "select count(*) from audit_event where after->>'email_hash' = @hash and created_at >= @since",
                 new { hash = AuthAuditQueries.EmailHash(staff.Email), since }));
 
         var legit = await StaffLogin.VerifyStepAsync(lake, pending!, code);              // the same code still signs in at its own city
@@ -216,6 +216,5 @@ public sealed class StaffMfaStepReviewTests(PorticoFixture fx)
         var client = fx.ClientFor("lakeforest");
 
         for (var i = 0; i < 3; i++) _ = await StaffLogin.SignInAsync(client, staff);     // three sign-ins in one step: each asks CurrentCode again
-        await Task.CompletedTask;
     }
 }
