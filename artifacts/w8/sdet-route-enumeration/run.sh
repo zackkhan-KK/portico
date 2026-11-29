@@ -53,7 +53,7 @@ if [[ -n "$patch" ]]; then
 fi
 
 echo "# cmd: dotnet test tests/Portico.Api.Tests --filter FullyQualifiedName~RouteEnumerationAuthzTests --logger \"console;verbosity=normal\""
-out="$(mktemp)"
+out="$(mktemp "${TMPDIR:-/tmp}/route-enum.XXXXXX")"
 dotnet test tests/Portico.Api.Tests --filter "FullyQualifiedName~RouteEnumerationAuthzTests" --logger "console;verbosity=normal" 2>&1 | tee "$out"
 rc=${PIPESTATUS[0]}
 if grep -qiE "Docker is either not running|Docker.DotNet.DockerApiException|Cannot connect to Docker|permission denied while trying to connect to the docker|DockerUnavailable|No such host|Connection refused" "$out"; then

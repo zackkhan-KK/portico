@@ -70,8 +70,9 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
         var mapped = MappedRoutes();
 
         // Not vacuous: an enumerator that found nothing would pass everything below.
-        Assert.Contains(mapped, m => m is { Method: "GET", Path: "/api/staff/businesses" });
-        Assert.Contains(mapped, m => m is { Method: "PATCH", Path: "/api/staff/submissions/{id}" });
+        var seen = "enumerated: " + string.Join(" | ", mapped.Select(m => m.Key));
+        Assert.True(mapped.Any(m => m is { Method: "GET", Path: "/api/staff/businesses" }), "GET /api/staff/businesses not enumerated; " + seen);
+        Assert.True(mapped.Any(m => m is { Method: "PATCH", Path: "/api/staff/submissions/{id}" }), "PATCH /api/staff/submissions/{id} not enumerated; " + seen);
         Assert.True(matrix.Count > 10, "the matrix reader found almost no rows: " + matrix.Count);
 
         var problems = new List<string>();
@@ -149,6 +150,7 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
         {
             var text = endpoint.RoutePattern.RawText ?? "";
             if (!text.StartsWith('/')) text = "/" + text;
+            if (text.Length > 1) text = text.TrimEnd('/');   // a group with an empty route can leave a trailing slash
             var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods;
             // No method metadata means the endpoint answers every method (a Razor page does). It is listed as ANY, which no matrix key
             // has, so such a route under /api cannot pass fact A by accident.
