@@ -7,17 +7,25 @@
 // on main; this is a tripwire.
 //
 //   A  every route the running app maps under /api has a row in tests/authz/matrix.ts, and every route outside /api is on the
-//      short allowlist below. A new route with no row, or a new page nobody listed, fails here by name.
+//      short allowlist below. A new route with no row, or a new page nobody listed, fails here by name. An allowlist entry that
+//      matches no mapped route (stale) fails too.
 //   B  every mapped /api/staff/* route is probed as the LOWEST staff role (viewer) and as nobody. The viewer's expected
 //      status is read from the route's matrix row (the first argument of staff(viewer, reviewer, admin)): a 403 there means
 //      the route needs more than viewer, and a viewer who is not refused with 403 "forbidden" is the failure
 //      "reachable without the guard the matrix says". Where the matrix lets the viewer in, the viewer must not get 401/403.
-//      An anonymous caller must get 401.
+//      An anonymous caller must get 401. A mapped staff route with no matrix row fails B by itself; it is never skipped.
+//   C  the matrix reader, on a synthetic matrix: each row's cell comes from that row's own object literal and nothing else.
 //
 // The check in A is mapped-routes SUBSET OF matrix, not equality: the matrix already carries rows for routes that are not on
 // main yet (business, exports, claim-invite). Those are fine; a row with no route is the contract suite's concern.
 //
-// The matrix is read from tests/authz/matrix.ts itself. There is no second copy of the list here.
+// The matrix is read from tests/authz/matrix.ts itself. There is no second copy of the list here. The reader is cross-checked
+// against the file: the number of rows it parses must equal the number of lines that look like a row key, so a row it cannot
+// see fails the run instead of silently dropping out.
+//
+// Counts are tied to the enumeration, not to constants: every mapped route lands in exactly one bucket (excluded by name, /api
+// with a row, /api without one, outside /api and listed, outside /api and unlisted) and the buckets must add up to the
+// enumeration; in B, probed + without-a-row must equal the mapped staff routes.
 //
 // B probes with a nonexistent id and an empty JSON body. The role gate runs BEFORE any handler, so a viewer who is correctly
 // refused never reaches validation or a database write, and a viewer who is wrongly let in reaches a handler that finds no
@@ -42,54 +50,62 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
 {
     private const string NilId = "00000000-0000-4000-8000-000000000000";
 
-    /// <summary>Routes outside /api. Anything not here, and not under /api, fails fact A. Matched on the normalised path (params become {}).</summary>
+    /// <summary>
+    /// Routes outside /api, keyed 'METHOD /path' the way the matrix keys are (parameters become {}). A Razor page has no method metadata and
+    /// reads as ANY. Anything outside /api that is not here fails fact A, and an entry here that matches no mapped route (stale) fails it too.
+    /// </summary>
     private static readonly Dictionary<string, string> NonApiAllowlist = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["/register/{}"] = "public registration form page (Razor); its POST is a matrix row, 'POST /register/{key}'",
-        ["/staff/sign-in"] = "staff sign-in HTML page; it holds no data, the sign-in API is the guarded part",
-        ["/staff/submissions/{}"] = "staff console shell (Razor); it renders no records itself, the data comes from the guarded /api/staff routes",
-        ["/assets/portico.css"] = "static stylesheet for the public shell",
-        ["/assets/portico.js"] = "static script for the public shell",
-        ["/assets/staff.css"] = "static stylesheet for the staff console",
-        ["/assets/staff.js"] = "static script for the staff console",
+        [KeyOf("ANY /register/{formKey}")] = "public registration form page (Razor); its POST is a matrix row, 'POST /register/{key}'",
+        [KeyOf("ANY /staff/sign-in")] = "staff sign-in HTML page; it holds no data, the sign-in API is the guarded part",
+        [KeyOf("ANY /staff/submissions/{id}")] = "staff console shell (Razor); it renders no records itself, the data comes from the guarded /api/staff routes",
+        [KeyOf("GET /assets/portico.css")] = "static stylesheet for the public shell",
+        [KeyOf("GET /assets/portico.js")] = "static script for the public shell",
+        [KeyOf("GET /assets/staff.css")] = "static stylesheet for the staff console",
+        [KeyOf("GET /assets/staff.js")] = "static script for the staff console",
     };
 
     /// <summary>Mapped only in the test host (Infrastructure/ProbeEndpoints.cs), never in the product; not a contract route.</summary>
-    private const string TestOnlyProbeRoute = "/api/staff/_probe/reviewer";
+    private static readonly string TestOnlyProbeRoute = KeyOf("GET /api/staff/_probe/reviewer");
 
     private sealed record Mapped(string Method, string Path, string Normalised)
     {
         public string Key => $"{Method} {Path}";
+        public string Id => $"{Method} {Normalised}";
+        public bool IsTestOnlyProbe => Id.Equals(TestOnlyProbeRoute, StringComparison.OrdinalIgnoreCase);
+        public bool IsApi => Path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public void A_every_route_the_app_maps_under_api_has_a_row_in_the_authz_matrix_and_every_other_route_is_on_the_allowlist()
     {
-        var matrix = ReadMatrix();
-        var matrixKeys = matrix.Keys.Select(k => KeyOf(k)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var matrixKeys = ReadMatrix().Keys.Select(KeyOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var mapped = MappedRoutes();
 
-        // Not vacuous: an enumerator that found nothing would pass everything below.
+        // Canaries: an enumerator that found nothing would put nothing in any bucket below and pass.
         var seen = "enumerated: " + string.Join(" | ", mapped.Select(m => m.Key));
         Assert.True(mapped.Any(m => m is { Method: "GET", Path: "/api/staff/businesses" }), "GET /api/staff/businesses not enumerated; " + seen);
         Assert.True(mapped.Any(m => m is { Method: "PATCH", Path: "/api/staff/submissions/{id}" }), "PATCH /api/staff/submissions/{id} not enumerated; " + seen);
-        Assert.True(matrix.Count > 10, "the matrix reader found almost no rows: " + matrix.Count);
+
+        // Five buckets, each filtered on its own; they must add up to the enumeration, so no route is dropped by a predicate.
+        var excluded = mapped.Where(m => m.IsTestOnlyProbe).ToList();
+        var apiWithRow = mapped.Where(m => !m.IsTestOnlyProbe && m.IsApi && matrixKeys.Contains(m.Id)).ToList();
+        var apiNoRow = mapped.Where(m => !m.IsTestOnlyProbe && m.IsApi && !matrixKeys.Contains(m.Id)).ToList();
+        var outsideListed = mapped.Where(m => !m.IsApi && NonApiAllowlist.ContainsKey(m.Id)).ToList();
+        var outsideUnlisted = mapped.Where(m => !m.IsApi && !NonApiAllowlist.ContainsKey(m.Id)).ToList();
+        Assert.True(
+            excluded.Count + apiWithRow.Count + apiNoRow.Count + outsideListed.Count + outsideUnlisted.Count == mapped.Count,
+            $"enumerated {mapped.Count} routes but the buckets hold {excluded.Count} excluded + {apiWithRow.Count} with a row + {apiNoRow.Count} without + {outsideListed.Count} listed + {outsideUnlisted.Count} unlisted");
 
         var problems = new List<string>();
-        foreach (var route in mapped)
-        {
-            if (route.Path.Equals(TestOnlyProbeRoute, StringComparison.OrdinalIgnoreCase)) continue;
+        problems.AddRange(apiNoRow.Select(r => $"ROUTE WITH NO MATRIX ROW: {r.Key} is mapped under /api but tests/authz/matrix.ts has no row for it"));
+        problems.AddRange(outsideUnlisted.Select(r => $"UNLISTED NON-API ROUTE: {r.Key} is mapped outside /api and is not on the allowlist in RouteEnumerationAuthzTests"));
 
-            if (route.Path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!matrixKeys.Contains(route.Method + " " + route.Normalised))
-                    problems.Add($"ROUTE WITH NO MATRIX ROW: {route.Key} is mapped under /api but tests/authz/matrix.ts has no row for it");
-            }
-            else if (!NonApiAllowlist.ContainsKey(route.Normalised))
-            {
-                problems.Add($"UNLISTED NON-API ROUTE: {route.Key} is mapped outside /api and is not on the allowlist in RouteEnumerationAuthzTests");
-            }
-        }
+        var mappedIds = mapped.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        problems.AddRange(NonApiAllowlist.Keys.Where(k => !mappedIds.Contains(k))
+            .Select(k => $"STALE ALLOWLIST ENTRY: '{k}' matches no mapped route; remove it, or the allowlist keeps covering a route that is gone"));
+        if (excluded.Count == 0)
+            problems.Add($"STALE EXCLUSION: '{TestOnlyProbeRoute}' matches no mapped route; the test-only probe endpoint has moved or gone");
 
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems.Distinct()));
     }
@@ -97,15 +113,12 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
     [Fact]
     public async Task B_a_viewer_is_refused_with_403_exactly_where_the_matrix_says_and_nobody_gets_in_unauthenticated()
     {
-        var matrix = ReadMatrix();
-        var rows = matrix.ToDictionary(kv => KeyOf(kv.Key), kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+        var rows = ReadMatrix().ToDictionary(kv => KeyOf(kv.Key), kv => kv.Value, StringComparer.OrdinalIgnoreCase);
 
-        // Every mapped staff route. A route with no matrix row is fact A's finding and is skipped here (nothing to derive).
         var staffRoutes = MappedRoutes()
-            .Where(m => m.Path.StartsWith("/api/staff/", StringComparison.OrdinalIgnoreCase))
-            .Where(m => !m.Path.Equals(TestOnlyProbeRoute, StringComparison.OrdinalIgnoreCase))
+            .Where(m => m.Path.StartsWith("/api/staff/", StringComparison.OrdinalIgnoreCase) && !m.IsTestOnlyProbe)
             .ToList();
-        Assert.Contains(staffRoutes, m => m is { Method: "PATCH", Path: "/api/staff/submissions/{id}" });   // not vacuous
+        Assert.Contains(staffRoutes, m => m is { Method: "PATCH", Path: "/api/staff/submissions/{id}" });   // canary: not vacuous
 
         var client = fx.ClientFor("lakeforest");
         // An account of its own, so no other class's sign-ins touch this one's TOTP step.
@@ -114,9 +127,15 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
 
         var problems = new List<string>();
         var probed = 0;
+        var noRow = 0;
         foreach (var route in staffRoutes)
         {
-            if (!rows.TryGetValue(route.Method + " " + route.Normalised, out var row)) continue;
+            if (!rows.TryGetValue(route.Id, out var row))
+            {
+                noRow++;   // nothing to derive the viewer's cell from: that is a failure here, not a skip
+                problems.Add($"STAFF ROUTE WITH NO MATRIX ROW: {route.Key} is mapped under /api/staff but the matrix has no row, so the viewer's expected status cannot be derived and it was not probed");
+                continue;
+            }
             var viewerCell = ViewerCell(row, route.Key);
             probed++;
 
@@ -136,8 +155,32 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
             }
         }
 
-        Assert.True(probed >= 6, $"expected to probe at least the six staff routes on main, probed {probed}");
+        // Every mapped staff route is either probed or reported; none is skipped.
+        Assert.True(probed + noRow == staffRoutes.Count, $"{staffRoutes.Count} mapped staff routes but {probed} probed + {noRow} without a row");
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    [Fact]
+    public void C_the_matrix_reader_takes_each_cell_from_its_own_row_and_nothing_else()
+    {
+        // Row b has no staff(...) call; row c, right after it, has one that says 403. A reader that runs past the end of b's object
+        // literal would hand b the 403 that belongs to c. Row a carries a brace and an apostrophe inside a string and a comment, which a
+        // naive brace count would be thrown by.
+        const string synthetic = """
+            export const MATRIX: Record<string, MatrixRow> = {
+              'GET /api/staff/a': { expect: staff(200, 200, 200), why: 'a {brace} and an apostrophe: don\'t' }, // it's a comment with a } in it
+              'GET /api/staff/b': { expect: all(200) },
+              'PATCH /api/staff/c/{id}': { params: { id: 'x' }, expect: staff(403, 'allow', 'allow') },
+            };
+            """;
+
+        var rows = ParseMatrix(synthetic, "synthetic matrix");
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal("200", ViewerCell(rows["GET /api/staff/a"], "a"));
+        Assert.Equal("403", ViewerCell(rows["PATCH /api/staff/c/{id}"], "c"));
+        Assert.DoesNotContain("staff(", rows["GET /api/staff/b"]);   // b's text stops at b's closing brace, it does not run into c
+        Assert.ThrowsAny<Exception>(() => ViewerCell(rows["GET /api/staff/b"], "b"));   // so b has no viewer cell; it must not borrow c's 403
     }
 
     // ---- the app's own route table ----
@@ -161,8 +204,8 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
     }
 
     /// <summary>Parameter names, constraints, optionality and catch-alls do not change which route it is: {id}, {id:guid} and {id?} are all {}.</summary>
-    private static string KeyOf(string matrixKey) =>
-        matrixKey.Split(' ', 2)[0] + " " + Normalise(matrixKey.Split(' ', 2)[1]);
+    private static string KeyOf(string methodAndPath) =>
+        methodAndPath.Split(' ', 2)[0].ToUpperInvariant() + " " + Normalise(methodAndPath.Split(' ', 2)[1]);
 
     private static string Normalise(string path) =>
         ParameterRegex().Replace(path, "{}").TrimEnd('/') is { Length: > 0 } p ? p : "/";
@@ -175,26 +218,64 @@ public sealed partial class RouteEnumerationAuthzTests(PorticoFixture fx)
     [GeneratedRegex(@"^  '(?<method>GET|POST|PATCH|PUT|DELETE) (?<path>/[^']*)': ", RegexOptions.Multiline)]
     private static partial Regex RowKeyRegex();
 
+    /// <summary>Anything that looks like the start of a row, in any quoting or indentation. The reader must find exactly as many rows as this finds lines.</summary>
+    [GeneratedRegex(@"^[ \t]*['""`][A-Z]+ /", RegexOptions.Multiline)]
+    private static partial Regex KeyLikeLineRegex();
+
     [GeneratedRegex(@"expect:\s*staff\(\s*(?<v>'allow'|\d+)\s*,\s*(?<r>'allow'|\d+)\s*,\s*(?<a>'allow'|\d+)\s*\)")]
     private static partial Regex StaffExpectRegex();
 
-    /// <summary>Row text keyed 'METHOD /path/{param}', exactly as written in tests/authz/matrix.ts.</summary>
-    private static Dictionary<string, string> ReadMatrix()
-    {
-        var file = Path.Combine(RepoRoot(), "tests", "authz", "matrix.ts");
-        var text = File.ReadAllText(file);
-        var start = text.IndexOf("export const MATRIX", StringComparison.Ordinal);
-        Assert.True(start >= 0, "tests/authz/matrix.ts no longer declares 'export const MATRIX'; update this reader");
-        text = text[start..];
+    /// <summary>Row object literal keyed 'METHOD /path/{param}', exactly as written in tests/authz/matrix.ts.</summary>
+    private static Dictionary<string, string> ReadMatrix() =>
+        ParseMatrix(File.ReadAllText(Path.Combine(RepoRoot(), "tests", "authz", "matrix.ts")), "tests/authz/matrix.ts");
 
-        var keys = RowKeyRegex().Matches(text);
+    private static Dictionary<string, string> ParseMatrix(string fileText, string label)
+    {
+        var start = fileText.IndexOf("export const MATRIX", StringComparison.Ordinal);
+        Assert.True(start >= 0, $"{label} no longer declares 'export const MATRIX'; update this reader");
+        var body = fileText[start..];
+
+        var keys = RowKeyRegex().Matches(body);
+        var keyLikeLines = KeyLikeLineRegex().Matches(fileText).Count;
+        Assert.True(keys.Count > 0, $"MATRIX PARSE FOUND NO ROWS in {label}");
+        Assert.True(keys.Count == keyLikeLines,
+            $"MATRIX PARSE MISMATCH: {label} has {keyLikeLines} lines that look like a row key but the reader parsed {keys.Count} rows; a row is written in a form the reader does not see (re-quoted, re-indented or reformatted), so its route would read as having no row");
+
         var rows = new Dictionary<string, string>();
-        for (var i = 0; i < keys.Count; i++)
+        foreach (Match key in keys)
         {
-            var end = i + 1 < keys.Count ? keys[i + 1].Index : text.Length;
-            rows[$"{keys[i].Groups["method"].Value} {keys[i].Groups["path"].Value}"] = text[keys[i].Index..end];
+            var id = $"{key.Groups["method"].Value} {key.Groups["path"].Value}";
+            Assert.True(rows.TryAdd(id, RowLiteral(body, key.Index + key.Length, id)), $"MATRIX PARSE: duplicate row key '{id}' in {label}");
         }
         return rows;
+    }
+
+    /// <summary>
+    /// The row's own object literal: from its opening brace to the matching closing brace, skipping braces inside strings and comments.
+    /// Nothing from the next row can be in it.
+    /// </summary>
+    private static string RowLiteral(string text, int from, string id)
+    {
+        var open = from;
+        while (open < text.Length && char.IsWhiteSpace(text[open])) open++;
+        Assert.True(open < text.Length && text[open] == '{', $"MATRIX PARSE: row '{id}' does not start with an object literal");
+
+        var depth = 0;
+        for (var i = open; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '/' && i + 1 < text.Length && text[i + 1] == '/') { while (i < text.Length && text[i] != '\n') i++; continue; }
+            if (c == '/' && i + 1 < text.Length && text[i + 1] == '*') { i = text.IndexOf("*/", i + 2, StringComparison.Ordinal) + 1; if (i <= 0) break; continue; }
+            if (c is '\'' or '"' or '`')
+            {
+                for (i++; i < text.Length && text[i] != c; i++)
+                    if (text[i] == '\\') i++;
+                continue;
+            }
+            if (c == '{') depth++;
+            else if (c == '}' && --depth == 0) return text[open..(i + 1)];
+        }
+        throw new Xunit.Sdk.XunitException($"MATRIX PARSE: the object literal of row '{id}' is never closed");
     }
 
     /// <summary>The viewer's cell for a staff route: "403", "200", "404", "allow", ... Fails loudly if the row is not in staff(...) form.</summary>
