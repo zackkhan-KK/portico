@@ -10,7 +10,27 @@ usage: mutate.py <repo-relative file> <needle> <replacement> <out file> <descrip
 Verdicts: KILLED (at least one test is NAMED as failing, and the log lists them), SURVIVED (everything passed), EQUIVALENT (survived, and claimed so with a reason), INFRA (the mutant
 did not build, the filter matched no test, the containers did not start, or the run failed WITHOUT any failing test named: says nothing either way).
 Run from anywhere inside the repository; needs PGHOST/PGPORT/PGUSER/PGPASSWORD for the e2e runner and the dotnet tests' own Testcontainers for dotnet."""
-import os, re, subprocess, sys
+import os, re, signal, subprocess, sys, tempfile
+
+# A mutant run that does not finish is a FAILED run, never a kill: a mutant that removes a time bound can make the very test that guards it wait forever (the 23-hour hang of the
+# first final run was exactly that). The command runs in its own process group; past MUTATE_TIMEOUT seconds (default 1500) the whole group is killed and the verdict is INFRA.
+TIMEOUT = int(os.environ.get('MUTATE_TIMEOUT', '1500'))
+class Result:
+    def __init__(self, stdout, returncode, timed_out): self.stdout, self.stderr, self.returncode, self.timed_out = stdout, '', returncode, timed_out
+def run_limited(cmd, cwd):
+    with tempfile.TemporaryFile('w+') as sink:
+        p = subprocess.Popen(cmd, stdout=sink, stderr=subprocess.STDOUT, text=True, cwd=cwd, start_new_session=True)
+        timed_out = False
+        try: p.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try: os.killpg(p.pid, sig)
+                except ProcessLookupError: break
+                try: p.wait(timeout=10); break
+                except subprocess.TimeoutExpired: pass
+        sink.seek(0)
+        return Result(sink.read(), p.returncode, timed_out)
 
 root = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip() + '/'
 args = sys.argv[1:]
@@ -59,7 +79,8 @@ try:
     log += ['--- patch ---', subprocess.run(['git', 'diff', '--'] + sorted(originals), capture_output=True, text=True, cwd=root).stdout, '--- result ---']
     INFRA_MARKS = ('ResourceReaperException', 'Cannot connect to the Docker', 'Docker API responded with status code')
     for attempt in (1, 2):
-        r = subprocess.run(cmd, capture_output=True, text=True, cwd=root)
+        r = run_limited(cmd, root)
+        if r.timed_out: break
         text = r.stdout + '\n' + r.stderr
         if not any(m in text for m in INFRA_MARKS): break
         # The test containers could not be started: no test of ours ran, so this says nothing about the mutant (a run of tests that ALL fail for that reason must never read as KILLED).
@@ -67,7 +88,9 @@ try:
     keep = [l.rstrip()[:260] for l in text.splitlines()
             if l.strip().startswith(('✓', '✘', 'Failed ', '  Failed', 'Passed!', 'Failed!', 'COUNT PROBE', 'count probe')) or 'passed' in l or ' failed' in l or 'error CS' in l or 'No test matches' in l]
     log += keep or ['(no result lines: %s)' % (r.stdout[-300:] + r.stderr[-300:])]
-    if any(m in text for m in INFRA_MARKS):
+    if r.timed_out:
+        verdict = 'INFRA (TIMED OUT after %ds: the run hung and was killed; a hang is a failure, not a kill)' % TIMEOUT
+    elif any(m in text for m in INFRA_MARKS):
         verdict = 'INFRA (Docker/Testcontainers failed twice)'
     elif 'error CS' in text or 'Build FAILED' in text or 'No test matches' in text or 'No test is available' in text:
         verdict = 'INFRA (the mutant did not build, or the filter matched no test)'
