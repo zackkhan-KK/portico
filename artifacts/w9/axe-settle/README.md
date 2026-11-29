@@ -33,3 +33,22 @@ the deterministic spec does. Whether `settleAnimations` actually waited during t
 ## Rule it adds
 A finite animation still running after 5 s fails the gate by name instead of letting axe sample a half-drawn frame. A product change
 that adds a long animation (over 5 s) will trip it, which is the intended signal. Infinite and paused animations are audited as they stand.
+
+## axe-settle.1 (QA APPROVE narrow, 28 Nov)
+Code at 1420e69e; the head above it touches `artifacts/` only. Logs in `v1/`, from `tests/scripts/axe-settle-proof.sh` at 1420e69e.
+Spec and mutants only, as asked; no served run, since the gate's behaviour on the product is unchanged.
+
+| Change | Where | Guards |
+| --- | --- | --- |
+| New test: transition to #777 on #888 rejects with color-contrast naming #777777 and #888888 | `a11y-settle.spec.ts` | the gate waiting then judging the END state, not skipping it. The blend 40% of the way passes, so only an audited end state can fail |
+| Chained test: 1 s border step, 3 s blend; asserts the handler had NOT fired when the gate started and HAD when it returned | same | a slow runner now fails loudly on the precondition instead of letting M4 survive |
+| Infinite test: precondition that exactly one running animation has endTime Infinity | same | the test cannot pass because nothing was animating |
+| Comment: iframes and infinite colour animations are not covered | `a11y.ts` | known limits, written down |
+
+| Evidence | Result |
+| --- | --- |
+| `v1/spec.log` | 14 passed (8 existing gate tests, 6 settle tests) |
+| `v1/mutants.log` | 4 of 4 killed; M1 now also by the bad-end test; M2, M3, M4 each by their own test; `tests/` restored |
+
+Not done: a "slow runner" was not simulated. The precondition turns a late start into a visible failure; it does not make the chain
+independent of timing. The chained test now takes about 3.2 s, so its margin under the gate's 5 s is about 1.8 s.
