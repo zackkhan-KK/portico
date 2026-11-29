@@ -67,7 +67,9 @@
   function codeOf(r) { return r.data && r.data.error && r.data.error.code; }
   function endSession() { leaving = true; location.replace('/staff/sign-in?next=' + encodeURIComponent('/staff/exports') + '&reason=ended'); }
 
-  function expired(x) { return !!x.expires_at && new Date(x.expires_at).getTime() <= Date.now(); }
+  // Fail closed: the API always sends expires_at for a complete export, so a missing or unreadable one is treated as expired (no link).
+  // This is the browser's clock; the download endpoint decides the hour on its own (export_download_open, 410 export_expired).
+  function expired(x) { var t = x.expires_at ? new Date(x.expires_at).getTime() : NaN; return !isFinite(t) || t <= Date.now(); }
   /** Download only for an administrator, only when complete, and only before it expires. */
   function downloadable(x) { return admin && x.status === 'complete' && !expired(x); }
 
