@@ -266,6 +266,10 @@ public sealed class ScannerRoleTests(PorticoFixture fx)
     private async Task AcrossTwoProcessesAsync(int backlog, TimeSpan stall)
     {
         for (var i = 0; i < backlog; i++) await NewPendingDocumentAsync();
+        // The database is shared by the whole test run: documents that EARLIER tests left pending would be scanned by this process first, over several passes, and the passes would
+        // not stop when "pass 2" does (a pass that hit its bound comes straight back, and the connect-time wake comes after that). The scanner this test starts must find nothing
+        // waiting, so that its two passes (the start, then the listener's) are all it does until the web process asks. Only this test's own document is pending from here on.
+        await using (var quiet = await fx.OpenPrivilegedAsync()) await quiet.ExecuteAsync("update submission_document set scan_status = 'skipped' where scan_status = 'pending'");
         using var clamd = new FakeClamd { ReplyText = "stream: OK" };
         // a scan interval of a minute: only the NOTIFY from the web process can get this file scanned in the time the test allows
         using var scanner = new ScannerProcess(fx.ScannerConnectionString, clamd.Endpoint, Store.Root, intervalSeconds: 60);
@@ -279,11 +283,11 @@ public sealed class ScannerRoleTests(PorticoFixture fx)
         var id = await NewPendingDocumentAsync();
         if (stall > TimeSpan.Zero) await Task.Delay(stall);
         var first = await DownloadAsync(id);                                          // the web process: 403, and a wake-up on the channel
-        if (first.StatusCode != HttpStatusCode.Forbidden)                              // say WHO released it: a pending document must never be served, and a failure here must explain itself
+        if (first.StatusCode != HttpStatusCode.Forbidden)                              // say WHO scanned it and when: a failure here must explain itself
         {
             await using var who = await fx.OpenPrivilegedAsync();
             var trail = string.Join("\n", await who.QueryAsync<string>("select created_at::text || ' ' || action || ' ' || actor_type || ' ' || coalesce(after::text, '') from audit_event where entity_id = @id order by id", new { id }));
-            Assert.Fail($"a PENDING document was served: {(int)first.StatusCode} {first.StatusCode}; status now: {await StatusAsync(id)}\naudit trail:\n{trail}\nscanner output:\n{scanner.Output}");
+            Assert.Fail($"the first request for a document nobody had asked the scanner about got {(int)first.StatusCode} {first.StatusCode} (it was already scanned); status now: {await StatusAsync(id)}\naudit trail:\n{trail}\nscanner output:\n{scanner.Output}");
         }
         var asked = DateTime.UtcNow.AddSeconds(10);
         while (web.Notified <= notifiedBefore && DateTime.UtcNow < asked) await Task.Delay(50);
