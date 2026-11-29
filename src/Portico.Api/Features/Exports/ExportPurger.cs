@@ -152,6 +152,13 @@ public sealed class ExportRetentionWorker(ExportPurger purger, IConfiguration co
 
     private TimeSpan Interval => TimeSpan.FromSeconds(Math.Max(5, config.GetValue("Exports:Retention:IntervalSeconds", 300)));
 
+    /// <summary>What one pass says in the log: nothing when it did nothing, one Information line when it deleted or marked.</summary>
+    internal static void LogPass(ILogger log, PurgePass pass)
+    {
+        if (pass.ZipsDeleted + pass.PartsDeleted + pass.Refused > 0)
+            log.LogInformation("Export retention pass: {Zips} ZIPs and {Parts} temp files deleted, {Marked} jobs marked, {Refused} refused", pass.ZipsDeleted, pass.PartsDeleted, pass.Marked, pass.Refused);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!Enabled) { log.LogInformation("The export retention sweep is switched off (Exports:Retention:Enabled): finished exports stay on disk."); return; }
@@ -165,8 +172,7 @@ public sealed class ExportRetentionWorker(ExportPurger purger, IConfiguration co
                 var pass = await purger.RunOnceAsync(stoppingToken);
                 backoff = null;
                 wait = Interval;
-                if (pass.ZipsDeleted + pass.PartsDeleted + pass.Refused > 0)
-                    log.LogInformation("Export retention pass: {Zips} ZIPs and {Parts} temp files deleted, {Marked} jobs marked, {Refused} refused", pass.ZipsDeleted, pass.PartsDeleted, pass.Marked, pass.Refused);
+                LogPass(log, pass);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
             catch (Exception e)

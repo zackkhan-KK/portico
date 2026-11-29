@@ -474,4 +474,140 @@ public sealed class ExportRetentionTests(PorticoFixture fx)
         await Task.CompletedTask;
         Assert.Null(web.Services.GetService<ExportPurger>());
     }
+
+    // ------------------------------------------------------------------------------------------------------------ W5.5
+
+    [Fact]
+    public async Task A_job_failed_as_attempts_exhausted_is_purged_only_after_the_grace_so_a_late_rename_does_not_outlive_its_purge()
+    {
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        var id = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        var zip = ZipPath(root, fx.LakeForestId, id);
+        File.Delete(zip);                                            // the stalled worker has not yet renamed its file into place
+        // the stalled worker: attempts used up, its last lease ran out 5 minutes ago, the job itself made 3 hours ago. The next claim fails it (attempts_exhausted).
+        await ExecAsync("update export_job set status = 'running', attempts = 3, lease_until = now() - interval '5 minutes', completed_at = null, created_at = now() - interval '3 hours' where id = @id", new { id });
+        await scanner.Services.GetRequiredService<ExportRunner>().RunOnceAsync(default, fx.LakeForestId);
+        Assert.Equal("failed/attempts_exhausted", await ScalarAsync<string>("select status || '/' || failure_code from export_job where id = @id", new { id }));
+        var purger = scanner.Services.GetRequiredService<ExportPurger>();
+
+        var first = await purger.RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(new PurgePass(0, 0, 0, 0), first);              // inside the 15 minute grace after its last lease: not a candidate, not marked
+        Assert.Null(await ScalarAsync<DateTime?>("select purged_at from export_job where id = @id", new { id }));
+
+        await File.WriteAllTextAsync(zip, "a late rename, inside the grace");   // the stalled worker revives and renames its file into place
+        await ExecAsync("update export_job set lease_until = now() - interval '20 minutes' where id = @id", new { id });
+
+        var second = await purger.RunOnceAsync(default, fx.LakeForestId);
+
+        Assert.Equal(1, second.ZipsDeleted);
+        Assert.Equal(1, second.Marked);
+        Assert.False(File.Exists(zip), "the ZIP that arrived inside the grace is deleted: a job is never marked purged while its worker can still publish");
+        Assert.NotNull(await ScalarAsync<DateTime?>("select purged_at from export_job where id = @id", new { id }));
+    }
+
+    [Fact]
+    public void A_pass_that_refused_something_is_a_Warning_one_that_only_deleted_is_Information_and_an_idle_one_says_nothing()
+    {
+        var log = new CapturingLogger();
+        ExportRetentionWorker.LogPass(log, new PurgePass(0, 0, 0, 0));
+        Assert.Empty(log.Entries);
+
+        ExportRetentionWorker.LogPass(log, new PurgePass(2, 1, 2, 0));
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Information, Assert.Single(log.Entries).Level);
+
+        log.Entries.Clear();
+        ExportRetentionWorker.LogPass(log, new PurgePass(0, 0, 0, 3));
+        var refused = Assert.Single(log.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, refused.Level);
+        Assert.Contains("REFUSED", refused.Message);
+        Assert.Contains(RootMarker, refused.Message);                           // it names the file whose absence refuses a volume
+        Assert.Contains("write-export-root-marker.sh", refused.Message);        // and the committed step that writes it on an upgrade
+
+        log.Entries.Clear();
+        ExportRetentionWorker.LogPass(log, new PurgePass(1, 0, 1, 1));          // deleted some AND refused some: the refusal is what an operator must see
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, Assert.Single(log.Entries).Level);
+    }
+
+    private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
+    }
+
+    // The one-time step for a volume that already had exports/ before the store wrote its marker (bin/write-export-root-marker.sh, docs/RUN-THE-BUILD.md).
+    private static (int Exit, string Output) RunMarkerScript(params string[] args)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("bash") { RedirectStandardOutput = true, RedirectStandardError = true };
+        start.ArgumentList.Add(Path.Combine(PublicForms.RepoRoot(), "bin", "write-export-root-marker.sh"));
+        foreach (var a in args) start.ArgumentList.Add(a);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        return (process.ExitCode, output);
+    }
+
+    [Fact]
+    public async Task The_marker_script_writes_the_marker_into_an_existing_exports_directory_and_the_sweep_then_accepts_the_volume()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = NewRoot();
+        await ResetAsync(fx.LakeForestId);
+        using var web = Web(root); using var scanner = Scanner(root);
+        var id = await MakeExportAsync(web, scanner, "lakeforest", fx.LakeAdmin, fx.LakeForestId);
+        await AgeAsync(id, "2 hours");
+        var marker = Path.Combine(root, "exports", RootMarker);
+        File.Delete(marker);                                                      // a volume that was there before the store wrote markers
+        var purger = scanner.Services.GetRequiredService<ExportPurger>();
+        Assert.True((await purger.RunOnceAsync(default, fx.LakeForestId)).Refused >= 1);
+
+        var (exit, output) = RunMarkerScript(root);
+
+        Assert.True(exit == 0, output);
+        Assert.True(File.Exists(marker));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(marker));
+        var pass = await purger.RunOnceAsync(default, fx.LakeForestId);
+        Assert.Equal(1, pass.ZipsDeleted);
+        Assert.Equal(1, pass.Marked);
+    }
+
+    [Fact]
+    public void The_marker_script_is_idempotent_and_never_overwrites_a_marker_that_is_there()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = NewRoot();
+        Directory.CreateDirectory(Path.Combine(root, "exports"));
+        var marker = Path.Combine(root, "exports", RootMarker);
+        File.WriteAllText(marker, "written by the store");
+
+        var (exit, output) = RunMarkerScript(root);
+
+        Assert.True(exit == 0, output);
+        Assert.Equal("written by the store", File.ReadAllText(marker));
+    }
+
+    [Fact]
+    public void The_marker_script_refuses_a_missing_exports_directory_a_link_and_a_missing_argument_and_writes_nothing()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var missing = NewRoot();
+        Directory.CreateDirectory(missing);
+        Assert.NotEqual(0, RunMarkerScript(missing).Exit);                        // no exports/: nothing here is a volume that was ever written to, and the script does not make one up
+        Assert.False(Directory.Exists(Path.Combine(missing, "exports")));
+
+        var linked = NewRoot();
+        var elsewhere = NewRoot();
+        Directory.CreateDirectory(linked);
+        Directory.CreateDirectory(elsewhere);
+        Directory.CreateSymbolicLink(Path.Combine(linked, "exports"), elsewhere);
+        Assert.NotEqual(0, RunMarkerScript(linked).Exit);                         // a link is refused, as the store refuses it
+        Assert.False(File.Exists(Path.Combine(elsewhere, RootMarker)), "nothing is written through the link");
+
+        Assert.NotEqual(0, RunMarkerScript().Exit);                               // no argument: usage, not a guess
+    }
 }
