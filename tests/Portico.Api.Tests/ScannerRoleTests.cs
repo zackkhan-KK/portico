@@ -256,8 +256,16 @@ public sealed class ScannerRoleTests(PorticoFixture fx)
     }
 
     [Fact]
-    public async Task A_pending_file_becomes_clean_and_downloadable_across_two_processes_the_web_one_asks_and_the_scanner_one_decides()
+    public Task A_pending_file_becomes_clean_and_downloadable_across_two_processes_the_web_one_asks_and_the_scanner_one_decides() => AcrossTwoProcessesAsync(backlog: 0, stall: TimeSpan.Zero);
+
+    // The same path on a machine that is busy: other documents are already waiting when the scanner starts (a shared database after earlier tests), and the request for the new one is slow
+    // to arrive (a login that takes seconds under load). Nothing but the web process's NOTIFY may get the new document scanned, so it must still be pending when the web process looks.
+    [Fact]
+    public Task A_pending_file_stays_pending_until_the_web_process_asks_even_when_a_backlog_was_waiting_and_the_request_is_slow() => AcrossTwoProcessesAsync(backlog: 25, stall: TimeSpan.FromSeconds(4));
+
+    private async Task AcrossTwoProcessesAsync(int backlog, TimeSpan stall)
     {
+        for (var i = 0; i < backlog; i++) await NewPendingDocumentAsync();
         using var clamd = new FakeClamd { ReplyText = "stream: OK" };
         // a scan interval of a minute: only the NOTIFY from the web process can get this file scanned in the time the test allows
         using var scanner = new ScannerProcess(fx.ScannerConnectionString, clamd.Endpoint, Store.Root, intervalSeconds: 60);
@@ -269,6 +277,7 @@ public sealed class ScannerRoleTests(PorticoFixture fx)
         var web = (PgNotifyScanWake)fx.Factory.Services.GetRequiredService<IScanWake>();
         var notifiedBefore = web.Notified;
         var id = await NewPendingDocumentAsync();
+        if (stall > TimeSpan.Zero) await Task.Delay(stall);
         var first = await DownloadAsync(id);                                          // the web process: 403, and a wake-up on the channel
         if (first.StatusCode != HttpStatusCode.Forbidden)                              // say WHO released it: a pending document must never be served, and a failure here must explain itself
         {
