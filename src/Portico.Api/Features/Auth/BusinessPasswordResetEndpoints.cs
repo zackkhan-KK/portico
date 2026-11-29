@@ -37,6 +37,14 @@ public sealed class BusinessPasswordResetEndpoints : IEndpointModule
         group.MapPost("/complete", CompleteAsync);
     }
 
+    /// <summary>
+    /// The database errors from reset_business_password that mean "this link cannot be used now" and get the one answer, Gone(): the link died between the
+    /// look-up and the reset (token_invalid), or the reset lost a race with a use of the same account (a deadlock).
+    /// </summary>
+    internal static bool TheLinkIsGone(PostgresException ex) =>
+        (ex.SqlState == PostgresErrorCodes.InvalidParameterValue && ex.MessageText == "token_invalid")
+        || ex.SqlState == PostgresErrorCodes.DeadlockDetected;
+
     private static IResult Gone() =>
         ApiErrors.Of(StatusCodes.Status410Gone, "reset_token_invalid", "This link has expired or has already been used.");
 
@@ -95,8 +103,7 @@ public sealed class BusinessPasswordResetEndpoints : IEndpointModule
                     userAgent = ctx.Request.Headers.UserAgent.ToString(),            // cut to 512 characters by the function
                 }, ct);
         }
-        catch (PostgresException ex) when ((ex.SqlState == PostgresErrorCodes.InvalidParameterValue && ex.MessageText == "token_invalid")
-                                           || ex.SqlState == PostgresErrorCodes.DeadlockDetected)
+        catch (PostgresException ex) when (TheLinkIsGone(ex))
         {
             // The link died between the look-up and here (a second use of it won the race, a newer link replaced it, the account changed):
             // the same single answer. A deadlock would mean a concurrent use of the same account; the loser is told the same.

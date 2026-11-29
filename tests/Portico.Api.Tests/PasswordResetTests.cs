@@ -788,4 +788,17 @@ public sealed class PasswordResetTests(PorticoFixture fx)
 
         Assert.Equal([HttpStatusCode.Gone, HttpStatusCode.Gone, HttpStatusCode.Gone, HttpStatusCode.Gone, (HttpStatusCode)429, (HttpStatusCode)429], statuses);
     }
+
+    // ------------------------------------------------------------------------------------------------------------ which database errors are the one Gone answer (W1.3.1)
+
+    [Theory]
+    [InlineData("22023", "token_invalid", true)]                                          // the link died between the look-up and the reset
+    [InlineData("40P01", "deadlock detected", true)]                                      // the reset lost a race with another use of the account
+    [InlineData("55P03", "canceling statement due to lock timeout", true)]               // the reset could not get the account's sign-in lock in time (lock_timeout)
+    [InlineData("57014", "canceling statement due to statement timeout", true)]          // cancelled (statement_timeout, if one is ever set)
+    [InlineData("22023", "password_hash_invalid", false)]                                  // a bug in the caller is not "the link is gone"
+    [InlineData("42501", "not_authenticated", false)]
+    [InlineData("23505", "duplicate key value violates unique constraint", false)]
+    public void A_database_error_gets_the_one_Gone_answer_only_when_the_link_cannot_be_used_now(string sqlState, string message, bool gone) =>
+        Assert.Equal(gone, Portico.Api.Features.Auth.BusinessPasswordResetEndpoints.TheLinkIsGone(new Npgsql.PostgresException(message, "ERROR", "ERROR", sqlState)));
 }

@@ -24,8 +24,17 @@ public sealed class PasswordResetRaceTests(PorticoFixture fx)
             BaseAddress = new Uri("https://lakeforest.portico.test"), HandleCookies = false, AllowAutoRedirect = false,
         });
 
-    /// <summary>An owner and a live reset link for it (issued through the real endpoint, so the token is the mailed one).</summary>
+    private const string CompletePath = "/api/auth/business/password-reset/complete";
+
+    /// <summary>An owner and a live reset link for it (issued through the real endpoint, so the token is the mailed one); the hash is what the database stores.</summary>
     private async Task<(BusinessSeed Owner, string TokenHash)> OwnerWithALinkAsync(string legalName)
+    {
+        var (owner, token) = await OwnerWithATokenAsync(legalName);
+        return (owner, TokenHash.Of(token));
+    }
+
+    /// <summary>An owner and the RAW token of a live reset link for it (what the owner's page would send to /complete).</summary>
+    private async Task<(BusinessSeed Owner, string Token)> OwnerWithATokenAsync(string legalName)
     {
         using var host = new PorticoApiFactory(fx.AppConnectionString);
         var client = Client(host);
@@ -37,7 +46,18 @@ public sealed class PasswordResetRaceTests(PorticoFixture fx)
         Assert.Equal(System.Net.HttpStatusCode.Accepted, response.StatusCode);
         var message = host.Outbox().Last(m => m.GetProperty("to").GetString() == owner.Email);
         var link = message.GetProperty("text").GetString()!.Split('\n').Single(l => l.StartsWith("https://", StringComparison.Ordinal));
-        return (owner, TokenHash.Of(System.Web.HttpUtility.ParseQueryString(new Uri(link).Query)["token"]!));
+        return (owner, System.Web.HttpUtility.ParseQueryString(new Uri(link).Query)["token"]!);
+    }
+
+    /// <summary>A sign-in that holds the account's sign-in lock and does not let go until the returned transaction is rolled back (begin_business_login, as the endpoint runs it).</summary>
+    private async Task<(NpgsqlConnection Connection, NpgsqlTransaction Transaction)> HoldTheSignInLockAsync(string email)
+    {
+        var connection = new NpgsqlConnection(fx.AuthConnectionString);
+        await connection.OpenAsync();
+        var tx = await connection.BeginTransactionAsync();
+        await connection.ExecuteAsync("select set_config('app.tenant_id', @t, true)", new { t = fx.LakeForestId.ToString() }, tx);
+        await connection.ExecuteAsync("select begin_business_login(@t, @e::citext)", new { t = fx.LakeForestId, e = email }, tx);
+        return (connection, tx);
     }
 
     /// <summary>The reset, as the endpoint runs it: its own portico_auth connection and transaction, the tenant set, the function called, committed.</summary>
@@ -168,5 +188,57 @@ public sealed class PasswordResetRaceTests(PorticoFixture fx)
         await using var check = await fx.OpenPrivilegedAsync();
         Assert.NotEqual(NewHash, await check.ExecuteScalarAsync<string>("select password_hash from business_account where id = @a", new { a = owner.Id }));
         Assert.Equal(0, await check.ExecuteScalarAsync<long>("select count(*) from audit_event where tenant_id = @t and action = 'auth.password_reset' and entity_id = @a", new { t = fx.LakeForestId, a = owner.Id }));
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ a lock that is never given up (W1.3.1)
+
+    [Fact]
+    public async Task The_reset_function_gives_up_on_a_held_sign_in_lock_after_three_seconds_with_55P03_and_changes_nothing()
+    {
+        var (owner, tokenHash) = await OwnerWithALinkAsync("Race Function Timeout Co");
+        var (holder, holderTx) = await HoldTheSignInLockAsync(owner.Email);
+        await using var _ = holder;
+        await using var __ = holderTx;
+
+        var reset = Task.Run(() => ResetAsync(tokenHash));
+        await WaitUntilTheResetIsBlockedAsync("a sign-in holds the account's sign-in lock and never lets go");
+        var finished = await Task.WhenAny(reset, Task.Delay(TimeSpan.FromSeconds(15)));
+        await holderTx.RollbackAsync();                                                  // let go either way: a failed test must not leave the lock held
+        Assert.True(ReferenceEquals(finished, reset), "the reset was still waiting for the lock after 15 seconds: reset_business_password has no lock_timeout");
+
+        var gaveUp = await Assert.ThrowsAsync<PostgresException>(() => reset);
+        Assert.Equal(PostgresErrorCodes.LockNotAvailable, gaveUp.SqlState);              // 55P03, lock_timeout (begin_business_login gives up the same way)
+        await using var check = await fx.OpenPrivilegedAsync();
+        Assert.NotEqual(NewHash, await check.ExecuteScalarAsync<string>("select password_hash from business_account where id = @a", new { a = owner.Id }));
+        Assert.Equal(1, await check.ExecuteScalarAsync<long>(
+            "select count(*) from auth_token where account_id = @a and purpose = 'password_reset' and consumed_at is null", new { a = owner.Id }));   // the link is still open
+    }
+
+    [Fact]
+    public async Task A_reset_that_cannot_get_the_sign_in_lock_is_the_one_410_answer_not_a_500_and_the_link_still_works_afterwards()
+    {
+        var (owner, token) = await OwnerWithATokenAsync("Race Endpoint Timeout Co");
+        using var host = new PorticoApiFactory(fx.AppConnectionString);
+        var client = Client(host);
+        var (holder, holderTx) = await HoldTheSignInLockAsync(owner.Email);
+        await using var _ = holder;
+        await using var __ = holderTx;
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var complete = Task.Run(() => BusinessLogin.PostAsync(client, CompletePath, new { token, password = "a passphrase that is long enough" }));
+        await WaitUntilTheResetIsBlockedAsync("a sign-in holds the account's sign-in lock and never lets go");
+        var finished = await Task.WhenAny(complete, Task.Delay(TimeSpan.FromSeconds(15)));
+        clock.Stop();
+        await holderTx.RollbackAsync();
+        Assert.True(ReferenceEquals(finished, complete), "the request was still waiting after 15 seconds: reset_business_password has no lock_timeout");
+
+        var refused = await complete;
+        Assert.Equal(System.Net.HttpStatusCode.Gone, refused.StatusCode);                // the same answer as a used or expired link, never a 500
+        Assert.Contains("reset_token_invalid", await refused.Content.ReadAsStringAsync());
+        Assert.InRange(clock.Elapsed.TotalSeconds, 2.5, 12);                             // it waited its three seconds: not refused at once, and not for ever
+
+        // nothing was half done: with the lock gone the same link completes
+        var again = await BusinessLogin.PostAsync(client, CompletePath, new { token, password = "a passphrase that is long enough" });
+        Assert.Equal(System.Net.HttpStatusCode.NoContent, again.StatusCode);
     }
 }

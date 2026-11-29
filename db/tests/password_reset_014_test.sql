@@ -646,6 +646,12 @@ select pg_temp.p014_true(
   (select convalidated from pg_constraint where conname = 'auth_token_reset_expiry_max_1h' and conrelid = 'public.auth_token'::regclass),
   '[X2] the one-hour constraint is VALIDATED (it was added NOT VALID and validated behind a count of the offending rows)');
 
+-- [L] reset_business_password waits at most three seconds for a lock (begin_business_login and begin_staff_login do the same): a sign-in that holds the account's lock and
+-- never lets go must not hold every reset behind it for ever. (The behaviour itself, with a lock held, is PasswordResetRaceTests.)
+select pg_temp.p014_true(
+  exists (select 1 from pg_proc where oid = 'public.reset_business_password(uuid,text,text,inet,text)'::regprocedure and 'lock_timeout=3s' = any (proconfig)),
+  '[L1] reset_business_password has lock_timeout=3s');
+
 -- 014 is re-runnable: applying it again changes no function body and no ACL.
 select md5(string_agg(p.oid::regprocedure::text || ':' || coalesce(p.proacl::text, '') || ':' || md5(p.prosrc), ',' order by p.oid::regprocedure::text)) as ap_before
 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prosecdef \gset
