@@ -99,7 +99,9 @@ public sealed class BodyDrainTests
     {
         var started = DateTime.UtcNow;
 
-        var outcome = await BodyDrain.DrainAsync(new StalledStream(), declared: 1024 * 1024, bound: 112L * 1024 * 1024, TimeSpan.FromMilliseconds(250));
+        // A drain with no budget never returns on a stalled body. The test must FAIL then, not hang: WaitAsync turns a hang into a TimeoutException after 10 seconds.
+        var outcome = await BodyDrain.DrainAsync(new StalledStream(), declared: 1024 * 1024, bound: 112L * 1024 * 1024, TimeSpan.FromMilliseconds(250))
+            .WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(DrainOutcome.TimedOut, outcome);
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(5));
