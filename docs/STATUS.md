@@ -787,3 +787,9 @@ GitHub:         all 78 branches are on origin (kodekinetics79/Portico, private),
 
 ## Cycle 35 (28 Nov)
 Reviewed:       W1.3 round 2 (w1.3-reset a0dd629a): security APPROVE (8 of 8 MET); database APPROVE narrow. W1.3.1 has 4 low items (the VALIDATE lock comment, a lock_timeout with 55P03 mapped to 410, a git apply -R exit check, if-exists in the deficient check); its full run is the second clean run. The integration count for password_reset_014 is 55. docs/reviews/W1.3-round2.md.
+
+## Cycle 36 (29 Nov)
+Merged:         09b2d2be (trial 170b1b40): TOTP replay closed on main (w4/totp-replay 98bd305a), decision buttons hidden (w3/w8-reds 6ce34ab4; W8's shell red withdrawn and deleted), axe gate waits for transitions (w9/axe-settle b7e687f6). Gate 73/79; dotnet 650/650; harness 207/301/0; served 182/119/0 twice, flaky 0. Trial aae59fe9 was VOID (Docker died mid-run).
+Flows on main:  F3 now has a one-time MFA code. The F3 caveats still stand: gap 19, and the sign-out revocation skip.
+In review:      totp-replay.2 (w4/totp-replay-on-010 26fbc12c, migration 015): security APPROVE (2 low); database review pending.
+Fixed:          served-ledger.sh no longer logs the throwaway password (8f6bbe21).
