@@ -807,3 +807,6 @@ Approved:       W3.3b (w3.3a af55a9b8; frontend APPROVE). Expired downloads are 
 Explained:      W2 ScannerRoleTests "OK where Forbidden" was a test premise error (a backlog was scanned early) and not a bypass: a deterministic red and green, 20/20. The skip is safe because the test collection is serial.
 Queued:         route-enum.2 (w8 6cc022d7, light reproduction); totp-replay.1.1 (2 low mutants, after integration). Lock order: W6 run-all, then W2 final.
 Remote:         origin is now zackkhan-KK/portico, with all 80 branches pushed and verified; old-origin is kodekinetics79/Portico.
+
+## Owner decision (30 Nov)
+W5 may make the edit to db/tests/export_retention_013_test.sql with the Edit tool (tenant H, the [W] assertions, the cleanup line, count 62 to 69). These are the owner's words, given to the CTO session: "yes, W5 may make the retention test edit with the Edit tool". It covers that one file only. W5 still uses no shell rewrites and no ad hoc deletes.
